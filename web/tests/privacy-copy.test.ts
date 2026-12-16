@@ -37,9 +37,10 @@ it.each([
 ])('%s gives the deletion periods in privacy §8', (_, copy) => {
   const policy = section8('en');
   const backups = capture(policy, /Database backups at Supabase are kept for (\d+) days/);
+  expect(policy).toContain('the encrypted Apple token is kept until Apple confirms the revocation');
   const tokens = capture(
     policy,
-    /the encrypted Apple token[^.]+providers' encrypted tokens[^.]+for at most (\d+) days/,
+    /RYFT keeps the provider account ID and the encrypted tokens[^.]+\. Failed attempts are retried for up to (\d+) days/,
   );
   expect(capture(copy, /backups at Supabase[^.]+?(\d+) days/i)).toBe(backups);
   expect(
@@ -55,9 +56,12 @@ it('German support gives the deletion periods in the matching German §8', () =>
   const policy = section8('de');
   const copy = de.legal.steps.delete.items.join(' ');
   const backups = capture(policy, /Datenbank-Sicherungen bei Supabase werden (\d+) Tage aufbewahrt/);
+  expect(policy).toContain(
+    'Das verschlüsselte Apple-Token bleibt gespeichert, bis Apple den Widerruf bestätigt',
+  );
   const tokens = capture(
     policy,
-    /Das verschlüsselte Apple-Token[^.]+Token der Anbieter[^.]+höchstens (\d+) Tage/,
+    /die verschlüsselten Token in einer Warteschlange[^.]+\. Schlägt das fehl, versucht RYFT es bis zu (\d+) Tage lang erneut/,
   );
   expect(capture(copy, /Sicherungen bei Supabase[^.]+?(\d+) Tage/)).toBe(backups);
   expect(capture(copy, /verschlüsselte Apple-Token[^.]+Token der Anbieter[^.]+höchstens (\d+) Tage/)).toBe(
@@ -69,11 +73,17 @@ it('German support gives the deletion periods in the matching German §8', () =>
 });
 
 it('the withdrawal answer names the immediate losses in privacy §8 and advises exporting first', () => {
-  const exceptions = capture(
-    section8('en'),
-    /except (RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once)/,
+  const policy = section8('en');
+  expect(policy).toContain(
+    'stored data stays until you delete the account, subject to the earlier deletions listed above',
   );
-  expect(withdrawal.a).toContain(exceptions.replace('RYFT', 'ryft'));
+  expect(policy).toContain('They are deleted at once when you withdraw your consent');
+  expect(policy).toMatch(
+    /heart-rate minutes outside sleep of each day are kept[^.]+deleted at once when you withdraw your consent/,
+  );
+  expect(withdrawal.a).toContain(
+    "except what the privacy policy deletes earlier: ryft Age's weekly values and the heart-zone minutes per day are deleted at once",
+  );
   expect(withdrawal.a).toMatch(/uploads and the computation of scores stop at once/i);
   expect(withdrawal.a).toMatch(/what is stored stays until you delete the account/i);
   expect(withdrawal.a).toMatch(/export[^.]+before withdraw/i);
@@ -120,12 +130,24 @@ it('German support keeps the deletion identifier as privacy §8 does', () => {
 
 it('the withdrawal answer carries the consent withdrawal details of privacy §8', () => {
   const policy = section8('en');
-  const meals = capture(
+  const coach = capture(
     policy,
-    /A withdrawal of either consent (deletes the drafts, markers and request records at once)/,
+    /Withdrawing health-data consent deletes (coach decisions, pending decisions, guardrail periods and records of guardrail notifications) at once/,
+  );
+  const memory = capture(
+    policy,
+    /It also deletes meal-photo drafts, markers, request records, (correction memory and your contributions to weekly correction counts for weeks still open)/,
   );
   expect(withdrawal.a).toContain('a withdrawal of either consent');
-  expect(withdrawal.a).toContain(meals);
+  expect(withdrawal.a).toContain('deletes the drafts, markers and request records at once');
+  // The owner-approved sentences (D440), exactly: each ties its records to their deletion at once.
+  const all = sentences(withdrawal.a);
+  expect(all).toContain(
+    'If you used it in an earlier test, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once.',
+  );
+  expect(all).toContain(
+    `Withdrawing your health-data consent also deletes at once the meal-photo ${memory} and, if you used the coach in an earlier test, ${coach}.`,
+  );
 
   const minutes = capture(
     policy,
@@ -156,12 +178,10 @@ it.each([
     policy,
     /a JSON file of (your account, days, workouts and training sessions and what you added by hand)/,
   );
-  const other = capture(
-    policy,
-    /anything else, (such as the journal, morning check-ins, the food diary or a connection's data), on request/,
-  );
+  // §9 (2026-12-17) names the journal and morning check-ins; the copy may name more kept from earlier versions.
+  expect(policy).toContain('anything else, such as the journal or morning check-ins, on request');
   expect(copy).toContain(held);
-  expect(copy).toContain(other);
+  expect(copy).toContain('such as the journal, morning check-ins');
   expect(copy).toContain('heart-rate minutes outside sleep');
   expect(copy).toContain("ryft Age's weekly values");
   expect(copy).toContain('on request');
@@ -174,13 +194,10 @@ it('German support names what the export holds and what is on request, as privac
     policy,
     /eine JSON-Datei mit (deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben)/,
   );
-  const other = capture(
-    policy,
-    /alles Weitere, (etwa das Tagebuch, Morgen-Check-ins, das Ernährungstagebuch oder Daten aus einer Verbindung), auf Anfrage/,
-  );
+  expect(policy).toContain('alles Weitere, etwa das Tagebuch oder Morgen-Check-ins, auf Anfrage');
   const copy = [...de.legal.steps.export.items, ...de.legal.steps.delete.items].join(' ');
   expect(copy).toContain(held);
-  expect(copy).toContain(other);
+  expect(copy).toContain('etwa das Tagebuch, Morgen-Check-ins');
   expect(copy).toContain('auf Anfrage');
   expect(copy).toContain('Herzfrequenzminuten außerhalb des Schlafs');
   expect(copy).toContain('ryft-Age-Wochenwerte');

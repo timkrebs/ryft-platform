@@ -179,9 +179,10 @@ and a grant for `meal_photo`. The app requests the meal-photo choice separately.
 
 Use the admin flag route with `adm` and `API` from **Feature flags** below. Read the current flag first.
 A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
-when enabled. Keep `rollout_pct: 0` and use the allow-list until privacy 2026-12-17 is in force and
-`PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Accounts eligible only by percentage need a
-meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17.
+when enabled. Keep `rollout_pct: 0` and use the allow-list until a privacy version that names public
+meal-photo access is in force. 2026-12-17, in force with D440, does not: it is the beta-scope text, and
+under it the API refuses meal photos. Accounts eligible only by percentage need a meal-photo grant under a
+version that names public access (`model.NamesMealPhotoPublic`).
 Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
 
 ```bash
@@ -4744,6 +4745,42 @@ page back to a draft. Publish a new version instead.
 Every tester consents again before the next sync; the access lines' `code="consent_required"`
 (Logs Explorer, as in **GCP → The beta gate: warn, then on**) show who has not yet.
 
+**Going live with privacy 2026-12-17, the beta-scope text (D440).** In this order:
+
+1. Merge PR #364 (the `consent.grants` pause) and let its `deploy.yml` run finish green. Then merge PR #365
+   (heart-zone minutes only within the disclosed 400 days; the Strain sex rechecked at write) and let its
+   run finish. #366, #367 and #363 are not on this path.
+2. Pause grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`
+   (`POST /v1/me/consent` then answers `503`, `Retry-After: 60`; withdrawals are never paused). Reason: the
+   site ships before api and ingest roll, and the app opens `/privacy` whatever version the API names.
+3. On or after 16 December 2026, any time of day (the page's `effective` date; the Sentry gate requires it to be
+   no later than the UTC date, which it is from 01:00 Berlin time on the 16th):
+   `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production
+   Supabase SQL editor as `postgres`; expect one current grant for that version.
+4. Merge the D440 PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-17; with
+   Sentry on, `deploy` waits for it and then rolls the services with `PRIVACY_POLICY_VERSION=2026-12-17`.
+5. Keep grants paused until both jobs of that run succeeded, then check:
+   `curl -s https://ryftlab.de/privacy | grep -o 'Version 2026-12-1[0-9]' | head -1`,
+   `curl -s "$API/v1/config" -H "Authorization: Bearer $TOKEN" | jq -r .privacy_policy_version`, and for `api` and
+   `ingest` that every revision with traffic serves the version (`gcloud run services describe <svc>
+   --region=europe-west1 --project=ryftlab-prod --format=json | jq '.status.traffic'`, then the revision's
+   `PRIVACY_POLICY_VERSION`). All three say `2026-12-17` → reopen:
+   `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`. A failed or
+   rolled-back run keeps grants paused (PR #364's runbook, step 7).
+6. Consent in the app (the sheet opens at the next start), then `make smoke-prod`.
+7. Rescore every account (**Rescoring → Every account on GCP**): a grant starts no rescore, and sex counts in
+   Strain only from a 2026-12-17 grant (D310), so stored Strain stays at the midpoint until then. Run it again
+   later for late consents.
+8. The check-in: `python3 -I scripts/beta_flags.py --policy-in-force 2026-12-17`, then the same with `--apply`
+   (**The beta's flags**).
+
+What 2026-12-17 opens and closes: the naming lists in `backend/internal/model` (pinned by
+`policy_in_force_test.go`). Named: profile body, athlete status (stored statuses; setting one stays behind
+`today.recommendation`), RYFT Age and the heart-zone minutes, sex in Strain; the check-in and RPE need a
+current grant only. Not named, so closed for a 2026-12-17 grant: training import, the food diary, hydration,
+meal photos, direct connections, the coach brief, the decision log, the nutrition pilot and sex in coaching.
+Data stored under 2026-12-08 stays; reads, exports and every `DELETE` keep working.
+
 **The gates and their modes** (D87). Two checks, each `off`, `warn` or `on`: `BETA_GATE` in
 `deploy/run/config.env` (a PR, **GCP → The beta gate: warn, then on**); `CONSENT_ENFORCE` is not set
 there, so the services' default, `on`, holds:
@@ -6742,31 +6779,20 @@ table. App Review buys in the sandbox against production. `accept` is for local 
      -d '{"reason":"App Review demo account"}'
    adm "$API/v1/admin/plus/sandbox-testers" | jq --arg id "$REVIEW_USER_ID" '.[] | select(.user_id == $id)'
    adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":true,"rollout_pct":100}'
-   if node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17 &&
-      as_smoke "$API/v1/config" | jq -e '.privacy_policy_version == "2026-12-17"' >/dev/null &&
-      photo_flag=$(adm "$API/v1/admin/flags" | jq -ec '
-        .[] | select(.key == "nutrition.recognition")
-        | {enabled: true, rollout_pct: 100, allow_user_ids: (.allow_user_ids // [])}
-      '); then
-     adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d "$photo_flag"
-   fi
+   # nutrition.recognition stays as scripts/beta_flags.py leaves it: privacy 2026-12-17 (D440) names no meal photos.
    adm "$API/v1/admin/flags" | jq '.[] | select(.key | IN("plus.enabled","nutrition.recognition","nutrition.diary_enabled"))'
    ```
 
    To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
    account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
 
-   Until privacy 2026-12-17 is in force and `PRIVACY_POLICY_VERSION=2026-12-17` is deployed, keep photo
-   recognition at `rollout_pct: 0` and use the [tester allow-list](#enable-for-testers-or-roll-out-to-the-beta).
-   A flag PUT without `allow_user_ids` empties that flag's allow-list. The photo command preserves the current
-   list so testers can continue using their 2026-12-08 grants.
-   Check the purchase rollout and, once opened, the photo rollout show `enabled: true` and `rollout_pct: 100`.
-   The diary also has to be open for the beta account. If `nutrition.diary_enabled` is still closed or partial,
-   open it at 100 % for the public beta
-   and rerun the flag read.
+   Check the purchase rollout shows `enabled: true` and `rollout_pct: 100`. Privacy 2026-12-17, in force with
+   D440, is the beta-scope text: it names neither meal photos nor the food diary, and the API refuses both
+   under a 2026-12-17 grant. So `nutrition.recognition` and `nutrition.diary_enabled` are **not** opened to
+   100 % here. A flag PUT without `allow_user_ids` empties that flag's allow-list. Opening either one needs a
+   later privacy version that names it, and a decision of its own.
 
    ```bash
-   adm -X PUT "$API/v1/admin/flags/nutrition.diary_enabled" -d '{"enabled":true,"rollout_pct":100}'
    unset TOKEN
    ```
 
@@ -6789,6 +6815,8 @@ table. App Review buys in the sandbox against production. `accept` is for local 
    `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
    If the photo rollout is still at 0 %, put this account on the photo flag's allow-list for the check.
    Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
+   While privacy 2026-12-17 is in force (D440), skip the photo and diary part: that version names neither,
+   so the API refuses both under its grant. The Plus purchase check above is the whole check then.
 
 ### App Store release cutover
 

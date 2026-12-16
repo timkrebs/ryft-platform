@@ -124,10 +124,11 @@ func TestDominantIsCycling(t *testing.T) {
 	}
 }
 
-// TestStrainSexNeedsSexInStrainConsent pins D310 for the strain sex: the profile sex is read only under a consent whose
-// policy names it as a Strain input (model.NamesSexInStrain). No published version does, so a female profile scores the
-// midpoint under every one of them (S1: 60 min at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
+// TestStrainSexNeedsSexInStrainConsent pins D310: both the policy in force and the grant must name sex as a Strain
+// input. The first published version to name it is 2026-12-17, in force with D440. Other versions use the midpoint
+// (S1: 60 min at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
 func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
+	const inForce = "2026-12-17"
 	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 	const rhr, maxHR, runBPM = 60, 190, 157.5
 	female := ptrTo("female")
@@ -148,20 +149,42 @@ func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 	if err := json.Unmarshal(data, &published); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range append(published, "2026-10-26", "2026-11-28", "2026-12-01") {
+	namingVersions := 0
+	for _, version := range published {
+		namesSex := model.NamesSexInStrain(version)
+		if namesSex {
+			namingVersions++
+		}
 		t.Run("published "+version, func(t *testing.T) {
 			sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: version}}, version)
+			if namesSex {
+				if sex == nil || *sex != "female" {
+					t.Fatalf("StrainSex did not read the female profile under naming policy %s", version)
+				}
+				score(t, sex, 15.3, 128.8)
+				return
+			}
 			if sex != nil {
-				t.Fatalf("StrainSex read the sex under %s, which no published text names for Strain", version)
+				t.Fatalf("StrainSex read the sex under %s, which does not name sex in Strain", version)
 			}
 			score(t, sex, 14.9, 123.1)
 		})
 	}
+	if namingVersions == 0 || !model.NamesSexInStrain(inForce) {
+		t.Fatalf("expected a published naming policy and %s to name sex in Strain", inForce)
+	}
+	t.Run("earlier grant under the policy in force", func(t *testing.T) {
+		sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: "2026-12-08"}}, inForce)
+		if sex != nil {
+			t.Fatal("StrainSex read the sex under the 2026-12-08 grant")
+		}
+		score(t, sex, 14.9, 123.1)
+	})
 	t.Run("no consent", func(t *testing.T) {
-		score(t, StrainSex(model.User{Sex: female}, "2026-12-17"), 14.9, 123.1)
+		score(t, StrainSex(model.User{Sex: female}, inForce), 14.9, 123.1)
 	})
 
-	// The open path, for the day a policy names it: the naming list is injected.
+	// Exercise the remaining profile values with an injected naming policy.
 	const naming = "2099-01-01"
 	names := func(version string) bool { return version == naming }
 	under := &model.Consent{PolicyVersion: naming}

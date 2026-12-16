@@ -247,7 +247,8 @@ fi
 echo "→ connections: the fake provider end to end (start, callback, confirm, signed push, scored, disconnect)"
 # The push secret is compose's: CONNECT_FAKE_PUSH_SECRET from the environment, else the dev default that
 # docker-compose.yml gives ingest (read from there, so the value lives in one place).
-COMPOSE_FILE="$HERE/../docker-compose.yml" CONNECT_COVERAGE="$CONNECT_COVERAGE" \
+COMPOSE_FILE="$HERE/../docker-compose.yml" ACCOUNT_GO="$HERE/../backend/internal/model/account.go" \
+CONNECT_COVERAGE="$CONNECT_COVERAGE" \
 INGEST_URL="$INGEST_URL" API_URL="$API_URL" API_KEY="$API_KEY" python3 - <<'PY'
 import hashlib, hmac, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 from datetime import datetime, timedelta, timezone
@@ -346,11 +347,27 @@ try:
     policy = call("GET", "/v1/config")["privacy_policy_version"]
     status, _, out = send("POST", API + "/v1/me/consent", {"policy_version": policy, "app_version": "smoke"})
     check(status == 204, f"POST /v1/me/consent: {status} {out}")
-    tz = ZoneInfo(call("GET", "/v1/me")["tz"])
 
-    # 2. available lists fake, with room
+    with open(os.environ["ACCOUNT_GO"], encoding="utf-8") as source:
+        named = re.search(r'^const directConnectionPolicyVersions = "([^"]*)"$', source.read(), re.M)
+    check(named is not None, "cannot read directConnectionPolicyVersions from backend/internal/model/account.go")
     before = call("GET", "/v1/me/connections")
     check(fake_entries(before, "connections") == [], f"a new account has no fake connection: {before}")
+    if policy not in named.group(1).split():
+        check(before["available"] == [], "GET /v1/me/connections must have no available providers under this policy")
+        out = call("POST", "/v1/me/connections/fake/start", {}, want=404)
+        check(isinstance(out, dict) and out.get("code") == "unknown_provider", "a closed start must say unknown_provider")
+        now = datetime.now(timezone.utc)
+        status, out = push({"items": [
+            {"kind": "hrv", "record_id": "smoke-closed", "user": uuid.uuid4().hex[:16], "version": 1,
+             "hrv": {"start": (now - timedelta(minutes=5)).isoformat(), "end": now.isoformat(), "rmssd_ms": 48.5}}]})
+        check(status == 404 and isinstance(out, dict) and out.get("error") == "not found" and "code" not in out,
+              f"a signed health push under policy {policy}: {status}, want 404 without a code")
+        print(f"  ok: direct connections closed under policy {policy} (D433, D440)")
+        sys.exit(0)  # the finally block still deletes the throwaway account
+
+    tz = ZoneInfo(call("GET", "/v1/me")["tz"])
+    # 2. available lists fake, with room
     avail = fake_entries(before, "available")
     check(len(avail) == 1 and avail[0]["accepting"] is True and avail[0]["provides"] == ["hrv", "sleep"]
           and avail[0]["history"] == "none",
