@@ -6080,11 +6080,12 @@ after a fetch. If the account was removed in the meantime, only the scrubbed lea
 
 Pass `--policy-in-force YYYY-MM-DD` on both preview and apply when the owner confirms that policy
 is in force. To release `recovery.checkin`, the confirmed policy version must be 2026-12-17 or later.
-The script reads that version's effective date from the English privacy page in the checkout and vetoes
-release until the effective date arrives on the local calendar. An unreadable effective date holds check-in
-while the other flags proceed. Omitting the argument holds check-in and checks the effective date of
-privacy 2026-12-17. If `GET /v1/config` is readable, its `privacy_policy_version` must match the supplied
-version. The endpoint requires a user token. On 401 or 403 the script reports that it skipped the deployed
+The script reads that version's effective date from the English privacy page in the same checkout and
+requires exactly one `status: published` entry in its front matter. The effective date must arrive on the local
+calendar before release. An unpublished page or unreadable front matter holds check-in while the other flags
+proceed. Omitting the argument holds check-in and checks the effective date of privacy 2026-12-17.
+If `GET /v1/config` is readable, its `privacy_policy_version` must match the supplied version.
+The endpoint requires a user token. On 401 or 403 the script reports that it skipped the deployed
 policy check, so the owner's confirmation and the effective date determine whether check-in can be released.
 Other config errors and invalid deployed versions abort before writes.
 Add `--push` after the owner's device test of the five morning cases. `app.design_ryft` is

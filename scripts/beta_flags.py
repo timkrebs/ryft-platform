@@ -66,8 +66,6 @@ def policy_date(value):
 def effective_date(version):
     version = policy_date(version)
     privacy_dir = Path(__file__).resolve().parents[1] / "web/content/legal/en/privacy"
-    # Tests override the privacy directory to supply independent MDX fixtures.
-    privacy_dir = Path(os.environ.get("BETA_FLAGS_PRIVACY_DIR", privacy_dir))
     fields = {}
     try:
         with (privacy_dir / f"{version}.mdx").open(encoding="utf-8") as source:
@@ -79,19 +77,22 @@ def effective_date(version):
                     break
                 key, sep, value = line.partition(":")
                 key = key.rstrip()
-                if not sep or key not in ("version", "effective"):
+                if not sep or key not in ("version", "effective", "status"):
                     continue
-                scalar = re.fullmatch(r"""[ \t]*(['"]?)([0-9]{4}-[0-9]{2}-[0-9]{2})\1(?:[ \t]+#.*)?[ \t]*""", value)
+                pattern = "published" if key == "status" else r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+                scalar = re.fullmatch(rf"""[ \t]*(['"]?)({pattern})\1(?:[ \t]+#.*)?[ \t]*""", value)
                 if scalar is None or key in fields:
                     raise ValueError(f"invalid privacy {key}")
-                fields[key] = policy_date(scalar[2])
+                fields[key] = scalar[2]
             else:
                 raise ValueError("unclosed privacy front matter")
     except OSError as err:
         raise ValueError("cannot read privacy page") from err
     if fields.get("version") != version or "effective" not in fields:
         raise ValueError("privacy front matter needs a matching version and an effective date")
-    return fields["effective"]
+    if "status" not in fields:
+        raise ValueError("privacy front matter needs a published status")
+    return policy_date(fields["effective"])
 
 
 class Change(NamedTuple):

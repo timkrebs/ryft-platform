@@ -131,10 +131,11 @@ class TestDate(datetime.date):
 
 today = TestDate.fromisoformat(sys.argv.pop(1))
 datetime.date = TestDate
-client = Path(__file__).with_name("client.py")
+work = Path(__file__).parent
+client = work / "client.py"
 if client.exists():
     runpy.run_path(str(client))
-runpy.run_path("scripts/beta_flags.py", run_name="__main__")
+runpy.run_path(str(work / "tree/scripts/beta_flags.py"), run_name="__main__")
 PY
 python3 -I - "$work" <<'PY'
 import json
@@ -143,23 +144,26 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 
 work = Path(sys.argv[1])
-privacy = work / "privacy"
-privacy.mkdir()
-os.environ["BETA_FLAGS_PRIVACY_DIR"] = str(privacy)
+tree = work / "tree"
+privacy = tree / "web/content/legal/en/privacy"
+privacy.mkdir(parents=True)
+(tree / "scripts").mkdir()
+shutil.copyfile("scripts/beta_flags.py", tree / "scripts/beta_flags.py")
 
-def write_privacy(version, effective):
+def write_privacy(version, effective, status="published"):
     (privacy / f"{version}.mdx").write_text(
         f'---\ntitle: "Privacy policy"\nversion: "{version}"\n'
-        f"effective: {effective}\nstatus: published\n---\n"
+        f"effective: {effective}\nstatus: {status}\n---\n"
     )
 
 write_privacy("2026-12-16", "2026-12-16")
 write_privacy("2026-12-17", "'2026-12-16'")
-write_privacy("2026-12-18", '"2026-12-18"')
+write_privacy("2026-12-18", '"2026-12-18"', '"published"')
 
 uid = "00000000-0000-4000-8000-000000000001"
 def row(key, pct=0, users=None):
@@ -329,7 +333,7 @@ def test_checkin_calendar_veto():
     assert any(r[:2] == checkin for r in reqs), out
     assert "calendar vetoed" not in out
 
-    write_privacy("2026-12-17", "'2026-12-17'")
+    write_privacy("2026-12-17", "'2026-12-17'", "'published'")
     try:
         reset()
         out, reqs = run(0, *args, today="2026-12-16")
@@ -343,31 +347,36 @@ def test_checkin_calendar_veto():
 
 test_checkin_calendar_veto()
 
-def test_checkin_effective_date_unreadable():
+def test_checkin_privacy_front_matter_invalid():
     file = privacy / "2026-12-17.mdx"
     valid = file.read_text()
-    invalid_files = [None,
-                     valid.replace('version: "2026-12-17"', 'version: "2026-12-18"'),
-                     valid.replace("effective: '2026-12-16'\n", "") + "effective: '2026-12-16'\n",
-                     valid.replace("2026-12-16", "2026-02-30")]
+    invalid_files = {
+        "missing file": None,
+        "mismatched version": valid.replace('version: "2026-12-17"', 'version: "2026-12-18"'),
+        "effective date outside front matter": valid.replace("effective: '2026-12-16'\n", "") + "effective: '2026-12-16'\n",
+        "invalid calendar date": valid.replace("2026-12-16", "2026-02-30"),
+        "draft policy": valid.replace("status: published", "status: draft"),
+        "missing status": valid.replace("status: published\n", ""),
+        "duplicate status": valid.replace("status: published\n", "status: published\nstatus: published\n"),
+    }
     reset()
     _, without_checkin = run(0, "--apply", "--push", "--design-direction")
     writes = [r for r in without_checkin if r[0] == "PUT"]
     assert any(r[1].endswith("/today.strain_target") for r in writes)
     try:
         file.unlink()
-        for content in invalid_files:
+        for case, content in invalid_files.items():
             if content is not None:
                 file.write_text(content)
             reset()
             out, reqs = run(0, *args)
-            assert "recovery.checkin: effective date of privacy 2026-12-17 unreadable, held" in out.splitlines(), out
+            assert "recovery.checkin: effective date of privacy 2026-12-17 unreadable, held" in out.splitlines(), (case, out)
             assert "calendar vetoed" not in out
             assert [r for r in reqs if r[0] == "PUT"] == writes
     finally:
         write_privacy("2026-12-17", "'2026-12-16'")
 
-test_checkin_effective_date_unreadable()
+test_checkin_privacy_front_matter_invalid()
 
 def test_checkin_confirmation():
     skipped = "recovery.checkin: deployed-policy check skipped"
@@ -415,12 +424,8 @@ def test_checkin_confirmation():
 
 test_checkin_confirmation()
 
-override = os.environ.pop("BETA_FLAGS_PRIVACY_DIR")
-try:
-    effective_date = runpy.run_path("scripts/beta_flags.py")["effective_date"]
-    assert effective_date("2026-12-17") == "2026-12-16"
-finally:
-    os.environ["BETA_FLAGS_PRIVACY_DIR"] = override
+effective_date = runpy.run_path("scripts/beta_flags.py")["effective_date"]
+assert effective_date("2026-12-17") == "2026-12-16"
 
 # Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
 off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled
