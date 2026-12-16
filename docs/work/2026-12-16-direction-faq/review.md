@@ -10,5 +10,17 @@
 | Sticker (not drawn) | the Open card with the drop icon, EN title and text, DE section with `lang="de"` | — |
 | 404 1440 / 390 | card, search icon tile, title, text, "Go to the home page" and "Support" | Straight apostrophe as above. |
 
-## Code review
-(Filled in below after the scoped review.)
+## Code review (code-reviewer, scoped, on 385e4cc0)
+
+No blocker. Clean: FAQ copy (equal length + `arrayContaining` over ten distinct items is a bijection; `brand()`
+leaves `support@ryftlab.de` alone; the withdrawal answer is pinned on its own), Open/Sticker (no script,
+`no-referrer`, the TestFlight condition as `Open.tsx`), CSS (no colour literal, no Volt text, shell focus outline),
+the pinned motion values.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | should fix | `attr(data-entrance-order type(<number>), 0)`: where `view()` works but typed `attr()` doesn't, the range is invalid at computed-value time, falls back to `normal`, and rows in the lower half sit half-faded. | Fixed: the stagger comes from `:nth-child` selectors; the `data-` attribute is gone. |
+| 2 | should fix | The icon pop is an animation on `:not(:focus-within)`, so it replays when focus leaves the card. | Fixed: a `@starting-style` transition, which runs once. |
+| 3 | should fix | Every e2e test runs with reduced motion; the end states with motion on and the open answers' contrast are unproven. | Fixed: a motion-on test scrolls each page and asserts every entrance at rest; axe runs again with every answer open. |
+| 4 | nit | "`aria-current` is static." | No change: the contents list sets no `aria-current`; the dot is `aria-hidden` (D36). |
+| 5 | nit | The guard test doesn't require `:not(:focus-within)` on `@starting-style` selectors. | No change: a start state applies only to the first style, so focus can't replay it. |

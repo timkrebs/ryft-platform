@@ -63,12 +63,7 @@ export function DirectionFaq() {
                   {brand(topic)}
                 </h2>
                 {items.map(({ q, a, link }, index) => (
-                  <details
-                    key={q}
-                    className="dp-faq-item dp-rise"
-                    data-entrance-order={index + 1}
-                    open={sectionIndex === 0 && index === 0}
-                  >
+                  <details key={q} className="dp-faq-item dp-rise" open={sectionIndex === 0 && index === 0}>
                     <summary>
                       {brand(q)}
                       <span className="dp-faq-mark" aria-hidden="true" />

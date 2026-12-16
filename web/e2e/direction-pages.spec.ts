@@ -79,6 +79,11 @@ for (const viewport of viewports) {
         await page.locator('details').evaluateAll((nodes) => {
           for (const node of nodes) (node as HTMLDetailsElement).open = true;
         });
+        // Again with every answer open: the answers' text on white is checked too.
+        const open = await new AxeBuilder({ page }).analyze();
+        expect(
+          open.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+        ).toEqual([]);
         const controls = page.locator('a[href]:visible, button:visible, summary:visible');
         const seen = new Set<number>();
         const count = await controls.count();
@@ -118,6 +123,33 @@ for (const viewport of viewports) {
         expect(await request.headerValue('referer')).toBeNull();
       });
     }
+
+    test.describe('with motion', () => {
+      test.use({ reducedMotion: 'no-preference' });
+
+      for (const name of pages) {
+        test(`/preview/${name}: every entrance comes to rest`, async ({ page }) => {
+          await page.goto(`/preview/${name}`);
+          // Pass every scroll range in steps, then rest at the bottom: a finished view() entrance holds its end.
+          const height = await page.evaluate(() => document.documentElement.scrollHeight);
+          for (let top = 0; top <= height; top += 200) {
+            await page.evaluate((y) => window.scrollTo(0, y), top);
+          }
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          const moving = () =>
+            page
+              .locator('main :is(.dx-card, .dp-faq-item, .dp-faq-topic, .dx-tile, .dx-page-title, .dx-pill)')
+              .evaluateAll((nodes) =>
+                nodes.flatMap((node) => {
+                  const { opacity, transform } = getComputedStyle(node);
+                  const still = transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)';
+                  return opacity === '1' && still ? [] : [`${node.className}: ${opacity} ${transform}`];
+                }),
+              );
+          await expect.poll(moving, { timeout: 5000 }).toEqual([]);
+        });
+      }
+    });
 
     test('FAQ questions toggle with Enter and contents links jump to the topic headings', async ({
       page,

@@ -320,14 +320,15 @@
       }
     }
 
-    @keyframes dp-icon-pop {
-      from {
-        transform: scale(var(--dx-icon-scale));
-      }
+    /* A start state, not an animation: it applies to the first style only, so focus leaving the card can't replay it. */
+    .dp-message-card:not(:focus-within) .dx-tile {
+      transition: transform var(--dx-headline-time) var(--dx-ease-back) var(--dx-hero-lag);
     }
 
-    .dp-message-card:not(:focus-within) .dx-tile {
-      animation: dp-icon-pop var(--dx-headline-time) var(--dx-ease-back) var(--dx-hero-lag) both;
+    @starting-style {
+      .dp-message-card:not(:focus-within) .dx-tile {
+        transform: scale(var(--dx-icon-scale));
+      }
     }
 
     @keyframes dp-arrive {
@@ -348,9 +349,27 @@
       }
     }
 
+    /* The 90 ms stagger inside a topic: the title is the first child, the rows follow. Selectors, not typed attr(),
+       which some engines with scroll timelines lack (the range would turn invalid and fall back to normal). */
+    .dp-faq-section > :nth-child(2) {
+      --dp-order: 1;
+    }
+
+    .dp-faq-section > :nth-child(3) {
+      --dp-order: 2;
+    }
+
+    .dp-faq-section > :nth-child(4) {
+      --dp-order: 3;
+    }
+
+    .dp-faq-section > :nth-child(n + 5) {
+      --dp-order: 4;
+    }
+
     .dp-rise {
-      --entrance-lag: calc(var(--dx-lag-90) * attr(data-entrance-order type(<number>), 0));
-      --dp-entry: calc(var(--dx-entry) + var(--entrance-lag, 0px));
+      --entrance-lag: calc(var(--dx-lag-90) * var(--dp-order, 0));
+      --dp-entry: calc(var(--dx-entry) + var(--entrance-lag));
       --dp-end: calc(var(--dp-entry) + var(--dx-tile-s) * var(--dx-scroll-per-s));
     }
 
