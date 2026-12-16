@@ -80,6 +80,8 @@ type DailyScore struct {
 	ModelVersion *string `json:"model_version"`
 	// Set by the api on read: scored, pending, waiting_for_sleep (today), stale (today).
 	ScoringState string `json:"scoring_state"`
+	// Day detail only. A successful read with no applicable drivers produces an empty array.
+	Drivers *[]Driver `json:"drivers,omitempty"`
 	// Computed on read for scored days; nil on the never-scored placeholder.
 	TrainingLoad    *TrainingLoad `json:"training_load"`
 	Energy          *DayEnergy    `json:"energy"` // assembled on read for a stored day
@@ -88,6 +90,41 @@ type DailyScore struct {
 	SocialJetlagMin *int          `json:"social_jetlag_min"`
 	AthleteStatus   *string       `json:"athlete_status"`
 }
+
+// Driver is a stored day value compared with its personal usual range (D437).
+type Driver struct {
+	Metric   string       `json:"metric"`
+	Value    float64      `json:"value"`
+	Unit     string       `json:"unit"`
+	Usual    *DriverUsual `json:"usual"`
+	Position *string      `json:"position"`
+}
+
+// DriverUsual is the 20th to 80th percentile range and its sample count.
+type DriverUsual struct {
+	Low  float64 `json:"low"`
+	High float64 `json:"high"`
+	Days int     `json:"days"`
+}
+
+// Driver metrics, units (both open sets), and positions (closed in v1).
+const (
+	DriverMetricHRV               = "hrv"
+	DriverMetricRHR               = "rhr"
+	DriverMetricSleepPerformance  = "sleep_performance"
+	DriverMetricStrainPreviousDay = "strain_previous_day"
+	DriverMetricRespRate          = "resp_rate"
+
+	DriverUnitMS      = "ms"
+	DriverUnitBPM     = "bpm"
+	DriverUnitPercent = "percent"
+	DriverUnitStrain  = "strain"
+	DriverUnitPerMin  = "per_min"
+
+	DriverPositionBelow  = "below"
+	DriverPositionWithin = "within"
+	DriverPositionAbove  = "above"
+)
 
 // StrainTarget is a day's recommended strain range and the inputs that explain it.
 type StrainTarget struct {

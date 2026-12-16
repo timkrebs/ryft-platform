@@ -10,7 +10,10 @@ import {
   hasAppIconSet,
   readRecord,
   sha256,
+  TILE_COLOR,
+  tileProblem,
 } from '../scripts/lib/app-icon.mjs';
+import { directionColors, parseDirectionColors } from '../scripts/lib/direction-colors.mjs';
 
 // The touch and manifest icons and the OG card come from the app's icon (M1, web D22): the largest
 // PNG of its AppIcon set. config/app-icon.json records which file and its SHA-256, written by
@@ -80,6 +83,66 @@ describe('appIcon() picks the source', () => {
   });
 });
 
+// The shape of the app's Ryft/Direction/Design/DirectionColor.swift, cut to three tokens.
+const swift = (hexes = ['0xF2F2F4', '0x151515', '0xD1FA38']) => `import SwiftUI
+
+enum DirectionColorToken: String, CaseIterable {
+    case cloud, carbon, volt
+
+    var hex: UInt32 {
+        switch self {
+        case .cloud: ${hexes[0]} // screen ground
+        case .carbon: ${hexes[1]} // text
+        case .volt: ${hexes[2]} // primary button
+        }
+    }
+
+    var color: Color { DirectionColor.color(hex: hex) }
+}
+
+enum DirectionColor {
+    static let volt = DirectionColorToken.volt.color
+}
+`;
+
+describe('parseDirectionColors() reads the app’s Direction colours (web D34)', () => {
+  it('returns every declared token as lower-case hex, in order', () => {
+    expect(parseDirectionColors(swift())).toEqual({
+      cloud: '#f2f2f4',
+      carbon: '#151515',
+      volt: '#d1fa38',
+    });
+  });
+
+  it('fails when a token has no six-digit value, or the enum is missing', () => {
+    for (const volt of ['Color.green', '0xD1FA3']) {
+      const text = swift(['0xF2F2F4', '0x151515', volt]);
+      expect(() => parseDirectionColors(text)).toThrow(/volt is not declared/);
+    }
+    expect(() => parseDirectionColors('enum Other {}\n')).toThrow(/DirectionColorToken not found/);
+  });
+});
+
+describe('tileProblem() holds the icon’s tile to the app’s volt (web D34)', () => {
+  const colors = parseDirectionColors(swift());
+
+  it('passes the app’s volt, in either case', () => {
+    expect(TILE_COLOR).toBe('volt');
+    expect(tileProblem('#d1fa38', colors)).toBeNull();
+    expect(tileProblem('#D1FA38', colors)).toBeNull();
+  });
+
+  it('fails on any other tile: the old Nocturne background, white, a near miss', () => {
+    for (const tile of ['#0a0c0b', '#ffffff', '#d1fa39']) {
+      expect(tileProblem(tile, colors)).toMatch(/the tile is .*, the app's volt #d1fa38/);
+    }
+  });
+
+  it('fails when the app has no volt to check against', () => {
+    expect(tileProblem('#d1fa38', { cloud: '#f2f2f4' })).toMatch(/have no volt/);
+  });
+});
+
 describe('the icons in public/', () => {
   it.each([
     ['apple-touch-icon.png', 180],
@@ -99,8 +162,24 @@ describe('the icons in public/', () => {
     expect([width, height]).toEqual([32, 32]);
   });
 
-  // A pin bump that moves the background reaches the tokens (make web-tokens), but the manifest
-  // only through `npm run icons`, which also fails when the icon's tile is another colour.
+  // The tile the record names is the committed icons' corner: the full-bleed icons and the maskable
+  // one (full bleed, or padded with the same colour) all start with it (web D34).
+  it('the four icons have the recorded tile colour in their corner', async () => {
+    const tile = readRecord().tile;
+    expect(tile, 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref').toMatch(/^#[0-9a-f]{6}$/);
+    for (const name of ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']) {
+      const { data } = await sharp(join('public', name))
+        .extract({ left: 0, top: 0, width: 1, height: 1 })
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const corner = `#${[...data.subarray(0, 3)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      expect(corner, name).toBe(tile);
+    }
+  });
+
+  // The manifest keeps the tokens' background, not the tile (web D34). A pin bump that moves the
+  // background reaches the tokens (make web-tokens), but the manifest only through `npm run icons`.
   it('site.webmanifest carries the tokens’ background', () => {
     const tokens = JSON.parse(readFileSync('src/styles/tokens.json', 'utf8'));
     const manifest = JSON.parse(readFileSync('public/site.webmanifest', 'utf8'));
@@ -138,5 +217,11 @@ describe('config/app-icon.json', () => {
     expect(record.path, `the app's largest icon is another file: ${fix}`).toBe(icon.path);
     expect(record.sha256, `the app's icon changed: ${fix}`).toBe(icon.sha256);
     expect(record.ogSha256, `the OG card has another icon: ${fix}`).toBe(icon.sha256);
+  });
+
+  // The tile colour comes from the app's source, never from this file (web D34).
+  it.skipIf(!present)('records the app’s volt as the tile', () => {
+    const fix = 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref';
+    expect(tileProblem(record.tile ?? '(none)', directionColors(dir)), fix).toBeNull();
   });
 });

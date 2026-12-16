@@ -42,7 +42,8 @@ func TestRemoteConfig(t *testing.T) {
 		"analytics.enabled": false, model.FlagNutrition: false, model.FlagNutritionDiary: false, "connect.garmin": false,
 		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false,
 		model.FlagTodayRecommendation: false, model.FlagTodayStrainTarget: false, model.FlagRyftAge: false, plusFlag: false, model.FlagNutritionRecognition: false,
-		model.FlagHydration: false, model.FlagNutritionRecognitionMemory: false, model.FlagSyncGzip: true}
+		model.FlagHydration: false, model.FlagNutritionRecognitionMemory: false, model.FlagSyncGzip: true,
+		"app.design_direction": false}
 	if c.TTLSec != 21600 || len(c.Flags) != len(want) {
 		t.Fatalf("config %+v", c)
 	}
@@ -80,6 +81,36 @@ func TestRemoteConfig(t *testing.T) {
 		}
 		if get(ua).Flags["sync.unknown"] {
 			t.Error("an unknown flag evaluated on")
+		}
+	})
+	// D439: the kill switch for RYFT · Direction. One key on, off, and deleted (absent is off for the app).
+	t.Run("design direction kill switch", func(t *testing.T) {
+		const key = "app.design_direction"
+		if code := put(key, `{"enabled": true, "rollout_pct": 100}`); code != http.StatusOK {
+			t.Fatalf("PUT on: %d", code)
+		}
+		if on, present := get(ua).Flags[key]; !present || !on {
+			t.Errorf("%s = %v (present %v) after on, want true", key, on, present)
+		}
+		if code := put(key, `{"enabled": false, "rollout_pct": 0, "allow_user_ids": []}`); code != http.StatusOK {
+			t.Fatalf("PUT off: %d", code)
+		}
+		if on, present := get(ua).Flags[key]; !present || on {
+			t.Errorf("%s = %v (present %v) after off, want false", key, on, present)
+		}
+		r := httptest.NewRequest(http.MethodDelete, "/v1/admin/flags/"+key, nil)
+		r.SetPathValue("key", key)
+		rec := httptest.NewRecorder()
+		admin{h: h}.deleteFlag(rec, r)
+		if _, present := get(ua).Flags[key]; rec.Code != http.StatusNoContent || present {
+			t.Errorf("delete: %d, key present %v, want 204 and absent", rec.Code, present)
+		}
+		// Back to the seed (enabled, 0 %, an empty allow-list) for whatever reads the row later.
+		if code := put(key, `{"enabled": true, "rollout_pct": 0, "allow_user_ids": []}`); code != http.StatusCreated {
+			t.Fatalf("PUT seed: %d", code)
+		}
+		if on, present := get(ua).Flags[key]; !present || on {
+			t.Errorf("%s = %v (present %v) at the seed, want false", key, on, present)
 		}
 	})
 	if code := put("today.redesign", `{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["`+b.String()+`"]}`); code != 200 {
