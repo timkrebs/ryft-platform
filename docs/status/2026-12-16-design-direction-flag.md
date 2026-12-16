@@ -1,6 +1,6 @@
 ## The flag app.design_direction for the beta cutover (2026-12-16, D439)
 
-- **PR.** #TBD, branch `flags/design-direction`.
+- **PR.** #410, branch `flags/design-direction`.
 - **Done.** Migration 0115 seeds `app.design_direction` dark (enabled, 0 %, an empty allow-list). The
   beta flag script holds it until `--design-direction` (the owner's flip, gate G2), puts the retired
   `app.design_ryft` off and no longer takes `--design-ryft`. The API contract, the config and
