@@ -46,7 +46,7 @@ fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
-    "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
+    "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
     "MEAL_PHOTO_MONTHLY_CEILING_USD=$meal_ceiling" "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK=" \
     "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=0.50" > "$cfg"
@@ -109,6 +109,7 @@ for s in api ingest scoring notify; do
   has "$s.yaml" "name: PUSH_SA_ID, value: \"$said\" }"
   if grep -q SENTRY_DSN "$out/$s.yaml"; then fail "$s.yaml has a DSN while Sentry is off"; fi
   has "$s.yaml" 'name: SENTRY_ENVIRONMENT, value: "production" }'
+  has "$s.yaml" 'name: SENTRY_TEST_EVENT, value: "" }'
   has "$s.yaml" 'name: SENTRY_TRACES_SAMPLE_RATE, value: "0.1" }'
   if grep -q 'OTLP_' "$out/$s.yaml"; then fail "$s.yaml still has an OTLP_ variable (gone with Grafana Cloud, D236)"; fi
 done
@@ -173,7 +174,7 @@ has notify.yaml "name: APNS_KEY_ID, value: \"$nkey\" }"
 
 # No environment variable reaches the output: the same render with the placeholders' names set.
 IMAGE=x DATABASE_URL=y PUSH_AUDIENCE=z LOG_LEVEL=debug PRIVACY_POLICY_VERSION=1999-01-01 BETA_GATE=off XFF_TRUSTED_HOPS=7 \
-  SENTRY_DSN="$sentry_dsn" SENTRY_ENABLED=on SENTRY_DSN_VERSION=9 SENTRY_ENVIRONMENT=local SENTRY_TRACES_SAMPLE_RATE=1 \
+  SENTRY_DSN="$sentry_dsn" SENTRY_ENABLED=on SENTRY_DSN_VERSION=9 SENTRY_ENVIRONMENT=local SENTRY_TEST_EVENT=from-shell SENTRY_TRACES_SAMPLE_RATE=1 \
   APP_ATTEST=on APP_ATTEST_EXEMPT_USERS="$(uid 9)" CONNECT_PROVIDERS=fake CONNECT_GARMIN_USER_CAP=9 CONNECT_MIN_POLICY_VERSION=1999-01-01 CONNECT_FAKE=on SMOKE_USER_ID="$(uid 9)" SMOKE_SA_ID=999999999999 render "${R[@]}" --out "$tmp/again" "${D[@]}" >/dev/null 2>&1 || fail "the second render failed"
 diff -r "$out" "$tmp/again" >/dev/null || fail "the environment changed the output: $(diff -r "$out" "$tmp/again")"
 
@@ -198,11 +199,13 @@ for rate in 0 1 1.0; do
   setcfg SENTRY_ENABLED on
   setcfg SENTRY_DSN_VERSION 7
   setcfg SENTRY_ENVIRONMENT staging-eu2
+  setcfg SENTRY_TEST_EVENT beta-check.1
   setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
   render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry on with sample rate $rate failed"
   for svc in api ingest scoring notify; do
     has "$svc.yaml" 'name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, key: "7" } } }'
     has "$svc.yaml" 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
+    has "$svc.yaml" 'name: SENTRY_TEST_EVENT, value: "beta-check.1" }'
     has "$svc.yaml" "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
   done
   if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi

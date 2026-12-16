@@ -221,9 +221,10 @@ HTTP traces use registered route patterns, with 10% sampling in production and 1
 Transactions require successful authentication or provider verification. Health probes, 4xx
 responses and expected 503s send no transactions. Events exclude request and user data, and
 diagnostic text is scrubbed before delivery. The services queue events asynchronously and flush
-at shutdown. Cloud Run ships with `SENTRY_ENABLED=off`. When enabled, each service pins a numbered
-version of the dedicated `sentry-dsn-server` secret. See [OPERATIONS → Sentry](OPERATIONS.md#sentry)
-for activation and rotation.
+at shutdown. On Cloud Run, `SENTRY_ENABLED=on` supplies each service with a numbered version
+of the dedicated `sentry-dsn-server` secret. With Sentry enabled, a non-empty
+`SENTRY_TEST_EVENT` sends one scrubbed `sentry test event` per process start, tagged with the
+service and the deploy label. See [OPERATIONS → Sentry](OPERATIONS.md#sentry) for activation and rotation.
 
 ### Cost (a month)
 
@@ -433,6 +434,7 @@ taken as the difference of the buckets before and after each run and read like `
 are coarse: a value under 1 s is interpolated inside the first bucket (read it as "under a second"), and the 2.4, 4.0,
 4.4 and 4.6 s values below are linear interpolation inside the (2, 5] s bucket: read them as "in the 2 to 5 s bucket".
 Each run observes 102 days (about two queued days per user).
+On Cloud Run, where `/metrics` is unavailable, measure sync-to-score latency with the `sync_to_score_ms` field on the `sync scored` log line.
 
 | | |
 | --- | --- |

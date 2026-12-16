@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -64,7 +66,7 @@ func TestSettings(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("want %s error, got %v", tt.wantErr, err)
 				}
-				if _, _, err := Init("api"); err == nil {
+				if _, _, err := Init(t.Context(), "api", slog.New(slog.DiscardHandler)); err == nil {
 					t.Fatal("Init accepted invalid settings")
 				}
 				return
@@ -115,12 +117,13 @@ func TestNoDataCollection(t *testing.T) {
 
 func TestDisabled(t *testing.T) {
 	t.Setenv("SENTRY_DSN", "")
+	t.Setenv("SENTRY_TEST_EVENT", "beta-check")
 	t.Setenv("SENTRY_ENVIRONMENT", "")
 	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "")
 	// No client exists to send anything: Init returns no monitor, the middleware is the
 	// handler itself, a 500 and a panic behave as before, and no goroutine is left.
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	monitor, shutdown, err := Init("api")
+	monitor, shutdown, err := Init(t.Context(), "api", slog.New(slog.DiscardHandler))
 	if err != nil || monitor != nil {
 		t.Fatalf("Init with an empty DSN: monitor %v, err %v", monitor, err)
 	}
@@ -139,6 +142,92 @@ func TestDisabled(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"error":"internal error"`) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
+	}
+}
+
+func TestStartupTestEvent(t *testing.T) {
+	for _, tt := range []struct {
+		name, label string
+		status      int
+		wantEvent   bool
+		wantWarn    string
+	}{
+		{name: "absent"},
+		{name: "empty"},
+		{name: "whitespace", label: " \t "},
+		{name: "invalid", label: "bad label", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "too long", label: strings.Repeat("a", 65), wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "accepted", label: "\tBeta-1.check_2 ", status: http.StatusOK, wantEvent: true},
+		{name: "rejected", label: "Beta-1.check_2", status: http.StatusForbidden, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "redirect", label: "Beta-1.check_2", status: http.StatusTemporaryRedirect, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "offline", label: "Beta-1.check_2", wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "cleared after enabling"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SENTRY_TEST_EVENT", tt.label)
+			if tt.name == "absent" {
+				if err := os.Unsetenv("SENTRY_TEST_EVENT"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := clientOptions("scoring", settings{dsn: testDSN(), environment: "local", rate: 1})
+			var events []*sentry.Event
+			scrub := opts.BeforeSend
+			opts.BeforeSend = func(e *sentry.Event, h *sentry.EventHint) *sentry.Event {
+				e.User = sentry.User{ID: "private account data"}
+				e.Request = &sentry.Request{URL: "https://example.invalid/private"}
+				e = scrub(e, h)
+				events = append(events, e)
+				return e
+			}
+			var attempts atomic.Int32
+			opts.HTTPTransport = fixtureRoundTripper(func(r *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > FlushTimeout {
+					t.Error("startup delivery exceeds the flush deadline")
+				}
+				if tt.status == 0 {
+					return nil, errors.New("private transport detail")
+				}
+				header := http.Header{}
+				if tt.status == http.StatusTemporaryRedirect {
+					header.Set("Location", "https://example.invalid")
+				}
+				return &http.Response{StatusCode: tt.status, Header: header, Body: http.NoBody}, nil
+			})
+			var logs bytes.Buffer
+			client, err := initClient(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			wantEvents := 0
+			if tt.wantEvent {
+				wantEvents = 1
+			}
+			if len(events) != wantEvents || attempts.Load() != int32(wantEvents) {
+				t.Fatalf("got %d events and %d attempts, want %d", len(events), attempts.Load(), wantEvents)
+			}
+			if tt.wantEvent {
+				e := events[0]
+				if e == nil || e.Message != "sentry test event" || e.Level != sentry.LevelInfo ||
+					len(e.Tags) != 2 || e.Tags["service"] != "scoring" || e.Tags["test_label"] != "Beta-1.check_2" {
+					t.Fatalf("unexpected startup event: %+v", e)
+				}
+				assertAbsent(t, e, `"user"`, `"request"`, `"device"`, `"extra"`, "private account data", "example.invalid")
+			}
+			if tt.wantWarn == "" {
+				if logs.Len() != 0 {
+					t.Errorf("unexpected startup log: %s", &logs)
+				}
+			} else if !strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), tt.wantWarn) {
+				t.Errorf("missing warning %q: %s", tt.wantWarn, &logs)
+			}
+			if strings.Contains(logs.String(), "private transport detail") ||
+				(tt.label != "" && strings.Contains(logs.String(), tt.label)) {
+				t.Error("startup warning logged raw input or a transport error")
+			}
+		})
 	}
 }
 

@@ -52,6 +52,7 @@ KEYS = {
     "SENTRY_ENABLED": (True, r"off|on", "off or on"),
     "SENTRY_DSN_VERSION": (True, r"[1-9][0-9]*", "a positive Secret Manager version number"),
     "SENTRY_ENVIRONMENT": (True, r"[a-z][a-z0-9-]{0,31}", "a lowercase environment name (1 to 32 characters)"),
+    "SENTRY_TEST_EVENT": (False, r"[A-Za-z0-9._-]{1,64}", "a short deploy label (letters, digits, dot, underscore or hyphen)"),
     "SENTRY_TRACES_SAMPLE_RATE": (True, r"0(?:\.[0-9]+)?|1(?:\.0+)?", "a decimal in [0,1]"),
     # The beta gate (D87, D238), api and ingest only: lower case, as committed; unset is no option here,
     # so the mode in force is always the one in git, never the code's default.
@@ -118,7 +119,7 @@ VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_MIN_POLICY_VERSION",
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
-        "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TRACES_SAMPLE_RATE",
+        "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TEST_EVENT", "SENTRY_TRACES_SAMPLE_RATE",
         "MEAL_PHOTO_PROVIDER", "MEAL_PHOTO_MODEL", "MEAL_PHOTO_MODEL_CALLS", "MEAL_PHOTO_MONTHLY_CEILING_USD",
         "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK", "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")

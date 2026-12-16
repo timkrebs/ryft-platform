@@ -73,10 +73,16 @@ func maskText(value string) string {
 // values already serialized inside the SDK and its optional envelope metadata.
 func scrubEvent(event *sentry.Event) *sentry.Event {
 	tags := scrubTags(event.Tags)
+	message := maskText(event.Message)
+	// Only the fixed startup diagnostic may carry an operator's deploy label.
+	if label := event.Tags["test_label"]; event.Type == "" && event.Message == testEventMessage && releaseName.MatchString(label) {
+		message = testEventMessage
+		tags["test_label"] = label
+	}
 	route := routeTag(tags["route"])
 	clean := &sentry.Event{
 		Environment: event.Environment, EventID: event.EventID, Level: event.Level,
-		Message: maskText(event.Message), Platform: event.Platform, Release: event.Release,
+		Message: message, Platform: event.Platform, Release: event.Release,
 		Sdk: event.Sdk, ServerName: event.ServerName, Timestamp: event.Timestamp,
 		Tags: tags, Contexts: scrubContexts(event.Contexts), Transaction: route,
 		Type: event.Type, StartTime: event.StartTime,

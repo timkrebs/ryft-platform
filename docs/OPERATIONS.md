@@ -6321,6 +6321,7 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
 | `SENTRY_ENABLED` | `off` until activation. `on` requires the live policy gate and injects the server DSN. |
 | `SENTRY_DSN_VERSION` | Numbered version of `sentry-dsn-server`, initially `1`. |
 | `SENTRY_ENVIRONMENT` | `production` |
+| `SENTRY_TEST_EVENT` | Empty by default. Set a short deploy label for one deploy and empty it in the next. |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.1` |
 
 ### Enable Sentry
@@ -6348,6 +6349,12 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
    15 minutes for `https://ryftlab.de/privacy` to serve the configured revision, published and in
    force, with the Sentry disclosure. If the check times out, once that revision is live and in
    force, dispatch `gh workflow run deploy.yml --ref main`.
+
+4. To check delivery, set `SENTRY_TEST_EVENT` to a label such as `beta-check.1` in the deploy PR.
+   Use 1–64 letters, digits, dots, underscores or hyphens and keep personal data out of the label.
+   In Sentry, look for `sentry test event` with that `test_label` and each service's `service` tag.
+   Each process start makes one attempt, including additional instances started by Cloud Run while
+   the label is set. Empty the value in the next deploy.
 
 - **Rotate.** Create a new dedicated server client key and add its DSN as a new secret version
   with the prompt above. Merge a PR bumping `SENTRY_DSN_VERSION`, wait for all four services to
