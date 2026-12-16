@@ -1878,12 +1878,16 @@ shows the cost.
    ```
 
    It passes when, comparing the copy with production:
-   - Production's `schema_version` equals the highest number in `backend/internal/db/migrations`
-     at the last successful production migrate (0115 on 2026-12-16). From that checkout, find it with
+   - Use the last successful production migrate as the baseline when no migrate job overlapped the backup
+     window. Production's `schema_version` equals the highest number in `backend/internal/db/migrations`
+     from that checkout (0115 on 2026-12-16). Find it with
      `ls backend/internal/db/migrations/[0-9][0-9][0-9][0-9]_*.sql | sort | tail -n 1`.
      The copy must match the highest migration applied when the backup was taken. If a deploy ran
      migrate after the backup, use the deploy history to find the version at backup time. Compare
      `migrations` with the number of migration files at the corresponding commit. The numbering has gaps.
+     Migrations commit one by one (`backend/internal/db`), so if a migrate job ran during the backup
+     window, compare the copy's `schema_migrations` rows with production's and reconcile any migrations
+     that committed after the backup.
    - `service_roles` is 4 on both.
    - `tombstones` in the copy is at most production's. Tombstones are never deleted.
    - `users` in the copy is at most production's `users` plus production's `tombstones` minus the copy's
@@ -1894,9 +1898,9 @@ shows the cost.
      deletion can make production's smaller.
    - `outbox_pending` is small on both: the outbox drains within minutes (**Dead letters and the outbox**).
 
-   **Stop if** the query fails in the copy (a missing table: the backup lacks it), the copy's
-   `schema_version` is below the backup day's, a data table is 0 in the copy but not in production, or a
-   rule above fails. Keep the copy only as long as finding the cause takes, then step 5.
+   **Stop if** the query fails in the copy (a missing table: the backup lacks it), a data table is 0
+   in the copy but not in production, or a rule above fails. Keep the copy only as long as finding
+   the cause takes, then step 5.
 5. **Tear it down.** In the copy: Project Settings → General → **Delete project**, then type its name. The
    organisation's project list shows production only. The next day, Billing → Usage shows the copy's
    hours (cents). Note in a status fragment (`docs/status/`) the date, the backup's time, how long the restore took, and pass or
@@ -2008,9 +2012,10 @@ token; it refreshes once). The key's own use and `admin second factor required` 
    PR's bug), or the apply fails otherwise.
 3. **The test, each kind once.** In a new zsh, from the repository's root. Note the time.
 
-   **a.** Use 14b.6 to post feedback from a throwaway account. Complete 14b.7 to sign in as an
-   admin, check delivery and resolve the feedback, then let the account deletion finish.
-   The `ryft-smoke` token gets `403 smoke_route` on `POST /v1/feedback`.
+   **a.** If 14b.6 already posted feedback for this check, do not post again. Otherwise use 14b.6
+   to post feedback from a throwaway account. Complete 14b.7 to sign in as an admin, check delivery
+   and resolve the feedback, then let the account deletion finish. The `ryft-smoke` token gets
+   `403 smoke_route` on `POST /v1/feedback`.
 
    ```bash
    # b. One wrong admin key (no secret: a made-up value):
@@ -2034,14 +2039,14 @@ token; it refreshes once). The key's own use and `admin second factor required` 
    from the line to the email.
 
 **Stop if** a kind's email hasn't come 15 minutes after its line. Look in this order:
-- **Its line** (3's `gcloud logging read`). No `admin signed in`: the serving api lacks it (the merge's
+- **The log line** (3's `gcloud logging read`). No `admin signed in`: the serving api lacks it (the merge's
   `deploy.yml` run), or the code was entered more than 10 minutes before the page's first call (sign in
   again, in a new tab). No line of any kind: a `LOG_LEVEL` above `info` in `deploy/run`.
-- **Its point:** Monitoring → Metrics explorer → `logging/user/ryft_notices`, by `kind`. A line but no
+- **The metric** in Monitoring → Metrics explorer → `logging/user/ryft_notices`, by `kind`. A line but no
   point: the metric's filter doesn't match the line. Report it, with the line's keys (not their values).
-- **Its incident:** Monitoring → Alerting → **RYFT · Notices: feedback, admin access, connections**, the condition's chart.
+- **The incident** in Monitoring → Alerting → **RYFT · Notices: feedback, admin access, connections**, the condition's chart.
   A point but no incident: report it.
-- **Its delivery:** if the incident opened and the email is missing, verify the email channel attachment and delivery.
+- **The delivery.** If the incident opened and the email is missing, verify the email channel attachment and delivery.
 
 ### 14b. The beta launch: operations (RFT-235)
 
@@ -2069,12 +2074,20 @@ database-backed limits.
 **14b.1 The alerts reach the phone.** After the owner applies PR `infra/beta-alerts` using the plan
 and apply in its PR body, open HCP Terraform → `ryft-lab` → `ryft-gcp` → **Variables**.
 Under Workspace variables, check that `alert_app_channel` holds the phone's channel resource name
-from 11.1. In Google Cloud Console → **Monitoring** → **Alerting** → **Edit notification channels**,
-use **Send test notification** on the email channel and on the app channel, as in 11.4.
+from 11.1. Check the deployed policies before triggering an incident.
 
-**Pass** when the email arrives and the Google Cloud app notification reaches your phone.
-**Stop if** the variable is missing, it points to another device, or either test fails to arrive.
-Check the channel against 11.1 before retrying.
+```bash
+gcloud alpha monitoring policies list --project=ryftlab-prod --format='table(displayName,notificationChannels.len())'
+```
+
+Each of the seven operational policies must list 2 channels, the email and the phone from 11.1.
+**RYFT · Notices: feedback, admin access, connections** must list 1, the email. Confirm the
+attachments in Monitoring → Alerting. Then follow step 11.4 to open and clear one controlled
+dead-letter incident, including its checks before purging.
+
+**Pass** when both the email and the Google Cloud app notification for that same incident arrive
+and 11.4's cleanup passes. **Stop if** a channel is missing or points to the wrong device, or any of
+11.4's stop rules applies. Check the channel against 11.1 before retrying.
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
@@ -2129,17 +2142,24 @@ only the part of the window since that deploy.
 )
 ```
 
-**Pass** if the median is at most 30 s and the maximum is at most 120 s. The app's reads after 5,
-15 and 45 s assume this budget. **Stop if** a command fails, there is no sample, or either limit
-is exceeded. If a limit is exceeded, record the median, p95 and maximum in the fragment and open
-a Platform ticket. Keep the sample count and request IDs out of the fragment.
+In Monitoring → Alerting → **Incidents**, filter by policy and check the same 7-day window,
+including closed incidents. Before the #417 apply, use **RYFT · Event backlog over 15 minutes**.
+After the apply, use **RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others)**.
+If the window spans the apply, check both policy names for their part of the window.
+
+**Pass** if the median is at most 30 s, the maximum is at most 120 s, and there was no incident
+under the backlog policy in that window. The app's reads after 5, 15 and 45 s assume this budget.
+**Stop if** a command fails, there is no sample, either limit is exceeded, or there was a backlog
+incident. If a limit is exceeded or there was an incident, open a Platform ticket and record the
+median, p95 and maximum if available. Keep the sample count and request IDs out of the fragment.
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
 **14b.3 Cost ceilings.** Set the budgets by hand. Terraform holds no billing rights (D226).
 In Google Cloud Console → **Billing** → **Reports**, select `ryftlab-prod` and the last complete
 calendar month. Group by **Service** and include all credits. Set each monthly budget to twice
-that service's cost, with a minimum of 5 EUR.
+that service's cost, with a minimum of 5 EUR. Round up to whole euros because the CLI's money
+parser misreads fractional euros.
 
 Sign in with `gcloud auth login` and look up the service names and resource names. The access token
 goes through stdin, as in **Deploy, roll back, rotate → The site**. Match the names to the report,
@@ -2166,25 +2186,37 @@ The command follows `nextPageToken` until the catalog ends.
 )
 ```
 
-In the same shell, get the billing account as in step 3. Then open **Billing → Budgets & alerts**.
-For each service, check whether its budget already exists before creating it. If it does, edit it
-there to match the amount, filters and thresholds. Run this block once per new service. Replace the
-three placeholders with the display name, the catalog ID and the amount you set in EUR.
+In the same shell, get the billing account as in step 3.
 
 ```bash
 BILLING_ACCOUNT=$(gcloud billing projects describe ryftlab-prod --format='value(billingAccountName)')
 BILLING_ACCOUNT=${BILLING_ACCOUNT#billingAccounts/}
 ```
 
+The owner runs this block once per service. Set the catalog display name, the catalog ID and the
+whole-euro amount. If the block finds one budget, check and edit it as needed in **Billing → Budgets & alerts**.
+If a create's result is unclear, rerun the whole block so the lookup runs again first.
+
 ```bash
-SERVICE='<catalog display name>'
-SERVICE_ID='<catalog service ID without services/>'
-AMOUNT='<monthly amount in EUR, numbers only>'
-gcloud billing budgets create --billing-account="$BILLING_ACCOUNT" \
-  --display-name="RYFT · $SERVICE" --calendar-period=month --budget-amount="${AMOUNT}EUR" \
-  --filter-projects=projects/ryftlab-prod --filter-services="services/$SERVICE_ID" \
-  --credit-types-treatment=include-all-credits \
-  --threshold-rule=percent=0.8 --threshold-rule=percent=1.0 --format='value(displayName)'
+(
+  SERVICE='<catalog display name>'
+  SERVICE_ID='<catalog service ID without services/>'
+  AMOUNT='<monthly amount in whole euros, digits only>'
+  BUDGET=$(gcloud billing budgets list --billing-account="$BILLING_ACCOUNT" \
+    --filter="displayName=\"RYFT · $SERVICE\"" --format='value(name)') || exit 1
+  if [[ "$BUDGET" == *$'\n'* ]]; then
+    printf 'Stop: more than one budget for %s\n' "$SERVICE" >&2
+    exit 1
+  elif [[ -z "$BUDGET" ]]; then
+    gcloud billing budgets create --billing-account="$BILLING_ACCOUNT" \
+      --display-name="RYFT · $SERVICE" --calendar-period=month --budget-amount="${AMOUNT}EUR" \
+      --filter-projects=projects/ryftlab-prod --filter-services="services/$SERVICE_ID" \
+      --credit-types-treatment=include-all-credits \
+      --threshold-rule=percent=0.8 --threshold-rule=percent=1.0 --format='value(displayName)'
+  else
+    printf 'Check the existing budget for %s\n' "$SERVICE"
+  fi
+)
 ```
 
 Next add 80 % to the existing `RYFT 50 EUR` project budget. The lookup must match one budget.
@@ -2230,11 +2262,9 @@ or a usage limit is unset. Fix the setting or open a ticket for the missing cont
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
-**14b.4 Sentry releases and test errors.** After PR `ops/beta-hardening` ships, follow step 4 of
-[Enable Sentry](#enable-sentry) with `SENTRY_TEST_EVENT=<yyyymmdd>-beta`. Use today's date without
-dashes. The label must be 1–64 characters of letters (`A–Z`, `a–z`), digits (`0–9`), `.`, `_` or `-`.
-The renderer rejects an invalid label. Services ignore it and log a WARN. The four services share
-the EU server project and the `production` environment ([Observability → Sentry](OBSERVABILITY.md#sentry-d388)).
+**14b.4 Sentry releases and test errors.** After PR `ops/beta-hardening` ships, open a config PR
+setting `SENTRY_TEST_EVENT=on` in `deploy/run/config.env`. The four services share the EU server
+project and the `production` environment ([Observability → Sentry](OBSERVABILITY.md#sentry-d388)).
 
 On merge, watch the deploy below. Set `RUN` to the run for this merge.
 
@@ -2246,15 +2276,48 @@ gh run watch "$RUN" --exit-status &&
 ```
 
 In Sentry → **Releases**, find that full git SHA in the server project. In **Issues**, select
-`production` and filter by that release and your `test_label`. Open the matching issue or issues.
-Check that `sentry test event` appears for `service=api`, `service=ingest`, `service=scoring`
-and `service=notify`.
-Allow one scheduled tick (up to 15 minutes) for services that have yet to start.
-**Pass** when all four services have a test event on that release. Resolve the matching issues.
+`production` and find events by that release and the message `sentry test event`. Check for at
+least one event for each `service` tag value (`api`, `ingest`, `scoring`, `notify`). More than one
+event per service is normal because each instance sends one when it starts with the switch on.
+Allow one scheduled tick (up to 15 minutes) for services that have yet to start. Resolve the
+matching issues after cleanup.
 
-Clear the label with step 4 of [Enable Sentry](#enable-sentry) and watch the cleanup deploy, even
-if the check fails. **Stop if** either deploy fails, or a release or event is missing. For G4 the
-app lead checks the candidate release and open crashes in the separate iOS Sentry project.
+In a second config PR set `SENTRY_TEST_EVENT=` and watch the cleanup deploy, even if the event
+check fails. After the run ends, check the template and `status.traffic` for each service.
+`deploy.yml` can restore traffic to previous revisions that still have the switch on.
+
+```bash
+(
+  set -e
+  for svc in api ingest scoring notify; do
+    SERVICE=$(gcloud run services describe "$svc" --region=europe-west1 --project=ryftlab-prod --format=json)
+    printf '%s template SENTRY_TEST_EVENT=' "$svc"
+    jq -r '[.spec.template.spec.containers[0].env[] | select(.name=="SENTRY_TEST_EVENT") | .value] | first // ""' <<< "$SERVICE"
+    jq '.status.traffic' <<< "$SERVICE"
+  done
+)
+```
+
+Set `REV` to each named revision with a positive traffic percentage or a traffic tag and read its
+switch value.
+
+```bash
+(
+  set -o pipefail
+  REV='<serving revision name from status.traffic>'
+  gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod --format=json |
+    jq -r '[.spec.containers[0].env[] | select(.name=="SENTRY_TEST_EVENT") | .value] | first // ""'
+)
+```
+
+Both checks must show an empty value. If any serving revision still has `on`, merge nothing else
+first. Run `gh workflow run deploy.yml --ref main`, watch the cleanup run and repeat both checks.
+
+**Pass** when all four services have a test event on the enabling release and the cleanup deploy
+succeeds with the switch empty in all four templates and every serving revision. **Stop if** the
+enabling deploy fails, a release or service event is missing, or cleanup cannot be verified after
+the retry. For G4 the app lead checks the candidate release and open crashes in the separate iOS
+Sentry project.
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
@@ -2269,8 +2332,9 @@ the export routes and posts one feedback. It then deletes both accounts and chec
 old sessions get `401` and that Supabase sign-in fails.
 
 The script pauses after posting feedback and before deleting either account. Do 14b.7 while it
-waits. Enter, EOF or Ctrl-C at the pause lets the script proceed to deletion. Run this from the
-repository root in zsh. At the hidden prompts, paste the production Supabase project URL and the
+waits. Enter, EOF or Ctrl-C at the pause lets the script proceed to deletion. The script also
+handles SIGTERM and runs cleanup for each account it created. Run this from the repository root
+in zsh. At the hidden prompts, paste the production Supabase project URL and the
 publishable and secret keys from **Project Settings → API Keys**, as in step 5. `BETA_GATE` is `off`
 in `deploy/run/config.env` today. If it is `on` when you run this, uncomment the hidden prompt
 and export for `ADMIN_API_KEY`. The script requires this key when the gate asks for an invite.
@@ -2296,12 +2360,11 @@ and export for `ADMIN_API_KEY`. The script requires this key when the gate asks 
 pause line appears before the deletions. Keep the script's output local. Do not paste it into
 tickets or status fragments.
 
-**Stop if** the script fails. Let its cleanup finish. Then look for accounts starting with
-`ryft-smoke-` created during this run. Check **Users** in the admin page for
-a Platform row and **Authentication → Users** in the production Supabase dashboard for a sign-in.
-Delete an auth-only leftover from its row in the Supabase dashboard. If a Platform row remains
-and the sign-in still works, delete the account from the app so the Platform data is erased too.
-If the sign-in is gone but the Platform row remains, open a Platform ticket for the account cleanup.
+**Stop if** the script exits non-zero. Let its cleanup finish and note which account (A or B) and
+step failed. If the script reports a cleanup failure, rerun the check later. The script keeps the
+Supabase sign-in until Platform erasure is confirmed, so erasure remains possible after a failure.
+If an account remains, open a Platform ticket with only the account label (A or B) and the date.
+The operator finds leftover Platform accounts in `/admin` → **Users** by the `ryft-smoke-` prefix.
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
@@ -2312,7 +2375,9 @@ Resolve the feedback and sign out.
 
 **Pass** when all three tabs show their rows, the email arrives and the feedback shows as resolved.
 **Stop if** a tab fails, the feedback cannot be resolved, or the email is missing after 15 minutes.
-Use 14a.9 to trace a missing notice after cleanup. Even when this check fails, press Enter in 14b.6's terminal.
+Even when this check fails, press Enter in 14b.6's terminal to let cleanup finish. If the notice
+is missing, follow 14a.9's read-only checks for the **log line**, **metric**, **incident** and
+**delivery**. Do not send another feedback report for this check.
 
 Record it: a fragment in docs/status/ (date, pass or stop, no counts and no IDs).
 
@@ -3553,7 +3618,7 @@ By traffic:
 
    ```bash
    (
-     unset SMOKE_AUTH_FILE SMOKE_TOKEN
+     unset SMOKE_AUTH_FILE SMOKE_TOKEN ADMIN_API_KEY
      API_URL=https://api.ryftlab.de INGEST_URL=https://ingest.ryftlab.de make smoke-prod
    )
    ```

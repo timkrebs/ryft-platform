@@ -38,6 +38,36 @@
 - [medium] after a targeted apply, `terraform output monitoring` can be stale. **Accepted:** the fragment and PR body now
   verify in Cloud Monitoring directly (`gcloud alpha monitoring policies list`), not via the output.
 
+## Codex adversarial review of #418, lead's triage
+- [medium] The `SENTRY_TEST_EVENT` label accepts a UUID, which would go verbatim to Sentry. **Accepted:** the variable becomes
+  a switch (`on`; anything else off). There's no free-text label, and the release (git SHA) identifies the deploy.
+- [medium] A failed signup of B leaves A behind (users registered after both are created). **Accepted.**
+- [medium] One cleanup exception stops erasure of both, and a failed platform DELETE still removes the sign-in.
+  **Accepted:** cleanup runs per account, platform erasure is checked before the Supabase delete, and failures are
+  reported after both are tried.
+- [medium] SIGTERM during the pause skips `finally`. **Accepted:** a SIGTERM handler raises SystemExit.
+- [medium] An uncaught urllib error prints the URL. **Accepted (cheap):** fixed diagnostics. The URL is host and path,
+  not personal.
+
+## Codex adversarial review of #419, lead's triage
+- [high] If the cleanup deploy fails, deploy.yml's rollback restores revisions that still carry the switch. **Accepted:**
+  14b.4 checks the env of the serving revisions after the cleanup and says what to do.
+- [high] Account leftovers. **Accepted** via #418's cleanup fix. The runbook fallback no longer needs the discarded
+  password, and the sign-in stays until platform erasure is confirmed.
+- [medium] A missing notice in 14b.7 sends the operator to 14a.9, which loops back to a full run (a second feedback).
+  **Accepted:** point to the read-only checks.
+- [medium] Replaying the budget create block duplicates a budget. **Accepted:** list by display name in the same block,
+  then create.
+- [medium] The billing account ID is on argv, and `gcloud auth login` shows the email. **Rejected:** not a secret and not
+  personal data of users; it's the owner's own machine.
+- [medium] The rollback smoke could inherit `ADMIN_API_KEY`. **Accepted:** unset it.
+- [medium] The scoring-lag gate passes while work is stalled. **Accepted (light):** also check that the backlog policy had
+  no incident in the window.
+- [medium] 14b.1's "Send test notification" isn't a documented end-to-end check. **Accepted:** reuse 11.4's controlled
+  incident.
+- [medium] Fractional euro amounts. **Accepted:** whole euros, rounded up.
+- [medium] Restore during a partial migrate. **Accepted (light):** one sentence on comparing `schema_migrations` rows.
+
 **PR D (docs/beta-ops)**
 - 14b.6 used `awk` + `python3 -m pdb` to break before the delete. That's fragile and depends on PR C's source
   layout. Fix (r2): use C's pause.
