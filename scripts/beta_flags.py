@@ -314,7 +314,8 @@ def run(options):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    # No prefix matching (D439): an old "--design" must fail, not turn Direction on for everyone.
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--apply", action="store_true", help="write the planned changes")
     parser.add_argument("--push", action="store_true", help=HOLDS["push"])
     parser.add_argument("--design-direction", action="store_true", help=HOLDS["direction"])

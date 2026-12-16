@@ -5965,6 +5965,16 @@ those rows stay held and unchanged.
 python3 -I scripts/beta_flags.py --apply --design-direction
 ```
 
+The apply plans again from the live rows, so a row changed between the preview and the apply is
+written without being shown. If the preview shows any write you don't want, or you want to change
+this one key only, flip it on with one PUT instead. It keeps no allow-list, and at 100 % none is needed:
+
+```bash
+adm -X PUT "$API/v1/admin/flags/app.design_direction" -d '{"enabled":true,"rollout_pct":100,"allow_user_ids":[]}'
+```
+
+The script takes no abbreviated options (D439): `--design` fails with a usage error before any request.
+
 The flip back, one key only. It touches no other flag, and it survives later runs of the script
 without `--design-direction` (held means unchanged). A later `--apply --design-direction` turns it on
 again.

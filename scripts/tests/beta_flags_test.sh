@@ -446,5 +446,11 @@ out, reqs = run(2, "--design-ryft")
 assert not reqs and "--design-ryft" in out
 out, reqs = run(2, "--apply", "--design-ryft")
 assert not reqs
+# No prefix matching: an old "--design" (once --design-ryft) must not expand to --design-direction (review of #410).
+for prefix in ("--design", "--design-d", "--de"):
+    out, reqs = run(2, "--apply", prefix)
+    assert not reqs, prefix
+out, reqs = run(2, "--apply", "--policy", "2026-12-17")
+assert not reqs
 PY
 echo "beta_flags_test: passed"
