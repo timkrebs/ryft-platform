@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -183,6 +184,8 @@ func (s *Store) SyncStateOf(ctx context.Context, userID uuid.UUID, today string)
 	return st, err
 }
 
+const importCoverageDays = 400
+
 // Usable heart-rate samples for import coverage are within these inclusive bpm bounds (D438).
 const (
 	minImportHeartRate float64 = 25
@@ -191,38 +194,45 @@ const (
 
 // ImportCoverageOf reads coverage in one statement: at most 400 daily_scores rows by primary key,
 // the workouts of those 400 days via workouts_user_start, and at most 400 probes of samples_user_type_start.
-// The scalar subquery keeps each heart-rate EXISTS probe tied to a single pair of local midnights.
-func (s *Store) ImportCoverageOf(ctx context.Context, userID uuid.UUID, tz, today string) (model.ImportCoverage, error) {
+// The scalar subquery keeps each heart-rate EXISTS probe tied to a single pair of local day starts.
+func (s *Store) ImportCoverageOf(ctx context.Context, userID uuid.UUID, loc *time.Location, today string) (model.ImportCoverage, error) {
 	var coverage model.ImportCoverage
-	err := s.pool.QueryRow(ctx, `WITH bounds AS (
-		SELECT $3::date - 399 AS first_day, $3::date AS last_day
-	), covered_days AS (
+	civilToday, err := time.Parse(time.DateOnly, today)
+	if err != nil {
+		return coverage, err
+	}
+	firstDay := civilToday.AddDate(0, 0, 1-importCoverageDays)
+	year, month, day := firstDay.Date()
+	var bounds [importCoverageDays + 1]time.Time
+	for i := range bounds {
+		bounds[i] = localday.DayStartIn(year, month, day+i, loc)
+	}
+	err = s.pool.QueryRow(ctx, `WITH covered_days AS (
 		SELECT ds.day, 'sleep' AS kind
-		FROM daily_scores ds CROSS JOIN bounds b
-		WHERE ds.user_id = $1 AND ds.day BETWEEN b.first_day AND b.last_day
+		FROM daily_scores ds
+		WHERE ds.user_id = $1 AND ds.day BETWEEN $3::date AND $4::date
 		  AND ds.sleep_actual_min IS NOT NULL AND ds.sleep_actual_min > 0
 		UNION ALL
 		SELECT (w.start_at AT TIME ZONE $2::text)::date, 'workout'
-		FROM workouts w CROSS JOIN bounds b
+		FROM workouts w
 		WHERE w.user_id = $1 AND w.duplicate_of IS NULL
-		  AND w.start_at >= (b.first_day::timestamp AT TIME ZONE $2)
-		  AND w.start_at < ((b.last_day + 1)::timestamp AT TIME ZONE $2)
+		  AND w.start_at >= ($5::timestamptz[])[1]
+		  AND w.start_at < ($6::timestamptz[])[cardinality($6::timestamptz[])]
 		UNION ALL
-		SELECT d.midnight::date, 'heart_rate'
-		FROM bounds b
-		CROSS JOIN LATERAL generate_series(b.first_day::timestamp, b.last_day::timestamp, interval '1 day') AS d(midnight)
+		SELECT $3::date + (d.ordinality - 1)::int, 'heart_rate'
+		FROM unnest($5::timestamptz[], $6::timestamptz[]) WITH ORDINALITY AS d(lo, hi, ordinality)
 		WHERE (SELECT EXISTS (
 			SELECT 1 FROM samples s
 			WHERE s.user_id = $1 AND s.type = 'heart_rate'
-			  AND s.start_at >= (d.midnight AT TIME ZONE $2)
-			  AND s.start_at < ((d.midnight + interval '1 day') AT TIME ZONE $2)
-			  AND s.value BETWEEN $4 AND $5
+			  AND s.start_at >= d.lo AND s.start_at < d.hi
+			  AND s.value BETWEEN $7 AND $8
 		))
 	)
 	SELECT to_char(min(day), 'YYYY-MM-DD'), to_char(max(day), 'YYYY-MM-DD'),
 	       count(*) FILTER (WHERE kind = 'sleep'), count(*) FILTER (WHERE kind = 'workout'),
 	       count(*) FILTER (WHERE kind = 'heart_rate')
-	FROM covered_days`, userID, tz, today, minImportHeartRate, maxImportHeartRate).
+	FROM covered_days`, userID, loc.String(), firstDay.Format(time.DateOnly), today, bounds[:importCoverageDays], bounds[1:],
+		minImportHeartRate, maxImportHeartRate).
 		Scan(&coverage.From, &coverage.To, &coverage.SleepNights, &coverage.Workouts, &coverage.HeartRateDays)
 	return coverage, err
 }

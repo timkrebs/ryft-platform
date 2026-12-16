@@ -3367,14 +3367,20 @@ uploads as data arrives and scoring finishes, and the window rolls forward each 
 | `sleep_nights` | int | Distinct wake days whose stored score has positive `sleep_actual_min`. A day with only naps contributes zero nights. |
 | `workouts` | int | Workouts that start in the window and have no `duplicate_of`. Cross-source copies count once. Folded and explicitly deleted copies are already removed from storage. |
 | `heart_rate_days` | int | Distinct local start days with at least one `heart_rate` sample between 25 and 250 bpm, inclusive. |
-| `complete` | bool | `true` when `pending_days` is empty, no listed source is `pending`, and scoring can proceed under the consent gate. If consent enforcement is `on` and the account lacks current consent, this stays `false` even after scoring closes its queue (D301). |
+| `complete` | bool | `true` when `pending_days` is empty, no listed source is `pending`, and scoring can proceed. It stays `false` when the consent gate is `on` and the account has no consent at all, even after scoring closes its queue. A grant to an older policy version still lets scoring run (D301), so it does not hold `complete` back. |
 
 The field is `null` while every device has a `null` `last_sync_at`. After an accepted upload it is an object,
 even if the upload brought nothing countable. An older server omits the key. Decode it as optional and keep
 showing the newest receipts from `latest` when talking to an older server.
 
-An upload still in flight on the phone is app state. The answer is cached for 10 seconds per account. After
-an upload, wait at least `max(expected_within_sec, 10)` seconds before reading this route, as for the sync button.
+`complete` describes only what the server stored and scored. The app tracks uploads in flight and failed uploads
+on the phone, as in sync-button rules 1 and 2. A failed upload may leave some records stored until the app sends
+it again.
+
+Like `freshness`, `complete` can show `true` for one cache period before a queued day appears in the rare case that
+a provider delivery is applied between the route's reads. Direct connections are dark in the beta. The answer is
+cached for 10 seconds per account. After an upload, wait at least
+`max(expected_within_sec, 10)` seconds before reading this route, as for the sync button.
 
 The first example above shows an import still being scored. `pending_days` contains the unscored day,
 `import_coverage.complete` is `false`, and the counts reflect what is available so far.
@@ -10170,7 +10176,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
+| 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |
 | 2026-12-16 | **Usual range per driver (D437, `days/driver-usual-ranges`). Additive.** `GET /v1/days/{day}` adds optional `score.drivers`. Each available value can carry a range from its own prior 30 days and a position relative to the displayed bounds. An absent key falls back to baseline differences. **Swift** adds `DayDriver`, `DriverUsual`, `DriverPosition` and `DailyScore.drivers`. |
 | 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |

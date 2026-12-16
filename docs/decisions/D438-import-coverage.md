@@ -10,13 +10,21 @@ explicit deletions are already removed. Count local start days with a `heart_rat
 inclusive. `from` and `to` span the earliest and latest days contributing to any count. Both are `null` when the
 counts are zero.
 
-`complete` requires an empty scoring queue, no listed source waiting on a delivery, and current consent when
-the consent gate is enforced. D301 closes unscored work when consent is missing, so closing the queue alone
-cannot complete coverage. A consent change invalidates a cached answer when it changes whether scoring can
-proceed. The app tracks uploads still in flight on the phone.
+`complete` requires an empty scoring queue and no listed source waiting on a delivery. It stays `false` when
+the consent gate is `on` and the account has no consent at all, even after scoring closes its queue. A grant to
+an older policy version still lets scoring run (D301), so it does not hold `complete` back. The cache checks
+scoring admission and enforced upload consent separately since the upload gate requires the current version.
+
+`complete` describes only what the server stored and scored. The app tracks uploads in flight and failed uploads
+on the phone, as in sync-button rules 1 and 2. A failed upload may leave some records stored until the app sends
+it again.
+
+Like `freshness`, `complete` can show `true` for one cache period before a queued day appears in the rare case that
+a provider delivery is applied between the route's reads. Direct connections are dark in the beta.
 
 One statement reads up to 400 score rows by primary key, workouts in the indexed time range, and probes the
-samples index once per day for the first usable heart-rate sample. The probes use local midnights to handle
-23- and 25-hour days. The target is a read of about 10 ms or less, with the existing 10-second route cache.
+samples index once per day for the first usable heart-rate sample. Go computes the bounds with `localday.DayStartIn`
+so the workout range and daily probes start at the first instant of each local day, including dates with skipped
+or repeated midnights. The target is a read of about 10 ms or less, with the existing 10-second route cache.
 That cost fits a live read without a cache table. The existing API grants cover the read. No migration or
 scoring model bump is required.

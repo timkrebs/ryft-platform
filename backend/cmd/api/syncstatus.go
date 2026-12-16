@@ -92,18 +92,20 @@ type syncCache struct {
 }
 
 type syncEntry struct {
-	at            time.Time
-	status        model.SyncStatus
-	consentBlocks bool
+	at                  time.Time
+	status              model.SyncStatus
+	consentBlocks       bool
+	uploadConsentBlocks bool
 }
 
 var syncStatuses = &syncCache{entries: map[uuid.UUID]syncEntry{}}
 
-func (c *syncCache) get(id uuid.UUID, now time.Time, consentBlocks bool) (model.SyncStatus, bool) {
+func (c *syncCache) get(id uuid.UUID, now time.Time, consentBlocks, uploadConsentBlocks bool) (model.SyncStatus, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[id]
-	return e.status, ok && e.consentBlocks == consentBlocks && now.Sub(e.at) < syncCacheFor
+	return e.status, ok && e.consentBlocks == consentBlocks && e.uploadConsentBlocks == uploadConsentBlocks &&
+		now.Sub(e.at) < syncCacheFor
 }
 
 func (c *syncCache) put(id uuid.UUID, e syncEntry) {
@@ -119,9 +121,10 @@ func (c *syncCache) put(id uuid.UUID, e syncEntry) {
 func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	now := time.Now()
-	// Auth reads consent on every request. A cached answer must reflect whether scoring can proceed.
-	consentBlocks := h.beta.Consent == config.ModeOn && !gate.Consented(h.beta, u)
-	if s, ok := syncStatuses.get(u.ID, now, consentBlocks); ok {
+	// Auth reads consent on every request. The cached answer carries both scoring and upload status.
+	consentBlocks := h.importConsentBlocks(u)
+	uploadConsentBlocks := h.beta.Consent == config.ModeOn && !gate.Consented(h.beta, u)
+	if s, ok := syncStatuses.get(u.ID, now, consentBlocks, uploadConsentBlocks); ok {
 		httpx.WriteJSON(w, 200, s)
 		return
 	}
@@ -148,7 +151,7 @@ func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var importCoverage *model.ImportCoverage
 	if st.LastSyncAt != nil {
-		coverage, err := h.st.ImportCoverageOf(ctx, u.ID, loc.String(), today)
+		coverage, err := h.st.ImportCoverageOf(ctx, u.ID, loc, today)
 		if err != nil {
 			httpx.Fail(w, r, err)
 			return
@@ -174,8 +177,13 @@ func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 			ModelVersion: scoring.ModelVersion},
 		PendingDays: st.Pending, ExpectedWithinSec: expected, ResyncRequestedAt: utc(st.ResyncAt),
 		Sources: sources, Freshness: freshness, ScoresPendingSince: since, ImportCoverage: importCoverage}
-	syncStatuses.put(u.ID, syncEntry{at: now, status: s, consentBlocks: consentBlocks})
+	syncStatuses.put(u.ID, syncEntry{at: now, status: s, consentBlocks: consentBlocks, uploadConsentBlocks: uploadConsentBlocks})
 	httpx.WriteJSON(w, 200, s)
+}
+
+// importConsentBlocks mirrors scoring.Engine.Admits: any unrevoked grant admits scoring (D301).
+func (h *handler) importConsentBlocks(u model.User) bool {
+	return h.beta.Consent == config.ModeOn && u.Consent == nil
 }
 
 func importComplete(st store.SyncState, sources []model.SyncSource, consentBlocks bool) bool {

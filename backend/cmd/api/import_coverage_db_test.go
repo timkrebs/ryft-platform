@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -117,6 +118,78 @@ func TestSyncStatusImportCoverageMatchesDiagnostic(t *testing.T) {
 	if err := rg.st.TouchDevice(ctx, other, uuid.New(), "Phone", nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	todayKey := today.Format(time.DateOnly)
+	want := model.ImportCoverage{From: ptr(first.Format(time.DateOnly)), To: &todayKey,
+		SleepNights: 2, Workouts: 3, HeartRateDays: 397, Complete: true}
+	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "", rg.status(u).ImportCoverage, want)
+	// Switch accounts without evicting the first account's cached response.
+	if got := rg.status(other).ImportCoverage; got == nil || got.SleepNights != 1 || got.Workouts != 1 || got.HeartRateDays != 1 {
+		t.Fatalf("second account coverage = %+v", got)
+	}
+	providerUser := rg.link(u, "garmin", model.ConnectionConnected)
+	rg.deliver("garmin", providerUser, time.Minute)
+	// The provider flag is dark until the account is allow-listed.
+	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "", rg.status(u).ImportCoverage, want)
+	rg.flag("garmin", u)
+	want.Complete = false
+	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "garmin", rg.status(u).ImportCoverage, want)
+}
+
+func TestSyncStatusImportCoverageRepeatedMidnight(t *testing.T) {
+	rg := newSyncRig(t)
+	ctx := t.Context()
+	u := rg.user()
+	const tz = "America/Havana"
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rg.st.UpdateUser(ctx, u, model.UserPatch{TZ: ptr(tz)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(loc)
+	if now.Hour() == 23 && now.Minute() == 59 || now.Hour() == 0 && now.Minute() == 0 {
+		t.Skip("within a minute of Havana midnight: today would change under the test")
+	}
+	year, month, day := now.Date()
+	first := localday.DayStartIn(year, month, day-399, loc)
+	tomorrow := localday.DayStartIn(year, month, day+1, loc)
+	var repeated time.Time
+	// Find a transition from the end of the first midnight hour back to the start of the second.
+	for at := first; at.Before(tomorrow); {
+		_, next := at.ZoneBounds()
+		if next.IsZero() || !next.Before(tomorrow) {
+			break
+		}
+		if next.Hour() == 0 && next.Add(-time.Second).Hour() == 0 {
+			repeated = next.Add(-30 * time.Minute)
+			break
+		}
+		at = next
+	}
+	if repeated.IsZero() {
+		t.Fatal("Havana's import window must contain a repeated midnight")
+	}
+	for _, at := range []time.Time{first.Add(-time.Second), repeated, tomorrow} {
+		if _, err := rg.pool.Exec(ctx, `INSERT INTO samples (user_id, type, start_at, end_at, value)
+			VALUES ($1, 'heart_rate', $2, $2, 70)`, u, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rg.pool.Exec(ctx, `INSERT INTO workouts (id, user_id, start_at, end_at, activity, source)
+			VALUES ($1, $2, $3, $4, 'running', 'source-a')`, uuid.New(), u, at, at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rg.st.TouchDevice(ctx, u, uuid.New(), "Phone", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	repeatedDay := repeated.Format(time.DateOnly)
+	want := model.ImportCoverage{From: &repeatedDay, To: &repeatedDay, Workouts: 1, HeartRateDays: 1, Complete: true}
+	checkImportCoverageDiagnostic(t, rg, u, tz, now.Format(time.DateOnly), "", rg.status(u).ImportCoverage, want)
+}
+
+func checkImportCoverageDiagnostic(t *testing.T, rg *syncRig, u uuid.UUID, tz, today, providers string, got *model.ImportCoverage, want model.ImportCoverage) {
+	t.Helper()
 	// Run the operator's brute-force SQL, using query parameters in place of psql variables.
 	raw, err := os.ReadFile("../../../docs/work/2026-12-16-k3-import-coverage/diagnostic.sql")
 	if err != nil {
@@ -127,53 +200,43 @@ func TestSyncStatusImportCoverageMatchesDiagnostic(t *testing.T) {
 		t.Fatal("diagnostic query not found")
 	}
 	query := strings.NewReplacer(":'user_id'", "$1", ":'tz'", "$2", ":'today'", "$3",
-		":'consent_mode'", "$4", ":'policy_version'", "$5", ":'listed_providers'", "$6").Replace("WITH params AS (" + sql)
-	checkDiagnostic := func(want model.ImportCoverage, providers string) {
-		t.Helper()
-		var diagnostic model.ImportCoverage
-		err := rg.pool.QueryRow(ctx, query, u, tz, today.Format(time.DateOnly), string(rg.h.beta.Consent), rg.h.beta.PrivacyPolicyVersion, providers).
-			Scan(&diagnostic.From, &diagnostic.To, &diagnostic.SleepNights, &diagnostic.Workouts, &diagnostic.HeartRateDays, &diagnostic.Complete)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(diagnostic, want) {
-			t.Fatalf("diagnostic coverage = %+v, want %+v", diagnostic, want)
-		}
-		if got := rg.status(u).ImportCoverage; !reflect.DeepEqual(got, &diagnostic) {
-			t.Fatalf("route coverage = %+v, diagnostic = %+v", got, diagnostic)
-		}
+		":'consent_mode'", "$4", ":'listed_providers'", "$5").Replace("WITH params AS (" + sql)
+	var diagnostic model.ImportCoverage
+	err = rg.pool.QueryRow(t.Context(), query, u, tz, today, string(rg.h.beta.Consent), providers).
+		Scan(&diagnostic.From, &diagnostic.To, &diagnostic.SleepNights, &diagnostic.Workouts, &diagnostic.HeartRateDays, &diagnostic.Complete)
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := model.ImportCoverage{From: ptr(first.Format(time.DateOnly)), To: ptr(today.Format(time.DateOnly)),
-		SleepNights: 2, Workouts: 3, HeartRateDays: 397, Complete: true}
-	checkDiagnostic(want, "")
-	// Switch accounts without evicting the first account's cached response.
-	if got := rg.status(other).ImportCoverage; got == nil || got.SleepNights != 1 || got.Workouts != 1 || got.HeartRateDays != 1 {
-		t.Fatalf("second account coverage = %+v", got)
+	if !reflect.DeepEqual(diagnostic, want) {
+		t.Fatalf("diagnostic coverage = %+v, want %+v", diagnostic, want)
 	}
-	providerUser := rg.link(u, "garmin", model.ConnectionConnected)
-	rg.deliver("garmin", providerUser, time.Minute)
-	checkDiagnostic(want, "") // the provider flag is dark
-	rg.flag("garmin", u)
-	want.Complete = false
-	checkDiagnostic(want, "garmin")
+	if !reflect.DeepEqual(got, &diagnostic) {
+		t.Fatalf("route coverage = %+v, diagnostic = %+v", got, diagnostic)
+	}
 }
 
 func TestSyncStatusImportCoverageCompletion(t *testing.T) {
 	rg := newSyncRig(t)
 	ctx := t.Context()
-	u := rg.user()
+	u := rg.user(true)
+	const olderPolicy = "2026-11-28"
+	if err := rg.st.GrantConsent(ctx, u, olderPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
 	if got := rg.status(u).ImportCoverage; got != nil {
 		t.Fatalf("before upload: %+v, want null", got)
 	}
 	if err := rg.st.TouchDevice(ctx, u, uuid.New(), "Phone", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := rg.status(u).ImportCoverage; got == nil || *got != (model.ImportCoverage{Complete: true}) {
-		t.Fatalf("empty upload: %+v, want zero counts with null dates and complete=true", got)
+	st := rg.status(u)
+	checkImportCoverageDiagnostic(t, rg, u, "UTC", st.Today.Day, "", st.ImportCoverage, model.ImportCoverage{Complete: true})
+	if st.Gate == nil || *st.Gate != model.CodeConsentRequired || len(st.PendingDays) != 0 {
+		t.Fatalf("older grant: gate %v, pending days %d, want consent_required and an empty queue", st.Gate, len(st.PendingDays))
 	}
 	day := syncDay(90)
 	rg.queue(u, day, time.Minute)
-	st := rg.status(u)
+	st = rg.status(u)
 	if st.ImportCoverage == nil || st.ImportCoverage.Complete || st.Freshness != model.FreshnessCurrent {
 		t.Fatalf("an old queued day blocks coverage completion: %+v, freshness %q", st.ImportCoverage, st.Freshness)
 	}
@@ -185,13 +248,31 @@ func TestSyncStatusImportCoverageCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The completed result is still cached. The next request sees the withdrawn consent.
-	w := rg.do(u, http.MethodGet, "/v1/me/sync", nil)
-	st = model.SyncStatus{}
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || w.Code != http.StatusOK {
-		t.Fatalf("status after withdrawal: %d (%v)", w.Code, err)
+	readStatus := func() model.SyncStatus {
+		t.Helper()
+		w := rg.do(u, http.MethodGet, "/v1/me/sync", nil)
+		var status model.SyncStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("status: %d (%v)", w.Code, err)
+		}
+		return status
 	}
+	st = readStatus()
 	if st.ImportCoverage == nil || st.ImportCoverage.Complete || len(st.PendingDays) != 0 {
 		t.Fatalf("withdrawn consent blocks completion with an empty queue: %+v", st.ImportCoverage)
+	}
+	checkImportCoverageDiagnostic(t, rg, u, "UTC", st.Today.Day, "", st.ImportCoverage, model.ImportCoverage{})
+	if err := rg.st.GrantConsent(ctx, u, olderPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st = readStatus(); st.ImportCoverage == nil || !st.ImportCoverage.Complete {
+		t.Fatalf("regranted consent admits scoring again: %+v", st.ImportCoverage)
+	}
+	if err := rg.st.GrantConsent(ctx, u, rg.h.beta.PrivacyPolicyVersion, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st = readStatus(); st.Gate != nil || st.Sources[0].Status != model.SyncSourceOK {
+		t.Fatal("the current grant clears the upload gate while scoring remains admitted")
 	}
 }
 

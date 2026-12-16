@@ -74,21 +74,46 @@ func TestImportComplete(t *testing.T) {
 	}
 }
 
+func TestImportConsentBlocks(t *testing.T) {
+	const current = "2026-12-01"
+	for _, mode := range []config.Mode{config.ModeOff, config.ModeWarn, config.ModeOn} {
+		h := &handler{beta: config.Beta{Consent: mode, PrivacyPolicyVersion: current}}
+		for _, tc := range []struct {
+			name    string
+			consent *model.Consent
+		}{
+			{"no grant", nil},
+			{"older grant", &model.Consent{PolicyVersion: "2026-11-28"}},
+			{"current grant", &model.Consent{PolicyVersion: current}},
+		} {
+			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
+				want := mode == config.ModeOn && tc.consent == nil
+				if got := h.importConsentBlocks(model.User{Consent: tc.consent}); got != want {
+					t.Errorf("consent blocks scoring = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestSyncStatusCacheConsentAndExpiry(t *testing.T) {
 	c := syncCache{entries: map[uuid.UUID]syncEntry{}}
 	u := uuid.New()
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	c.put(u, syncEntry{at: now, status: model.SyncStatus{ImportCoverage: &model.ImportCoverage{Complete: true}}})
-	if got, ok := c.get(u, now.Add(9*time.Second), false); !ok || got.ImportCoverage == nil || !got.ImportCoverage.Complete {
+	c.put(u, syncEntry{at: now, status: model.SyncStatus{ImportCoverage: &model.ImportCoverage{Complete: true}}, uploadConsentBlocks: true})
+	if got, ok := c.get(u, now.Add(9*time.Second), false, true); !ok || got.ImportCoverage == nil || !got.ImportCoverage.Complete {
 		t.Fatal("coverage must be cached for the same account and consent state")
 	}
-	if _, ok := c.get(u, now, true); ok {
+	if _, ok := c.get(u, now, true, true); ok {
 		t.Error("an answer from before consent was withdrawn must miss the cache")
 	}
-	if _, ok := c.get(uuid.New(), now, false); ok {
+	if _, ok := c.get(u, now, false, false); ok {
+		t.Error("a change to upload consent alone must miss the cache")
+	}
+	if _, ok := c.get(uuid.New(), now, false, true); ok {
 		t.Error("another account must miss the cache")
 	}
-	if _, ok := c.get(u, now.Add(10*time.Second), false); ok {
+	if _, ok := c.get(u, now.Add(10*time.Second), false, true); ok {
 		t.Error("the answer must expire after 10 seconds")
 	}
 }
