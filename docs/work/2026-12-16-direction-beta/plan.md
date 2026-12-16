@@ -57,5 +57,6 @@ Revert the PR; the live `/beta` returns to "1 January 2027".
 
 ## Needs the owner
 
-On 11 January 2027: set the repository variables `TESTFLIGHT_URL` (the public link) and `BETA_OPEN=1`, then re-run
-`deploy.yml` on `main` (docs/OPERATIONS.md → The site). Nothing for this PR.
+On 11 January 2027 set the repository variable `TESTFLIGHT_URL` (the public link). Alone it keeps the before state.
+On 12 January set `BETA_OPEN=1`, run `ci.yml` and then `deploy.yml` on `main` (docs/OPERATIONS.md → The site).
+Once both variables are set, any deploy opens the page. Nothing for this PR.

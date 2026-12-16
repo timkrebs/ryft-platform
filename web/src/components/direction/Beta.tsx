@@ -10,13 +10,16 @@ import { Icon, type IconName } from './Icon';
 import { Button, Card, CardTitle, IconTile, PageHeader, TableCard } from './Parts';
 import { DirectionFooter, DirectionNav } from './Shell';
 
-export function directionBetaMetadata(locale: Locale, open: boolean): Metadata {
+/** The TestFlight link when the beta is open and the link exists; otherwise null (the before state). */
+const joinLink = (open: boolean, testflightUrl: string | null) => (open && testflightUrl ? testflightUrl : null);
+
+export function directionBetaMetadata(locale: Locale, open: boolean, testflightUrl: string | null): Metadata {
   const t = messages(locale).beta;
   return {
     ...pageMetadata({ locale, path: '/preview/beta', noindex: true }),
     title: { absolute: brand(t.heading) },
     applicationName: brand(SITE_NAME),
-    description: brand(open ? t.description : t.preLaunch.description),
+    description: brand(joinLink(open, testflightUrl) ? t.description : t.preLaunch.description),
     alternates: undefined,
     openGraph: undefined,
     twitter: undefined,
@@ -172,7 +175,7 @@ export function DirectionBeta({
   testflightUrl: string | null;
 }) {
   const { beta: t, landing, footer } = messages(locale);
-  const joinUrl = open ? testflightUrl : null;
+  const joinUrl = joinLink(open, testflightUrl);
   const supportPage = localePath(locale, '/support');
   const supportEmail = SUPPORT_EMAIL ?? 'support@ryftlab.de';
 

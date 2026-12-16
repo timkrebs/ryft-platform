@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import de from '../messages/de.json';
 import en from '../messages/en.json';
-import { DirectionBeta } from '../src/components/direction/Beta';
+import { DirectionBeta, directionBetaMetadata } from '../src/components/direction/Beta';
 import { SkipLink } from '../src/components/direction/Shell';
 import trackers from '../src/content/trackers.json';
 import { localePath } from '../src/lib/i18n';
@@ -182,6 +182,20 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
         expect(page).not.toContain(publicCopy(copy));
       }
     }
+  });
+
+  it('keeps the before state, body and description, when the switch is on but no link exists', () => {
+    const doc = parseDocument(
+      renderToStaticMarkup(createElement(DirectionBeta, { locale, open: true, testflightUrl: null })),
+    );
+    expectState(doc, locale, t, date, false, null);
+    expect(directionBetaMetadata(locale, true, null).description).toBe(
+      publicCopy(t.beta.preLaunch.description),
+    );
+    expect(directionBetaMetadata(locale, true, URL).description).toBe(publicCopy(t.beta.description));
+    expect(directionBetaMetadata(locale, false, URL).description).toBe(
+      publicCopy(t.beta.preLaunch.description),
+    );
   });
 });
 
