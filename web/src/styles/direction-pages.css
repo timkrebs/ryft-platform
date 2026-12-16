@@ -1,0 +1,365 @@
+/* The Direction FAQ and fallback pages (web D33, step 9). */
+.dp-page {
+  /* Keep these in sync with the film values in direction-motion.css. */
+  --dx-ease-move: cubic-bezier(0.16, 1, 0.3, 1);
+  --dx-ease-fade: ease-out;
+  --dx-ease-back: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dx-scroll-per-s: 200px;
+  --dx-entry: 100px;
+  --dx-lag-90: 18px;
+  --dx-hero-lag: 90ms;
+  --dx-copy-rise: 24px;
+  --dx-copy-s: 0.65;
+  --dx-headline-rise: 44px;
+  --dx-headline-time: 1s;
+  --dx-tile-rise: 52px;
+  --dx-tile-s: 0.8;
+  --dx-icon-scale: 0.4;
+}
+
+.dp-faq .dx-page-header {
+  gap: 16px;
+  padding-block: 32px;
+}
+
+.dp-faq .dx-page-title {
+  max-width: none;
+  text-wrap: wrap;
+}
+
+.dp-faq-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 32px;
+}
+
+.dp-faq-grid .dx-toc-row,
+.dp-faq-grid .dx-toc-row summary {
+  border-radius: var(--dx-radius-sm);
+}
+
+.dp-faq-grid .dx-toc {
+  border-radius: var(--dx-radius-md);
+}
+
+.dp-faq-grid .dx-toc-list a:has(.dx-dot) {
+  color: var(--direction-carbon);
+  font-weight: var(--direction-type-link-weight);
+}
+
+.dp-faq-topics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 36px;
+}
+
+.dp-faq-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.dp-faq-topic {
+  margin: 0 0 4px;
+  font-size: var(--dx-card-title-size);
+  line-height: var(--dx-card-title-line);
+  font-weight: var(--direction-type-card-title-weight);
+}
+
+.dp-faq-item {
+  --dp-summary-start: 20px;
+  --dp-summary-end: 16px;
+  border-radius: var(--dx-radius-md);
+  background: var(--direction-pure);
+}
+
+.dp-faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 76px;
+  padding: 20px var(--dp-summary-end) 20px var(--dp-summary-start);
+  border-radius: inherit;
+  font-size: var(--direction-type-button-size);
+  line-height: var(--direction-type-button-line);
+  font-weight: var(--direction-type-button-weight);
+  overflow-wrap: anywhere;
+  list-style: none;
+  cursor: pointer;
+}
+
+.dp-faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.dp-faq-item[open] summary {
+  min-height: 60px;
+  padding-bottom: 4px;
+}
+
+.dp-faq-mark {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--direction-cloud);
+}
+
+.dp-faq-mark::before,
+.dp-faq-mark::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 1px;
+  background: var(--direction-carbon);
+}
+
+.dp-faq-mark::before {
+  width: 14px;
+  height: 2px;
+  margin: -1px 0 0 -7px;
+}
+
+.dp-faq-mark::after {
+  width: 2px;
+  height: 14px;
+  margin: -7px 0 0 -1px;
+}
+
+.dp-faq-item[open] .dp-faq-mark::after {
+  display: none;
+}
+
+.dp-faq-answer {
+  padding: 0 var(--dp-summary-start) 24px;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-body-size);
+  line-height: var(--direction-type-body-line);
+  overflow-wrap: anywhere;
+}
+
+.dp-faq-answer p,
+.dp-message-card p {
+  margin: 0;
+}
+
+.dp-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  font-size: var(--direction-type-link-size);
+  line-height: var(--direction-type-link-line);
+  font-weight: var(--direction-type-link-weight);
+  text-underline-offset: 4px;
+}
+
+.direction .dp-link {
+  color: var(--direction-carbon);
+}
+
+.dp-faq-support {
+  margin-top: 16px;
+  text-decoration: none;
+}
+
+.dp-faq-support:hover {
+  text-decoration: underline;
+}
+
+.dp-faq .dx-footer {
+  margin-top: 48px;
+}
+
+.dp-message main {
+  padding-top: 48px;
+}
+
+.dp-message .dp-message-card {
+  width: min(100%, 560px);
+  margin-inline: auto;
+  padding: 28px;
+  overflow-wrap: anywhere;
+}
+
+.dp-message-card .dx-tile {
+  margin-bottom: 28px;
+}
+
+.dp-message-card h1 {
+  margin: 0 0 12px;
+  font-size: var(--direction-type-h3-size-mobile);
+  line-height: var(--direction-type-h3-line-mobile);
+  font-weight: var(--direction-type-h3-weight);
+  letter-spacing: var(--direction-type-section-title-tracking);
+}
+
+.dp-message-card h2 {
+  margin: 0 0 8px;
+  font-size: var(--dx-card-title-size);
+  line-height: var(--dx-card-title-line);
+  font-weight: var(--direction-type-card-title-weight);
+}
+
+.dp-message-card p {
+  color: var(--direction-muted);
+  font-size: var(--direction-type-body-size);
+  line-height: var(--direction-type-body-line);
+}
+
+.dp-message-card p + p {
+  margin-top: 12px;
+}
+
+.dp-message-card section {
+  margin-top: 24px;
+}
+
+.dp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.dp-actions .dx-button {
+  flex: 1 1 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 56px;
+  padding-block: 12px;
+  text-align: center;
+  white-space: normal;
+}
+
+@media (min-width: 960px) {
+  .dp-faq .dx-page-header {
+    gap: 24px;
+    padding-block: 80px 62px;
+  }
+
+  .dp-faq-grid {
+    grid-template-columns: minmax(0, 280px) minmax(0, 1fr);
+    gap: 60px;
+  }
+
+  .dp-faq-topics {
+    gap: 48px;
+  }
+
+  .dp-faq-topic {
+    margin-bottom: 3px;
+  }
+
+  .dp-faq-item {
+    --dp-summary-start: 28px;
+    --dp-summary-end: 28px;
+    border-radius: var(--dx-radius-sm);
+  }
+
+  .dp-faq-answer {
+    padding-bottom: 26px;
+    padding-inline-end: 84px;
+  }
+
+  .dp-faq-support {
+    margin-top: 22px;
+  }
+
+  .dp-faq .dx-footer {
+    margin-top: 80px;
+  }
+
+  .dp-message main {
+    padding-top: 112px;
+  }
+
+  .dp-message .dp-message-card {
+    padding: 48px;
+  }
+
+  .dp-message-card h1 {
+    font-size: var(--direction-type-h3-size);
+    line-height: var(--direction-type-h3-line);
+  }
+
+  .dp-actions .dx-button {
+    flex: 0 1 auto;
+    min-height: 60px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .dp-page :is(.dx-pill, .dp-message-card) {
+      --dp-load-rise: var(--dx-copy-rise);
+      --dp-load-time: calc(var(--dx-copy-s) * 1s);
+    }
+
+    .dp-page .dx-page-title {
+      --dp-load-rise: var(--dx-headline-rise);
+      --dp-load-time: var(--dx-headline-time);
+      --dp-load-delay: var(--dx-hero-lag);
+    }
+
+    .dp-page :is(.dx-pill, .dx-page-title, .dp-message-card):not(:focus-within) {
+      transition:
+        transform var(--dp-load-time) var(--dx-ease-move),
+        opacity calc(var(--dp-load-time) * 0.66) var(--dx-ease-fade);
+      transition-delay: var(--dp-load-delay, 0ms);
+    }
+
+    @starting-style {
+      .dp-page :is(.dx-pill, .dx-page-title, .dp-message-card):not(:focus-within) {
+        opacity: 0;
+        transform: translateY(var(--dp-load-rise));
+      }
+    }
+
+    @keyframes dp-icon-pop {
+      from {
+        transform: scale(var(--dx-icon-scale));
+      }
+    }
+
+    .dp-message-card:not(:focus-within) .dx-tile {
+      animation: dp-icon-pop var(--dx-headline-time) var(--dx-ease-back) var(--dx-hero-lag) both;
+    }
+
+    @keyframes dp-arrive {
+      from {
+        transform: translateY(var(--dx-tile-rise));
+      }
+    }
+
+    @keyframes dp-reveal {
+      from {
+        opacity: 0;
+        animation-timing-function: var(--dx-ease-fade);
+      }
+
+      66%,
+      to {
+        opacity: 1;
+      }
+    }
+
+    .dp-rise {
+      --entrance-lag: calc(var(--dx-lag-90) * attr(data-entrance-order type(<number>), 0));
+      --dp-entry: calc(var(--dx-entry) + var(--entrance-lag, 0px));
+      --dp-end: calc(var(--dp-entry) + var(--dx-tile-s) * var(--dx-scroll-per-s));
+    }
+
+    .dp-rise:not(:focus-within):not(:target) {
+      animation:
+        dp-arrive 1s var(--dx-ease-move) both,
+        dp-reveal 1s linear both;
+      animation-timeline: view();
+      animation-range: cover var(--dp-entry) cover var(--dp-end);
+    }
+  }
+}

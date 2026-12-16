@@ -990,6 +990,20 @@ the film's timings (a scroll range has no duration; only the load animations in 
 5. *Both guards hold the load entrances too*, so an engine without scroll timelines shows a still hero, as the
    owner's rule asks of every start state.
 
+**Settled in step 9 (2026-12-16, by the lead under the owner's rule D9).** FAQ, Open in RYFT, Sticker and the
+404 page are `/preview/faq`, `/preview/open`, `/preview/sticker` and `/preview/not-found` (a 200 page with
+`noindex`; the real 404 stays `global-not-found.tsx` until the switch).
+1. *Open and Sticker get the navigation and footer as drawn*, although the live `/open` links nowhere into the
+   site. Nothing on the page reads the URL, and `referrer: no-referrer` stays, so a click never forwards an auth
+   callback's query.
+2. *The FAQ's contents card says "On this page"*, the site's own string; the drawing's "Topics" is not site copy.
+3. *The FAQ is grouped by topic in the drawn order* (Getting started, Scores and signals, Privacy and data), the
+   items in the order of `messages/en.json`, every item rendered ("How do I join?" too, which the drawing omits).
+   Question, answer and link are the live strings with only the name in capitals; a built-site test compares
+   them with `/faq` word for word.
+4. *The subpage motion values are a pinned copy* in `src/styles/direction-pages.css` (`.dp-page`), equal to
+   `direction-motion.css` by test, because an open sibling PR edits that file; the switch folds them together.
+
 **Settled in step 6 (2026-12-16, by the lead under the owner's rule D9).**
 The Direction previews use the live Beta build-time switch from web D27. The launch state requires both
 `BETA_OPEN=1` and a configured `TESTFLIGHT_URL`. The before state shows the Support button and a single
