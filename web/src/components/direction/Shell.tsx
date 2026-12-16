@@ -33,7 +33,7 @@ export function SkipLink() {
  * wordmark and the button (handover, open point 4). `home` is where the wordmark leads: inside the preview
  * it is a preview page, so the preview never links to a page that is not there yet.
  */
-export function DirectionNav({ home }: { home: string }) {
+export function DirectionNav({ home, how = PATHS.how }: { home: string; how?: string }) {
   return (
     <header className="dx-nav-wrap dx-container">
       <nav className="dx-nav" aria-label={t.a11y.mainNav}>
@@ -42,7 +42,7 @@ export function DirectionNav({ home }: { home: string }) {
         </a>
         <ul className="dx-nav-links">
           <li>
-            <a href={PATHS.how}>{t.nav.how}</a>
+            <a href={how}>{t.nav.how}</a>
           </li>
           <li>
             <a href={PATHS.science}>{t.nav.science}</a>
@@ -59,11 +59,11 @@ export function DirectionNav({ home }: { home: string }) {
   );
 }
 
-const GROUPS: { title: string; links: [label: string, href: string][] }[] = [
+const groups = (how: string): { title: string; links: [label: string, href: string][] }[] => [
   {
     title: t.direction.product,
     links: [
-      [t.nav.how, PATHS.how],
+      [t.nav.how, how],
       [t.nav.science, PATHS.science],
       [t.nav.beta, PATHS.beta],
     ],
@@ -86,8 +86,11 @@ const GROUPS: { title: string; links: [label: string, href: string][] }[] = [
   },
 ];
 
-/** Three link groups and three legal lines: the copyright, the wellness line, the no-tracking line. */
-export function DirectionFooter() {
+/**
+ * Three link groups and three legal lines: the copyright, the wellness line, the no-tracking line. `how` is where
+ * "How it works" leads: the home page's section by default, the page's own section on the landing page.
+ */
+export function DirectionFooter({ how = PATHS.how }: { how?: string }) {
   return (
     <footer className="dx-footer dx-container">
       <div className="dx-footer-top">
@@ -96,7 +99,7 @@ export function DirectionFooter() {
           <p className="dx-footer-tagline">{t.site.tagline}</p>
         </div>
         <nav className="dx-footer-groups" aria-label={t.a11y.footerNav}>
-          {GROUPS.map((group) => (
+          {groups(how).map((group) => (
             <div className="dx-footer-group" key={group.title}>
               <h2 className="dx-footer-heading">{group.title}</h2>
               <ul className="dx-footer-list">

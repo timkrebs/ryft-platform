@@ -39,6 +39,27 @@
     "faq": "FAQ",
     "copyright": "© {year} RYFT"
   },
+  "landing": {
+    "scoreList": "The four scores",
+    "inputsAndWeights": "Inputs and weights",
+    "journalWith": "With",
+    "journalWithout": "Without",
+    "betaOpens": "Public beta · opens 1 January 2027",
+    "betaDetails": "Beta details",
+    "betaLeadSoon": "It will be free, places will be limited, and the app will change often.",
+    "howBodies": [
+      "Any watch or ring that writes heart rate and sleep to Apple Health.",
+      "Only the data types you allow, and only after you consent.",
+      "Recovery compares last night with your own baseline. Readiness combines it with your sleep into the number at the top of Today."
+    ],
+    "privacyExport": "You can export your data or delete your account in the app.",
+    "alt": {
+      "today": "RYFT's Today screen with sample data: Recovery 82 percent, Strain 12 percent of target, Sleep 91 percent over 7 hours 32 minutes, and a heart rate variability of 68 milliseconds.",
+      "sleep": "RYFT's Sleep screen with sample data: a sleep score of 91 percent, 7 hours 32 minutes asleep in deep, light, REM and awake stages, and efficiency, heart rate variability, respiratory rate and sleep debt.",
+      "health": "RYFT's Health screen with sample data: My Focus with heart rate variability selected, 68 milliseconds, and a resting heart rate of 53 beats per minute, each with a trend line.",
+      "train": "A strength session in RYFT with sample data: bench press, exercise 2 of 5, four sets of 60 kilograms for 8 repetitions, the first two checked off."
+    }
+  },
   "styleguide": {
     "title": "Styleguide",
     "description": "ryft's web tokens and components, generated from the app."
