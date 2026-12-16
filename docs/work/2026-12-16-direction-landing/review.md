@@ -49,5 +49,7 @@ width (220 for a score, 240 for a step), the column counts and that no text over
 
 - The footer change is in `direction.css` (#408's file); the other new code is `direction-landing.css`, `Landing.tsx`,
   `Picture.tsx` and `copy.ts`.
+- The hero glow is paler than drawn (Volt at 25 %, not 55 %): at the drawn strength the muted lead drops below
+  4.5:1 where it overlaps the glow at narrow widths (code review finding 3). Choice.
 - Weights: `content/science/en.mdx`'s model is checked against `SCORING.md`; the Recovery and Readiness weights against
   `ARCHITECTURE.md`, `SCORING.md` (the two largest) and the science page's table.

@@ -47,12 +47,14 @@ function SectionHead({
 }
 
 /** Where the join buttons lead, and what they say, before and after the beta opens (as /beta does, at build time). */
-const BETA = {
-  hero: BETA_OPEN ? t.direction.join : t.landing.betaDetails,
-  card: BETA_OPEN ? t.beta.join.title : t.landing.betaDetails,
-  label: BETA_OPEN ? t.beta.title : t.landing.betaOpens,
-  lead: BETA_OPEN ? t.home.redesign.betaIntro : t.landing.betaLeadSoon,
-};
+// `brand()` on every state: the open state's strings are the live site's, which still write the lower-case name.
+export const betaCopy = (open: boolean) => ({
+  hero: brand(open ? t.direction.join : t.landing.betaDetails),
+  card: brand(open ? t.beta.join.title : t.landing.betaDetails),
+  label: brand(open ? t.beta.title : t.landing.betaOpens),
+  lead: brand(open ? t.home.redesign.betaIntro : t.landing.betaLeadSoon),
+});
+const BETA = betaCopy(BETA_OPEN);
 
 export function Hero() {
   const r = t.home.redesign;

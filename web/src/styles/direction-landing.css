@@ -73,9 +73,11 @@
   height: 640px;
   background: radial-gradient(
     ellipse 70% 60% at 70% 30%,
-    color-mix(in srgb, var(--direction-volt) 55%, transparent),
+    color-mix(in srgb, var(--direction-volt) 25%, transparent),
     transparent
   );
+  /* 25 %, not the drawn 55 %: the hero's muted lead can sit on the centre at narrow widths, and muted text keeps
+     4.5:1 only below about 30 % of Volt over Cloud (tests/direction-landing.test.ts holds it). */
   pointer-events: none;
 }
 

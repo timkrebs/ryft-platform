@@ -1,5 +1,5 @@
 // The app pictures of the landing page (web D33 step 4): AVIF and WebP in three widths from
-// `scripts/direction-images.mjs` (`make web-direction-images`), committed in public/direction/. The widths
+// `scripts/direction-images.mjs`, which `prebuild` runs into the git-ignored public/direction/. The widths
 // below are that script's; tests/direction-landing.test.ts holds the two together and checks the files.
 
 export const PICTURES = {

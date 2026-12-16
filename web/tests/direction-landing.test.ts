@@ -171,11 +171,19 @@ describe('direction-landing.css: text and contrast', () => {
 
   const carbon = tone('carbon');
   const pure = tone('pure');
+  // The hero's lead and facts sit on the glow: Volt at its centre share over Cloud.
+  const glowShare = Number(/\.dl-glow\s*\{[^}]*?var\(--direction-volt\) (\d+)%/.exec(CSS)![1]) / 100;
   // The pairs the page makes: text on the page, on a card, on the panels, on the Volt card, on the Carbon card
   // with its translucent layers (the Pure share over Carbon).
   const pairs: [string, Rgb, Rgb][] = [
     ['carbon on cloud (the page, the FAQ mark)', carbon, tone('cloud')],
     ['muted on cloud (the lead, the notes, the panels)', tone('muted'), tone('cloud')],
+    [
+      'muted on the hero glow at its centre (Volt over Cloud)',
+      tone('muted'),
+      over(tone('volt'), glowShare, tone('cloud')),
+    ],
+    ['carbon on the hero glow at its centre', carbon, over(tone('volt'), glowShare, tone('cloud'))],
     ['carbon on pure (the cards)', carbon, pure],
     ['muted on pure (card text, FAQ answers)', tone('muted'), pure],
     ['carbon on volt (the primary button, the beta card)', carbon, tone('volt')],
@@ -388,6 +396,18 @@ describe('the copy', () => {
     // The five FAQ questions are the site's list's, in capitals for the name.
     for (const q of FAQ_QUESTIONS) expect(t.home.faq.items.map((i) => brand(i.q))).toContain(q);
     expect(FAQ_QUESTIONS).toHaveLength(5);
+  });
+
+  // CI builds one beta state only; this holds the other one too (the open state's strings say "ryft" today).
+  it('writes the name in capitals in both beta states', async () => {
+    const { betaCopy } = await import('../src/components/direction/Landing');
+    for (const open of [false, true]) {
+      for (const [key, value] of Object.entries(betaCopy(open))) {
+        expect(value, `${open ? 'open' : 'soon'}.${key}`).not.toMatch(/\bryft\b/);
+        expect(value.length, `${open ? 'open' : 'soon'}.${key}`).toBeGreaterThan(0);
+      }
+    }
+    expect(betaCopy(true).lead).toContain('RYFT');
   });
 
   it('writes the name in capitals', () => {
