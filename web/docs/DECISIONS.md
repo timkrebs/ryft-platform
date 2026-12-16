@@ -1005,3 +1005,32 @@ from two readings of the app.
 
 Would change if the app's icon moves off Volt (the check names another Direction colour, by the owner's
 decision), or the app makes Volt a colour set (then the tile is checked against the generated token).
+
+## D35 — The Direction tokens: generated colours, one hand-written type file (2026-12-15; D33 step 2b)
+
+**Colours.** `scripts/tokens.mjs` reads `Ryft/Direction/Design/DirectionColor.swift` at the pin with D34's parser
+(`scripts/lib/direction-colors.mjs`), so the icon's tile and the tokens are one reading of the app. It writes the
+app's ten `DirectionColorToken` values (cloud, pure, carbon, volt, recovery, sleep, strain, muted, hairline,
+inactive) and the one tint `handover.md` names (icon tiles, "Volt at 50 %": `volt-50`) next to the old palette:
+`--direction-*` in `tokens.css`, `direction.{colors,tints}` in `tokens.json`, `.swatch-direction-*` in
+`swatches.css`. Nothing old is renamed or removed; no page uses them before the switch. The tint's opacity is the
+only number the web adds; a new tint is a line in `DIRECTION_TINTS` with the handover's words beside it. The
+app's shadow ink (`shadowInkHex`) is not a token: the web handover names no shadow. `tokens.mjs` now also takes
+`--app <dir>`, like `icons.mjs`.
+
+**Contrast.** `tests/direction.test.ts` holds the text tokens (carbon, muted) to 4.5:1 on Pure and Cloud, and the
+owner's rule: Volt, Recovery and Strain are never text on Pure or Cloud, so the test fails if one of them joins
+the text list, and it pins why (each is under 4.5:1 on a ground). The list is a contract, not a scan: no page
+uses the tokens yet, so the page steps set text only in its colours, and a page-level check comes with the first
+page. The test also fails when the generated values differ from the app (with the app present; in CI it is at
+the pin), alongside `tokens:check`; a missing app skips outside CI, a file the parser can't read always fails.
+
+**Type.** The web type scale has no counterpart in the app (D33): it lives in `src/styles/direction-type.css` only,
+typed from `handover.md` → Tokens and type and → Subpages, as `--direction-type-*` with a desktop and a `-mobile`
+value per style. It picks no breakpoint and sets no colour. Where the handover gives no line height (H3, card
+title, score, the small styles) or no weight (H2 on dark, call to action, the page and section titles, body,
+caption), the property is absent, not guessed: the page step decides it and amends this entry. The handover's
+one mobile value for the three body sizes (15 / 22) is read as all three.
+
+Would change if the app adds a Direction type scale or colour sets (then both are generated), or the handover
+names another tint.

@@ -1,0 +1,99 @@
+/*
+ * The Direction web type scale (web D33, D35): the text styles `Direction Web/*` of the design package,
+ * docs/work/2026-12-15-direction-web/handover.md → "Tokens and type" and → "Subpages" (page header,
+ * section titles). The app has no counterpart: its Direction type is for a phone, not for these sizes.
+ * So this is the one web file the scale lives in, typed from the handover, not generated. The colours
+ * are generated (`--direction-*` in tokens.css); none is set here.
+ *
+ * Every style has a desktop and a mobile value; the breakpoint is the build's choice, not this file's.
+ * Sizes and line heights are px at 1440 (desktop) and 390 (mobile) wide frames. Tracking is in em (the
+ * handover's per cent of the size). Where the handover gives no line height or weight, the property is
+ * left out rather than guessed; the step that builds a page decides it there.
+ * Used by no page until the switch: the old site stays live (handover, owner's decision 3).
+ */
+:root {
+  /* Display: 96 / 96 Semibold, −3.5 % · mobile 52 / 54 */
+  --direction-type-display-size: 96px;
+  --direction-type-display-line: 96px;
+  --direction-type-display-size-mobile: 52px;
+  --direction-type-display-line-mobile: 54px;
+  --direction-type-display-weight: 600;
+  --direction-type-display-tracking: -0.035em;
+
+  /* H2: 56 / 60 Semibold, −2.5 % · mobile 36 / 40 */
+  --direction-type-h2-size: 56px;
+  --direction-type-h2-line: 60px;
+  --direction-type-h2-size-mobile: 36px;
+  --direction-type-h2-line-mobile: 40px;
+  --direction-type-h2-weight: 600;
+  --direction-type-h2-tracking: -0.025em;
+
+  /* H2 on dark: 52 / 56 · mobile 36 / 40 */
+  --direction-type-h2-dark-size: 52px;
+  --direction-type-h2-dark-line: 56px;
+  --direction-type-h2-dark-size-mobile: 36px;
+  --direction-type-h2-dark-line-mobile: 40px;
+
+  /* Call to action: 64 / 68 · mobile 44 / 46 */
+  --direction-type-cta-size: 64px;
+  --direction-type-cta-line: 68px;
+  --direction-type-cta-size-mobile: 44px;
+  --direction-type-cta-line-mobile: 46px;
+
+  /* Subpages: page header 64 / 68 · mobile 44 / 46; section title 36 / 40 on both */
+  --direction-type-page-title-size: 64px;
+  --direction-type-page-title-line: 68px;
+  --direction-type-page-title-size-mobile: 44px;
+  --direction-type-page-title-line-mobile: 46px;
+  --direction-type-section-title-size: 36px;
+  --direction-type-section-title-line: 40px;
+  --direction-type-section-title-size-mobile: 36px;
+  --direction-type-section-title-line-mobile: 40px;
+
+  /* H3: 28 Semibold · mobile 24 */
+  --direction-type-h3-size: 28px;
+  --direction-type-h3-size-mobile: 24px;
+  --direction-type-h3-weight: 600;
+
+  /* Card title: 22 Semibold · mobile 20 */
+  --direction-type-card-title-size: 22px;
+  --direction-type-card-title-size-mobile: 20px;
+  --direction-type-card-title-weight: 600;
+
+  /* Score: 72 Semibold, −3 % · mobile 72 */
+  --direction-type-score-size: 72px;
+  --direction-type-score-size-mobile: 72px;
+  --direction-type-score-weight: 600;
+  --direction-type-score-tracking: -0.03em;
+
+  /* Lead: 20 / 30 Regular · mobile 17 / 26 */
+  --direction-type-lead-size: 20px;
+  --direction-type-lead-line: 30px;
+  --direction-type-lead-size-mobile: 17px;
+  --direction-type-lead-line-mobile: 26px;
+  --direction-type-lead-weight: 400;
+
+  /* Body large 18 / 28, body 16 / 24, body small 15 / 22 · mobile 15 / 22 for all three */
+  --direction-type-body-large-size: 18px;
+  --direction-type-body-large-line: 28px;
+  --direction-type-body-size: 16px;
+  --direction-type-body-line: 24px;
+  --direction-type-body-small-size: 15px;
+  --direction-type-body-small-line: 22px;
+  --direction-type-body-large-size-mobile: 15px;
+  --direction-type-body-large-line-mobile: 22px;
+  --direction-type-body-size-mobile: 15px;
+  --direction-type-body-line-mobile: 22px;
+  --direction-type-body-small-size-mobile: 15px;
+  --direction-type-body-small-line-mobile: 22px;
+
+  /* Button 17 and 16 Semibold, link 15 Medium, label 14 Medium, caption 13 · the same on mobile */
+  --direction-type-button-size: 17px;
+  --direction-type-button-small-size: 16px;
+  --direction-type-button-weight: 600;
+  --direction-type-link-size: 15px;
+  --direction-type-link-weight: 500;
+  --direction-type-label-size: 14px;
+  --direction-type-label-weight: 500;
+  --direction-type-caption-size: 13px;
+}
