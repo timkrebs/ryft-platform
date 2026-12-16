@@ -391,15 +391,35 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Score.ScoringState = states[0].ScoringState
 	if len(scores) > 0 {
-		// Net energy last: its diary read runs after every required read of the route (D310).
+		// The optional net energy and driver reads run after every required read of the route.
 		energy := []model.DailyScore{out.Score}
 		if err := h.withDayEnergy(ctx, user, day, day, now, energy); err != nil {
 			httpx.Fail(w, r, err)
 			return
 		}
 		out.Score.Energy = energy[0].Energy
+		out.Score.Drivers = h.dayDrivers(r, day)
+	} else {
+		drivers := []model.Driver{}
+		out.Score.Drivers = &drivers
 	}
 	httpx.WriteJSON(w, 200, out)
+}
+
+func (h *handler) dayDrivers(r *http.Request, day string) *[]model.Driver {
+	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
+	defer cancel()
+	rows, err := h.st.DriverDays(ctx, userOf(r).ID, day)
+	if err != nil || ctx.Err() != nil {
+		reason := "read_error"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "deadline"
+		}
+		h.log.Warn("drivers unavailable", "reason", reason)
+		return nil
+	}
+	drivers := scoring.Drivers(day, rows)
+	return &drivers
 }
 
 // sleepPlan is the Sleep Planner: bedtimes for a wake time, from tonight's need.

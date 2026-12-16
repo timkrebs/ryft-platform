@@ -935,6 +935,30 @@ The 15-minute pass's behind-history check (`store.BehindHistoryDays`) counts res
 does not take a carried day for a missing one. For `calibrating_reason`, a carried resting HR is not the day's own
 signal either (`DayRHR`).
 
+## Usual range per driver (D437)
+
+`scoring.Drivers` compares a stored value with its own recent history for `GET /v1/days/{day}`. HRV, resting HR,
+sleep performance and respiratory rate use the requested day and the preceding 30 calendar days (day − 30
+through day − 1). Previous-day strain uses the stored value from day − 1 and its preceding 30 days (day − 31
+through day − 2). A missing or invalid current value omits the driver. HRV, resting HR and respiratory rate need
+a positive value. Sleep performance and strain also accept zero.
+
+The usual range runs from the 20th to the 80th percentile of the usable values. Sort them and linearly interpolate
+at ranks `(n − 1) × 0.2` and `(n − 1) × 0.8` from zero (Hyndman–Fan type 7). The middle 60% is robust to a single
+sick night or a long-haul flight and needs no normality assumption for bounded or skewed measures like sleep
+performance and strain. The range and position need at least 14 usable days, otherwise both are `null`.
+`usual.days` counts usable values only.
+
+HRV history uses the selected day's metric (SDNN or RMSSD). Legacy rows with no metric are read as SDNN. A carried
+resting HR is excluded as both a current and historical value (D434). In-bed-only nights are excluded from sleep
+performance history. The current day's estimated sleep performance can still be compared, with `sleep_estimated`
+on the score.
+
+Round value and bounds half away from zero, to whole numbers for HRV, resting HR and sleep performance and to
+one decimal for strain and respiratory rate. Compare those displayed numbers for `below`, `within` or `above`.
+Equality with either bound counts as `within`. Recovery z-scores still use their existing means and standard
+deviations. The API computes the ranges on read and leaves all stored scores and the model version unchanged.
+
 ## Calibrating and its reason
 
 Recovery compares each overnight signal with readings from the **last 30 calendar days** before the scored day
