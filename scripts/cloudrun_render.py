@@ -52,7 +52,7 @@ KEYS = {
     "SENTRY_ENABLED": (True, r"off|on", "off or on"),
     "SENTRY_DSN_VERSION": (True, r"[1-9][0-9]*", "a positive Secret Manager version number"),
     "SENTRY_ENVIRONMENT": (True, r"[a-z][a-z0-9-]{0,31}", "a lowercase environment name (1 to 32 characters)"),
-    "SENTRY_TEST_EVENT": (False, r"[A-Za-z0-9._-]{1,64}", "a short deploy label (letters, digits, dot, underscore or hyphen)"),
+    "SENTRY_TEST_EVENT": (False, r"on", "on or empty"),
     "SENTRY_TRACES_SAMPLE_RATE": (True, r"0(?:\.[0-9]+)?|1(?:\.0+)?", "a decimal in [0,1]"),
     # The beta gate (D87, D238), api and ingest only: lower case, as committed; unset is no option here,
     # so the mode in force is always the one in git, never the code's default.
@@ -176,7 +176,8 @@ def read_config(path, lint):
         if v == "":
             errs.append(f"{path}: {k} is empty: {what}")
         elif not re.fullmatch(rx, v):
-            errs.append(f"{path}: {k}={v!r} does not have the shape {what}")
+            setting = k if k == "SENTRY_TEST_EVENT" else f"{k}={v!r}"
+            errs.append(f"{path}: {setting} does not have the shape {what}")
         elif k == "APP_ATTEST_EXEMPT_USERS" and len(set(v.split(","))) != v.count(",") + 1:
             errs.append(f"{path}: APP_ATTEST_EXEMPT_USERS names an account twice: each id once")
         elif k == "CONNECT_PROVIDERS" and "fake" in v.split(","):

@@ -74,10 +74,9 @@ func maskText(value string) string {
 func scrubEvent(event *sentry.Event) *sentry.Event {
 	tags := scrubTags(event.Tags)
 	message := maskText(event.Message)
-	// Only the fixed startup diagnostic may carry an operator's deploy label.
-	if label := event.Tags["test_label"]; event.Type == "" && event.Message == testEventMessage && releaseName.MatchString(label) {
+	// Preserve the fixed startup message after applying the ordinary tag scrubber.
+	if event.Type == "" && event.Message == testEventMessage {
 		message = testEventMessage
-		tags["test_label"] = label
 	}
 	route := routeTag(tags["route"])
 	clean := &sentry.Event{

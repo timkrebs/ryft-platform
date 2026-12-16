@@ -222,9 +222,11 @@ Transactions require successful authentication or provider verification. Health 
 responses and expected 503s send no transactions. Events exclude request and user data, and
 diagnostic text is scrubbed before delivery. The services queue events asynchronously and flush
 at shutdown. On Cloud Run, `SENTRY_ENABLED=on` supplies each service with a numbered version
-of the dedicated `sentry-dsn-server` secret. With Sentry enabled, a non-empty
-`SENTRY_TEST_EVENT` sends one scrubbed `sentry test event` per process start, tagged with the
-service and the deploy label. See [OPERATIONS → Sentry](OPERATIONS.md#sentry) for activation and rotation.
+of the dedicated `sentry-dsn-server` secret. With Sentry enabled, `SENTRY_TEST_EVENT=on`
+attempts to send one scrubbed `sentry test event` per process start. The event has a
+`service` tag and its release is the deployed git SHA. Unset and empty values
+leave the switch off. See
+[OPERATIONS → Sentry](OPERATIONS.md#sentry) for activation and rotation.
 
 ### Cost (a month)
 

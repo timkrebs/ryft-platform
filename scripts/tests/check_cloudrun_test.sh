@@ -199,15 +199,15 @@ bad "a wrong Sentry secret version" "SENTRY_DSN pins version '8', want SENTRY_DS
 add migrate.yaml 'name: LOG_LEVEL,' "$sentry_pin"
 bad "Sentry in the migrate job" "SENTRY_DSN from sentry-dsn-server is not in"
 
-baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=beta-check.1'
-ok "Sentry test label configured on all four services"
+baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=on'
+ok "Sentry test switch configured on all four services"
 drop scoring.yaml 'name: SENTRY_TEST_EVENT,'
-bad "missing Sentry test label row" "SENTRY_TEST_EVENT is missing"
-baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=beta-check.1'
-edit scoring.yaml 'name: SENTRY_TEST_EVENT,' '${SENTRY_TEST_EVENT}' 'different-label'
-bad "a Sentry test label bypasses config.env" "want 'beta-check.1'"
+bad "missing Sentry test switch row" "SENTRY_TEST_EVENT is missing"
+baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=on'
+edit scoring.yaml 'name: SENTRY_TEST_EVENT,' '${SENTRY_TEST_EVENT}' ''
+bad "a Sentry test switch bypasses config.env" "want 'on'"
 add migrate.yaml 'name: LOG_LEVEL,' '- { name: SENTRY_TEST_EVENT, value: "" }'
-bad "Sentry test label in the migrate job" "SENTRY_TEST_EVENT is not in"
+bad "Sentry test switch in the migrate job" "SENTRY_TEST_EVENT is not in"
 
 # design §3: limits, scaling, billing.
 edit api.yaml 'limits: {' 'memory: 512Mi' 'memory: 1Gi'

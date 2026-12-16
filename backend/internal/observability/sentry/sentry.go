@@ -10,7 +10,6 @@ import (
 	"os"
 	"regexp"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -87,10 +86,11 @@ func Init(ctx context.Context, service string, log *slog.Logger) (*Monitor, func
 	if err != nil {
 		return nil, nil, err
 	}
+	testEvent := startupTestEnabled(ctx, log)
 	if cfg.dsn == "" {
 		return nil, func() bool { return true }, nil
 	}
-	client, err := initClient(ctx, log, clientOptions(service, cfg))
+	client, err := initClient(ctx, log, clientOptions(service, cfg), testEvent)
 	if err != nil {
 		// SDK errors may include the invalid value.
 		return nil, nil, errors.New("could not initialize Sentry")
@@ -98,13 +98,20 @@ func Init(ctx context.Context, service string, log *slog.Logger) (*Monitor, func
 	return &Monitor{client: client}, func() bool { return client.Flush(FlushTimeout) }, nil
 }
 
-func initClient(ctx context.Context, log *slog.Logger, opts sentry.ClientOptions) (*sentry.Client, error) {
-	label := strings.TrimSpace(os.Getenv("SENTRY_TEST_EVENT"))
-	if label == "" {
-		return sentry.NewClient(opts)
-	}
-	if !releaseName.MatchString(label) {
+func startupTestEnabled(ctx context.Context, log *slog.Logger) bool {
+	switch os.Getenv("SENTRY_TEST_EVENT") {
+	case "on":
+		return true
+	case "":
+		return false
+	default:
 		log.WarnContext(ctx, "invalid SENTRY_TEST_EVENT")
+		return false
+	}
+}
+
+func initClient(ctx context.Context, log *slog.Logger, opts sentry.ClientOptions, testEvent bool) (*sentry.Client, error) {
+	if !testEvent {
 		return sentry.NewClient(opts)
 	}
 
@@ -123,7 +130,7 @@ func initClient(ctx context.Context, log *slog.Logger, opts sentry.ClientOptions
 	event := &sentry.Event{
 		Message: testEventMessage,
 		Level:   sentry.LevelInfo,
-		Tags:    map[string]string{"service": opts.ServerName, "test_label": label},
+		Tags:    map[string]string{"service": opts.ServerName},
 	}
 	// Flush reports that the queue drained. The HTTP result tells us if Sentry accepted it.
 	if client.CaptureEvent(event, nil, nil) == nil || !client.FlushWithContext(deadline) || !delivery.accepted.Load() {

@@ -199,13 +199,13 @@ for rate in 0 1 1.0; do
   setcfg SENTRY_ENABLED on
   setcfg SENTRY_DSN_VERSION 7
   setcfg SENTRY_ENVIRONMENT staging-eu2
-  setcfg SENTRY_TEST_EVENT beta-check.1
+  setcfg SENTRY_TEST_EVENT on
   setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
   render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry on with sample rate $rate failed"
   for svc in api ingest scoring notify; do
     has "$svc.yaml" 'name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, key: "7" } } }'
     has "$svc.yaml" 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
-    has "$svc.yaml" 'name: SENTRY_TEST_EVENT, value: "beta-check.1" }'
+    has "$svc.yaml" 'name: SENTRY_TEST_EVENT, value: "on" }'
     has "$svc.yaml" "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
   done
   if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi
@@ -217,6 +217,15 @@ for mode in yes On ""; do
   setcfg SENTRY_ENABLED "$mode"
   bad "invalid Sentry activation mode" "SENTRY_ENABLED" "${R[@]}" --out "$out" "${D[@]}"
 done
+for mode in off ON 12345678-1234-4321-8765-123456789abc; do
+  setcfg SENTRY_TEST_EVENT "$mode"
+  rc=0
+  o=$(render "${R[@]}" --lint 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "invalid Sentry test switch was accepted"
+  case $o in *"SENTRY_TEST_EVENT does not have the shape on or empty"*) ;; *) fail "missing Sentry test switch diagnostic" ;; esac
+  case $o in *"$mode"*) fail "Sentry test switch diagnostic echoed its value" ;; esac
+done
+setcfg SENTRY_TEST_EVENT ""
 setcfg SENTRY_ENABLED -
 bad "missing Sentry activation flag" "SENTRY_ENABLED is missing" "${R[@]}" --lint
 for version in latest 0 -1 01 1.5 ""; do

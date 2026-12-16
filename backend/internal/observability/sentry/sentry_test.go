@@ -117,7 +117,7 @@ func TestNoDataCollection(t *testing.T) {
 
 func TestDisabled(t *testing.T) {
 	t.Setenv("SENTRY_DSN", "")
-	t.Setenv("SENTRY_TEST_EVENT", "beta-check")
+	t.Setenv("SENTRY_TEST_EVENT", "on")
 	t.Setenv("SENTRY_ENVIRONMENT", "")
 	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "")
 	// No client exists to send anything: Init returns no monitor, the middleware is the
@@ -146,45 +146,63 @@ func TestDisabled(t *testing.T) {
 }
 
 func TestStartupTestEvent(t *testing.T) {
+	const privateLabel = "12345678-1234-4321-8765-123456789abc"
+	const release = "abcd1234abcd1234abcd1234abcd1234abcd1234"
 	for _, tt := range []struct {
-		name, label string
+		name, value string
 		status      int
 		wantEvent   bool
 		wantWarn    string
 	}{
 		{name: "absent"},
 		{name: "empty"},
-		{name: "whitespace", label: " \t "},
-		{name: "invalid", label: "bad label", wantWarn: "invalid SENTRY_TEST_EVENT"},
-		{name: "too long", label: strings.Repeat("a", 65), wantWarn: "invalid SENTRY_TEST_EVENT"},
-		{name: "accepted", label: "\tBeta-1.check_2 ", status: http.StatusOK, wantEvent: true},
-		{name: "rejected", label: "Beta-1.check_2", status: http.StatusForbidden, wantEvent: true, wantWarn: "sentry test event delivery failed"},
-		{name: "redirect", label: "Beta-1.check_2", status: http.StatusTemporaryRedirect, wantEvent: true, wantWarn: "sentry test event delivery failed"},
-		{name: "offline", label: "Beta-1.check_2", wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "off", value: "off", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "uppercase", value: "ON", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "padded", value: " on ", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "uuid", value: privateLabel, wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "accepted", value: "on", status: http.StatusOK, wantEvent: true},
+		{name: "rejected", value: "on", status: http.StatusForbidden, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "redirect", value: "on", status: http.StatusTemporaryRedirect, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "offline", value: "on", wantEvent: true, wantWarn: "sentry test event delivery failed"},
 		{name: "cleared after enabling"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("SENTRY_TEST_EVENT", tt.label)
+			t.Setenv("SENTRY_TEST_EVENT", tt.value)
 			if tt.name == "absent" {
 				if err := os.Unsetenv("SENTRY_TEST_EVENT"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			opts := clientOptions("scoring", settings{dsn: testDSN(), environment: "local", rate: 1})
-			var events []*sentry.Event
+			opts := clientOptions("scoring", settings{dsn: testDSN(), environment: "local", release: release, rate: 1})
 			scrub := opts.BeforeSend
 			opts.BeforeSend = func(e *sentry.Event, h *sentry.EventHint) *sentry.Event {
 				e.User = sentry.User{ID: "private account data"}
 				e.Request = &sentry.Request{URL: "https://example.invalid/private"}
-				e = scrub(e, h)
-				events = append(events, e)
-				return e
+				e.Tags["test_label"] = privateLabel
+				return scrub(e, h)
 			}
 			var attempts atomic.Int32
 			opts.HTTPTransport = fixtureRoundTripper(func(r *http.Request) (*http.Response, error) {
 				attempts.Add(1)
 				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > FlushTimeout {
 					t.Error("startup delivery exceeds the flush deadline")
+				}
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("reading startup envelope: %v", err)
+				}
+				lines := bytes.SplitN(raw, []byte("\n"), 3)
+				var event sentry.Event
+				if len(lines) != 3 || json.Unmarshal(lines[2], &event) != nil {
+					t.Error("startup envelope has no event")
+				} else if event.Message != testEventMessage || event.Level != sentry.LevelInfo ||
+					event.Release != release || len(event.Tags) != 1 || event.Tags["service"] != "scoring" {
+					t.Error("unexpected startup event payload")
+				}
+				for _, value := range []string{strconv.Quote(tt.value), privateLabel, "test_label", "private account data", "example.invalid"} {
+					if bytes.Contains(raw, []byte(value)) {
+						t.Error("startup envelope contains raw input or private data")
+					}
 				}
 				if tt.status == 0 {
 					return nil, errors.New("private transport detail")
@@ -196,7 +214,8 @@ func TestStartupTestEvent(t *testing.T) {
 				return &http.Response{StatusCode: tt.status, Header: header, Body: http.NoBody}, nil
 			})
 			var logs bytes.Buffer
-			client, err := initClient(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)), opts)
+			log := slog.New(slog.NewJSONHandler(&logs, nil))
+			client, err := initClient(t.Context(), log, opts, startupTestEnabled(t.Context(), log))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,26 +224,19 @@ func TestStartupTestEvent(t *testing.T) {
 			if tt.wantEvent {
 				wantEvents = 1
 			}
-			if len(events) != wantEvents || attempts.Load() != int32(wantEvents) {
-				t.Fatalf("got %d events and %d attempts, want %d", len(events), attempts.Load(), wantEvents)
-			}
-			if tt.wantEvent {
-				e := events[0]
-				if e == nil || e.Message != "sentry test event" || e.Level != sentry.LevelInfo ||
-					len(e.Tags) != 2 || e.Tags["service"] != "scoring" || e.Tags["test_label"] != "Beta-1.check_2" {
-					t.Fatalf("unexpected startup event: %+v", e)
-				}
-				assertAbsent(t, e, `"user"`, `"request"`, `"device"`, `"extra"`, "private account data", "example.invalid")
+			if attempts.Load() != int32(wantEvents) {
+				t.Fatalf("got %d attempts, want %d", attempts.Load(), wantEvents)
 			}
 			if tt.wantWarn == "" {
 				if logs.Len() != 0 {
 					t.Errorf("unexpected startup log: %s", &logs)
 				}
-			} else if !strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), tt.wantWarn) {
+			} else if strings.Count(logs.String(), "\n") != 1 ||
+				!strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), tt.wantWarn) {
 				t.Errorf("missing warning %q: %s", tt.wantWarn, &logs)
 			}
 			if strings.Contains(logs.String(), "private transport detail") ||
-				(tt.label != "" && strings.Contains(logs.String(), tt.label)) {
+				(tt.value != "" && strings.Contains(logs.String(), tt.value)) {
 				t.Error("startup warning logged raw input or a transport error")
 			}
 		})
