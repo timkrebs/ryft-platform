@@ -179,9 +179,10 @@ and a grant for `meal_photo`. The app requests the meal-photo choice separately.
 
 Use the admin flag route with `adm` and `API` from **Feature flags** below. Read the current flag first.
 A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
-when enabled. Keep `rollout_pct: 0` and use the allow-list until privacy 2026-12-17 is in force and
-`PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Accounts eligible only by percentage need a
-meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17.
+when enabled. Keep `rollout_pct: 0` and use the allow-list until a privacy version that names public
+meal-photo access is in force. 2026-12-17, in force with D440, does not: it is the beta-scope text, and
+under it the API refuses meal photos. Accounts eligible only by percentage need a meal-photo grant under a
+version that names public access (`model.NamesMealPhotoPublic`).
 Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
 
 ```bash
@@ -6682,6 +6683,8 @@ table. App Review buys in the sandbox against production. `accept` is for local 
    `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
    If the photo rollout is still at 0 %, put this account on the photo flag's allow-list for the check.
    Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
+   While privacy 2026-12-17 is in force (D440), skip the photo and diary part: that version names neither,
+   so the API refuses both under its grant. The Plus purchase check above is the whole check then.
 
 ### App Store release cutover
 

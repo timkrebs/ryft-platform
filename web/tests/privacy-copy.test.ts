@@ -140,12 +140,14 @@ it('the withdrawal answer carries the consent withdrawal details of privacy §8'
   );
   expect(withdrawal.a).toContain('a withdrawal of either consent');
   expect(withdrawal.a).toContain('deletes the drafts, markers and request records at once');
-  // One sentence ties both lists to their deletion at the health-data withdrawal, as §8 does.
-  const deleting = sentences(withdrawal.a).filter((sentence) => sentence.includes(coach));
-  expect(deleting).toHaveLength(1);
-  expect(deleting[0]).toMatch(/^Withdrawing your health-data consent also deletes at once /);
-  expect(deleting[0]).toContain(`meal-photo ${memory}`);
-  expect(deleting[0]).not.toMatch(/\b(keeps?|stays?|retain)/i);
+  // The owner-approved sentences (D440), exactly: each ties its records to their deletion at once.
+  const all = sentences(withdrawal.a);
+  expect(all).toContain(
+    'If you used it in an earlier test, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once.',
+  );
+  expect(all).toContain(
+    `Withdrawing your health-data consent also deletes at once the meal-photo ${memory} and, if you used the coach in an earlier test, ${coach}.`,
+  );
 
   const minutes = capture(
     policy,
