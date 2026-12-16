@@ -1409,9 +1409,18 @@ gitleaks_swap() {
 gitleaks_swap "gitleaks from Docker Hub" \
   'zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f'
 gitleaks_swap "gitleaks without a digest" 'ghcr.io/gitleaks/gitleaks:v8.30.1'
+gitleaks_swap "pinned gitleaks as an argument after an unpinned image" \
+  'alpine:3 ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f'
+gitleaks_swap "an unpinned gitleaks run in the background" 'ghcr.io/gitleaks/gitleaks:v8.30.1 &'
 fresh
 yq -i '(.jobs.secrets.steps[] | select(.name == "gitleaks") | .run) += "\ndocker pull alpine\n"' "$d/ci.yml"
 run; expect_fail "a second image alongside the pinned gitleaks image" "$gitleaks_rule"
+fresh
+yq -i '.jobs.secrets.steps += [{"uses": "docker://alpine:3"}]' "$d/ci.yml"
+run; expect_fail "a docker action in the secrets job" "$gitleaks_rule"
+fresh
+yq -i '.jobs.secrets.services = {"alpine": {"image": "alpine:3"}}' "$d/ci.yml"
+run; expect_fail "a service container in the secrets job" "$gitleaks_rule"
 
 if [ "$failures" -gt 0 ]; then
   echo "✗ check_workflows_test: $failures case(s) failed" >&2
