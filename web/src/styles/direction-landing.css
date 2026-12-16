@@ -1,5 +1,5 @@
 /*
- * The Direction landing page, still (web D33 step 4): the hero, the four scores, the app views, the steps,
+ * The Direction landing page layout (web D33 step 4): the hero, the four scores, the app views, the steps,
  * the Science card, the privacy tiles, the FAQ and the beta card, at /preview until the switch.
  * It builds on direction.css (the shell and parts) and takes the same rules (tests/direction-landing.test.ts
  * pins them for this file):
@@ -8,8 +8,7 @@
  *    Volt, Recovery, Sleep and Strain are fills, strokes and dots, never text; text is Carbon or Muted on the
  *    light grounds, and Pure (or Pure at 72 %) on Carbon.
  *  - Type is `var(--direction-type-*)` only; the `--dx-*` names below pick the desktop or mobile value.
- *  - No motion: nothing moves and nothing starts hidden. The bars are drawn at their width, the rings at their
- *    arc; the motion step (step 5) moves them.
+ *  - The bars are drawn at their width and the rings at their arc. direction-motion.css holds their entrances.
  *  - No inline style: the marketing CSP is `style-src 'self'`, so every value here is a class.
  *  - Breakpoints: 960px is the shell's (desktop frames from it); 1180px is where the four-column grids and the
  *    two phones fit (content 1100 or more); 640px is where the scores leave the sideways row.
@@ -125,6 +124,10 @@
   display: block;
 }
 
+.dl-word {
+  display: inline-block;
+}
+
 .dl-hero-lead {
   max-width: 31em;
 }
@@ -189,12 +192,23 @@
   }
 }
 
+/* Preserve the overflow fallbacks when the build removes duplicate declarations. */
+@supports not (overflow: clip) {
+  .dl-stage,
+  .dl-bar,
+  .dx-card.dl-beta,
+  .dl-beta-art {
+    overflow: hidden;
+  }
+}
+
 /* The screens. Below 1180px one screen, Today, cut at the bottom; from it Today in front and Sleep behind. The
    Sleep picture is hidden below 1180px (display: none), so a lazy image is not fetched. */
 .dl-stage {
   position: relative;
   height: 400px;
   overflow: hidden;
+  overflow: clip;
 }
 
 .dl-phone {
@@ -595,6 +609,14 @@
   fill: color-mix(in srgb, var(--direction-recovery) 16%, transparent);
 }
 
+#dl-trend-reveal {
+  mask-type: alpha;
+}
+
+.dl-trend-reveal {
+  fill: var(--direction-pure);
+}
+
 .dl-trend-line {
   stroke: var(--direction-recovery);
   stroke-width: 2.5px;
@@ -609,6 +631,7 @@
   border-radius: 999px;
   background: var(--direction-hairline);
   overflow: hidden;
+  overflow: clip;
 }
 
 .dl-bar-dark {
@@ -887,6 +910,7 @@
   grid-template-columns: minmax(0, 1fr);
   padding: 0;
   overflow: hidden;
+  overflow: clip;
 }
 
 .dl-beta-text {
@@ -917,6 +941,7 @@
   justify-content: center;
   height: 300px;
   overflow: hidden;
+  overflow: clip;
 }
 
 .dl-beta-art .dl-phone {

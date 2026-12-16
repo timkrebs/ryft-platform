@@ -6,18 +6,33 @@ import { Icon, type IconName } from './Icon';
 import { Button, Card, CardText, CardTitle, IconTile, Pill } from './Parts';
 import { Picture } from './Picture';
 
-// The sections of the landing page (web D33 step 4), still: server components, no script, no motion. The page
+// The sections of the landing page (web D33 steps 4–5): server components with CSS motion. The page
 // is /preview until the switch, then `/`. The copy is the site's own (`messages/en.json`), with the name in
 // capitals; docs/work/2026-12-16-direction-landing/review.md lists every line that is not. Styles:
 // src/styles/direction-landing.css.
 const t = messages('en');
+
+/** Keep the spaces in the text while giving each word a box for its entrance. */
+function Words({ text }: { text: string }) {
+  return text.split(/([ \t\n\r]+)/).map((part, i) =>
+    i % 2 === 0 ? (
+      <span className="dl-word" key={i}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
 
 /** A headline in the drawn lines: a block per line, a space between them for assistive technology. */
 function Lines({ lines }: { lines: readonly string[] }) {
   return lines.map((line, i) => (
     <span key={line}>
       {i > 0 && ' '}
-      <span className="dl-line">{line}</span>
+      <span className="dl-line">
+        <Words text={line} />
+      </span>
     </span>
   ));
 }
@@ -194,8 +209,11 @@ function Trend() {
       aria-hidden="true"
       focusable="false"
     >
+      <mask id="dl-trend-reveal" maskUnits="userSpaceOnUse" x="-4" y="-4" width="228" height="80">
+        <rect className="dl-trend-reveal" x="-4" y="-4" width="228" height="80" />
+      </mask>
       <polygon className="dl-trend-area" points={`${line} 220,72 0,72`} />
-      <polyline className="dl-trend-line" points={line} fill="none" />
+      <polyline className="dl-trend-line" points={line} fill="none" mask="url(#dl-trend-reveal)" />
     </svg>
   );
 }
@@ -404,7 +422,7 @@ export function BetaCard() {
         <div className="dl-beta-text">
           <Pill tone="dark">{BETA.label}</Pill>
           <h2 className="dl-cta" id="beta-title">
-            {r.betaTitle}
+            <Words text={r.betaTitle} />
           </h2>
           <p className="dl-beta-lead">{BETA.lead}</p>
           <Button href="/beta" variant="dark" arrow>
