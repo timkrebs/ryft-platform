@@ -3601,6 +3601,7 @@ names the reason in `recovery_missing`; its strain, steps, energy and `rhr` are 
 | `computed_at` | timestamp | When the row was last scored. |
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
 | `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
+| `drivers` | `[Driver]?` | D437. Personal usual ranges, on `GET /v1/days/{day}` only. Absent on the list route and when the optional driver read fails. Treat an absent key like an older server and fall back to the baseline differences. `[]` when no driver applies, including on the never-scored placeholder. |
 | `energy` | `DayEnergy?` | D304, D310. Intake, active and resting energy and the day's net balance (see **Net energy** below). **Assembled on read.** |
 | `strain_target` | `StrainTarget?` | D331, served behind the flag. Today's recommended strain range (0–21) from the day's recovery and the training load up to the day before. **Computed on read.** `null` while `flags["today.strain_target"]` is off for the account, without a recovery, on a wearable day calibrating with `short_history` or a null reason, and on a day whose `athlete_status` is not `null`. A stored status other than normal (under a consent that names it) hides the target whatever `today.recommendation` says; with that flag off, `athlete_status` itself stays `null` (D433). **Today: strain target, sleep regularity, status** below. |
 | `sleep_regularity` | int? | D331, served behind the flag. 0–100: how alike the main sleep windows of the last 8 nights were, compared each night with the night before (an approximation of the Sleep Regularity Index). Needs 4 such pairs. Not `sleep_consistency`. `null` while the flag is off. |
@@ -4023,7 +4024,7 @@ with a status has no `strain_target`. Trends mark the same days from `Trend.stat
 
 A day that has not been scored yet returns `200` with a `score` whose numbers are
 all `null`, `state: "calibrating"`, `calibrating: false`, `computed_at:
-"0001-01-01T00:00:00Z"`, `coverage: null`, and `sleep: null`, `strain: null`, `workouts: []`. `400` on a
+"0001-01-01T00:00:00Z"`, `coverage: null`, `drivers: []`, and `sleep: null`, `strain: null`, `workouts: []`. `400` on a
 malformed day. `sleep` is `null` when no sleep was recorded for the night ending on
 `day` (also for days scored before the platform upgrade until they are recomputed).
 
@@ -4117,6 +4118,48 @@ freshness at about 40 right after it. The other 13 entries have the same shape a
 ```
 
 The **training load** of this day, and the net energy, are on `score` (`GET /v1/days` → **Fitness fields**).
+
+#### Usual range per driver (D437)
+
+<!-- type: model.DayDetail shape -->
+```json
+{
+  "score": {
+    "day": "2026-12-16",
+    "drivers": [
+      { "metric": "hrv", "value": 68, "unit": "ms", "usual": { "low": 52, "high": 71, "days": 27 }, "position": "within" },
+      { "metric": "rhr", "value": 53, "unit": "bpm", "usual": { "low": 50, "high": 55, "days": 29 }, "position": "within" },
+      { "metric": "sleep_performance", "value": 91, "unit": "percent", "usual": { "low": 78, "high": 92, "days": 28 }, "position": "within" },
+      { "metric": "strain_previous_day", "value": 13.4, "unit": "strain", "usual": { "low": 8.1, "high": 14.0, "days": 30 }, "position": "within" },
+      { "metric": "resp_rate", "value": 14.2, "unit": "per_min", "usual": null, "position": null }
+    ]
+  },
+  "sleep": null,
+  "strain": null,
+  "workouts": []
+}
+```
+
+`Driver`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `metric` | string | **Open**, ignore unknown values. Current metrics are listed in the served order in the example. Drivers with missing or invalid values are omitted. |
+| `value` | number | The day's stored value, or the previous day's for `strain_previous_day`. Rounded to whole numbers for HRV, resting HR and sleep performance, and to one decimal for strain and respiratory rate. |
+| `unit` | string | **Open**. Current units are `ms`, `bpm`, `percent`, `strain` and `per_min`, respectively. |
+| `usual` | `DriverUsual?` | Personal range from the 30 calendar days before the value's own day. `null` with fewer than 14 usable days. Always present. |
+| `position` | string? | **Closed** in v1. `below`, `within` or `above` compares the displayed value with the displayed range, inclusive at both bounds. `null` when `usual` is `null`. Always present. This comparison conveys no attribution or effect on the score. |
+
+`DriverUsual`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `low` | number | 20th percentile, rounded like `value`. |
+| `high` | number | 80th percentile, rounded like `value`. |
+| `days` | int | Number of usable days included, from 14 to 30. |
+
+The server reads up to 32 stored score rows for the authenticated account in one optional query on scored day
+detail requests. See [Usual range per driver](SCORING.md#usual-range-per-driver-d437) for the calculation.
 
 ### `GET /v1/sleep?range=week|month&to=YYYY-MM-DD` — Week / Month tabs
 
@@ -7834,6 +7877,22 @@ struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignor
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
 
+enum DriverPosition: String, Codable { case below, within, above }
+
+struct DriverUsual: Codable {
+    let low: Double
+    let high: Double
+    let days: Int
+}
+
+struct DayDriver: Codable {
+    let metric: String
+    let value: Double
+    let unit: String
+    let usual: DriverUsual?
+    let position: DriverPosition?
+}
+
 struct DailyScore: Codable, Identifiable {
     let day: String
     let readiness: Int?
@@ -7871,6 +7930,7 @@ struct DailyScore: Codable, Identifiable {
     let modelVersion: String?
     let scoringState: ScoringState
     let coverage: ScoreCoverage?      // null: never scored, or scored before 2026-10-31 (read as final)
+    var drivers: [DayDriver]? = nil   // D437: day detail only; nil falls back to baseline differences
     var trainingLoad: TrainingLoad? = nil   // D308: computed on read; null on a never-scored day
     // Remaining D304 fields: not served yet
     var energy: DayEnergy? = nil            // assembled on read
@@ -10050,6 +10110,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | Date | Change |
 | --- | --- |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |
+| 2026-12-16 | **Usual range per driver (D437, `days/driver-usual-ranges`). Additive.** `GET /v1/days/{day}` adds optional `score.drivers`. Each available value can carry a range from its own prior 30 days and a position relative to the displayed bounds. An absent key falls back to baseline differences. **Swift** adds `DayDriver`, `DriverUsual`, `DriverPosition` and `DailyScore.drivers`. |
 | 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |
 | 2026-12-15 | **Goal detail and focus metrics (D436).** `GET` and `PATCH /v1/me` always serve `goal_detail` (nullable, open) and ordered `focus_metrics` (array with open entries). `PATCH` accepts the five documented details or `null` and updates the paired `goal` atomically. Send `goal_detail` only when the last `GET /v1/me` had the key. Swift adds `User.goalDetail: String?`, `User.focusMetrics: [String]?` and `UserPatch.goalDetail: String??`. |
 | 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |

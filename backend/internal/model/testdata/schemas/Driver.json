@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "metric": {
+      "type": "string"
+    },
+    "position": {
+      "nullable": true,
+      "type": "string"
+    },
+    "unit": {
+      "type": "string"
+    },
+    "usual": {
+      "$ref": "DriverUsual",
+      "nullable": true
+    },
+    "value": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "metric",
+    "position",
+    "unit",
+    "usual",
+    "value"
+  ],
+  "title": "Driver",
+  "type": "object"
+}
