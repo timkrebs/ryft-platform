@@ -6646,31 +6646,20 @@ table. App Review buys in the sandbox against production. `accept` is for local 
      -d '{"reason":"App Review demo account"}'
    adm "$API/v1/admin/plus/sandbox-testers" | jq --arg id "$REVIEW_USER_ID" '.[] | select(.user_id == $id)'
    adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":true,"rollout_pct":100}'
-   if node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17 &&
-      as_smoke "$API/v1/config" | jq -e '.privacy_policy_version == "2026-12-17"' >/dev/null &&
-      photo_flag=$(adm "$API/v1/admin/flags" | jq -ec '
-        .[] | select(.key == "nutrition.recognition")
-        | {enabled: true, rollout_pct: 100, allow_user_ids: (.allow_user_ids // [])}
-      '); then
-     adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d "$photo_flag"
-   fi
+   # nutrition.recognition stays as scripts/beta_flags.py leaves it: privacy 2026-12-17 (D440) names no meal photos.
    adm "$API/v1/admin/flags" | jq '.[] | select(.key | IN("plus.enabled","nutrition.recognition","nutrition.diary_enabled"))'
    ```
 
    To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
    account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
 
-   Until privacy 2026-12-17 is in force and `PRIVACY_POLICY_VERSION=2026-12-17` is deployed, keep photo
-   recognition at `rollout_pct: 0` and use the [tester allow-list](#enable-for-testers-or-roll-out-to-the-beta).
-   A flag PUT without `allow_user_ids` empties that flag's allow-list. The photo command preserves the current
-   list so testers can continue using their 2026-12-08 grants.
-   Check the purchase rollout and, once opened, the photo rollout show `enabled: true` and `rollout_pct: 100`.
-   The diary also has to be open for the beta account. If `nutrition.diary_enabled` is still closed or partial,
-   open it at 100 % for the public beta
-   and rerun the flag read.
+   Check the purchase rollout shows `enabled: true` and `rollout_pct: 100`. Privacy 2026-12-17, in force with
+   D440, is the beta-scope text: it names neither meal photos nor the food diary, and the API refuses both
+   under a 2026-12-17 grant. So `nutrition.recognition` and `nutrition.diary_enabled` are **not** opened to
+   100 % here. A flag PUT without `allow_user_ids` empties that flag's allow-list. Opening either one needs a
+   later privacy version that names it, and a decision of its own.
 
    ```bash
-   adm -X PUT "$API/v1/admin/flags/nutrition.diary_enabled" -d '{"enabled":true,"rollout_pct":100}'
    unset TOKEN
    ```
 
