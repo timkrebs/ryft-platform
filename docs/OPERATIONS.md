@@ -5895,7 +5895,7 @@ python3 -I scripts/beta_flags.py --apply
 ```
 
 The preview makes only GET requests. It shows every scoped key, including missing rows, and
-lists other keys with their current state. The summary counts the 29 scoped keys. A preview includes lines like these.
+lists other keys with their current state. The summary counts the 30 scoped keys. A preview includes lines like these.
 
 ```text
 today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
@@ -5915,8 +5915,10 @@ is in force. To release `recovery.checkin`, the date must be on or after 2026-12
 arrived on the local calendar. Omitting the argument holds check-in. If `GET /v1/config` is readable,
 its `privacy_policy_version` must match the supplied date. A 401 or 403 leaves the calendar and
 owner checks in effect. Other errors and invalid versions abort before writes.
-Add `--push` after the owner's device test of the five morning cases and `--design-ryft` once
-every screen is done.
+Add `--push` after the owner's device test of the five morning cases. `app.design_ryft` is
+retired (D439): the script puts it off for every account and no longer takes `--design-ryft`, so a
+stale command fails with a usage error before any request. The switch for the new design is
+`--design-direction` (**The Direction cutover** below).
 
 Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
 PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
@@ -5940,6 +5942,47 @@ Exit 0 means the eligible plan was verified. A failed write, failed readback or 
 To roll back, run the `pending` commands for the listed keys using the same `API` and `adm` helper.
 If readback failed or a run was interrupted, check live state against the private restore file
 before restoring an uncertain or unfinished write. Run `unset ADMIN_API_KEY` when finished.
+
+#### The Direction cutover (G2, D439)
+
+`app.design_direction` (migration 0115) is the app's switch for RYFT · Direction and its kill
+switch. It ships dark: enabled, 0 %, an empty allow-list. The owner flips it on for everyone on
+2026-12-21 (gate G2). Without `--design-direction` the script holds the row and leaves it as it is,
+absent or with whatever allow-list the owner put on it.
+
+Preview first. It must show `app.design_direction: … -> enabled=true rollout=100% … # on for beta`
+and no other write except, once, `app.design_ryft` going off. Any other write means a row
+drifted: stop and read it.
+
+```bash
+python3 -I scripts/beta_flags.py --design-direction
+```
+
+The flip on. Add `--push` or `--policy-in-force` only if those are already released; otherwise
+those rows stay held and unchanged.
+
+```bash
+python3 -I scripts/beta_flags.py --apply --design-direction
+```
+
+The flip back, one key only. It touches no other flag, and it survives later runs of the script
+without `--design-direction` (held means unchanged). A later `--apply --design-direction` turns it on
+again.
+
+```bash
+adm -X PUT "$API/v1/admin/flags/app.design_direction" -d '{"enabled":false,"rollout_pct":0,"allow_user_ids":[]}'
+```
+
+When it reaches the phones: the api reads `feature_flags` on every `GET /v1/config` (no server
+cache; responses carry `Cache-Control: no-store`). The app loads config at launch and again after
+`ttl_sec` (21600 s, 6 h), so a flip reaches each phone at its next start, at the latest 6 h into a
+running session. Turning it off deletes nothing.
+
+Check:
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key=="app.design_direction")'
+```
 
 ## Push (APNs)
 

@@ -28,7 +28,9 @@ SCOPE = {
     "sync.gzip": "on",
     "notifications.reminders": "on",
     "push.enabled": "push",
-    "app.design_ryft": "design",
+    "app.design_direction": "direction",
+    # Retired by scope row 9's amendment of 2026-12-15 (D439): off for every account.
+    "app.design_ryft": "off",
     "today.recommendation": "off",
     "coach.enabled": "off",
     # Owner, 2026-12-10: off for every account, the owner's own three included (D433 amendment).
@@ -74,7 +76,7 @@ class Change(NamedTuple):
 HOLDS = {
     "policy": f"privacy {CHECKIN_POLICY} not in force",
     "push": "on only after the device test of the five morning cases",
-    "design": "on once every screen is done",
+    "direction": "on at the cutover, the owner's flip, plan G2",
 }
 
 
@@ -98,7 +100,7 @@ def flag_bodies(rows):
 def plan(before: list[dict], policy_in_force: bool, options) -> list[Change]:
     rows = flag_bodies(before)
     ready = {"policy": policy_in_force,
-             "push": options.push, "design": options.design_ryft}
+             "push": options.push, "direction": options.design_direction}
     changes = []
     for key, target in SCOPE.items():
         old = rows.get(key)
@@ -315,7 +317,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write the planned changes")
     parser.add_argument("--push", action="store_true", help=HOLDS["push"])
-    parser.add_argument("--design-ryft", action="store_true", help=HOLDS["design"])
+    parser.add_argument("--design-direction", action="store_true", help=HOLDS["direction"])
     parser.add_argument("--policy-in-force", type=policy_date, metavar="YYYY-MM-DD")
     options = parser.parse_args()
     try:

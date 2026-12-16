@@ -151,7 +151,7 @@ def row(key, pct=0, users=None):
     return dict(key=key, enabled=True, rollout_pct=pct, allow_user_ids=users or [])
 base = {r["key"]: r for r in [row("outside.beta", 73, [uid]), row("nutrition.enabled", 50, [uid]),
                                row("today.recommendation", 90, [uid]), row("sync.gzip", 100), row("sleep.planner", 2, [uid])]}
-on = "today.strain_target recovery.checkin sleep.planner today.my_day train.enabled train.focused_session analytics.enabled devices.setup age.enabled app.structure_v2 sync.fitness_types notifications.reminders push.enabled app.design_ryft".split()
+on = "today.strain_target recovery.checkin sleep.planner today.my_day train.enabled train.focused_session analytics.enabled devices.setup age.enabled app.structure_v2 sync.fitness_types notifications.reminders push.enabled app.design_direction".split()
 
 def reset():
     (work / "rows").write_text(json.dumps(base))
@@ -184,11 +184,11 @@ assert lines[i + 1] == "  removes from the allow-list: " + uid
 assert sum("removes from the allow-list" in line for line in lines) == 2  # nutrition.enabled, today.recommendation
 out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-16")  # held rows are expected, not a failure
 writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
-assert [key for key, _ in writes] == [k for k in on if k not in {"recovery.checkin","push.enabled","app.design_ryft"}] + ["today.recommendation","nutrition.enabled"]
+assert [key for key, _ in writes] == [k for k in on if k not in {"recovery.checkin","push.enabled","app.design_direction"}] + ["today.recommendation","nutrition.enabled"]
 assert reqs[-1][:2] == ["GET","/v1/admin/flags"]
 assert out.rstrip().endswith("3 held")
 reset()
-args = ["--apply", "--policy-in-force", "2026-12-17", "--push", "--design-ryft"]
+args = ["--apply", "--policy-in-force", "2026-12-17", "--push", "--design-direction"]
 out, reqs = run(0, *args)
 writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
 expected = [(k, dict(enabled=True, rollout_pct=100, allow_user_ids=[uid] if k == "sleep.planner" else [])) for k in on]
@@ -220,7 +220,7 @@ def test_restore_commands(out, writes):
             assert command == ["adm", "-X", "DELETE", url]
 
 test_restore_commands(out, writes)
-assert out.rstrip().endswith("beta_flags: 16 changed, 13 unchanged, 0 held")
+assert out.rstrip().endswith("beta_flags: 16 changed, 14 unchanged, 0 held")
 out, reqs = run(0, *args)
 assert all(method == "GET" for method, _, _ in reqs)
 assert "restore: run" not in out and journal(out) == ["readback matched"]
@@ -240,7 +240,7 @@ def test_partial_apply_record():
     assert journal(out)[-2:] == ["readback mismatched", guidance]
     assert guidance in out.splitlines()
     assert "sleep.planner: expected " in out and "nutrition.enabled: expected " in out
-    assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 14 not applied"
+    assert out.splitlines()[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 14 not applied"
 
     (work / "fail").unlink()
     for status in ("408", "409", "429", "connection error"):
@@ -251,7 +251,7 @@ def test_partial_apply_record():
         assert journal(out)[-3:] == [f"uncertain sleep.planner: {status}", "readback mismatched", guidance]
         assert guidance in out.splitlines()
         assert "sleep.planner: uncertain, readback shows the old value" in out.splitlines()
-        assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 14 not applied"
+        assert out.splitlines()[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 14 not applied"
         assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
         fault.unlink()
     reset()
@@ -275,7 +275,7 @@ def test_gateway_timeout_after_commit():
     assert "refused sleep.planner: 504" not in lines
     after = out.split("\nAfter\n", 1)[1].splitlines()
     assert "sleep.planner: enabled=true rollout=100% allow=1" in after and guidance in after
-    assert after[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 13 not applied, 1 uncertain"
+    assert after[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 13 not applied, 1 uncertain"
 
 test_gateway_timeout_after_commit()
 out, reqs = run(2, "--policy-in-force", "2026-02-30")
@@ -339,7 +339,7 @@ def test_checkin_confirmation():
     assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
     assert "held: privacy 2026-12-17 not in force" in out and "deployed policy vetoed" in out
     (work / "policy").write_text("2026-12-18")
-    out, reqs = run(0, "--apply", "--push", "--design-ryft", today="2026-12-18")
+    out, reqs = run(0, "--apply", "--push", "--design-direction", today="2026-12-18")
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     later = ["--apply", "--policy-in-force", "2026-12-18"]
     out, reqs = run(0, *later, today="2026-12-17")
@@ -390,5 +390,61 @@ for body in [None, dict(enabled=False, rollout_pct=40, allow_user_ids=[uid])]:
     nutrition = [b for method, p, b in reqs if method == "PUT" and p.endswith("/nutrition.enabled")]
     # Absent is off and stays absent; a disabled row stays disabled and loses its rollout and its list.
     assert nutrition == ([] if body is None else [dict(enabled=False, rollout_pct=0, allow_user_ids=[])]), nutrition
+
+# app.design_direction (D439): the owner's flip at the cutover (G2). Without --design-direction it is held and unchanged.
+def only(key, body):
+    (work / "rows").write_text(json.dumps({} if body is None else {key: dict(body, key=key)}))
+
+def puts(reqs, key):
+    return [b for method, p, b in reqs if method == "PUT" and p.endswith("/" + key)]
+
+hold = "held: on at the cutover, the owner's flip, plan G2"
+for body, shown in [(None, "absent -> absent"),
+                    (dict(enabled=True, rollout_pct=0, allow_user_ids=[uid]),
+                     "enabled=true rollout=0% allow=1 -> enabled=true rollout=0% allow=1")]:
+    only("app.design_direction", body)
+    out, reqs = run(0)
+    assert f"app.design_direction: {shown}  # {hold}" in out.splitlines(), out
+    assert all(method == "GET" for method, _, _ in reqs)
+    out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")
+    assert puts(reqs, "app.design_direction") == [], reqs
+    assert f"app.design_direction: {shown}  # {hold}" in out.splitlines(), out
+    assert "removes from the allow-list" not in out
+    assert "app.design_direction: expected" not in out
+    rows = json.loads((work / "rows").read_text())
+    assert rows.get("app.design_direction") == (None if body is None else dict(body, key="app.design_direction"))
+
+# With the flag: on for everyone, the allow-list kept, the readback verifies it.
+for body, users in [(None, []), (dict(enabled=False, rollout_pct=0, allow_user_ids=[uid]), [uid])]:
+    only("app.design_direction", body)
+    out, reqs = run(0, "--design-direction")
+    assert all(method == "GET" for method, _, _ in reqs)
+    assert "  # on for beta" in next(l for l in out.splitlines() if l.startswith("app.design_direction: "))
+    out, reqs = run(0, "--apply", "--design-direction")
+    assert puts(reqs, "app.design_direction") == [dict(enabled=True, rollout_pct=100, allow_user_ids=users)]
+    assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+    assert "expected" not in out and f"app.design_direction: enabled=true rollout=100% allow={len(users)}" in out
+    assert "readback matched" in journal(out)
+    out, reqs = run(0, "--apply", "--design-direction")  # applied: nothing left to write
+    assert puts(reqs, "app.design_direction") == []
+
+# app.design_ryft is retired (D439): off for every account, its allow-list cleared; absent stays absent.
+only("app.design_ryft", dict(enabled=True, rollout_pct=100, allow_user_ids=[uid]))
+out, reqs = run(0, "--apply", "--design-direction")
+assert puts(reqs, "app.design_ryft") == [dict(enabled=False, rollout_pct=0, allow_user_ids=[])]
+assert "app.design_ryft: removed from the allow-list: " + uid in out.splitlines()
+assert "expected" not in out
+out, reqs = run(0, "--apply", "--design-direction")
+assert puts(reqs, "app.design_ryft") == []
+only("app.design_ryft", None)
+out, reqs = run(0, "--apply", "--design-direction")
+assert puts(reqs, "app.design_ryft") == []
+assert "app.design_ryft: absent -> absent  # absent, off, unchanged" in out.splitlines()
+
+# The retired switch fails loudly (argparse exit 2), before any request.
+out, reqs = run(2, "--design-ryft")
+assert not reqs and "--design-ryft" in out
+out, reqs = run(2, "--apply", "--design-ryft")
+assert not reqs
 PY
 echo "beta_flags_test: passed"
