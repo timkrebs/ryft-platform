@@ -579,7 +579,7 @@ func TestTrainImportCharacteriseItems(t *testing.T) {
 			later, x := c.sess("later", 3, squatID, 130), c.sess("x", 20, squatID, 100)
 			b.scored(u, b.imports(token, request(nil, later)).DaysTouched...)
 			from, to := train.ImportWindow(time.Now(), time.UTC)
-			out, err := b.st.ImportSession(context.Background(), u, model.ImportSourceAlphaProgression, x.ToSession(), time.UTC,
+			out, err := b.st.ImportSession(context.Background(), u, currentGrant(t, b.st, u), model.ImportSourceAlphaProgression, x.ToSession(), time.UTC,
 				store.DayWindow{From: from, To: to})
 			if err != nil || out.Status != store.ImportCreated {
 				c.t.Fatalf("the interrupted attempt's one item: %+v %v", out, err)
@@ -816,17 +816,17 @@ func TestTrainImportGoldenDaysIgnoreTheCalendar(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{
-		"2026-10-01", // the policy's own date: D-0
-		"2026-10-03", // the policy's date is the first session's (m0, two days back)
+		benchPolicy, // the policy's own date: D-0
+		policy.AddDate(0, 0, 2).Format(time.DateOnly), // the policy's date is the first session's (m0, two days back)
 		"2026-10-25", // Europe/Berlin leaves summer time
 		"2026-11-01", // a new month; America/New_York leaves summer time
 		"2026-11-05", // the goldens were recorded: m33 (D-35) on the policy's date
 		"2026-11-06", // the first day they failed: m34 (D-36) on it
-		"2026-11-21", // the policy's date is the last session's (m49, D-51)
+		policy.AddDate(0, 0, 51).Format(time.DateOnly), // the policy's date is the last session's (m49, D-51)
 		"2026-12-31",
 		"2027-01-01", // a new year
 		"2027-03-28", // Europe/Berlin enters summer time
-		"2027-11-04", // the policy's date is the import window's first day (D-399)
+		policy.AddDate(0, 0, 399).Format(time.DateOnly), // the policy's date is the import window's first day (D-399)
 		"2028-02-29", // a leap day
 		"2028-03-01",
 	} {

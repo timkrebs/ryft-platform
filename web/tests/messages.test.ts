@@ -31,7 +31,9 @@ describe('UI strings', () => {
       'legal.steps.alt',
     ]);
     const expected = new Map(
-      [...enKeys].filter(([key]) => shared.includes(key.split('.')[0]) && !englishOnly.has(key)),
+      [...enKeys].filter(
+        ([key]) => key === 'licenses.photos' || (shared.includes(key.split('.')[0]) && !englishOnly.has(key)),
+      ),
     );
     const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(([, key]) => key).sort();
     const actual = new Map(leaves(de));
@@ -65,4 +67,14 @@ describe('UI strings', () => {
         expect(known.has(name), `${key}: {${name}}`).toBe(true);
     }
   });
+});
+
+it('explains which scores need heart rate and how a logged strength session contributes Strain', () => {
+  const answer = en.home.faq.items.find((item) => item.q === 'Which devices work?')!.a;
+  expect(answer).not.toMatch(/Strain[^.]*stay empty/);
+  expect(answer).toMatch(/strength session[^.]*log[^.]*Train[^.]*Strain[^.]*sets/i);
+  expect(answer).toMatch(
+    /Strain, Recovery and Readiness from heart rate[^.]*watch or ring[^.]*Apple Health/i,
+  );
+  if (/check.in/i.test(answer)) expect(answer).toMatch(/privacy policy of 17 December 2026/i);
 });

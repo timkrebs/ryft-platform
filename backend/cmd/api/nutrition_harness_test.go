@@ -22,11 +22,14 @@ import (
 )
 
 const (
-	nutritionPolicy      = "2026-10-26"
-	nutritionPilotPolicy = "2026-12-17"
+	nutritionPolicy      = "2026-11-26"
+	nutritionPilotPolicy = "2026-11-26"
 )
 
-func useNutritionPilotPolicy(h *handler) { h.beta.PrivacyPolicyVersion = nutritionPilotPolicy }
+func useNutritionPilotPolicy(h *handler) {
+	h.beta.PrivacyPolicyVersion = nutritionPilotPolicy
+	h.st.PilotPolicy = func(v string) bool { return v == nutritionPilotPolicy }
+}
 
 type nutritionVerifier struct{}
 
@@ -65,6 +68,18 @@ func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*
 		fn(h)
 	}
 	rig.policy = h.beta.PrivacyPolicyVersion
+	if rig.st.PilotPolicy != nil {
+		namesPilot := rig.st.PilotPolicy
+		h.st.PilotPolicy = namesPilot
+		// The pilot's test policy names the profile sex in coaching too; the model's list names none until a text does.
+		t.Cleanup(store.OverrideCoachingSexPolicy(namesPilot))
+		if h.statusPolicyNames == nil {
+			h.statusPolicyNames = namesPilot
+		}
+		if h.st.CoachLogNames == nil {
+			h.st.CoachLogNames = namesPilot
+		}
+	}
 	h.st.PrivacyPolicyVersion = rig.policy
 	mux := newMux(h, muxOptions{log: log, verifier: nutritionVerifier{}, ready: func(context.Context) error { return nil },
 		tick: http.NotFoundHandler(), gate: h.beta.Gate, attest: attest, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1)})

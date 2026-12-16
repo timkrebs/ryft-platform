@@ -1,11 +1,11 @@
 import { Mark } from './Mark';
 import styles from './Brand.module.css';
 
-/** "RYFT" in Satoshi Light, tracked 0.32 em, as the app's Wordmark (RyftHeader.swift). */
+/** "ryft" in Satoshi Light, tracked 0.32 em, as the app's Wordmark (RyftHeader.swift). */
 export function Wordmark({ className }: { className?: string }) {
   return (
     <span className={`${styles.wordmark} ${className ?? ''}`} translate="no">
-      RYFT
+      ryft
     </span>
   );
 }

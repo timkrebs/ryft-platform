@@ -12,7 +12,7 @@ export default function AdminPage() {
     <div className="adm-shell">
       <header className="adm-top">
         <span className="adm-brand">
-          RYFT <span className="adm-brand-sub">admin</span>
+          ryft <span className="adm-brand-sub">admin</span>
         </span>
         <div id="adm-session" />
       </header>

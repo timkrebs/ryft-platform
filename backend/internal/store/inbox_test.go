@@ -14,7 +14,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-const policy = "2026-10-26"
+const policy = "2026-12-01"
 
 func item(kind, rec, puid string, version int64, body string) HookItem {
 	return HookItem{Kind: kind, RecordID: rec, ProviderUserID: puid, Version: version, Payload: []byte(body)}
@@ -512,7 +512,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()
 	mk := func(puid, consentVersion string) uuid.UUID {
-		u := newAccount(t, st) // consented to 2026-10-26
+		u := newAccount(t, st) // consented to 2026-12-01
 		connectAs(t, st, u, puid)
 		if _, err := pool.Exec(ctx, `DELETE FROM consents WHERE user_id=$1`, u); err != nil {
 			t.Fatal(err)
@@ -524,8 +524,8 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 		}
 		return u
 	}
-	mk("c-new", "2026-12-01")
-	mk("c-at", "2026-10-26")
+	mk("c-new", "2026-12-08")
+	mk("c-at", "2026-12-01")
 	mk("c-old", "2026-09-01")
 	mk("c-none", "")
 	withdrawn := mk("c-withdrawn", "2026-12-01")
@@ -534,7 +534,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	}
 	// An older consent row that was never revoked next to a newer one: the current consent is the latest.
 	both := mk("c-both", "2026-09-01")
-	if err := st.GrantConsent(ctx, both, "2026-10-26", nil); err != nil {
+	if err := st.GrantConsent(ctx, both, "2026-12-01", nil); err != nil {
 		t.Fatal(err)
 	}
 	var items []HookItem
@@ -542,7 +542,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	for _, p := range puids {
 		items = append(items, item("sleep", "r-"+p, p, 1, `{"a":1}`))
 	}
-	outs, err := st.StoreInbox(ctx, testProvider, "2026-10-26", items, nil)
+	outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", items, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

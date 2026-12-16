@@ -11,29 +11,28 @@ import (
 )
 
 func TestRecognitionPolicyPublicGrant(t *testing.T) {
-	policy := RecognitionPolicy{
-		ProviderRoute: model.MealPhotoRouteAnthropic,
-		NamesMealPhotoAI: func(version, route string) bool {
-			return (version == "2026-12-08" || version == "2026-12-17") && route == model.MealPhotoRouteAnthropic
-		},
-	}
+	policy := RecognitionPolicy{ProviderRoute: model.MealPhotoRouteAnthropic}
 	choice, decidedAt := "granted", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		version           string
+		health, version   string
 		allowListed, want bool
 	}{
-		{"2026-12-08", false, false},
-		{"2026-12-08", true, true},
-		{"2026-12-17", false, true},
+		{"2026-12-08", "2026-12-08", false, false},
+		{"2026-12-08", "2026-12-08", true, true},
+		{"2026-12-17", "2026-12-17", false, false},
+		{"2026-12-17", "2026-12-17", true, false},
+		{"2026-12-17", "2026-12-08", true, false},
 	} {
+		policy.HealthVersion = tc.health
 		state := model.AIConsentPurposeState{Choice: &choice, PolicyVersion: &tc.version, DecidedAt: &decidedAt}
 		if got := policy.AIGranted(state, tc.allowListed); got != tc.want {
 			t.Errorf("policy %s, allow-listed %t: got %t, want %t", tc.version, tc.allowListed, got, tc.want)
 		}
 	}
 	policy.ProviderRoute = model.MealPhotoRouteVertex
-	version := "2026-12-17"
-	if policy.AIGranted(model.AIConsentPurposeState{Choice: &choice, PolicyVersion: &version, DecidedAt: &decidedAt}, false) {
+	version := "2026-12-08"
+	policy.HealthVersion = version
+	if policy.AIGranted(model.AIConsentPurposeState{Choice: &choice, PolicyVersion: &version, DecidedAt: &decidedAt}, true) {
 		t.Fatal("public policy accepted a grant for a different provider route")
 	}
 }
@@ -48,14 +47,14 @@ func TestRecognitionPublicPolicyAdmissionAndDispatch(t *testing.T) {
 		{name: "removed_from_allow_list_before_claim", version: "2026-12-08", allow: true, revoke: true, refusal: "claim"},
 		{name: "removed_from_allow_list_before_send", version: "2026-12-08", allow: true, revoke: true, refusal: "final check"},
 		{name: "allow_listed_alpha_policy", version: "2026-12-08", allow: true},
-		{name: "percentage_only_public_policy", version: "2026-12-17"},
+		{name: "percentage_only_beta_draft", version: "2026-12-17", refusal: "admission"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recognitionTest(t, true, false)
 			ctx := t.Context()
-			r.policy.NamesMealPhotoAI = func(version, route string) bool {
-				return version == tc.version && route == model.MealPhotoRouteAnthropic
-			}
+			r.policy.HealthVersion = tc.version
+			recognitionOK(t, r.st.GrantConsent(ctx, r.user, tc.version, nil))
+			r.policy.NamesMealPhotoAI = nil
 			recognitionOK(t, r.st.GrantAIConsent(ctx, r.user, model.AIPurposeMealPhoto, tc.version, "test-app", r.state(t, r.user).Revision))
 			setFlag := func(allow bool) {
 				t.Helper()

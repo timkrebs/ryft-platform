@@ -61,6 +61,9 @@ const optionalReadTimeout = 2 * time.Second
 // net energy and must not fail on it, so a failure is one fixed warn line (the error could carry private database
 // values) and intake reads as unknown. It runs after the routes' required reads, under the deadline withDayEnergy sets.
 func (h *handler) diaryIntake(ctx context.Context, user model.User, from, to string) (byDay map[string]model.NutritionDaily, ok bool) {
+	if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) || user.Consent == nil || !model.NamesFoodDiary(user.Consent.PolicyVersion) {
+		return nil, false
+	}
 	all, err := h.st.Flags(ctx)
 	if err != nil {
 		h.log.WarnContext(ctx, "net energy: diary totals unavailable")

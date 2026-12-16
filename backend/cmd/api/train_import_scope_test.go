@@ -32,7 +32,7 @@ func TestDependentDaysIsDependentScopeCovers(t *testing.T) {
 		t.Helper()
 		x := s.ToSession()
 		x.BodyweightKG = bw
-		if out, err := b.st.ImportSession(ctx, user, model.ImportSourceAlphaProgression, x, time.UTC, window); err != nil || out.Status != store.ImportCreated {
+		if out, err := b.st.ImportSession(ctx, user, currentGrant(t, b.st, user), model.ImportSourceAlphaProgression, x, time.UTC, window); err != nil || out.Status != store.ImportCreated {
 			t.Fatalf("fixture: %+v %v", out, err)
 		}
 		stored, err := b.st.Session(ctx, user, x.ID)

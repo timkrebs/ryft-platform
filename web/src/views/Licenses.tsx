@@ -40,6 +40,8 @@ export function LicensesPage({ locale }: { locale: 'en' }) {
               {after}
             </p>
             <p className={styles.intro}>{t.intro}</p>
+            <p>{t.photos}</p>
+            <p lang="de">{messages('de').licenses.photos}</p>
           </header>
         }
       >

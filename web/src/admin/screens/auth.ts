@@ -81,7 +81,7 @@ export function challengeView(opts: {
     h(
       'p',
       { class: 'adm-note' },
-      opts.reason ?? 'Open your authenticator app and enter the 6-digit code for RYFT admin.',
+      opts.reason ?? 'Open your authenticator app and enter the 6-digit code for ryft admin.',
     ),
     form('Authenticator code', [field('6-digit code', code)], 'Verify', async () => {
       let value: string;

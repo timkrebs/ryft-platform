@@ -19,7 +19,7 @@ func TestMealPhotoPublicPolicyGrant(t *testing.T) {
 	}{
 		{"percentage_only_alpha_policy", "2026-12-08", nil, http.StatusUnprocessableEntity},
 		{"allow_listed_alpha_policy", "2026-12-08", []uuid.UUID{rig.user}, http.StatusNoContent},
-		{"percentage_only_public_policy", "2026-12-17", nil, http.StatusNoContent},
+		{"percentage_only_beta_draft", "2026-12-17", nil, http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig.h.beta.PrivacyPolicyVersion = tc.version

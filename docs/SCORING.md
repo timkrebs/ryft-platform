@@ -898,6 +898,69 @@ or more, the card suggests the lower of the two highest days, rounded. One day a
 be a strap glitch; two are a pattern. Nothing changes until the user sets it; the cards
 are recomputed after every `PATCH /v1/me`.
 
+## No night, no recovery (D434)
+
+RYFT scores Recovery, and with it Readiness, from the night. A day **has a night** when the user's device recorded
+any one of these (`scoring.HasNight`, a pure function of what `loadNight` already reads):
+
+- a sleep segment of the day's night (`SplitDay`: a segment ending in the day's sleep window, from the one source
+  picked for the night) of any stage, awake and in bed included (`details.sleep_start` is set exactly then);
+- an overnight HRV (`overnightWindow`: the night as slept, or the night window without a sleep record);
+- an overnight respiratory rate (the same window).
+
+A known limit: without a sleep record that window is 20:00 to 13:00, so an HRV read in the evening or the morning
+still makes a night (a watch charged overnight but worn in the evening). A core window for such nights is a
+follow-up (D434).
+
+A day without a night has **no recovery and no readiness** (`null`, `state` `calibrating`), whatever resting HR the
+day has, and says why: `details.no_night`, served as `recovery_missing: "no_night"` (API.md → `DailyScore`). Strain,
+steps, energy, sleep need and every other score are unchanged; the day's `rhr` is stored and shown as before.
+
+**Why.** A resting HR is not a night. Some sources write one daily value for the whole day (one at local midnight,
+uploaded in the morning), and on a night the watch was not worn that value comes from waking hours. Scored as the
+night's resting HR against an overnight baseline, a daytime value well above it gives a large negative `rhr_z` and,
+as the only signal present, a Recovery near 1: a red score that describes nothing the night did. Comparable products score
+recovery from the night and show no score without one; RYFT now does the same.
+
+What stays: a night with sleep but no HRV still scores from resting HR, breathing rate and sleep (the no-HRV path,
+D294); a night recorded only as time in bed is a night (D340: Recovery then uses the HRV, resting HR and breathing
+rate it has). An SpO2 alone is not a night: it never entered Recovery.
+
+**Carried resting HR stays out of the baseline.** A day with no resting HR of its own shows the day before's
+(`restingHR`, `details.rhr_carried`), because a watch writes the resting HR later in the day than the morning score.
+That value is the day before's reading again, so from model 2026.12.4 it no longer counts in the following days'
+resting-HR baseline: not in its mean or SD, not in `R` (`baseline_rhr_days`), and not in `W` (`store.History.HasData`
+leaves a carried `rhr` out). Counted, one reading entered the baseline twice and a gap in wear looked like a night.
+The 15-minute pass's behind-history check (`store.BehindHistoryDays`) counts resting-HR nights the same way, so it
+does not take a carried day for a missing one. For `calibrating_reason`, a carried resting HR is not the day's own
+signal either (`DayRHR`).
+
+## Usual range per driver (D437)
+
+`scoring.Drivers` compares a stored value with its own recent history for `GET /v1/days/{day}`. HRV, resting HR,
+sleep performance and respiratory rate use the requested day and the preceding 30 calendar days (day − 30
+through day − 1). Previous-day strain uses the stored value from day − 1 and its preceding 30 days (day − 31
+through day − 2). A missing or invalid current value omits the driver. HRV, resting HR and respiratory rate need
+a positive value. Sleep performance and strain also accept zero.
+
+The requested day's driver values and eligibility flags come from the score served in the same response.
+
+The usual range runs from the 20th to the 80th percentile of the usable values. Sort them and linearly interpolate
+at ranks `(n − 1) × 0.2` and `(n − 1) × 0.8` from zero (Hyndman–Fan type 7). The middle 60% is robust to a single
+sick night or a long-haul flight and needs no normality assumption for bounded or skewed measures like sleep
+performance and strain. The range and position need at least 14 usable days, otherwise both are `null`.
+`usual.days` counts usable values only.
+
+HRV history uses the selected day's metric (SDNN or RMSSD). Legacy rows with no metric are read as SDNN. A carried
+resting HR is excluded as both a current and historical value (D434). In-bed-only nights are excluded from sleep
+performance history. The current day's estimated sleep performance can still be compared, with `sleep_estimated`
+on the score.
+
+Round value and bounds half away from zero, to whole numbers for HRV, resting HR and sleep performance and to
+one decimal for strain and respiratory rate. Compare those displayed numbers for `below`, `within` or `above`.
+Equality with either bound counts as `within`. Recovery z-scores still use their existing means and standard
+deviations. The API computes the ranges on read and leaves all stored scores and the model version unchanged.
+
 ## Calibrating and its reason
 
 Recovery compares each overnight signal with readings from the **last 30 calendar days** before the scored day
@@ -905,9 +968,9 @@ Recovery compares each overnight signal with readings from the **last 30 calenda
 
 | Count | What it is | Stored as |
 | --- | --- | --- |
-| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps, active energy or resting energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
+| `W` | days in the window with data: an overnight HRV, a resting HR of the day's own (not one carried from the day before, D434) or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps, active energy or resting energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
 | `H` | of them, days with an overnight HRV (`hrv_ms > 0`): the N of the ln-HRV baseline | `baseline_hrv_days` (migration 0027) |
-| `R` | of them, days with a resting HR (`rhr > 0`): the N of the resting-HR baseline | `baseline_rhr_days` (0027) |
+| `R` | of them, days with a resting HR of their own (`rhr > 0`, not `details.rhr_carried`, D434): the N of the resting-HR baseline | `baseline_rhr_days` (0027) |
 
 `baseline_days = min(H, R)` (0006) and `calibrating = baseline_days < 7`
 (`MinBaselineDays`). While a baseline has fewer than 7 values its SD is not the user's
@@ -1345,7 +1408,7 @@ older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio
 
 ## Strain target (M3; D331, served behind the flag)
 
-`DailyScore.strain_target` for day D (API.md → **Today: strain target, sleep regularity, status**). A pure function
+`DailyScore.strain_target` is served for day D while `today.strain_target` is on for the account (D433, API.md → **Today: strain target, sleep regularity, status**). A pure function
 of D's recovery and the `training_load` of **D − 1**, computed on read; no stored number moves and the model
 version stays. It reuses the Fitness load (above) instead of a second load model: no 42-day/7-day
 fitness-fatigue model (D331 says why).
@@ -1813,7 +1876,7 @@ the target's class turns the extra energy into carbohydrate.
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.3"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.4"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog

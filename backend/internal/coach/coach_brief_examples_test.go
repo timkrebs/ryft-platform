@@ -199,7 +199,7 @@ func TestProducerCheckFailsClosed(t *testing.T) {
 	for _, version := range []string{"", "2027-01-01"} {
 		in := coachBriefExampleInput(4)
 		in.nutrition = store.CoachBriefNutrition{HasGoal: true, HasProfile: true,
-			Consented: store.NutritionPilotGrant(consent, version) != nil}
+			Consented: store.PilotPolicy(nil).Grant(consent, version) != nil}
 		in.previousDecision = nil
 		out := assembleCoachBrief(in).Brief
 		if out.Fuel != nil || len(out.Guardrails) != 0 || !slices.Contains(out.Setup.Missing, "consent") {

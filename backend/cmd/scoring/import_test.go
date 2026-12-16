@@ -117,7 +117,7 @@ func scoringStoreAndPool(t *testing.T) (*store.Store, *scoring.Engine, uuid.UUID
 	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(ctx, user, "test", nil); err != nil {
+	if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
 		t.Fatal(err)
 	}
 	return st, scoring.NewEngine(st, quiet), user, pool
@@ -135,6 +135,10 @@ func TestImportEventIsScoredLikeASync(t *testing.T) {
 	window := store.DayWindow{From: today.AddDate(0, 0, -399).Format(time.DateOnly), To: today.Format(time.DateOnly)}
 	var days []string
 	var ids []uuid.UUID
+	account, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, back := range []int{30, 20} { // two days with nine days between them
 		start := today.AddDate(0, 0, -back).Add(17 * time.Hour)
 		end := start.Add(time.Hour)
@@ -145,7 +149,7 @@ func TestImportEventIsScoredLikeASync(t *testing.T) {
 			s.Exercises[0].Sets = append(s.Exercises[0].Sets, model.Set{ID: uuid.New(), SetIndex: k, Reps: &reps, WeightKG: &kg,
 				CompletedAt: &at, UpdatedAt: at})
 		}
-		out, err := st.ImportSession(ctx, user, model.ImportSourceAlphaProgression, s, time.UTC, window)
+		out, err := st.ImportSession(ctx, user, account.Consent, model.ImportSourceAlphaProgression, s, time.UTC, window)
 		if err != nil || out.Status != store.ImportCreated {
 			t.Fatalf("import: %+v %v", out, err)
 		}

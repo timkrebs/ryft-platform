@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "type": "integer"
+    },
+    "high": {
+      "type": "number"
+    },
+    "low": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "days",
+    "high",
+    "low"
+  ],
+  "title": "DriverUsual",
+  "type": "object"
+}

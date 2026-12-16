@@ -44,7 +44,7 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 			return
 		}
 		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, admittedPilotGrant(r), r.PathValue("date"), in, h.coachingNow())
-		h.pilotWriteAnswer(w, r, http.StatusOK, out, err)
+		h.nutritionWriteAnswer(w, r, http.StatusOK, out, err)
 	}))
 	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		ctx, user := r.Context(), userOf(r)
@@ -157,7 +157,7 @@ func (h *handler) canReadCoachingGoal(ctx context.Context, userID uuid.UUID) boo
 		return false
 	}
 	fresh, _, err := h.st.GetUser(ctx, userID)
-	return err == nil && store.NutritionPilotGrant(fresh.Consent, h.beta.PrivacyPolicyVersion) != nil
+	return err == nil && h.st.PilotPolicy.Grant(fresh.Consent, h.beta.PrivacyPolicyVersion) != nil
 }
 
 func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
@@ -294,7 +294,17 @@ func (h *handler) partnerWebhook(kind string) http.HandlerFunc {
 			httpx.WriteError(w, 422, "invalid wearable notification")
 			return
 		}
-		if len(deliveries) > 0 && model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+		if len(deliveries) > 0 && h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
+			// Per-account admission needs a migration: only enqueue_wearable can resolve the private link.
+			all, err := h.st.Flags(ctx)
+			if err != nil {
+				httpx.WriteError(w, http.StatusServiceUnavailable, "wearable rollout unavailable")
+				return
+			}
+			if !nutritionRolloutActive(all) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			if err := h.st.EnqueueWearable(ctx, kind, h.beta.PrivacyPolicyVersion, deliveries); err != nil {
 				httpx.WriteError(w, 503, "wearable queue unavailable")
 				return
@@ -311,7 +321,7 @@ func (h *handler) processWearables(ctx context.Context) error {
 	if err := h.st.PurgeWearableInbox(ctx, h.coachingNow()); err != nil {
 		return errors.New("wearable queue retention failed")
 	}
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	var providers []string
@@ -323,10 +333,6 @@ func (h *handler) processWearables(ctx context.Context) error {
 	if len(providers) == 0 {
 		return nil
 	}
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		return errors.New("read wearable rollout")
-	}
 	for range 6 {
 		job, err := h.st.ClaimWearable(ctx, h.coachingNow(), h.beta.PrivacyPolicyVersion, providers)
 		if err != nil {
@@ -334,6 +340,13 @@ func (h *handler) processWearables(ctx context.Context) error {
 		}
 		if job == nil {
 			return nil
+		}
+		all, err := h.st.Flags(ctx)
+		if err != nil {
+			if err := h.st.FinishWearable(ctx, *job, h.coachingNow(), false); err != nil {
+				return errors.New("wearable queue completion failed")
+			}
+			return errors.New("read wearable rollout")
 		}
 		if !flags.Enabled(all, model.FlagNutrition, job.User) {
 			if err := h.st.FinishWearable(ctx, *job, h.coachingNow(), true); err != nil {
@@ -356,7 +369,7 @@ func (h *handler) processWearables(ctx context.Context) error {
 }
 
 func (h *handler) refreshCoaching(ctx context.Context) error {
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)

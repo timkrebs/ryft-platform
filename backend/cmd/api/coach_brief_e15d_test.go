@@ -69,7 +69,7 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 
 	// The food log: one meal a day whose item carries the day's measured amounts (the way readCoachIntake reads them).
 	energy := 100.0
-	food, err := rig.st.CreateCustomFood(ctx, u, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "E15d fixture food",
+	food, err := rig.st.CreateCustomFood(ctx, u, currentGrant(t, rig.st, u), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "E15d fixture food",
 		Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 			kcal, carbs, complete = 2300, 300, true
 		}
 		at := rig.now.AddDate(0, 0, -n)
-		meal, _, err := rig.st.CreateNutritionMeal(ctx, u, model.NutritionMealInput{
+		meal, _, err := rig.st.CreateNutritionMeal(ctx, u, currentGrant(t, rig.st, u), model.NutritionMealInput{
 			ClientRequestID: uuid.New(), ConsumedAt: time.Date(at.Year(), at.Month(), at.Day(), 12, 0, 0, 0, time.UTC), Timezone: "UTC",
 			MealType: "lunch", InputMethod: "manual_entry",
 			Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}},

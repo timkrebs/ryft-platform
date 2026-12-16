@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 // loadCoaching; TestCoachingNeverConsultsTheStrainSexList is the red test there).
 func TestCoachingStrainOnlyConsentStaysSexNeutral(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
+	serveTestPilot(st, "test-pilot-policy")
 	ctx := context.Background()
 	now := utc("2026-11-20T12:00:00Z")
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
@@ -46,7 +48,7 @@ func TestCoachingStrainOnlyConsentStaysSexNeutral(t *testing.T) {
 	// A coaching list that names another version than the granted one (the Strain-only case, as far as the store can
 	// tell: it never sees the Strain list) stays neutral; the grant that is named switches it on.
 	const strainOnly, named = "2026-12-01", "2027-01-15"
-	st.PrivacyPolicyVersion = named
+	serveTestPilot(st, named)
 	old := coachingNamesSex
 	coachingNamesSex = func(version string) bool { return version == named }
 	t.Cleanup(func() { coachingNamesSex = old })
@@ -70,11 +72,14 @@ func TestCoachingPolicyRollbackKeepsSexNeutral(t *testing.T) {
 	ctx := t.Context()
 	now := utc("2026-11-20T12:00:00Z")
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
-	const draft = "2026-12-17"
-	if err := st.GrantConsent(ctx, user, draft, nil); err != nil {
+	const named = "test-coaching-sex"
+	old := coachingNamesSex
+	coachingNamesSex = func(v string) bool { return v == named }
+	t.Cleanup(func() { coachingNamesSex = old })
+	if err := st.GrantConsent(ctx, user, named, nil); err != nil {
 		t.Fatal(err)
 	}
-	st.PrivacyPolicyVersion = "2026-12-08"
+	serveTestPilot(st, "2026-12-08")
 	plan := func(sex string) model.CoachingPlan {
 		t.Helper()
 		if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
@@ -90,9 +95,25 @@ func TestCoachingPolicyRollbackKeepsSexNeutral(t *testing.T) {
 	if male := plan("male"); !reflect.DeepEqual(male, neutral) {
 		t.Error("profile sex changed coaching under the serving policy")
 	}
-	st.PrivacyPolicyVersion = draft
+	serveTestPilot(st, named)
 	if male := plan("male"); male.EnergyKcal <= neutral.EnergyKcal {
-		t.Error("fixture did not exercise sex weighting when the draft was in force")
+		t.Fatal("named policy must use the profile sex")
+	}
+	coachingNamesSex = old
+	st.PilotPolicy = nil
+	st.PrivacyPolicyVersion = "2026-12-17"
+	if err := st.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	// A read of any profile column, including sex, would now fail with a database error.
+	if _, err := root.Exec(ctx, `REVOKE SELECT ON nutrition.n2r_profiles FROM ryft_api`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CoachingBriefing(ctx, user, now); !errors.Is(err, ErrConsentRequired) {
+		t.Fatalf("beta coaching: got %v, want consent refusal before reading the profile", err)
 	}
 }
 

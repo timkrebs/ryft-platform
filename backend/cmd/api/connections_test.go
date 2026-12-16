@@ -39,7 +39,7 @@ import (
 // The Connections routes, the callback and the tick's steps on a migrated database, through the api's own mux
 // (newMux): the bearer, the app token, the invite gate, the per-user limit, then the routes (D257).
 
-const connPolicy = "2026-10-26"
+const connPolicy = "2026-12-01"
 
 // tokenVerifier takes the user's id as the token.
 type tokenVerifier struct{}
@@ -469,6 +469,37 @@ func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
 	}
 	if w := rg.do(u, "DELETE", "/v1/me/connections/Not-Valid", nil); w.Code != 404 || codeOf(w) != "" {
 		t.Fatalf("a malformed id: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUnnamedConnectionPolicyPreservesStateAndDisconnect(t *testing.T) {
+	rig := newConnRig(t)
+	user := rig.account()
+	rig.flag("garmin", user)
+	rig.connectAccount(user, "garmin")
+	_, pending := rig.begin(user, "fake")
+	const draft = "2026-12-17"
+	rig.conn.beta.PrivacyPolicyVersion = draft
+	if err := rig.st.GrantConsent(t.Context(), user, draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []struct {
+		path string
+		body any
+	}{
+		{"/v1/me/connections/garmin/start", nil},
+		{"/v1/me/connections/fake/confirm", model.ConnectConfirmPost{Ticket: pending.Query().Get("ticket")}},
+	} {
+		if res := rig.do(user, http.MethodPost, request.path, request.body); res.Code != http.StatusNotFound || codeOf(res) != model.CodeUnknownProvider {
+			t.Fatalf("%s: got %d, want 404 unknown_provider", request.path, res.Code)
+		}
+	}
+	list := decode[model.ConnectionsResponse](t, rig.do(user, http.MethodGet, "/v1/me/connections", nil), http.StatusOK)
+	if len(list.Connections) != 1 || list.Connections[0].Provider != "garmin" {
+		t.Fatal("stored connection missing after policy cutover")
+	}
+	if res := rig.do(user, http.MethodDelete, "/v1/me/connections/garmin", nil); res.Code != http.StatusOK {
+		t.Fatalf("disconnect: got %d, want 200", res.Code)
 	}
 }
 
@@ -1568,5 +1599,42 @@ func TestConnectRegistryRefusesAProviderWithoutAnAdapter(t *testing.T) {
 	reg, err := connectRegistry(config.Connect{Providers: []string{"fake"}, Fake: true})
 	if err != nil || len(reg.Names()) != 1 {
 		t.Fatalf("%v %v", reg, err)
+	}
+}
+
+func TestRefreshSkipsUnnamedServingPolicyOrGrant(t *testing.T) {
+	rg := newConnRig(t)
+	user := rg.account()
+	rg.connectAccount(user, "fake")
+	ctx := t.Context()
+	var due time.Time
+	if err := rg.pool.QueryRow(ctx, "UPDATE connection_tokens SET refresh_due_at=now()-interval '1 minute' WHERE user_id=$1 RETURNING refresh_due_at", user).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(rg.fake.Calls())
+	for _, serving := range []string{"2026-12-17", connPolicy} {
+		rg.conn.beta.PrivacyPolicyVersion = serving
+		if serving == connPolicy {
+			if err := rg.st.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := rg.conn.refreshStep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var after time.Time
+		if err := rg.pool.QueryRow(ctx, "SELECT refresh_due_at FROM connection_tokens WHERE user_id=$1", user).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if !after.Equal(due) || len(rg.fake.Calls()) != calls {
+			t.Fatal("refresh claimed a row or called the provider")
+		}
+	}
+}
+
+func TestUnnamedServingPolicySkipsRefreshClaim(t *testing.T) {
+	c := &connectAPI{beta: config.Beta{PrivacyPolicyVersion: "2026-12-17"}}
+	if err := c.refreshStep(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

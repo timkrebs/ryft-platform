@@ -188,17 +188,6 @@ header .btn {
   background: var(--atlas-beta-dot);
   display: inline-block;
 }
-.hero {
-  padding-top: clamp(26px, 3.8vw, 64px);
-  padding-bottom: 24px;
-}
-.hero-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 24px;
-  padding-bottom: 28px;
-}
 h1 {
   font-size: var(--display);
   line-height: 0.96;
@@ -207,12 +196,6 @@ h1 {
 }
 h1 span {
   display: block;
-}
-.plate {
-  margin-bottom: 5px;
-  color: var(--muted);
-  line-height: 1.8;
-  text-align: right;
 }
 .hero-field {
   position: relative;
@@ -226,21 +209,6 @@ h1 span {
 }
 .scene-mobile {
   display: none;
-}
-.hero-intro {
-  position: absolute;
-  top: 0;
-  left: 0;
-  background: var(--paper);
-  width: min(33%, 464px);
-  padding: 0 clamp(16px, 1.8vw, 32px) 22px 0;
-}
-.hero-intro p {
-  font-size: clamp(15px, 1.18vw, 19px);
-  line-height: 1.45;
-  color: var(--atlas-intro-text);
-  max-width: 36ch;
-  margin-bottom: 20px;
 }
 .signal-wall {
   display: grid;
@@ -308,9 +276,6 @@ h1 span {
 }
 .step small {
   color: var(--forest);
-}
-.break {
-  height: var(--band);
 }
 .statement {
   padding-block: clamp(48px, 5vw, 88px);
@@ -447,39 +412,6 @@ h2 {
   grid-template-columns: 0.92fr 1.08fr;
   gap: 12px;
 }
-.placeholder {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 276px;
-  background: var(--panel);
-  overflow: hidden;
-}
-.placeholder::before {
-  content: '';
-  position: absolute;
-  inset: 14%;
-  border: 1px solid var(--atlas-wireframe);
-  background:
-    linear-gradient(
-      to top right,
-      transparent calc(50% - 0.5px),
-      var(--atlas-wireframe) 50%,
-      transparent calc(50% + 0.5px)
-    ),
-    linear-gradient(
-      to bottom right,
-      transparent calc(50% - 0.5px),
-      var(--atlas-wireframe) 50%,
-      transparent calc(50% + 0.5px)
-    );
-}
-.placeholder span {
-  z-index: 1;
-  background: var(--panel);
-  padding: 5px 9px;
-  color: var(--atlas-art-caption);
-}
 .app-copy {
   background: var(--mint);
   padding: clamp(20px, 2.1vw, 36px);
@@ -522,17 +454,6 @@ h2 {
 }
 .reading-grid a:hover {
   text-decoration: underline;
-}
-.reading-grid .placeholder {
-  min-height: 0;
-  aspect-ratio: 1.95;
-  margin-bottom: 12px;
-}
-.reading-grid a:nth-child(2) .placeholder {
-  --panel: var(--atlas-editorial-lilac);
-}
-.reading-grid a:nth-child(3) .placeholder {
-  --panel: var(--atlas-editorial-sand);
 }
 .close {
   padding-block: clamp(44px, 5vw, 80px) 24px;
@@ -640,13 +561,6 @@ footer .fine {
   header.sheet {
     gap: 32px;
   }
-  .hero-intro {
-    width: 36%;
-  }
-  .hero-intro .btn {
-    gap: 9px;
-    padding-inline: 10px;
-  }
   .score-card {
     width: 32%;
   }
@@ -713,15 +627,6 @@ footer .fine {
     padding-block: 10px;
     border-bottom: 1px solid var(--line);
   }
-  .hero {
-    padding-top: 24px;
-  }
-  .hero-heading {
-    padding-bottom: 20px;
-  }
-  .plate {
-    display: none;
-  }
   h1 {
     margin-top: 12px;
     line-height: 0.99;
@@ -730,19 +635,6 @@ footer .fine {
     display: flex;
     flex-direction: column;
     background: white;
-  }
-  .hero-intro {
-    position: static;
-    width: 100%;
-    padding: 0 0 20px;
-  }
-  .hero-intro p {
-    max-width: 42ch;
-    margin-bottom: 18px;
-    font-size: 16px;
-  }
-  .hero-intro .btn {
-    padding-inline: 12px;
   }
   .actions .btn {
     flex: 1;
@@ -781,9 +673,6 @@ footer .fine {
   .tile.step,
   .tile.secondary {
     display: none;
-  }
-  .break {
-    height: 43px;
   }
   .statement p {
     text-indent: 16%;
@@ -833,9 +722,6 @@ footer .fine {
   .app-copy {
     min-height: 228px;
   }
-  .placeholder {
-    min-height: 208px;
-  }
   .reading-grid {
     gap: 24px;
   }
@@ -864,24 +750,6 @@ footer .fine {
   }
   .footer-line .mono {
     font-size: 10px;
-  }
-}
-@media (min-width: 761px) and (max-width: 960px) {
-  .hero-intro {
-    position: static;
-    width: 100%;
-    padding: 0 0 20px;
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 20px;
-  }
-  .hero-intro p {
-    margin: 0;
-    max-width: 42ch;
-  }
-  .hero-intro .actions {
-    flex-shrink: 0;
   }
 }
 
@@ -942,6 +810,10 @@ footer .fine {
   letter-spacing: 0.075em;
   text-transform: uppercase;
 }
+.footer-grid .site-wordmark,
+.signal-wordmark {
+  text-transform: none;
+}
 .box-heading {
   font-family: var(--sans);
   font-size: 23px;
@@ -970,24 +842,6 @@ footer .fine {
 }
 .lid {
   transform: translateY(0);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .score-panel .wall {
-    animation: raise-wall 590ms cubic-bezier(0.17, 0.79, 0.22, 1) both;
-  }
-  .score-panel .lid {
-    animation: raise-lid 590ms cubic-bezier(0.17, 0.79, 0.22, 1) both;
-  }
-}
-@keyframes raise-wall {
-  from {
-    transform: scaleY(0.015);
-  }
-}
-@keyframes raise-lid {
-  from {
-    transform: translateY(var(--depth));
-  }
 }
 .atlas-console {
   position: absolute;
@@ -1203,15 +1057,8 @@ label:has(input:focus-visible) {
   grid-area: 1/1;
 }
 .topic-layer {
-  visibility: hidden;
+  visibility: var(--topic-visible, hidden);
 }
-.topic-layer[data-topic='sleep'] {
-  visibility: visible;
-}
-.hero-field:has(.motion-topics .topic-key input:checked) .topic-layer {
-  visibility: hidden;
-}
-.score-panel,
 .app-cards {
   display: none;
 }
@@ -1219,7 +1066,7 @@ label:has(input:focus-visible) {
   grid-area: cards;
 }
 .score-panel {
-  background: var(--top);
+  display: var(--score-panel-display, none);
 }
 .app-cards[data-view-panel='1'] .app-copy {
   background: var(--apricot);
@@ -1232,39 +1079,88 @@ label:has(input:focus-visible) {
   color: var(--muted);
   font-size: 12px;
 }
-.steps summary,
-.faq-disclosure summary {
+.steps summary {
   min-height: 24px;
   list-style: none;
 }
-.steps summary::-webkit-details-marker,
-.faq-disclosure summary::-webkit-details-marker {
+.steps summary::-webkit-details-marker {
   display: none;
 }
 .steps summary:hover strong {
   text-decoration: underline;
 }
-.steps li p,
-.faq-disclosure p {
+.steps li p {
   margin: 10px 0;
   font-size: 14px;
   max-width: 65ch;
 }
-.faq-disclosure {
-  border-top: 1px solid var(--atlas-footer-rule);
-  padding: 12px 0;
+.home-faq .faq-groups {
+  display: grid;
+  gap: clamp(24px, 3vw, 48px);
+  margin-block: 0 24px;
 }
-.faq-disclosure details {
-  padding: 8px 0;
+.faq-group {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr);
+  gap: clamp(12px, 3vw, 48px);
+  border-top: 1px solid var(--ink);
+  padding-top: 12px;
 }
+.faq-group h3 {
+  font-size: clamp(21px, 2vw, 30px);
+  letter-spacing: -0.035em;
+}
+.faq-group details {
+  border-bottom: 1px solid var(--line);
+}
+.faq-group summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 48px;
+  padding: 10px 4px;
+  font-size: clamp(17px, 1.5vw, 23px);
+  line-height: 1.28;
+  list-style: none;
+}
+.faq-group summary::-webkit-details-marker {
+  display: none;
+}
+.faq-group summary::after {
+  content: '+' / '';
+  font-family: var(--mono);
+}
+.faq-group details[open] summary::after {
+  content: '−' / '';
+}
+.faq-group summary:hover {
+  background: var(--panel);
+}
+.faq-group details p {
+  padding: 2px 4px 16px;
+  max-width: 67ch;
+}
+.faq-group .text-link {
+  margin: 0 4px 16px;
+}
+@media (max-width: 700px) {
+  .faq-group {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+/* The rotation and the radios drive the same state on each topic layer. */
 @keyframes topic-window {
   0%,
   19.999% {
-    visibility: visible;
+    --topic-up: 1;
+    --topic-visible: visible;
   }
   20%,
   100% {
-    visibility: hidden;
+    --topic-up: 0;
+    --topic-visible: hidden;
   }
 }
 @keyframes key-window {
@@ -1277,28 +1173,6 @@ label:has(input:focus-visible) {
     border-color: transparent;
   }
 }
-@keyframes wall-window {
-  0%,
-  20%,
-  100% {
-    transform: scaleY(0.015);
-  }
-  2.4%,
-  18.9% {
-    transform: scaleY(1);
-  }
-}
-@keyframes lid-window {
-  0%,
-  20%,
-  100% {
-    transform: translateY(var(--depth));
-  }
-  2.4%,
-  18.9% {
-    transform: translateY(0);
-  }
-}
 @media (prefers-reduced-motion: no-preference) {
   .hero-field:has(.auto-choice input:checked) .topic-layer {
     animation: topic-window 30s step-end var(--phase) infinite;
@@ -1306,14 +1180,7 @@ label:has(input:focus-visible) {
   .hero-field:has(.auto-choice input:checked) .topic-key {
     animation: key-window 30s step-end var(--phase) infinite;
   }
-  .hero-field:has(.auto-choice input:checked) .wall {
-    animation: wall-window 30s ease var(--phase) infinite;
-  }
-  .hero-field:has(.auto-choice input:checked) .lid {
-    animation: lid-window 30s ease var(--phase) infinite;
-  }
-  .hero-field:has(.auto-choice input:checked):has(.pause-choice input:checked)
-    :is(.topic-layer, .topic-key, .wall, .lid) {
+  .hero-field:has(.auto-choice input:checked):has(.pause-choice input:checked) :is(.topic-layer, .topic-key) {
     animation-play-state: paused;
   }
 }
@@ -1351,35 +1218,12 @@ label:has(input:focus-visible) {
   --side: var(--atlas-sleep-side);
   --front: var(--atlas-sleep-front);
 }
-.hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .topic-layer[data-topic='sleep'] {
-  visibility: visible;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .theme-sleep .wall {
-    animation: raise-wall 0.65s ease-out;
-  }
-  .hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .theme-sleep .lid {
-    animation: raise-lid 0.65s ease-out;
-  }
-}
 .theme-recovery,
 .atlas-caption[data-topic='recovery'] {
   --phase: -24s;
   --top: var(--atlas-recovery-lid);
   --side: var(--atlas-recovery-side);
   --front: var(--atlas-recovery-front);
-}
-.hero-field:has(.motion-topics .topic-key input[value='recovery']:checked)
-  .topic-layer[data-topic='recovery'] {
-  visibility: visible;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.motion-topics .topic-key input[value='recovery']:checked) .theme-recovery .wall {
-    animation: raise-wall 0.65s ease-out;
-  }
-  .hero-field:has(.motion-topics .topic-key input[value='recovery']:checked) .theme-recovery .lid {
-    animation: raise-lid 0.65s ease-out;
-  }
 }
 .theme-strain,
 .atlas-caption[data-topic='strain'] {
@@ -1388,35 +1232,13 @@ label:has(input:focus-visible) {
   --side: var(--atlas-strain-side);
   --front: var(--atlas-strain-front);
 }
-.hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .topic-layer[data-topic='strain'] {
-  visibility: visible;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .theme-strain .wall {
-    animation: raise-wall 0.65s ease-out;
-  }
-  .hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .theme-strain .lid {
-    animation: raise-lid 0.65s ease-out;
-  }
-}
+.theme-readiness,
 .theme-workouts,
 .atlas-caption[data-topic='workouts'] {
   --phase: -12s;
   --top: var(--atlas-workouts-lid);
   --side: var(--atlas-workouts-side);
   --front: var(--atlas-workouts-front);
-}
-.hero-field:has(.motion-topics .topic-key input[value='workouts']:checked)
-  .topic-layer[data-topic='workouts'] {
-  visibility: visible;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.motion-topics .topic-key input[value='workouts']:checked) .theme-workouts .wall {
-    animation: raise-wall 0.65s ease-out;
-  }
-  .hero-field:has(.motion-topics .topic-key input[value='workouts']:checked) .theme-workouts .lid {
-    animation: raise-lid 0.65s ease-out;
-  }
 }
 .theme-nutrition,
 .atlas-caption[data-topic='nutrition'] {
@@ -1425,29 +1247,121 @@ label:has(input:focus-visible) {
   --side: var(--atlas-nutrition-side);
   --front: var(--atlas-nutrition-front);
 }
-.hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked)
-  .topic-layer[data-topic='nutrition'] {
-  visibility: visible;
+@media (prefers-reduced-motion: no-preference) {
+  .hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .topic-layer[data-topic='sleep'],
+  .hero-field:has(.motion-topics .topic-key input[value='recovery']:checked)
+    .topic-layer[data-topic='recovery'],
+  .hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .topic-layer[data-topic='strain'],
+  .hero-field:has(.motion-topics .topic-key input[value='workouts']:checked)
+    .topic-layer[data-topic='workouts'],
+  .hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked)
+    .topic-layer[data-topic='nutrition'] {
+    --topic-up: 1;
+    --topic-visible: visible;
+  }
+  .scene {
+    --topic-handoff: calc(var(--block-sink) + 3 * var(--switch-step));
+  }
+  /* Left satellite, main block, then the two satellites on the right. */
+  .scene .entry-role-0 {
+    --block-offset: var(--switch-step);
+  }
+  .scene .entry-role-2 {
+    --block-offset: calc(2 * var(--switch-step));
+  }
+  .scene .entry-role-3 {
+    --block-offset: calc(3 * var(--switch-step));
+  }
+  .scene .topic-layer {
+    visibility: visible;
+  }
+  .scene .carton {
+    visibility: var(--topic-visible, hidden);
+    transition: visibility 0s var(--topic-handoff);
+  }
+  .scene .wall,
+  .scene .lid {
+    --up: var(--topic-up, 0);
+    transition-property: transform;
+    transition-duration: var(--block-sink);
+    transition-delay: var(--block-offset, 0ms);
+    transition-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
+  }
+  /* Select the timing separately: animated custom properties cannot supply transition timings in Chromium. */
+  @container style(--topic-up: 1) {
+    .scene .wall,
+    .scene .lid {
+      transition-duration: var(--block-rise);
+      transition-delay: calc(var(--topic-handoff) + var(--block-offset, 0ms));
+    }
+  }
+  .scene .wall {
+    transform: scaleY(var(--up));
+  }
+  .scene .lid {
+    transform: translateY(calc((1 - var(--up)) * var(--depth)));
+  }
+}
+.explorer:has(input[value='0']:checked) [data-score-layer='0'],
+.explorer:has(input[value='1']:checked) [data-score-layer='1'],
+.explorer:has(input[value='2']:checked) [data-score-layer='2'],
+.explorer:has(input[value='3']:checked) [data-score-layer='3'] {
+  --score-panel-display: grid;
+  --score-visible: visible;
+  --score-hit: visiblePainted;
+  --score-height: 1;
+  --score-lid-offset: 0px;
+  --score-duration: var(--block-rise);
+  --score-delay: var(--score-handoff);
+}
+.scene,
+.feature-art {
+  --block-sink: 280ms;
+  --block-rise: 440ms;
+  --switch-step: 36ms;
+}
+.feature-art {
+  --score-handoff: calc(var(--block-sink) + 2 * var(--switch-step));
+  --hover-lift: -9px;
+}
+.score-ground {
+  fill: var(--top);
+  opacity: var(--score-height, 0);
+}
+.score-solids {
+  visibility: var(--score-visible, hidden);
+  pointer-events: var(--score-hit, none);
+}
+.score-solids .wall,
+.score-solids .lid {
+  transition: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked) .theme-nutrition .wall {
-    animation: raise-wall 0.65s ease-out;
+  /* Both sets share the floor. The departing set stays painted until its lids reach it. */
+  .score-solids {
+    transition: visibility 0s var(--score-handoff);
   }
-  .hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked) .theme-nutrition .lid {
-    animation: raise-lid 0.65s ease-out;
+  .score-ground {
+    transition: opacity var(--block-sink) ease-in-out;
   }
-}
-.explorer:has(input[value='0']:checked) [data-score-panel='0'] {
-  display: block;
-}
-.explorer:has(input[value='1']:checked) [data-score-panel='1'] {
-  display: block;
-}
-.explorer:has(input[value='2']:checked) [data-score-panel='2'] {
-  display: block;
-}
-.explorer:has(input[value='3']:checked) [data-score-panel='3'] {
-  display: block;
+  /* The left block leads. The centre and right follow on the next two beats. */
+  .score-solids .box-role-0 {
+    --block-offset: var(--switch-step);
+  }
+  .score-solids .box-role-2 {
+    --block-offset: calc(2 * var(--switch-step));
+  }
+  .score-solids .wall,
+  .score-solids .lid {
+    transition: transform var(--score-duration, var(--block-sink)) cubic-bezier(0.3, 0, 0.2, 1)
+      calc(var(--score-delay, 0s) + var(--block-offset, 0s));
+  }
+  .score-solids .wall {
+    transform: scaleY(var(--score-height, 0));
+  }
+  .score-solids .lid {
+    transform: translateY(var(--score-lid-offset, var(--depth)));
+  }
 }
 .layout:has(input[value='0']:checked) [data-view-panel='0'] {
   display: grid;

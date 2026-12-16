@@ -20,7 +20,7 @@ import {
   type Tone,
 } from '../ui';
 
-/** A link is shared or copied only when it is a RYFT invite link: whatever the api sent. */
+/** A link is shared or copied only when it is a ryft invite link: whatever the api sent. */
 const INVITE_LINK = 'https://ryftlab.de/invite/';
 const linkOk = (link: string) => typeof link === 'string' && link.startsWith(INVITE_LINK);
 
@@ -171,8 +171,8 @@ export function invitesScreen(ctx: Ctx): HTMLElement {
         ? button('Share', 'primary', async () => {
             try {
               await navigator.share({
-                title: 'RYFT beta invite',
-                text: `Your RYFT invite code: ${inv.code}`,
+                title: 'ryft beta invite',
+                text: `Your ryft invite code: ${inv.code}`,
                 url: inv.link,
               });
             } catch {

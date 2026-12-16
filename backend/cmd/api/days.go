@@ -122,13 +122,12 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 }
 
 // withTrainingLoad fills scored rows (oldest first, as DailyScores returns them)
-// from one shared lookback: 27 days before the first row, or 28 while
-// today.recommendation uses the load of the preceding day, through the last
+// from one shared lookback: 27 days before the first row, or 28 when either
+// today.recommendation or today.strain_target is on, through the last
 // (docs/API.md → Training load; SCORING.md → Training load (Fitness); D308).
 // The span follows the rows, not the request, so a wide ?from= reads no more
-// than the scored days need. A fixed number of queries per request: the day
-// values (with each row's hr_workouts), the flag, the workouts (with rating
-// and stored trimp) and the first completed session.
+// than the scored days need. The query count is independent of the number of
+// days: one read for the flags, then range reads for load and the enabled fields.
 //
 // A workout's average-heart-rate load or rating is its fallback (D324), added
 // only when no score row's trimp holds its curve: no row read lists it in
@@ -143,15 +142,13 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		return nil
 	}
 	ctx, user := r.Context(), userOf(r)
-	todayOn, err := h.st.TodayRecommendationEnabled(ctx, user.ID)
+	on, err := h.st.EnabledFlags(ctx, user.ID, model.FlagTodayRecommendation, model.FlagTodayStrainTarget, model.FlagRecoveryCheckin)
 	if err != nil {
-		return err
+		return fmt.Errorf("read training load flags: %w", err)
 	}
-	ratingsOn, err := h.st.RecoveryEnabled(ctx, user.ID)
-	if err != nil {
-		return fmt.Errorf("read training load rating flag: %w", err)
-	}
-	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user, h.beta.PrivacyPolicyVersion))
+	todayOn, targetOn := on[model.FlagTodayRecommendation], on[model.FlagTodayStrainTarget]
+	ratingsOn := on[model.FlagRecoveryCheckin]
+	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn || targetOn, ratingsOn, scoring.StrainSex(user, h.beta.PrivacyPolicyVersion))
 	if err != nil {
 		return err
 	}
@@ -160,7 +157,12 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		rows[i].TrainingLoad = &load
 	}
 	if todayOn {
-		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
+		if err := h.withTodayRecommendation(r, rows, firstDay); err != nil {
+			return err
+		}
+	}
+	if targetOn {
+		return h.withStrainTarget(r, rows, todayOn, ratingsOn, inputs, firstSessionDay)
 	}
 	return nil
 }
@@ -389,15 +391,60 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Score.ScoringState = states[0].ScoringState
 	if len(scores) > 0 {
-		// Net energy last: its diary read runs after every required read of the route (D310).
+		// The optional net energy and driver history reads run after every required read of the route.
 		energy := []model.DailyScore{out.Score}
 		if err := h.withDayEnergy(ctx, user, day, day, now, energy); err != nil {
 			httpx.Fail(w, r, err)
 			return
 		}
 		out.Score.Energy = energy[0].Energy
+		out.Score.Drivers = h.dayDrivers(r, out.Score)
+	} else {
+		drivers := []model.Driver{}
+		out.Score.Drivers = &drivers
 	}
 	httpx.WriteJSON(w, 200, out)
+}
+
+// dayDrivers combines the served day's values with an optional read of driver history and HRV metric.
+func (h *handler) dayDrivers(r *http.Request, score model.DailyScore) *[]model.Driver {
+	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
+	defer cancel()
+	rows, err := h.st.DriverDays(ctx, userOf(r).ID, score.Day)
+	if err != nil || ctx.Err() != nil {
+		reason := "read_error"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "deadline"
+		}
+		h.log.Warn("drivers unavailable", "reason", reason)
+		return nil
+	}
+	drivers := scoring.Drivers(score.Day, driverRowsWithServedScore(score, rows))
+	return &drivers
+}
+
+// driverRowsWithServedScore uses the served values and eligibility flags for the requested day.
+func driverRowsWithServedScore(score model.DailyScore, rows []store.DriverDay) []store.DriverDay {
+	current := store.DriverDay{
+		Day:              score.Day,
+		HRV:              score.HRVms,
+		HRVMetric:        "sdnn",
+		RHR:              score.RHR,
+		RHRCarried:       score.Details["rhr_carried"] == true,
+		SleepPerformance: score.SleepPerformance,
+		SleepInBedOnly:   score.Details["sleep_in_bed_only"] == true,
+		Strain:           score.Strain,
+		RespRate:         score.RespRate,
+	}
+	rows = slices.Clone(rows)
+	for i, row := range rows {
+		if row.Day == score.Day {
+			current.HRVMetric = row.HRVMetric
+			rows[i] = current
+			return rows
+		}
+	}
+	return append(rows, current)
 }
 
 // sleepPlan is the Sleep Planner: bedtimes for a wake time, from tonight's need.

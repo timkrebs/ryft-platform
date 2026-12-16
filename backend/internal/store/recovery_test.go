@@ -288,7 +288,8 @@ func TestRecoveryStatusSuggestsTimes(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()
 	u := recoveryUserUTC(t, st, pool)
-	const policy = "2026-12-17"
+	const policy = "test-pilot-policy"
+	st.PilotPolicy = func(v string) bool { return v == policy }
 	st.PrivacyPolicyVersion = policy
 	if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
 		t.Fatal(err)

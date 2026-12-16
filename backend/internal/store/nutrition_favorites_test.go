@@ -17,7 +17,7 @@ func TestHasNutritionDataCountsFavoritesOnly(t *testing.T) {
 	if has, err := st.HasNutritionData(ctx, a); err != nil || has {
 		t.Fatalf("empty account: has=%v err=%v", has, err)
 	}
-	if err := st.PutFoodFavorite(ctx, a, fixtureApple); err != nil {
+	if err := st.PutFoodFavorite(ctx, a, fixtureApple, diaryGrant(t, st, a)); err != nil {
 		t.Fatal(err)
 	}
 	if has, err := st.HasNutritionData(ctx, a); err != nil || !has {
@@ -48,7 +48,7 @@ func TestExportNutritionMealsFavorites(t *testing.T) {
 	older := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 11, 21, 9, 30, 0, 0, time.UTC)
 	for food, at := range map[uuid.UUID]time.Time{fixtureOats: newer, fixtureApple: older} {
-		if err := st.PutFoodFavorite(ctx, a, food); err != nil {
+		if err := st.PutFoodFavorite(ctx, a, food, diaryGrant(t, st, a)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := root.Exec(ctx, `UPDATE nutrition.food_favorites SET created_at=$3 WHERE user_id=$1 AND food_id=$2`,
@@ -57,7 +57,7 @@ func TestExportNutritionMealsFavorites(t *testing.T) {
 		}
 	}
 	// A favourite of another account never appears in a's export.
-	if err := st.PutFoodFavorite(ctx, b, uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db03")); err != nil {
+	if err := st.PutFoodFavorite(ctx, b, uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db03"), diaryGrant(t, st, b)); err != nil {
 		t.Fatal(err)
 	}
 	// An inactive food still exports its ID.

@@ -70,11 +70,11 @@ func (s *Store) RecoveryEnabled(ctx context.Context, user uuid.UUID) (bool, erro
 
 // recoveryNutritionAllowed gates optional N2R inputs without gating the check-in itself.
 func (s *Store) recoveryNutritionAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
-	if !model.NamesNutritionPilot(s.PrivacyPolicyVersion) {
+	if !s.PilotPolicy.Names(s.PrivacyPolicyVersion) {
 		return false, nil
 	}
 	grant, err := currentConsent(ctx, tx, user)
-	if err != nil || NutritionPilotGrant(grant, s.PrivacyPolicyVersion) == nil {
+	if err != nil || s.PilotPolicy.Grant(grant, s.PrivacyPolicyVersion) == nil {
 		return false, err
 	}
 	f, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`, model.FlagNutrition))

@@ -279,6 +279,18 @@ type coachingData struct {
 // A variable so tests can name a version.
 var coachingNamesSex = model.NamesSexInCoaching
 
+// OverrideCoachingSexPolicy replaces the coaching sex gate until the returned function restores it, for tests of
+// other packages that serve a policy the model's list does not name. A nil names restores the model's list. Not safe
+// for tests that run in parallel.
+func OverrideCoachingSexPolicy(names func(string) bool) (restore func()) {
+	old := coachingNamesSex
+	if names == nil {
+		names = model.NamesSexInCoaching
+	}
+	coachingNamesSex = names
+	return func() { coachingNamesSex = old }
+}
+
 // readWorkoutFacts reads the workouts of the coaching load. With ratings (the flag recovery.checkin is on) each
 // carries the user's session RPE (D293); without, none does, whatever is stored.
 // A stored zero counts as measured when scoring says its load came from heart rate (workouts.strain_measured: a

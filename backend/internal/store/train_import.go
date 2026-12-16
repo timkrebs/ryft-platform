@@ -169,13 +169,16 @@ func rejected(err error) (ImportOutcome, bool) {
 // another account's, or another plan's id or day or exercise id; unknown_exercise;
 // newer_on_server for a plan the app changed since the import wrote it, or made itself).
 // The caller has run train.CheckPlan. A returned error is a database failure.
-func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, p model.Plan) (ImportOutcome, error) {
+func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, grant *model.Consent, p model.Plan) (ImportOutcome, error) {
 	rules, err := s.importRules()
 	if err != nil {
 		return ImportOutcome{}, err
 	}
 	var out ImportOutcome
 	err = s.unit(ctx, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
 		out = ImportOutcome{}
 		own, exists, err := owner(ctx, tx, "plans", p.ID) // FOR UPDATE: a concurrent PUT of the plan waits
 		switch {
@@ -243,8 +246,8 @@ func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, p model.Plan) 
 //   - a reference (exercise, plan day, plan exercise) the user cannot see: rejected
 //     unknown_exercise / unknown_plan_reference (plans of the same request are committed
 //     first, so they are visible);
-//   - stored and Conflict: rejected newer_on_server; stored and SameSession: unchanged, nothing
-//     written, nothing queued;
+//   - stored and Conflict: rejected newer_on_server; stored and SameSession: unchanged,
+//     stored session left untouched; its day is repaired if scoring missed it;
 //   - otherwise replaced whole: updated.
 //
 // A created or updated session whose day (and, when an update moved it, the previous day) is
@@ -253,7 +256,7 @@ func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, p model.Plan) 
 // (muscular_trimp, strain, volume_kg, workout_id) are scoring's and stay as they are.
 // The caller has run train.CheckImportSession (status completed, ended_at set, every set
 // completed). A returned error is a database failure that stops the request (503).
-func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source string, in model.Session, loc *time.Location, window DayWindow) (ImportOutcome, error) {
+func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, grant *model.Consent, source string, in model.Session, loc *time.Location, window DayWindow) (ImportOutcome, error) {
 	rules, err := s.importRules()
 	if err != nil {
 		return ImportOutcome{}, err
@@ -267,6 +270,9 @@ func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source stri
 	day := localDay(in.StartedAt, loc)
 	var out ImportOutcome
 	err = s.unit(ctx, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
 		out = ImportOutcome{Day: day}
 		if _, err := tx.Exec(ctx, lockSession, userID, in.ID); err != nil {
 			return err
@@ -288,6 +294,9 @@ func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source stri
 			}
 			if rules.SameSession(*stored, in) {
 				out.Status = ImportUnchanged
+				if window.Contains(day) {
+					return resumeImportDay(ctx, tx, userID, day, stored.UpdatedAt)
+				}
 				return nil
 			}
 		}
@@ -438,6 +447,22 @@ func (s *Store) AcquireImportLease(ctx context.Context, userID uuid.UUID, ttl ti
 
 // ---- the days -----------------------------------------------------------------------------
 
+// resumeImportDay repairs an unchanged item's day under the item's admitting grant.
+// A no-consent close sets scored_at without scoring. After pruning, only a daily
+// score computed since the session was stored is evidence that scoring finished.
+func resumeImportDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, storedAt time.Time) error {
+	var needsQueue bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(
+		(SELECT scored_at IS NOT NULL AND (closed_reason IS NOT NULL OR scored_at < $3)
+		 FROM score_queue WHERE user_id=$1 AND day=$2::date),
+		NOT EXISTS (SELECT 1 FROM daily_scores WHERE user_id=$1 AND day=$2::date AND computed_at >= $3)
+	)`, user, day, storedAt).Scan(&needsQueue)
+	if err != nil || !needsQueue {
+		return err
+	}
+	return queueDays(ctx, tx, user, []string{day})
+}
+
 // PendingAmong returns those of days (local "2006-01-02" days) that are queued for scoring and not
 // yet scored, sorted: the days an earlier, interrupted attempt of the same import left behind.
 func (s *Store) PendingAmong(ctx context.Context, userID uuid.UUID, days []string) ([]string, error) {
@@ -514,8 +539,50 @@ func (s *Store) DependentDays(ctx context.Context, userID uuid.UUID, q Dependent
 // with reason "import", D125) into the outbox in the same transaction (D101): the days are
 // queued and announced together or not at all. It does nothing for an empty days list (no event
 // either). The caller kicks the outbox relay after it returns.
-func (s *Store) FinishImport(ctx context.Context, userID uuid.UUID, days []string, ev events.Message) error {
-	return s.QueueDaysWith(ctx, userID, days, func(tx pgx.Tx) error {
+func (s *Store) FinishImport(ctx context.Context, userID uuid.UUID, grant *model.Consent, days []string, ev events.Message) error {
+	if len(days) == 0 {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
+		if err := queueDays(ctx, tx, userID, days); err != nil {
+			return err
+		}
 		return outbox.Insert(ctx, tx, "api", ev)
 	})
+}
+
+// ImportRecords reads history without holding the consent locks and rechecks the
+// admitting grant immediately before replacing each exercise's records. The request
+// holds the import lease throughout. Live session edits use their own session locks.
+func (s *Store) ImportRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, ids []uuid.UUID, compute func([]LoggedSet, model.Exercise) []model.PR) error {
+	if err := checkNamedGrant(ctx, s.pool, user, grant, model.NamesTrainImport); err != nil {
+		return err
+	}
+	exercises, err := s.VisibleExercises(ctx, user, ids)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ex, ok := exercises[id]
+		if !ok {
+			continue
+		}
+		sets, err := s.LoggedSets(ctx, user, []uuid.UUID{id}, time.Now().Add(24*time.Hour), uuid.Nil)
+		if err != nil {
+			return err
+		}
+		prs := compute(sets, ex)
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := lockNamedGrant(ctx, tx, user, grant, model.NamesTrainImport); err != nil {
+				return err
+			}
+			return replacePRs(ctx, tx, user, id, prs)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -583,7 +583,8 @@ composition was the old mark. If the user wants the word alone in the header, th
 Would change if the app ships a vector of the icon (the site would take it instead of the raster) or
 its header drops the mark (then the site's header follows, in its own PR).
 
-_D23 amends D22 for the tab icon (`favicon.svg`, `favicon-32.png`); the rest of D22 stands._
+_D23 amends D22 for the tab icon (`favicon.svg`, `favicon-32.png`); the rest of D22 stands. D34 amends its tile
+check (the app's `volt`, no longer the tokens' background)._
 
 ## D23 — The tab icon goes back to the site's mark (2026-11-18; amends D22)
 
@@ -917,3 +918,158 @@ A push skips the site deploy when `web/` is unchanged. The docs site's previous 
 unlinked and no longer checked live; to take it down the owner runs
 `firebase hosting:disable --site ryftlab-docs --project ryftlab-site` (the next deploy with the switch on
 puts it back).
+
+## D33 — The site in the Direction design (2026-12-15; replaces D30 and D31 at the switch)
+
+The owner asked on 2026-12-15 for the whole public site to be rebuilt in the Direction design of the new app,
+with the motion the owner approved. The spec is the package in `docs/work/2026-12-15-direction-web/`
+(`owner-prompt.md` is the owner's text, `handover.md` the design handover, `copy-landing.md` the landing copy,
+`reference/` the target pages at 1440 and 390 wide, `images/` the app pictures, `wordmark.svg`, `icons.json`).
+The Figma file is `MAChpyOXAIV6loMbRtzZx4`, page `RYFT · Direction · Web`; it is read, never written.
+
+**What it replaces.** At the switch (the last PR, after the owner's explicit go) the Direction pages replace
+the Signal Atlas homepage (D30) and the public document layout (D31). Until then D30 and D31 stay in force for
+the live paths, and so do the "Homepage" section and the "public pages use the shared fixed paper palette"
+sentence of `web/CLAUDE.md`; the switch PR rewrites both. `/admin` is not part of this design and does not change.
+
+**The owner's four decisions.**
+1. **The name** is "RYFT" in capitals in every public string, title, description, social image and manifest,
+   with the app's wordmark (`wordmark.svg`) in place of the lower-case name and the pixel R. Code identifiers,
+   URLs, file names and the brand denylist do not change.
+2. **App pictures** are the images in `images/` (Today, Sleep, Health, the Train card), not HTML rebuilds.
+   The Journal panel, the Trends panel, the score rings and every bar are HTML and SVG, because they animate.
+3. **The whole site moves together.** The old site stays live until the switch.
+4. **Motion** is the choreography in `handover.md` → Motion, as in the two scroll films, in CSS only.
+
+**The preview path.** The site had no way to stage unreleased pages (`scripts/preview.mjs` is a local server
+for `out/`, not a staging path), so the new pages are built under `/preview/…` until the switch: `noindex`,
+absent from the sitemap and from `robots.txt`, linked from nowhere but each other, served under the same
+marketing CSP (`script-src 'none'`), and covered by the same brand, link, Lighthouse and no-script checks as
+the live pages. A merge deploys them, so they are reachable by URL before the switch; they carry nothing that
+is not public already (the site's own copy, sample data, the legal texts in force). The switch moves the routes
+to the real paths and removes `/preview/`.
+
+**The web type scale.** `handover.md` → Tokens and type (Display, H2, H3, Score, Lead, Body, Button and the
+others, at desktop and mobile sizes) has no counterpart in the app: the app's type scale is for a phone. It
+lives in one hand-written web file, next to the generated tokens, and nowhere else. That file holds sizes,
+line heights, weights and tracking only: no colour, and no label's case or tracking that the app does define.
+This amends the "type scale" part of `web/CLAUDE.md`'s rule "Tokens come from the app" for the Direction pages.
+
+**Colours come from the app.** The Direction colours are the app's `Ryft/Direction/Design/` on the app's main.
+The pin in `web/.app-ref` predates that folder: the pin moves in its own PR, then `scripts/tokens.mjs`
+generates the Direction values next to the existing ones. No colour is typed by hand.
+
+**Typeface.** The new pages use the system font stack and add no font file (the app's Direction layer uses the
+system typeface; Figma shows Inter as a stand-in). Satoshi stays until the switch; the switch PR lists what its
+removal changes (the font script, the licences page, the tests) and asks the owner first.
+
+**Order.** One PR per step, each green before the next: this decision and the package; the pin, then the
+tokens; the shell and parts; the landing page still, then its motion; Beta; Science; the documents and Support;
+FAQ, Open in RYFT, Sticker and the 404 page; the switch.
+
+**Open, for the owner before the motion step.** The site's motion tokens come from the app (`--motion-quick`
+250 ms, `--motion-standard` 400 ms, `--motion-slow` 600 ms), while the films use 0.5 to 1.2 s and one easing
+curve (`handover.md` → Open points, 2). Either the app gains these values, or the scroll-driven ranges carry
+the film's timings (a scroll range has no duration; only the load animations in the hero have one).
+
+Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
+the tokens move together, in their own PR).
+
+## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
+
+The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon
+`#151515` on a Volt `#d1fa38` tile, the Figma export `docs/work/2026-12-12-direction-ui/figma/app-icon/default-1024.png`,
+pinned by the app's `AppIconTests`. The owner decided on 2026-12-15 to take it now (#388, option A), so the live
+apple-touch icon, the manifest icons and the OG card change with this merge, before D33's switch. The tab icon
+stays the site's mark (D23).
+
+**The check, not the icon, changes.** D22 had `scripts/icons.mjs` require the tile to equal the tokens' background,
+because the old icon's tile was the app's `Background` colour set. The new tile is Volt, a Direction colour, so
+that check fails by design. The tile must still be one colour (the ink and edge checks stand), and that colour must
+be the app's `DirectionColorToken.volt`, read from `Ryft/Direction/Design/DirectionColor.swift` (the only file
+where the app spells a Direction colour as a literal) by `scripts/lib/direction-colors.mjs`. No hex is typed in
+the site. `tileProblem()` in `scripts/lib/app-icon.mjs` holds the rule, and `tests/app-icon.test.ts` proves that the
+old background, white and a one-step near miss fail.
+
+**Why a parser and not a token yet.** The Direction colours aren't colour sets, so `scripts/tokens.mjs` doesn't
+produce them at this pin. Teaching it now means regenerating `tokens.{css,json}` and `swatches.css`, which is step
+2b. The parser is the smaller change, and step 2b's `tokens.mjs` reuses it, so the tile and the token can't come
+from two readings of the app.
+
+- **The record.** `config/app-icon.json` gains `tile`, the colour `icons.mjs` measured. The test checks that the
+  four committed icons' corner pixel is that colour (the maskable one too: full bleed, or padded with the tile
+  colour, as before), and, with the app present, that it is the app's `volt`.
+- **The manifest keeps the tokens' background** for `background_color` and `theme_color`. D33 doesn't move them, and
+  the live pages are still Nocturne until the switch. The switch PR decides them again with the Direction tokens.
+- **The OG card** is redrawn from the same icon by `npm run og`, unchanged in method.
+
+Would change if the app's icon moves off Volt (the check names another Direction colour, by the owner's
+decision), or the app makes Volt a colour set (then the tile is checked against the generated token).
+
+## D35 — The Direction tokens: generated colours, one hand-written type file (2026-12-15; D33 step 2b)
+
+**Colours.** `scripts/tokens.mjs` reads `Ryft/Direction/Design/DirectionColor.swift` at the pin with D34's parser
+(`scripts/lib/direction-colors.mjs`), so the icon's tile and the tokens are one reading of the app. It writes the
+app's ten `DirectionColorToken` values (cloud, pure, carbon, volt, recovery, sleep, strain, muted, hairline,
+inactive) and the one tint `handover.md` names (icon tiles, "Volt at 50 %": `volt-50`) next to the old palette:
+`--direction-*` in `tokens.css`, `direction.{colors,tints}` in `tokens.json`, `.swatch-direction-*` in
+`swatches.css`. Nothing old is renamed or removed; no page uses them before the switch. The tint's opacity is the
+only number the web adds; a new tint is a line in `DIRECTION_TINTS` with the handover's words beside it. The
+app's shadow ink (`shadowInkHex`) is not a token: the web handover names no shadow. `tokens.mjs` now also takes
+`--app <dir>`, like `icons.mjs`.
+
+**Contrast.** `tests/direction.test.ts` holds the text tokens (carbon, muted) to 4.5:1 on Pure and Cloud, and the
+owner's rule: Volt, Recovery and Strain are never text on Pure or Cloud, so the test fails if one of them joins
+the text list, and it pins why (each is under 4.5:1 on a ground). The list is a contract, not a scan: no page
+uses the tokens yet, so the page steps set text only in its colours, and a page-level check comes with the first
+page. The test also fails when the generated values differ from the app (with the app present; in CI it is at
+the pin), alongside `tokens:check`; a missing app skips outside CI, a file the parser can't read always fails.
+
+**Type.** The web type scale has no counterpart in the app (D33): it lives in `src/styles/direction-type.css` only,
+typed from `handover.md` → Tokens and type and → Subpages, as `--direction-type-*` with a desktop and a `-mobile`
+value per style. It picks no breakpoint and sets no colour. Where the handover gives no line height (H3, card
+title, score, the small styles) or no weight (H2 on dark, call to action, the page and section titles, body,
+caption), the property is absent, not guessed: the page step decides it and amends this entry. The handover's
+one mobile value for the three body sizes (15 / 22) is read as all three.
+
+Would change if the app adds a Direction type scale or colour sets (then both are generated), or the handover
+names another tint.
+
+## D36 — The Direction shell and parts, on `/preview/parts` (2026-12-15; D33 step 3)
+
+**The page.** `/preview/parts` shows the navigation, the footer, the wordmark, the 61 icons with their names, the
+buttons, pills, cards (radius 32, 28, 24), icon tiles, the page header, the "On this page" card and table cards.
+`/preview/` itself is left for the landing step. The parts are server components in `src/components/direction/`
+(`Shell.tsx`, `Parts.tsx`, `Icon.tsx`, `Wordmark.tsx`) with one stylesheet, `src/styles/direction.css`.
+
+**The route group.** `src/app/(direction)/` has its own root layout (like `(atlas)`, D30): the system font stack,
+`tokens.css`, `direction-type.css`, one light theme, and the skip link to `#main` for every preview page (each
+page's `main` carries that id). The browser's `theme-color` is the generated Cloud. No font file is loaded.
+
+**Kept out of the index (D33's staging rule).** Each preview page sets `noindex` through `pageMetadata` (as
+`/styleguide` does). `sitemap.ts` doesn't list it, and `robots.txt` is unchanged: a `Disallow: /preview/` line
+would announce the path. No `X-Robots-Tag` rule was added to `hosting.mjs`, so the marketing CSP rule is still the
+only header rule that matches `/preview/parts` (web D19). The preview links out to live pages (`/science`, `/beta`,
+`/#how`, the documents), and no page outside `/preview/` links in. `npm run links` and Lighthouse take
+`/preview/parts` as an extra entry, because the crawl starts at `/` and would never reach it; the no-script check
+(the postbuild and `tests/output.test.ts`) covers every built page already.
+
+**The icons and the wordmark** are copied into `src/components/direction/` (`icons.json` as is, kept out of
+Prettier; the wordmark's paths in `wordmark-paths.ts`), and `tests/direction-shell.test.ts` fails when they
+differ from the package. They draw in `currentColor`: neither file carries a colour.
+
+**Values the handover leaves open.** One breakpoint, 960px: below it the 390 frames, from it the 1440 frames
+(the in-between widths reflow; the landing step shows 768 and 1024). The type values D35 left absent are set in
+`direction-type.css`, in its own block: weights and tracking from the nearest drawn style (page title as H2, 600,
+−2.5 %), and line heights between 1.27 and 1.47 times the size, tighter for the larger styles, as the drawn
+styles run (Lead 1.5, H2 1.07). This amends D35's "absent, not guessed" for those values only.
+
+**The glass bar.** Solid Pure with a Hairline ring by default; inside `@supports (backdrop-filter)` it becomes
+Pure at 70 % opacity on its own layer, blurred. That opacity is a number, not a new colour. The test holds Carbon
+text on that layer above 4.5:1 over Carbon, the darkest thing that can scroll under it.
+
+**Accessibility.** Text is Carbon or Muted on Pure and Cloud, Pure on Carbon; never Volt, Recovery, Sleep or
+Strain. Every link, button and summary has a `:focus-visible` outline. The mobile "On this page" row is a native
+`details`. No motion in this step.
+
+Would change if the handover draws the in-between widths, or the landing step needs a second breakpoint.

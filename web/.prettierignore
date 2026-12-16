@@ -13,6 +13,10 @@ playwright-report
 .lighthouseci
 .cache
 CLAUDE_PROMPT.md
+# Design packages are committed as delivered (web D33), and the copy of the icons in src is byte for byte
+# the package's file (web D36; tests/direction-shell.test.ts compares them)
+docs/work
+src/components/direction/icons.json
 *.md
 *.mdx
 src/styles/swatches.css

@@ -125,8 +125,11 @@ func loadFoodSelectionData(ctx context.Context, tx pgx.Tx, ids, lastPortions []s
 }
 
 // PutFoodFavorite is idempotent and only accepts an active food visible to the owner.
-func (s *Store) PutFoodFavorite(ctx context.Context, user, id uuid.UUID) error {
+func (s *Store) PutFoodFavorite(ctx context.Context, user, id uuid.UUID, grant *model.Consent) error {
 	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		var exists bool
 		err := tx.QueryRow(ctx, `WITH eligible AS (
 			SELECT id FROM nutrition.foods WHERE id=$2 AND status='active'

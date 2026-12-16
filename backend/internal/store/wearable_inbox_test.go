@@ -28,6 +28,7 @@ type leaseFixture struct {
 func newLeaseFixture(t *testing.T) leaseFixture {
 	t.Helper()
 	st, pool, owner, other := nutritionTestStore(t)
+	allowNutritionRollout(t, st, owner, other)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
 	f := leaseFixture{st: st, pool: pool, ctx: ctx, owner: owner, other: other, now: now,
@@ -90,6 +91,18 @@ func TestWearableLeaseControls(t *testing.T) {
 	const allWeights = "SELECT count(*) FROM nutrition.wearable_weights"
 	const retained = "SELECT count(*) FROM nutrition.wearable_inbox WHERE completed_at IS NULL AND body<>'{}'::jsonb"
 	const scrubbed = "SELECT count(*) FROM nutrition.wearable_inbox WHERE completed_at IS NOT NULL AND body='{}'::jsonb"
+	t.Run("rollout closes during fetch", func(t *testing.T) {
+		f := newLeaseFixture(t)
+		f.enqueue(t)
+		job := f.claim(t, f.now)
+		f.exec(t, "UPDATE feature_flags SET rollout_pct=0, allow_user_ids='{}' WHERE key=$1", model.FlagNutrition)
+		f.check(t, f.st.ApplyWearable(f.ctx, job, f.delivery, relayPolicyFixture, f.now))
+		f.count(t, allWeights, 0)
+		f.count(t, scrubbed, 1)
+		f.exec(t, "UPDATE feature_flags SET rollout_pct=100 WHERE key=$1", model.FlagNutrition)
+		f.check(t, f.st.ApplyWearable(f.ctx, job, f.delivery, relayPolicyFixture, f.now))
+		f.count(t, allWeights, 0)
+	})
 	t.Run("consent and account", func(t *testing.T) {
 		f := newLeaseFixture(t)
 		unlinked := f.delivery

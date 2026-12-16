@@ -97,7 +97,14 @@ test('the privacy fragment reaches the consent, analytics and website disclosure
 for (const path of ['/', '/faq']) {
   test(`deletion and withdrawal answers link to retention periods on ${path}`, async ({ page }) => {
     await page.goto(path);
-    if (path === '/') await page.locator('.faq-disclosure > summary').click();
+    if (path === '/') {
+      const nav = page.locator('header .nav');
+      if (!(await nav.isVisible())) await page.getByLabel('Navigation menu').click();
+      await page.locator('header nav:visible').getByRole('link', { name: 'FAQ', exact: true }).click();
+      await expect(page).toHaveURL(/#faq$/);
+      await expect(page.locator('main #faq h2')).toBeInViewport();
+      await expect(page.locator('main #faq summary:visible')).toHaveCount(en.home.faq.items.length);
+    }
     for (const question of ['How do I delete my data?', 'What happens if I withdraw my consent?']) {
       const summary = page.getByText(question, { exact: true });
       await summary.click();

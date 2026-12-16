@@ -1,3 +1,4 @@
+import { GalleryDialog, GalleryImage } from './GalleryImage';
 import { topics, ScoreArt } from './Art';
 
 function TopicKeys({ name, checked }: { name: string; checked?: string }) {
@@ -60,32 +61,28 @@ export function AtlasControls() {
 const scores = [
   [
     'Readiness',
-    1,
     'Recovery and sleep performance',
     'Start the morning with a view of how last night’s sleep and recovery fit together.',
   ],
   [
     'Recovery',
-    1,
     'HRV, resting pulse, respiration and sleep',
     'Compare overnight signals with your own baseline to see how this morning differs from a typical one.',
   ],
   [
     'Strain',
-    2,
     'Heart-rate reserve and logged strength sessions',
     'See how activity adds up through the day, from time spent walking to the sets you log in training.',
   ],
   [
     'Sleep',
-    0,
     'Time asleep, sleep need, efficiency and sleep stages',
     'Look at the sleep you got alongside your estimated need, including how much time you spent in restorative stages.',
   ],
 ] as const;
 export function ScoreExplorer() {
   return (
-    <div className="explorer">
+    <div className="explorer scroll-in">
       <div className="choice-list score-switch" role="group" aria-label="Choose a daily score">
         {scores.map(([name], i) => (
           <label key={name} htmlFor={'score-choice-' + name.toLowerCase()}>
@@ -101,25 +98,23 @@ export function ScoreExplorer() {
           </label>
         ))}
       </div>
-      {scores.map(([name, index, inputs, description], i) => (
-        <div className={'score-panel theme-' + topics[index].id} data-score-panel={i} key={name}>
-          <ScoreArt title={name} index={index} />
-          <article className="score-card">
-            <h3>{name}</h3>
-            <p>{description}</p>
-            <div className="inputs">
-              <span className="mono">Inputs</span>
-              <span>{inputs}</span>
-            </div>
-            <a
-              className="btn"
-              aria-label={'See the formula for ' + name}
-              href={'/science#' + name.toLowerCase()}
-            >
-              See the formula <span aria-hidden="true">↗</span>
-            </a>
-          </article>
-        </div>
+      <ScoreArt names={scores.map(([name]) => name)} />
+      {scores.map(([name, inputs, description], i) => (
+        <article className="score-panel score-card" data-score-layer={i} key={name}>
+          <h3>{name}</h3>
+          <p>{description}</p>
+          <div className="inputs">
+            <span className="mono">Inputs</span>
+            <span>{inputs}</span>
+          </div>
+          <a
+            className="btn"
+            aria-label={'See the formula for ' + name}
+            href={'/science#' + name.toLowerCase()}
+          >
+            See the formula <span aria-hidden="true">↗</span>
+          </a>
+        </article>
       ))}
     </div>
   );
@@ -143,7 +138,7 @@ const views = [
 ] as const;
 export function AppChoices() {
   return (
-    <div className="choice-list" role="group" aria-label="Explore app views">
+    <div className="choice-list scroll-in" role="group" aria-label="Explore app views">
       {views.map(([name], i) => (
         <label key={name}>
           <input type="radio" name="view" value={i} defaultChecked={i === 0} />
@@ -157,10 +152,8 @@ export function AppPanels() {
   return (
     <div className="view-panels">
       {views.map(([name, title, copy], i) => (
-        <div className="app-cards" data-view-panel={i} key={name}>
-          <div className="placeholder">
-            <span className="caption">{name} preview</span>
-          </div>
+        <div className="app-cards scroll-sequence" data-view-panel={i} key={name}>
+          <GalleryImage name={name} />
           <article className="app-copy">
             <span className="mono">{name}</span>
             <h3>{title}</h3>
@@ -170,6 +163,9 @@ export function AppPanels() {
             </a>
           </article>
         </div>
+      ))}
+      {views.map(([name]) => (
+        <GalleryDialog key={name} name={name} />
       ))}
     </div>
   );

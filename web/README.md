@@ -7,6 +7,8 @@ routes and headers of a `firebase.json` the build generates. No cookies, no anal
 third-party requests. Rules for working here: `CLAUDE.md`. Why things are the way they are:
 `docs/DECISIONS.md`. Where things stand: `docs/STATUS.md`.
 
+The four photographs in `public/art/` have an operator provenance record in [config/photo-provenance.json](config/photo-provenance.json), including each crop and encoding.
+
 ## Set up
 
 This is `web/` of the platform repository (`timkrebs/ryft-platform`). Node 24 (`.nvmrc`). The app

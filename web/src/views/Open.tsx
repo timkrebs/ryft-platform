@@ -16,7 +16,7 @@ export function OpenPage() {
   const testflight = BETA_OPEN ? TESTFLIGHT_URL : null;
   return (
     <main id="main" className={styles.main}>
-      <div role="img" aria-label="Ryft">
+      <div role="img" aria-label="ryft">
         <AtlasLogo />
       </div>
       <section className={styles.block} aria-labelledby="open-en">
