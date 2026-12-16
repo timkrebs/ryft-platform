@@ -68,6 +68,8 @@ type User struct {
 	AccountHint *AccountHint `json:"account_hint"`
 
 	Goal             *string    `json:"goal"`
+	GoalDetail       *string    `json:"goal_detail"`
+	FocusMetrics     []string   `json:"focus_metrics"`
 	Sex              *string    `json:"sex"`
 	WeightKG         *float64   `json:"weight_kg"`
 	WeightSource     *string    `json:"weight_source"`
@@ -435,6 +437,7 @@ type UserPatch struct {
 	// false: back to the learned estimate (or the default); true: keep as manual.
 	SleepBaseManual   *bool                         `json:"sleep_base_manual,omitempty"`
 	Goal              optionalProfileValue[string]  `json:"goal,omitzero"`
+	GoalDetail        optionalProfileValue[string]  `json:"goal_detail,omitzero"`
 	Sex               optionalProfileValue[string]  `json:"sex,omitzero"`
 	WeightKG          optionalProfileValue[float64] `json:"weight_kg,omitzero"`
 	RecognitionMemory RecognitionMemoryPatch        `json:"recognition_memory,omitzero"`
