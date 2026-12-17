@@ -52,6 +52,9 @@ const (
 	// ErasureCleared means the rows stay and the health columns are set to NULL, are emptied into the tombstone form of
 	// the app's own delete (hydration), or are rebuilt from what stays (personal records).
 	ErasureCleared ErasureClass = "cleared"
+	// ErasurePartial means some of the account's rows are deleted and the others stay as they are, every column
+	// (an imported plan goes, the user's own plan stays). The columns are pinned like a cleared table's.
+	ErasurePartial ErasureClass = "partial"
 	// ErasureKept means the table is not touched.
 	ErasureKept ErasureClass = "kept"
 )
@@ -100,7 +103,7 @@ public.workout_ratings | erased | Session ratings (RPE) of those workouts.
 public.daily_scores | erased | Recovery, strain, sleep, vitals, heart-zone and RYFT Age day keys.
 public.user_sources | erased | Names of the apps and devices the data came from.
 public.score_queue | erased | Days queued for scoring.
-public.outbox | erased | Events of the account (ingested, scored, session, refresh, inbox), published or not. The Plus events stay.
+public.outbox | partial | Events of the account (ingested, scored, session, refresh, inbox), published or not. The Plus events stay.
 public.provider_inbox | erased | Provider records (payloads) of direct connections.
 public.recovery_checkins | erased | Morning check-ins.
 public.athlete_status_periods | erased | Sick, injured or travel periods.
@@ -113,7 +116,7 @@ public.coach_decisions | erased | Coach state.
 public.coach_decision_pending | erased | Coach state.
 public.coach_decision_due | erased | Coach state.
 public.coach_guardrail_periods | erased | Coach state.
-public.notifications_sent | erased | Claims of the health-derived pushes (morning score, session scored, activity scored, coach guardrail). The claims of PR and sync-stale pushes stay: they say nothing about health.
+public.notifications_sent | partial | Claims of the health-derived pushes (morning score, session scored, activity scored, coach guardrail). The claims of PR and sync-stale pushes stay: they say nothing about health.
 public.hydration_logs | cleared | Drinks: the contents are cleared into the tombstone form of the app's delete (revision and change_seq advance, so other devices delete them); the tombstones leave with the 90-day prune.
 public.hydration_tags | cleared | Hydration stickers: the same tombstone form.
 public.hydration_sync_state | kept | The account's change sequence: a counter, advanced by the erasure so that devices see the tombstones.
@@ -143,15 +146,15 @@ nutrition.goal_revisions | erased | Nutrition targets: accepted only under the h
 nutrition.foods | erased | The account's own foods and recipes (written under the same consent); their sources, names, nutrients, portions and classifications cascade. Needs migration 0116, the api's DELETE and its row policy.
 nutrition.submissions | erased | Moderation of the account's own foods (cascade of the foods).
 nutrition.food_favorites | erased | Favorite foods (written under the same consent).
-public.sessions | cleared | Sessions with origin 'import' are deleted (exercises and sets cascade). Sessions logged in the app stay (contract basis); their body weight, muscular load, strain and workout link are cleared. The volume of a logged session with a bodyweight exercise is cleared too: it was computed with the body weight, which it would give back. The volume of the others stays: it is computed from the sets that stay.
-public.session_exercises | erased | Of imported sessions only (cascade). Logged sessions keep theirs.
-public.session_sets | erased | Of imported sessions only (cascade). Logged sessions keep theirs.
-public.plans | erased | Plans with imported_at. The user's own plans and the built-ins stay.
-public.plan_days | erased | Of imported plans (cascade).
-public.plan_exercises | erased | Of imported plans (cascade).
-public.plan_enrollments | erased | Enrolments in an imported plan (cascade). Others stay.
-public.exercises | erased | Custom exercises that only the erased imports used, also one the user made by hand: nothing marks an exercise as imported. An exercise a remaining session or plan uses stays.
-public.personal_records | cleared | Recomputed from the remaining sets with the live recompute (scoring.PersonalRecords) for every exercise an imported session used. The records of an erased exercise are deleted.
+public.sessions | cleared | Sessions with origin 'import' are deleted (exercises and sets cascade). Sessions logged in the app stay (contract basis); their body weight, muscular load, strain and workout link are cleared. The volume of a logged session with a bodyweight exercise or with a body weight entered is cleared too: it was computed with the body weight, which it would give back. The volume of the others stays: it is computed from the sets that stay. A session whose exercise changed its load type after the session, with no body weight on the session, is not recognised: its volume used the last body weight logged before it.
+public.session_exercises | cleared | Of imported sessions the rows are deleted (cascade). Logged sessions keep theirs, with shown_target_kg cleared for a bodyweight exercise or a session with a body weight: the plan target shown there (a share of the e1RM) was computed with the body weight.
+public.session_sets | partial | Of imported sessions only (cascade). Logged sessions keep their sets as they are: weight, reps, assistance and time are what the user entered.
+public.plans | partial | Plans with imported_at are deleted. The user's own plans and the built-ins stay.
+public.plan_days | partial | Of imported plans (cascade). Others stay.
+public.plan_exercises | partial | Of imported plans (cascade). Others stay.
+public.plan_enrollments | partial | Enrolments in an imported plan (cascade). Others stay.
+public.exercises | partial | Custom exercises that only the erased imports used, also one the user made by hand: nothing marks an exercise as imported. An exercise a remaining session or plan uses stays.
+public.personal_records | cleared | Recomputed from the remaining sets with the live recompute (scoring.PersonalRecords) for every exercise an imported session used. The records of an erased exercise are deleted. No record holds the body weight: a bodyweight exercise has max_reps and the added load as max_weight, and e1RM and volume records exist for weight exercises only (a test pins that).
 public.connections | kept | The link to the provider (status, permissions, policy version, times): not health data, and the user ends it in the app. Doubtful: last_data_at says when a record last arrived.
 public.connection_pending | kept | A grant waiting for its confirm: sign-in material.
 public.connection_tokens | kept | Sealed provider tokens: sign-in material.
@@ -180,7 +183,7 @@ var HealthErasureGroups = []string{
 	"hydration_logs", "hydration_tags",
 	"meal_photos", "meals", "glucose_samples", "nutrition_goals", "foods", "food_favorites", "coaching",
 	"imported_sessions", "imported_plans", "imported_exercises", "records",
-	"profile", "sessions_cleared", "device_summaries",
+	"profile", "sessions_cleared", "shown_targets_cleared", "device_summaries",
 }
 
 // erasureColumns pins, for each table the erasure clears, every column and what happens to it: "cleared" is set to NULL
@@ -190,6 +193,15 @@ var HealthErasureGroups = []string{
 const erasureColumns = `
 public.users | sex, weight_manual_kg, weight_manual_at, sleep_base_learned_min, sleep_base_learned_at, sleep_base_min, sleep_base_source, sleep_base_reconciled_model, sleep_base_reconciled_outcome, age_rebuild_from, max_hr, max_hr_source | id, name, email, provider, tz, created_at, last_seen_at, recompute_requested_at, resync_requested_at, sleep_base_manual, beta_access_at, beta_invite_code, notify_categories, quiet_from, quiet_to, birth_year, import_lease_until, consent_rev, age_rev, recognition_memory_enabled, recognition_memory_revision, goal, goal_detail
 public.sessions | bodyweight_kg, muscular_trimp, strain, workout_id, volume_kg | user_id, id, title, started_at, ended_at, status, plan_day_id, notes, device_id, created_at, updated_at, origin, import_source, imported_at
+public.session_exercises | shown_target_kg | user_id, id, session_id, exercise_id, plan_exercise_id, position, notes, created_at, updated_at
+public.session_sets | | user_id, id, session_exercise_id, set_index, reps, weight_kg, rpe, duration_sec, distance_m, is_warmup, completed_at, updated_at, created_at, assist_kg
+public.plans | | id, user_id, slug, name, goal, weeks, days_per_week, description, progression, archived, created_at, updated_at, imported_at, progression_as_shown_from
+public.plan_days | | id, plan_id, user_id, week, day_index, name, created_at, updated_at
+public.plan_exercises | | id, plan_day_id, user_id, exercise_id, position, sets, reps_min, reps_max, target_kind, target_value, rest_sec, superset_group, notes, created_at, updated_at
+public.plan_enrollments | | id, user_id, plan_id, started_at, current_week, current_day_index, status, created_at, updated_at
+public.exercises | | id, user_id, slug, name_en, name_de, kind, primary_muscles, secondary_muscles, equipment, load_type, bodyweight_factor, load_factor, is_unilateral, archived, created_at, updated_at
+public.outbox | | id, publisher, user_id, routing_key, message_id, reason, payload, created_at, published_at, attempts, last_error, available_at
+public.notifications_sent | | user_id, day, category, sent_at, devices
 public.devices | last_sync_summary | id, user_id, name, last_sync_at, created_at, app_version, os_version
 public.personal_records | value, set_id, session_id, achieved_at, created_at, updated_at | user_id, exercise_id, kind
 public.hydration_tags | name, volume_ml, drink_type, default_mode, caffeine_mg, created_at, updated_at, deleted_at, revision, change_seq, erased_at, erased_revision | user_id, tag_id
@@ -214,11 +226,11 @@ func parseErasureColumns(table string) map[string]ErasureColumn {
 	}
 	out := map[string]ErasureColumn{}
 	for _, line := range strings.Split(table, "\n") {
-		parts := strings.Split(line, " | ")
+		parts := strings.Split(line, "|")
 		if len(parts) != 3 {
 			continue
 		}
-		out[parts[0]] = ErasureColumn{Cleared: list(parts[1]), Kept: list(parts[2])}
+		out[strings.TrimSpace(parts[0])] = ErasureColumn{Cleared: list(parts[1]), Kept: list(parts[2])}
 	}
 	return out
 }
@@ -226,7 +238,8 @@ func parseErasureColumns(table string) map[string]ErasureColumn {
 // HealthErasure is what one erasure did: rows deleted, emptied or cleared per group of HealthErasureGroups, every
 // group present, zero when there was nothing. "records" counts the exercises whose personal records were recomputed
 // or removed, "profile" the account row (0 or 1), "sessions_cleared" the logged sessions whose body weight, load or
-// volume was cleared, "device_summaries" the devices whose last sync summary was cleared.
+// volume was cleared, "shown_targets_cleared" the session exercises whose shown target was cleared,
+// "device_summaries" the devices whose last sync summary was cleared.
 type HealthErasure map[string]int64
 
 func newHealthErasure() HealthErasure {
@@ -512,17 +525,28 @@ func (e eraser) training(records func([]LoggedSet, model.Exercise) []model.PR) e
 		e.out["records"]++
 	}
 	e.out["records"] += int64(len(gone))
-	// The sessions logged in the app: the body weight and what was computed with it. A session's volume counts a
-	// bodyweight exercise as body weight × factor (scoring.EffectiveWeight), so it would give the weight back: it is
-	// cleared for a session with such an exercise and stays for the others, which only the kept sets decide. Records,
-	// e1RM and the per-set load use the weight the user entered on the set, not the body weight; LastBodyweight reads
-	// the column cleared here.
-	const bodyweightExercise = `EXISTS (SELECT 1 FROM session_exercises x JOIN exercises e ON e.id = x.exercise_id
-		WHERE x.user_id = s.user_id AND x.session_id = s.id AND e.load_type = 'bodyweight')`
+	// The sessions logged in the app: the body weight and what was computed with it. Stored numbers that use it:
+	//   - the volume: a bodyweight exercise counts as body weight × factor (scoring.EffectiveWeight);
+	//   - the target the app showed (shown_target_kg): a share of the e1RM, which a bodyweight exercise computes with
+	//     the body weight (scoring.BestE1RMs, the plan's pct_1rm target);
+	//   - the muscular load and the strain (per-set load against the e1RM), and the workout they were attached to.
+	// A session is "tainted" when it has a bodyweight exercise or carries a body weight of its own (an exercise whose load
+	// type was changed since the session is thus covered when the session had a weight). Its volume and its shown targets
+	// are cleared; the volume of the others is the kept sets' alone and stays. The personal records hold no body weight:
+	// a bodyweight exercise keeps max_reps and the added load as max_weight, e1RM and volume records are weight
+	// exercises' only (scoring.PersonalRecords), so they need no recompute here. LastBodyweight reads the column cleared
+	// below. The shown targets come first: they read the body weight before it goes.
+	const tainted = `(s.bodyweight_kg IS NOT NULL OR EXISTS (SELECT 1 FROM session_exercises x JOIN exercises e ON e.id = x.exercise_id
+		WHERE x.user_id = s.user_id AND x.session_id = s.id AND e.load_type = 'bodyweight'))`
+	if err := e.run("shown_targets_cleared", `UPDATE session_exercises se SET shown_target_kg=NULL
+		FROM sessions s, exercises e WHERE se.user_id=$1 AND s.user_id=se.user_id AND s.id=se.session_id AND e.id=se.exercise_id
+		AND se.shown_target_kg IS NOT NULL AND (e.load_type='bodyweight' OR s.bodyweight_kg IS NOT NULL)`); err != nil {
+		return err
+	}
 	return e.run("sessions_cleared", `UPDATE sessions s SET bodyweight_kg=NULL, muscular_trimp=NULL, strain=NULL, workout_id=NULL,
-		volume_kg = CASE WHEN `+bodyweightExercise+` THEN NULL ELSE volume_kg END
+		volume_kg = CASE WHEN `+tainted+` THEN NULL ELSE volume_kg END
 		WHERE s.user_id=$1 AND (bodyweight_kg IS NOT NULL OR muscular_trimp IS NOT NULL OR strain IS NOT NULL OR workout_id IS NOT NULL
-		  OR (volume_kg IS NOT NULL AND `+bodyweightExercise+`))`)
+		  OR (volume_kg IS NOT NULL AND `+tainted+`))`)
 }
 
 // devices clears what each device's last sync carried (counts per kind).

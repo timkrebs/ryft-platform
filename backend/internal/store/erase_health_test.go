@@ -46,18 +46,28 @@ func erasureRecords(sets []LoggedSet, ex model.Exercise) []model.PR {
 var erasureRules = ErasureRules{Records: erasureRecords, MaxHR: func(birthYear, year int) int { return (2080 - 7*(year-birthYear) + 5) / 10 }}
 
 func TestHealthErasureTableIsWellFormed(t *testing.T) {
-	cleared := 0
+	pinned := 0
 	for table, rule := range HealthErasureClasses {
-		if rule.Class != ErasureCleared {
-			continue
-		}
-		cleared++
-		if cols, ok := ErasureColumns[table]; !ok || len(cols.Cleared) == 0 || len(cols.Kept) == 0 {
-			t.Errorf("%s is cleared and needs a line in erasureColumns with its cleared and its kept columns", table)
+		cols, ok := ErasureColumns[table]
+		switch rule.Class {
+		case ErasureCleared:
+			pinned++
+			if !ok || len(cols.Cleared) == 0 || len(cols.Kept) == 0 {
+				t.Errorf("%s is cleared and needs a line in erasureColumns with its cleared and its kept columns", table)
+			}
+		case ErasurePartial:
+			pinned++
+			if !ok || len(cols.Cleared) != 0 || len(cols.Kept) == 0 {
+				t.Errorf("%s is partly erased and needs a line in erasureColumns with its kept columns and no cleared one", table)
+			}
+		default:
+			if ok {
+				t.Errorf("%s is %s and has a line in erasureColumns: only cleared and partly erased tables have one", table, rule.Class)
+			}
 		}
 	}
-	if cleared != len(ErasureColumns) {
-		t.Errorf("%d cleared tables but %d lines in erasureColumns", cleared, len(ErasureColumns))
+	if pinned != len(ErasureColumns) {
+		t.Errorf("%d cleared or partly erased tables but %d lines in erasureColumns", pinned, len(ErasureColumns))
 	}
 	for table, cols := range ErasureColumns {
 		seen := map[string]bool{}
@@ -83,7 +93,7 @@ func TestHealthErasureTableIsWellFormed(t *testing.T) {
 		if !ok || (schema != "public" && schema != "nutrition") {
 			t.Errorf("%s: the table is schema.table of public or nutrition", parts[0])
 		}
-		if c := ErasureClass(parts[1]); c != ErasureErased && c != ErasureCleared && c != ErasureKept {
+		if c := ErasureClass(parts[1]); c != ErasureErased && c != ErasureCleared && c != ErasurePartial && c != ErasureKept {
 			t.Errorf("%s: class %q is none of erased, cleared, kept", parts[0], parts[1])
 		}
 		if strings.TrimSpace(parts[2]) == "" {
@@ -205,7 +215,8 @@ type erasable struct {
 	shared         uuid.UUID // a custom bodyweight exercise an import and a session logged in the app both use: it stays
 	importOnly     uuid.UUID // a custom exercise only an import used: it goes
 	logged         uuid.UUID // the session logged in the app on the shared (bodyweight) exercise
-	loggedWeighted uuid.UUID // the session logged in the app on a weight exercise
+	loggedWeighted uuid.UUID // the session logged in the app on a weight exercise, without a body weight
+	loggedFlipped  uuid.UUID // a session on a weight exercise that carries a body weight (its type may have changed since)
 	plan           uuid.UUID // the imported plan
 }
 
@@ -258,9 +269,28 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 		t.Fatal(err)
 	}
 	out.loggedWeighted = weighted.ID
-	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='completed', ended_at=started_at + interval '1 hour', bodyweight_kg=82,
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='completed', ended_at=started_at + interval '1 hour',
 		muscular_trimp=4, strain=3, volume_kg=200, workout_id=$3 WHERE user_id=$1 AND id=$2`, id, weighted.ID, uuid.New()); err != nil {
 		t.Fatal(err)
+	}
+	// A session on the weight exercise that carries a body weight: the exercise may have been a bodyweight one when the
+	// session was logged (the load type can be changed), so its volume and shown target cannot be proven free of it.
+	flipped := newSession(curl.ID, lift(0, 10, 20, t0.Add(48*time.Hour)))
+	flipped.StartedAt = t0.Add(48 * time.Hour)
+	if _, err := st.SaveSession(ctx, id, flipped); err != nil {
+		t.Fatal(err)
+	}
+	out.loggedFlipped = flipped.ID
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='completed', ended_at=started_at + interval '1 hour', bodyweight_kg=82,
+		volume_kg=100 WHERE user_id=$1 AND id=$2`, id, flipped.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The targets the app showed: a share of an e1RM that uses the body weight for a bodyweight exercise (cleared), and
+	// for the weight session without a body weight (stays).
+	for session, kg := range map[uuid.UUID]float64{app.ID: 50, weighted.ID: 40, flipped.ID: 30} {
+		if _, err := pool.Exec(ctx, `UPDATE session_exercises SET shown_target_kg=$3 WHERE user_id=$1 AND session_id=$2`, id, session, kg); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := pool.QueryRow(ctx, `SELECT id FROM plans WHERE user_id=$1 AND imported_at IS NOT NULL`, id).Scan(&out.plan); err != nil {
 		t.Fatal(err)
@@ -413,13 +443,16 @@ func erasedTables(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, ids erasable
 		"public.notifications_sent": {`user_id=$1 AND category NOT IN ('PR', 'SYNC_STALE')`, []any{user}},
 		"public.plans":              {`user_id=$1 AND imported_at IS NOT NULL`, []any{user}},
 		"public.exercises":          {`user_id=$1 AND id=$2`, []any{user, ids.importOnly}},
-		"public.session_exercises":  {`user_id=$1 AND session_id NOT IN ($2, $3)`, []any{user, ids.logged, ids.loggedWeighted}},
-		"public.session_sets": {`user_id=$1 AND session_exercise_id NOT IN (SELECT id FROM session_exercises WHERE user_id=$1 AND session_id IN ($2, $3))`,
-			[]any{user, ids.logged, ids.loggedWeighted}},
+		"public.session_exercises":  {`user_id=$1 AND session_id NOT IN ($2, $3, $4)`, []any{user, ids.logged, ids.loggedWeighted, ids.loggedFlipped}},
+		"public.session_sets": {`user_id=$1 AND session_exercise_id NOT IN (SELECT id FROM session_exercises WHERE user_id=$1 AND session_id IN ($2, $3, $4))`,
+			[]any{user, ids.logged, ids.loggedWeighted, ids.loggedFlipped}},
+		"public.plan_days":        {`plan_id=$1`, []any{ids.plan}},
+		"public.plan_exercises":   {`plan_day_id IN (SELECT id FROM plan_days WHERE plan_id=$1)`, []any{ids.plan}},
+		"public.plan_enrollments": {`plan_id=$1`, []any{ids.plan}},
 	}
 	out := map[string]pred{}
 	for table, rule := range HealthErasureClasses {
-		if rule.Class != ErasureErased {
+		if rule.Class != ErasureErased && rule.Class != ErasurePartial && own[table].where == "" {
 			continue
 		}
 		if p, ok := own[table]; ok {
@@ -641,7 +674,7 @@ func TestEraseHealthData(t *testing.T) {
 	for group, want := range map[string]int64{
 		"workout_folds": 1, "workout_deletions": 1,
 		"imported_sessions": 2, "imported_plans": 1, "imported_exercises": 1, "records": 2, // shared recomputed, importOnly removed
-		"sessions_cleared": 2, "meals": 1, "glucose_samples": 1, "nutrition_goals": 1, "foods": 1, "food_favorites": 1,
+		"sessions_cleared": 3, "shown_targets_cleared": 2, "meals": 1, "glucose_samples": 1, "nutrition_goals": 1, "foods": 1, "food_favorites": 1,
 		"hydration_tags": 1, "hydration_logs": 2, "profile": 1, "device_summaries": 1,
 		"coaching": 4, "checkins": 1, "status_periods": 1, "ryft_age_weeks": 1, "coach": 4,
 		"journal_entries": 1, "journal_days": 1, "behaviors": 2,
@@ -739,8 +772,24 @@ func TestEraseHealthData(t *testing.T) {
 		OR strain IS NOT NULL OR workout_id IS NOT NULL)`, a); n != 0 {
 		t.Errorf("logged sessions that kept a body weight or a load: %d", n)
 	}
-	if n := count(t, pool, `SELECT count(*) FROM session_sets WHERE user_id=$1`, a); n != 2 {
-		t.Errorf("sets left: %d, want the two logged sessions' one each", n)
+	// A session that carries a body weight cannot be proven free of it either (the exercise's load type can change).
+	var flippedVolume *float64
+	if err := pool.QueryRow(ctx, `SELECT volume_kg::float8 FROM sessions WHERE user_id=$1 AND id=$2`, a, ids.loggedFlipped).Scan(&flippedVolume); err != nil || flippedVolume != nil {
+		t.Errorf("the volume of the session that had a body weight: %v (%v), want NULL", flippedVolume, err)
+	}
+	// The plan target shown (a share of an e1RM that uses the body weight) is cleared for a bodyweight exercise and for
+	// a session with a body weight, and stays for the weight session without one.
+	for session, want := range map[uuid.UUID]*float64{ids.logged: nil, ids.loggedFlipped: nil, ids.loggedWeighted: ptr(40.0)} {
+		var got *float64
+		if err := pool.QueryRow(ctx, `SELECT shown_target_kg::float8 FROM session_exercises WHERE user_id=$1 AND session_id=$2`, a, session).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (want == nil) || (want != nil && *got != *want) {
+			t.Errorf("shown_target_kg of session %s: %v, want %v", session, got, want)
+		}
+	}
+	if n := count(t, pool, `SELECT count(*) FROM session_sets WHERE user_id=$1`, a); n != 3 {
+		t.Errorf("sets left: %d, want the three logged sessions' one each", n)
 	}
 
 	// Drinks and stickers: tombstones the change feed hands to the devices, one revision higher, in sequence order.

@@ -122,6 +122,16 @@ func TestAdminEraseHealthData(t *testing.T) {
 	if err := st.RevokeConsent(ctx, user); err != nil {
 		t.Fatal(err)
 	}
+	// Only an absent dry_run or exactly dry_run=1 is understood: anything else is 422 and nothing is erased (a destructive
+	// route never guesses what a flag meant).
+	for _, query := range []string{"?dry_run=true", "?dry_run=0", "?dry_run=", "?dry_run", "?dry_run=1&dry_run=1", "?dry_run=1&x=1", "?x=1;dry_run=1"} {
+		if a := do(d.srv, http.MethodDelete, path+query, testAdminKey, ""); a.status != http.StatusUnprocessableEntity || a.code() != "" {
+			t.Errorf("DELETE %s: %d %s, want 422", query, a.status, a.body)
+		}
+	}
+	if n := countOf(t, d, `SELECT count(*) FROM samples WHERE user_id=$1`, user); n != 1 {
+		t.Fatalf("a refused query erased the sample: %d left", n)
+	}
 	var dry HealthErased
 	if a := do(d.srv, http.MethodDelete, path+"?dry_run=1", testAdminKey, ""); a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &dry) != nil ||
 		!dry.DryRun || dry.Erased["samples"] != 1 || dry.Erased["imported_sessions"] != 1 {
@@ -192,8 +202,9 @@ func TestAdminEraseHealthData(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	// Newest first: the repeat, the 200, the dry run, the plain 409, the 409 consent_active, the operator's 403, the two 404s.
-	wantStatus := []int{200, 200, 200, 409, 409, 403, 404, 404}
+	// Newest first: the repeat, the 200, the dry run, the seven refused queries (422), the plain 409, the 409
+	// consent_active, the operator's 403, the two 404s.
+	wantStatus := []int{200, 200, 200, 422, 422, 422, 422, 422, 422, 422, 409, 409, 403, 404, 404}
 	if len(rows) != len(wantStatus) {
 		t.Fatalf("audit rows of the route: %d, want %d: %+v", len(rows), len(wantStatus), rows)
 	}

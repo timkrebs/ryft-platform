@@ -6080,7 +6080,7 @@ Rules:
 | `bodyweight_kg` | number? | For `bodyweight` exercises; without it the last known value (else 75 kg) is used. |
 | `muscular_trimp` | number? | Muscular load (TRIMP-equivalent), one decimal; `null` until completed. |
 | `strain` | number? | 0–21, the muscular load alone on the strain scale; `null` until completed. |
-| `volume_kg` | number? | Σ reps × kg of working sets (bodyweight sets with body weight × factor + added load); `null` until completed, and `null` again for a session with a bodyweight exercise after the operator's erasure of the account's health data (it would give the body weight back). |
+| `volume_kg` | number? | Σ reps × kg of working sets (bodyweight sets with body weight × factor + added load); `null` until completed, and `null` again for a session with a bodyweight exercise or a body weight after the operator's erasure of the account's health data (it would give the body weight back). |
 | `device_id` | uuid? | |
 | `exercises` | `[SessionExercise]` | Ordered by `position`. |
 | `prs` | `[PR]` | Records this session set; `[]` before completion. |
@@ -6089,7 +6089,7 @@ Rules:
 | `SessionExercise.plan_exercise_id` | uuid? | The plan exercise it fulfils, for progression; optional. |
 | `SessionExercise.position` | int | |
 | `SessionExercise.notes` | string | |
-| `SessionExercise.shown_target_kg` | number? | The plan target shown for this exercise, in kg. |
+| `SessionExercise.shown_target_kg` | number? | The plan target shown for this exercise, in kg. `null` again after the operator's erasure of the account's health data, for a bodyweight exercise or a session with a body weight (the target was computed with it). |
 | `SessionExercise.sets` | `[Set]` | Ordered by `set_index`. |
 
 `Set`:
@@ -7776,6 +7776,8 @@ state itself, in one transaction under the account's apply lock:
   `device_summaries` counts devices.
 - `?dry_run=1`, as on the merge: the same checks (`404`, both `409`s), the same work and the same counts in a
   transaction that is rolled back. Nothing is written and `dry_run` is `true`. The operator reads it before the real call.
+  Only an absent `dry_run` or exactly `dry_run=1` is understood: `true`, `0`, an empty or a repeated `dry_run`, any other
+  query parameter or a query that does not parse is `422` and nothing is erased.
 
 The work runs to the end even if the client gives up (up to 2 minutes). After a timeout, the audit row says whether the
 call went through; a retry that answers zeros can mean the first call worked.
@@ -7790,7 +7792,7 @@ The groups, in this order:
 | `hydration_logs`, `hydration_tags` | Drinks and stickers. Emptied into the tombstone form of `DELETE /v1/hydration/...` (contents `null`, `deleted_at` set, `revision` one higher, a new place in the change feed), so every device deletes them. Tombstones leave with the 90-day prune. |
 | `meal_photos`, `meals`, `glucose_samples`, `nutrition_goals`, `foods`, `food_favorites`, `coaching` | Meal-photo drafts and memory, meals and glucose left from earlier versions, and what the nutrition features accepted only under the health consent: nutrition targets, the user's own foods (with their nutrients, portions and submissions) and favorites; and the coaching enrolment with its calibration and wearable data. Deleted. |
 | `imported_sessions`, `imported_plans`, `imported_exercises`, `records` | Training the import wrote: sessions with `origin` `import` (their exercises and sets with them), plans the import wrote, and custom exercises only those used. Nothing marks an exercise as imported, so a custom exercise the user made by hand is deleted too when only erased imports used it. An exercise a remaining session or plan uses stays. `records` is the number of exercises whose personal records were recomputed from the sets that remain, or removed with their exercise. |
-| `profile`, `sessions_cleared`, `device_summaries` | Cleared, not deleted: the account's sex, manual weight with its time, learned sleep need, a manually entered maximum heart rate (back to the estimate for the birth year, or the default) and the RYFT Age rebuild marker (a sleep need the user set by hand stays); on the sessions logged in the app, the body weight, muscular load, strain and workout link, and the `volume_kg` of a session with a bodyweight exercise (computed with the body weight; `null` is a documented value of `Session.volume_kg`); on each device, what its last sync carried. |
+| `profile`, `sessions_cleared`, `shown_targets_cleared`, `device_summaries` | Cleared, not deleted: the account's sex, manual weight with its time, learned sleep need, a manually entered maximum heart rate (back to the estimate for the birth year, or the default) and the RYFT Age rebuild marker (a sleep need the user set by hand stays); on the sessions logged in the app, the body weight, muscular load, strain and workout link, and the `volume_kg` of a session with a bodyweight exercise or a body weight of its own (computed with the body weight; `null` is a documented value of `Session.volume_kg`); the `shown_target_kg` of the exercises of such sessions (a share of an e1RM that uses the body weight; `null` is a documented value of `SessionExercise.shown_target_kg`); on each device, what its last sync carried. Personal records hold no body weight and are not touched beyond the recompute above. A session whose exercise changed its load type afterwards and that carries no body weight is not recognised. |
 
 What stays: the account and its sign-in, the consent history, devices (name, versions, last sync time) and push tokens,
 settings and profile (time zone, birth year, goal, a sleep need the user set by hand, notification and import
@@ -7811,7 +7813,7 @@ every admin route.
   "hydration_logs": 61, "hydration_tags": 3,
   "meal_photos": 0, "meals": 0, "glucose_samples": 0, "nutrition_goals": 0, "foods": 0, "food_favorites": 0, "coaching": 0,
   "imported_sessions": 38, "imported_plans": 1, "imported_exercises": 2, "records": 9,
-  "profile": 1, "sessions_cleared": 6, "device_summaries": 2
+  "profile": 1, "sessions_cleared": 6, "shown_targets_cleared": 11, "device_summaries": 2
 } }
 ```
 
@@ -10262,7 +10264,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-17 | **Erasure of an account's health data on request** (platform PR `privacy: erase an account's health data on request after a withdrawal`; the decision number comes from the head architect). Additive, operator only; the app never calls it and never receives its code. New route `DELETE /v1/admin/users/{id}/health-data` (key only, audited; Admin routes): the operator's step after a user withdrew the health-data consent and asked for the data to be erased without deleting the account (privacy policy §8). `404` for an unknown account (a short id too), `409` with the new `code` `consent_active` while the account has a current consent (Errors; in the table and the mirror's `APIErrorCode` as `consentActive`), a plain `409` for an account that never withdrew one, `?dry_run=1` as on the merge, `200` with `id`, `dry_run` and `erased`, the rows deleted, emptied or cleared per group, zeros on a repeat. A logged session's `volume_kg` is `null` after it when the session has a bodyweight exercise (it is a nullable field already). `DELETE /v1/me/consent` is unchanged. No field renamed or removed. Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row policies) and `UPDATE` of `devices.last_sync_summary`. |
+| 2026-12-17 | **Erasure of an account's health data on request** (platform PR `privacy: erase an account's health data on request after a withdrawal`; the decision number comes from the head architect). Additive, operator only; the app never calls it and never receives its code. New route `DELETE /v1/admin/users/{id}/health-data` (key only, audited; Admin routes): the operator's step after a user withdrew the health-data consent and asked for the data to be erased without deleting the account (privacy policy §8). `404` for an unknown account (a short id too), `409` with the new `code` `consent_active` while the account has a current consent (Errors; in the table and the mirror's `APIErrorCode` as `consentActive`), a plain `409` for an account that never withdrew one, `?dry_run=1` as on the merge (any other query is `422`), `200` with `id`, `dry_run` and `erased`, the rows deleted, emptied or cleared per group, zeros on a repeat. A logged session's `volume_kg` and its exercises' `shown_target_kg` are `null` after it when the session has a bodyweight exercise or a body weight (both are nullable already). `DELETE /v1/me/consent` is unchanged. No field renamed or removed. Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row policies) and `UPDATE` of `devices.last_sync_summary`. |
 | 2026-12-16 | **Privacy 2026-12-17 in force** (D440; the beta-scope text). With the merge, `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17`, so every account is asked to consent again (`403 consent_required` on writes until it does, as for every new version; reads, exports and every `DELETE` keep working). A 2026-12-17 grant opens what the text names (profile body, athlete status, RYFT Age and the heart-zone minutes, sex in Strain, the check-in and RPE) and not what it doesn't: training import, the food diary, hydration, meal photos, direct connections and the coach brief answer their existing `403 consent_required` or closed shapes. No field, route or shape changes. **Swift:** none. |
 | 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |

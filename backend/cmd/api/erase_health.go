@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/google/uuid"
 
@@ -36,7 +37,23 @@ func (a admin) eraseHealthData(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "id not found: this route takes the whole account id")
 		return
 	}
-	dryRun := r.URL.Query().Get("dry_run") == "1"
+	// Only an absent dry_run or exactly dry_run=1 is understood. Anything else (true, 0, an empty or a repeated one,
+	// another parameter) is 422 and erases nothing: a destructive route never guesses what a flag meant.
+	q, qerr := url.ParseQuery(r.URL.RawQuery) // not r.URL.Query(): it drops a pair it cannot parse, and would let it pass
+	dryRun := false
+	if qerr != nil {
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "the only parameter is dry_run=1; nothing was erased")
+		return
+	}
+	for key, values := range q {
+		if key != "dry_run" || len(values) != 1 || values[0] != "1" {
+			metrics.AdminRequests.WithLabelValues("invalid").Inc()
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "the only parameter is dry_run=1; nothing was erased")
+			return
+		}
+		dryRun = true
+	}
 	auditTarget(r, id)
 	auditDetail(r, "dry_run", dryRun)
 	work, cancel := httpx.Detach(r.Context(), deleteTimeout)

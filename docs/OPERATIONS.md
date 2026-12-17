@@ -5234,8 +5234,9 @@ at its start).
 1. **Is the sender the account's owner?** The From line of a mail can be forged, so it proves nothing alone. Look the
    address up: `scripts/user.sh <the sender's address> --emails` finds the account only when the address is the account's
    own. Then reply to that address (the account's own, not the Reply-To) and ask for a one-line confirmation. This
-   works for a private relay address of Sign in with Apple too: reply to the relay address. **Without an answer, do not
-   erase.** If the lookup finds nothing, answer in the same words as any other request ("we cannot find a RYFT account
+   works for a private relay address of Sign in with Apple too: reply to the relay address. A user of a relay address
+   who writes from their real address is not found by the lookup: offer the in-app code below at once, do not guess at
+   the relay address. **Without an answer, do not erase.** If the lookup finds nothing, answer in the same words as any other request ("we cannot find a RYFT account
    for this address; write from the address you sign in with") and never say which accounts exist. Where mail cannot be
    confirmed (a relay address that no longer forwards, a lost mailbox): give the sender a short code of your own making
    (for example `ERASE-` and six characters) by the one channel you have, and ask them to send it in the app, Profile >
@@ -5257,10 +5258,11 @@ at its start).
    one-month deadline still runs from the first mail. When it has been withdrawn, note three things now: the time of
    the withdrawal (SQL editor: `SELECT revoked_at FROM consents WHERE user_id = '<id>' AND kind = 'health_processing'
    ORDER BY id DESC LIMIT 1`), the date the request arrived, and the due date, one month after it.
-4. **Read the feedback.** Feedback is free text and stays with the account, but it can hold health details. Read the
-   account's rows (SQL editor: `SELECT id, created_at, message FROM feedback WHERE user_id = '<id>' ORDER BY id`).
-   Delete a row that holds health details, by the owner's SQL (`DELETE FROM feedback WHERE id = <id>`): there is no
-   admin route that deletes one. Do not copy a message anywhere else.
+4. **Read the feedback**, and only now: step 1's confirmation has come back and the id is the confirmed account's.
+   Feedback is free text and stays with the account, but it can hold health details. Read the account's rows (SQL
+   editor: `SELECT id, created_at, message FROM feedback WHERE user_id = '<id>' ORDER BY id`). Delete a row that holds
+   health details, by the owner's SQL (`DELETE FROM feedback WHERE id = <id>`): there is no admin route that deletes
+   one, and a deleted row is gone. Do not copy a message anywhere else.
 5. **Look first.** The dry run makes the same checks and answers the same counts as the erasure and writes nothing:
 
    ```bash
@@ -5279,9 +5281,12 @@ at its start).
    health data). Repeating it is safe: it answers `200` with zeros, which is also what a nothing-to-erase account
    gives. `409` with `consent_active`: step 3. A plain `409`: the account never withdrew a consent; stop, it is the
    wrong account or the wrong state. `404`: the id is not the whole id, or the account is gone. **A timeout or a `5xx` does not
-   mean nothing was committed:** the api works on after the client gives up (up to 2 minutes). Check the audit row
-   before you retry: `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`, the newest row of the route for this id.
-   A `200` row means it went through, and the zeros of a retry are then the first call's work, not an empty account.
+   mean nothing was committed:** the api works on after the client gives up (up to 2 minutes). Check the audit before
+   you retry: `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`, for a row of `DELETE /v1/admin/users/{id}/health-data`
+   with this account as target, status `200` and **`details.dry_run` false**. Your own dry run (step 5) writes a `200` row
+   for the same route and account, so a row with `dry_run` true proves nothing. A `dry_run` false row means it went
+   through, and the zeros of a retry are then the first call's work, not an empty account. **No such row** can mean the
+   call is still running (a large account): wait the two minutes and look again before you retry.
 8. **What it did, for your reply.** Erased: what came from Apple Health and from direct connections (samples, sleep,
    workouts, day scores, sources), the morning check-ins, status periods, RYFT Age, the journal, the coach's state, what
    earlier versions left (meals, glucose, meal-photo drafts, nutrition targets, the user's own foods and favorites),
@@ -5289,8 +5294,9 @@ at its start).
    custom exercises that only those imports used, **also one the user made by hand: nothing marks an exercise as
    imported**; the records of the other exercises are recomputed), and the sex, the weight the user typed in, the
    maximum heart rate the user typed in (it goes back to the estimate) and the learned sleep need. Cleared on the
-   sessions the user logged in the app: the body weight and the computed load, and the volume of a session with a
-   bodyweight exercise (it would give the weight back). **Stays:** the account and sign-in, the consent history, devices
+   sessions the user logged in the app: the body weight and the computed load, and, for a session with a bodyweight
+   exercise or a body weight, the volume and the training targets shown (they would give the weight back); and on each
+   device what its last sync carried. **Stays:** the account and sign-in, the consent history, devices
    and push tokens, settings (time zone, birth year, goal), feedback, RYFT Plus, the sessions, plans and exercises the
    user logged in the app (the user can recreate a deleted exercise by hand). The user can import the file again after
    a new consent if they still have it.
@@ -5298,12 +5304,17 @@ at its start).
    there is nothing to do for it, except after a restore from before the erasure, which needs the erasure again
    (**Backups**, step 6).
 10. **Reply** within the month, from `support@ryftlab.de`, to the address that wrote. Short, no numbers from their data:
-    *"Your health data in RYFT (the data from Apple Health and what was computed from it, your sex and weight,
-    drinks, the training you imported) is erased as of <date>. Your account, your settings and the training you logged
-    in the app stay. A custom exercise that only your imported training used is deleted with it, also one you made
-    yourself; you can create it again. Backups follow within 7 days. If you want the whole account deleted too, you
-    can do it in the app (Delete account). If you give your consent again later, RYFT starts storing again from then
-    on."*
+    *"Your health data in RYFT is erased as of <date>: the data from Apple Health and from connected services and
+    everything computed from it (scores, workouts, sleep, heart-rate data), your morning check-ins, sick or injured
+    periods, RYFT Age, your journal, the coach's data, meals, glucose, meal-photo drafts, nutrition targets, your own
+    foods and favorites left from earlier versions, your drinks and stickers, the training you imported (sessions and
+    plans), your sex, the weight and maximum heart rate you entered, the sleep need RYFT learned, the body weight, load,
+    volume and target figures of the sessions you logged yourself, and what your devices' last sync reported. A custom
+    exercise that only your imported training used is deleted with it, also one you made yourself; you can create it
+    again. Your account, sign-in, consent history, devices and push settings, settings, feedback, RYFT Plus and the
+    training you logged in the app (its sets) stay. Backups follow within 7 days. If you want the whole account
+    deleted too, you can do it in the app (Delete account). If you give your consent again later, RYFT starts storing
+    again from then on."*
 11. **Record** the date the request arrived, the time of the withdrawal (`revoked_at`), the date you erased, the due
     date and the account ID, in your record of data-subject requests. That is the proof that the withdrawal came first
     and the deadline held. Nothing else: no health data, no counts, no copy of the mail's content.
@@ -6697,13 +6708,22 @@ There is no dump job of RYFT's own. Before restoring a backup:
    and so does the consent: a backup from before the withdrawal has no `revoked_at`, so the restored account looks
    consented again and the erasure route would refuse it (`409 consent_active`). With step 1, before restoring, also
    download `SELECT id, user_id, revoked_at FROM consents WHERE kind = 'health_processing' AND revoked_at IS NOT NULL` as
-   CSV. After the restore and **before the api serves traffic again**, import it into a temporary table and reapply the
-   withdrawals the restored database shows as active, one transaction:
-   `UPDATE consents c SET revoked_at = t.revoked_at FROM <tmp> t WHERE c.id = t.id AND c.revoked_at IS NULL`, then
-   `UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM <tmp>)`. Then, with the api serving,
-   repeat `DELETE /v1/admin/users/<id>/health-data` for every account in your record of erasure requests whose erasure
-   is later than the backup. An account that has granted its consent again since is refused with `409 consent_active`:
-   note it down and decide separately.
+   CSV. After the restore keep **every service closed, not only the api: ingest and scoring write health data, notify
+   pushes it** (as for the hydration repair below, keep client traffic and application writes closed) until the
+   withdrawals are reapplied. Import the CSV into a temporary table and, in one transaction, reapply the withdrawals the
+   restored database shows as active and delete what a withdrawal deletes at once, for those accounts (RYFT Age weeks,
+   the heart-zone minutes of each day, the coach's data and its push claims; the meal-photo drafts go with the
+   `revoked_at` update by a trigger):
+   `UPDATE consents c SET revoked_at = t.revoked_at FROM <tmp> t WHERE c.id = t.id AND c.revoked_at IS NULL`;
+   `UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM <tmp>)`;
+   `DELETE FROM ryft_age_weeks WHERE user_id IN (SELECT user_id FROM <tmp>)`;
+   `UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake' WHERE user_id IN (SELECT user_id FROM <tmp>)`;
+   `DELETE FROM coach_decisions WHERE user_id IN (SELECT user_id FROM <tmp>)`, the same for `coach_decision_pending` and
+   `coach_guardrail_periods`, and `DELETE FROM notifications_sent WHERE category = 'COACH_GUARDRAIL' AND user_id IN
+   (SELECT user_id FROM <tmp>)`. Then open the services. With the api serving, repeat
+   `DELETE /v1/admin/users/<id>/health-data` for every account in your record of erasure requests whose erasure is later
+   than the backup. An account that has granted its consent again since is refused with `409 consent_active`: note it
+   down and decide separately.
 
 **Hydration** (D390, D396). Keep client traffic and application writes closed from the pre-restore exports
 through the database repairs. With step 1, export one snapshot of every hydration tag and log and the

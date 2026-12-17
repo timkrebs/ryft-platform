@@ -12,7 +12,8 @@
   they used, also a hand-made one; the records of the other exercises recomputed with `scoring.PersonalRecords`), and
   empties drinks and stickers into the tombstone form of the app's own delete. It clears sex, manual weight, a manual
   maximum heart rate, the learned sleep need, devices' last sync summary and, on logged sessions, the body weight, the
-  load and the volume of a session with a bodyweight exercise. The weekly sleep-need estimate now takes the apply lock
+  load, and for a session with a bodyweight exercise or a body weight the volume and the shown targets. Only an absent
+  `dry_run` or `dry_run=1` is accepted (anything else is 422). The weekly sleep-need estimate now takes the apply lock
   and rechecks its grant. Everything else stays; `erasureTable` and `erasureColumns` in
   `backend/internal/store/erase_health.go` classify every table with a user column and every column of the cleared
   tables, and tests read the live schema and fail when a migration adds one without a decision.
