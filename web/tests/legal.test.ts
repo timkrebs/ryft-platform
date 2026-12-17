@@ -109,7 +109,6 @@ describe('legal content', () => {
   // puts it in force. The step that does so replaces this test.
   describe('the privacy draft for the training import and drinks by NFC tag', () => {
     const draft = 'privacy/2026-12-22.mdx';
-    const questions = (locale: string) => read(locale, draft).content.match(/<Todo>\[OWNER: /g) ?? [];
 
     it.each(locales)('is a draft without an effective date in %s', (locale) => {
       const front = { version: '2026-12-22', status: 'draft', effective: null };
@@ -127,9 +126,18 @@ describe('legal content', () => {
       expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
     });
 
-    it('asks the owner the same questions in both languages', () => {
-      expect(questions('en').length).toBeGreaterThan(0);
-      expect(questions('de')).toHaveLength(questions('en').length);
+    it.each(locales)('has no open question to the owner in %s', (locale) => {
+      expect(read(locale, draft).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
+    });
+
+    // The owner's answer of 2026-12-17: the app's export carries the drinks and the tags.
+    it('says in both languages that drinks and NFC tags are in the export file', () => {
+      expect(read('en', draft).content).toContain(
+        'Your drinks and the settings of your NFC tags (a sticker or, later, a bottle with a tag) are in the JSON file too.',
+      );
+      expect(read('de', draft).content).toContain(
+        'Deine Getränke und die Einstellungen deiner NFC-Tags (ein Sticker oder später eine Flasche mit NFC-Tag) sind ebenfalls in der JSON-Datei.',
+      );
     });
   });
 
