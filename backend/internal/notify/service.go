@@ -171,27 +171,42 @@ func (s *Service) recipient(ctx context.Context, id uuid.UUID, category string) 
 
 // morning: the silent refresh, then MORNING_SCORE with the score as it is at
 // send time; during quiet hours the message comes back when they end.
-func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool) error {
+func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool) (retErr error) {
+	morningCtx, tr := withTrace(ctx)
+	defer func() { s.decide(ctx, triggerScored, model.NotifyMorningScore, ev.Day, tr, retErr) }()
 	r, ok, err := s.recipient(ctx, ev.UserID, model.NotifyMorningScore)
 	if !ok {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			tr.reason = ReasonNoAccount
+		case err == nil:
+			tr.reason = ReasonNoDevice
+		}
 		return err
 	}
 	now := s.Now().In(r.Loc)
 	if now.Format(dayLayout) != ev.Day {
 		count(model.NotifyMorningScore, "stale")
+		tr.reason = ReasonNotToday
 		return nil
 	}
-	if err := s.deliver(ctx, &r, Refresh, ev.Day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+	refreshCtx, refresh := withTrace(ctx)
+	err = s.deliver(refreshCtx, &r, Refresh, ev.Day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
 		return SilentPayload(ev.Day), "refresh-" + ev.Day, now.Add(6 * time.Hour)
-	}); err != nil {
+	})
+	s.decide(ctx, triggerScored, Refresh, ev.Day, refresh, err)
+	if err != nil {
+		_, tr.reason = refresh.result(err)
 		return err
 	}
 	s.refreshed(ev.UserID, now, false) // the morning refresh counts toward the user window
 	if !Allowed(r.Prefs, model.NotifyMorningScore) {
 		count(model.NotifyMorningScore, "muted")
+		tr.reason = ReasonMuted
 		return nil
 	}
 	if until, quiet := QuietUntil(r.Prefs, now); quiet {
+		tr.reason = ReasonQuietHours
 		if until.Format(dayLayout) != ev.Day {
 			count(model.NotifyMorningScore, "quiet") // quiet until tomorrow: today's score is old news by then
 			return nil
@@ -200,14 +215,20 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool)
 		return events.Defer(until.Sub(now))
 	}
 	score, err := s.St.MorningScore(ctx, ev.UserID, ev.Day)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && score.Recovery == nil) {
+	if errors.Is(err, store.ErrNotFound) {
 		count(model.NotifyMorningScore, "stale")
+		tr.reason = ReasonNoScore
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.deliver(ctx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
+	if score.Recovery == nil {
+		count(model.NotifyMorningScore, "stale")
+		tr.reason = ReasonNoRecovery
+		return nil
+	}
+	return s.deliver(morningCtx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
 		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
@@ -291,13 +312,20 @@ func (s *Service) CheckStale(ctx context.Context) error {
 			continue
 		}
 		local := now.In(r.Loc)
-		if local.Hour() < StaleFromHour || local.Hour() >= StaleToHour || !Allowed(r.Prefs, model.NotifySyncStale) {
+		day := local.Format(dayLayout)
+		if local.Hour() < StaleFromHour || local.Hour() >= StaleToHour {
+			s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, &pushTrace{reason: ReasonOutsideHours}, nil)
+			continue
+		}
+		if !Allowed(r.Prefs, model.NotifySyncStale) {
+			s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, &pushTrace{reason: ReasonMuted}, nil)
 			continue
 		}
 		if _, quiet := QuietUntil(r.Prefs, local); quiet {
+			s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, &pushTrace{reason: ReasonQuietHours}, nil)
 			continue
 		}
-		day, hours := local.Format(dayLayout), int(now.Sub(*r.LastSample).Hours())
+		hours := int(now.Sub(*r.LastSample).Hours())
 		// The stale loop's context has no user; the lines below get it from here,
 		// as the event handlers' do from main, so no line carries user_id twice.
 		f := logx.Fields{}
@@ -305,13 +333,15 @@ func (s *Service) CheckStale(ctx context.Context) error {
 			f = *old
 		}
 		f.UserID = r.ID.String()
-		uctx := logx.WithFields(ctx, &f)
-		if err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
+		uctx, tr := withTrace(logx.WithFields(ctx, &f))
+		err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 			m := Stale(day, hours, now)
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
-		}); err != nil && !errors.Is(err, errPushFlagRead) && !errors.Is(err, errPushBindingDeferred) {
+		})
+		if err != nil && !errors.Is(err, errPushFlagRead) && !errors.Is(err, errPushBindingDeferred) {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}
+		s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, tr, err)
 	}
 	return nil
 }
@@ -324,6 +354,7 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	if s.apns == nil {
 		count(category, "unconfigured")
+		traceFrom(ctx).gate(ReasonAPNsUnconfigured)
 		return nil
 	}
 	claimedAt, claimed, err := s.St.ClaimNotificationAt(ctx, r.ID, day, category)
@@ -332,6 +363,7 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 	}
 	if !claimed {
 		count(category, "duplicate")
+		traceFrom(ctx).gate(ReasonAlreadyClaimed)
 		return nil
 	}
 	return s.deliverClaimed(ctx, r, category, day, claimedAt, pushType, nil, build)
@@ -423,8 +455,12 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	if len(r.Tokens) == 0 {
 		return 0, nil, false
 	}
+	tr := traceFrom(ctx)
 	releaseSlot, err := s.St.PushBindingSlot(ctx)
 	if err != nil {
+		if errors.Is(err, store.ErrPushBindingDeferred) {
+			tr.gate(ReasonBindingBusy)
+		}
 		return 0, err, false
 	}
 	defer releaseSlot()
@@ -515,6 +551,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			}
 		}
 		var res apns.Result
+		attempted := false
 		err := check(ctx)
 		if err == nil {
 			payload, collapse, expires := build(Language(t.Locale))
@@ -522,6 +559,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if err != nil {
 				releaseBinding()
 			} else {
+				attempted = true
 				res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
 					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check, BeforeWrite: beforeWrite})
 				releaseBinding()
@@ -538,6 +576,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				}
 			}
 		}
+		tr.device(t.Env, res, err, attempted)
 		if err != nil {
 			if errors.Is(err, store.ErrConsentRequired) {
 				return accepted, err, false
@@ -568,6 +607,10 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				s.pushError(ctx, category, "drop push token", err)
 			} else if deleted {
 				metrics.PushTokensPruned.Inc()
+			}
+			if category != model.NotifyCoachGuardrail {
+				s.Log.InfoContext(logx.WithoutFields(ctx), "push token dropped", "category", categoryLabel(category),
+					"env", decisionAPNsEnv(t.Env), "status", res.Status, "reason", decisionAPNsReason(res.Reason))
 			}
 		default:
 			if category == model.NotifyCoachGuardrail {
@@ -822,11 +865,24 @@ func (s *Service) CheckMorning(ctx context.Context) error {
 			return err
 		}
 		local := now.In(c.Loc)
-		if local.Format(dayLayout) != c.Day || local.Hour() < NoNightFromHour || local.Hour() >= StaleToHour ||
-			len(c.Tokens) == 0 || !Allowed(c.Prefs, model.NotifyMorningScore) {
+		if local.Format(dayLayout) != c.Day {
+			continue
+		}
+		if local.Hour() < NoNightFromHour || local.Hour() >= StaleToHour {
+			s.decide(ctx, triggerMorningCheck, model.NotifyMorningScore, c.Day, &pushTrace{reason: ReasonOutsideHours}, nil)
+			continue
+		}
+		if len(c.Tokens) == 0 {
+			s.decide(ctx, triggerMorningCheck, model.NotifyMorningScore, c.Day, &pushTrace{reason: ReasonNoDevice}, nil)
+			continue
+		}
+		if !Allowed(c.Prefs, model.NotifyMorningScore) {
+			s.decide(ctx, triggerMorningCheck, model.NotifyMorningScore, c.Day, &pushTrace{reason: ReasonMuted}, nil)
 			continue
 		}
 		if _, quiet := QuietUntil(c.Prefs, local); quiet {
+			s.decide(ctx, triggerMorningCheck, model.NotifyMorningScore, c.Day,
+				&pushTrace{reason: ReasonQuietHours, outcome: OutcomeDeferred}, nil)
 			continue
 		}
 		f := logx.Fields{}
@@ -834,12 +890,14 @@ func (s *Service) CheckMorning(ctx context.Context) error {
 			f = *old
 		}
 		f.UserID = c.ID.String()
-		uctx := logx.WithFields(ctx, &f)
-		if err := s.noNight(uctx, &c.Recipient, c.Day); err != nil && !errors.Is(err, errPushFlagRead) &&
+		uctx, tr := withTrace(logx.WithFields(ctx, &f))
+		err := s.noNight(uctx, &c.Recipient, c.Day)
+		if err != nil && !errors.Is(err, errPushFlagRead) &&
 			!errors.Is(err, errPushBindingDeferred) {
 			// Only a day without a night gets here: the line names no account (second Codex review on #386).
 			s.Log.ErrorContext(logx.WithoutFields(ctx), "morning check", "err", err)
 		}
+		s.decide(ctx, triggerMorningCheck, model.NotifyMorningScore, c.Day, tr, err)
 	}
 	return nil
 }
@@ -851,6 +909,7 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 	}
 	if !claimed {
 		count(model.NotifyMorningScore, "duplicate")
+		traceFrom(ctx).gate(ReasonAlreadyClaimed)
 		return nil
 	}
 	undelivered := giveback{user: r.ID, day: day, category: model.NotifyMorningScore, undelivered: true, claimedAt: claimedAt}
@@ -864,6 +923,7 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 		s.giveBack(ctx, undelivered)
 		if errors.Is(err, store.ErrNotFound) {
 			count(model.NotifyMorningScore, "stale")
+			traceFrom(ctx).gate(ReasonNoScore)
 			return nil
 		}
 		return err

@@ -1129,9 +1129,11 @@ func TestCheckStaleRetriesBindingDeferralNextTick(t *testing.T) {
 	var logs bytes.Buffer
 	s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
 	release := takeFakeBindingSlot(t, st)
-	if err := s.CheckStale(t.Context()); err != nil || len(st.claims) != 0 || len(ap.sent) != 0 || logs.Len() != 0 {
-		t.Fatalf("deferred tick: err %v, claims %d, sends %d, log bytes %d", err, len(st.claims), len(ap.sent), logs.Len())
+	if err := s.CheckStale(t.Context()); err != nil || len(st.claims) != 0 || len(ap.sent) != 0 {
+		t.Fatalf("deferred tick: err %v, claims %d, sends %d", err, len(st.claims), len(ap.sent))
 	}
+	line := requireOnlyDecisionLogs(t, logs.String(), 1)[0]
+	checkDecision(t, line, "stale check", model.NotifySyncStale, now.Format(time.DateOnly), "deferred", "binding_busy", nil)
 	release()
 	if err := s.CheckStale(t.Context()); err != nil || len(ap.sent) != 1 || st.claims[key(now.Format(time.DateOnly), model.NotifySyncStale)] != 1 {
 		t.Fatalf("next tick: err %v, claims %d, sends %d", err, len(st.claims), len(ap.sent))
