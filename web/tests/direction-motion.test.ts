@@ -124,7 +124,8 @@ describe('Direction motion', () => {
       )
       .map((name) => join(STYLES, name));
     const modules = moduleStyles();
-    for (const path of [...direction, ...modules]) {
+    // direction-pages.css (step 9) moves on its own, guarded; tests/direction-pages.test.ts holds it.
+    for (const path of [...direction.filter((p) => !p.endsWith('/direction-pages.css')), ...modules]) {
       const css = readCss(path);
       css.walkAtRules(motionAtRule, (rule) => expect.fail(`@${rule.name} in ${path}`));
       css.walkDecls((decl) => {
