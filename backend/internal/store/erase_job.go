@@ -28,13 +28,33 @@ var ErrErasurePending = errors.New("store: a health-data erasure is pending for 
 // health data into a consenting account.
 var ErrMergeErasurePending = errors.New("an account has a health-data erasure pending")
 
+// ErrMergeTargetErased is the merge's refusal for a target account that has no current consent and had an automatic
+// erasure: the merge would refill it with health data it holds no consent for.
+var ErrMergeTargetErased = errors.New("the target account withdrew its consent and was erased")
+
+const (
+	// erasureRetryAfter is how long the tick leaves a job alone after a try that failed. The first retry is not held
+	// back: a try within erasureFirstTry of the job's due time is the withdrawal's own inline one, and the next tick
+	// repeats it.
+	erasureRetryAfter = time.Hour
+	erasureFirstTry   = 2 * time.Minute
+)
+
 // pendingErasureWhere selects the pending jobs of a consents row (the caller adds the user).
 const pendingErasureWhere = `kind='health_processing' AND revoked_at IS NOT NULL AND erase_due_at IS NOT NULL AND erased_at IS NULL`
 
-// hasPendingErasure says whether any of the accounts has a pending erasure.
-func hasPendingErasure(ctx context.Context, q querier, users ...uuid.UUID) (bool, error) {
+// HasPendingHealthErasure is a cheap read, with no lock, of whether the account has a pending erasure: the answer of a
+// withdrawal decides from it whether to run the erasure on the request at all. A stale answer is harmless: the erasure
+// itself looks again under the locks.
+func (s *Store) HasPendingHealthErasure(ctx context.Context, user uuid.UUID) (bool, error) {
+	return hasPendingErasure(ctx, s.pool, user)
+}
+
+// hasPendingErasure says whether the account has a pending erasure. One account, no list: a uuid array needs the
+// array type registered on the connection, which not every pool of the tests has.
+func hasPendingErasure(ctx context.Context, q querier, user uuid.UUID) (bool, error) {
 	var pending bool
-	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.consents WHERE user_id = ANY($1) AND `+pendingErasureWhere+`)`, users).Scan(&pending)
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.consents WHERE user_id = $1 AND `+pendingErasureWhere+`)`, user).Scan(&pending)
 	return pending, err
 }
 
@@ -53,7 +73,11 @@ func (s *Store) RunDueHealthErasure(ctx context.Context, user uuid.UUID, rules E
 	if isDeadlock(err) {
 		out, ran, err = s.eraseHealthData(ctx, user, rules, false, true)
 	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrNotFound) {
+		// The account was deleted since the caller listed it: its consent rows went with it, so there is no job left.
+		return newHealthErasure(), false, nil
+	}
+	if err != nil {
 		s.recordErasureAttempt(ctx, user)
 	}
 	return out, ran, err
@@ -74,13 +98,18 @@ type DueErasure struct {
 	DueAt time.Time // the oldest pending job's due time
 }
 
-// DueHealthErasures lists accounts with a pending erasure, at most limit: the ones never tried first, then the one
-// tried longest ago, then the longest due. A failing account moves to the back, so it cannot hold the others up.
+// DueHealthErasures lists accounts with a pending erasure that the tick may try now, at most limit: the ones never
+// tried first, then the one tried longest ago, then the longest due. A job whose last try failed less than an hour ago
+// is left alone, except the first retry: a try within two minutes of the job's due time is the withdrawal's own inline
+// one and does not count. A failing account moves to the back and stays out for an hour, so it cannot hold the others
+// up or its locks for 25 s on every tick.
 func (s *Store) DueHealthErasures(ctx context.Context, limit int) ([]DueErasure, error) {
 	rows, err := s.pool.Query(ctx, `SELECT user_id, min(erase_due_at) FROM consents WHERE `+pendingErasureWhere+`
+		AND (erase_attempted_at IS NULL OR erase_attempted_at < now() - make_interval(secs => $2::float8)
+		  OR erase_attempted_at < erase_due_at + make_interval(secs => $3::float8))
 		GROUP BY user_id
 		ORDER BY bool_or(erase_attempted_at IS NULL) DESC, min(erase_attempted_at), min(erase_due_at), user_id
-		LIMIT $1`, limit)
+		LIMIT $1`, limit, erasureRetryAfter.Seconds(), erasureFirstTry.Seconds())
 	if err != nil {
 		return nil, err
 	}

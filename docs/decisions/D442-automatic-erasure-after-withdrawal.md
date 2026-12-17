@@ -6,35 +6,58 @@
   `DELETE /v1/admin/users/{id}/health-data` and the runbook **Erasure by email** stay as the manual path, for a user
   who withdrew under an older text or who writes anyway.
 - **A job on the consent row, not the withdrawal's transaction.** Migration 0117 adds `erase_due_at`,
-  `erase_attempted_at` and `erased_at` to `public.consents`. The withdrawal sets `erase_due_at` in the statement that sets
-  `revoked_at`, only on the rows it revokes, so a repeated withdrawal makes no job. The erasure runs after the
-  withdrawal committed: on the request (up to 45 s, before the 204), and again from the api's 15-minute tick step
+  `erase_attempted_at` and `erased_at` to `public.consents`. The withdrawal sets `erase_due_at` on the rows it
+  revokes, in the withdrawal's transaction, so a repeated withdrawal makes no job. The erasure runs after the withdrawal
+  committed: on the request (up to 40 s, before the 204), and again from the api's 15-minute tick step
   `health data erasure` for what failed. It is not part of the withdrawal's transaction because a large account takes
-  longer than a withdrawal may, and a failing erasure must never undo or delay the withdrawal. The erasure
-  transaction takes the usual locks, finds the job under them, erases and sets `erased_at` together, so two runners
-  erase once and a failure rolls back both. The consent row is the place because it is written by the same statement
-  as `revoked_at` (a committed withdrawal always has its job), it needs no new table, grant or event, and the restore
-  runbook already carries it. `consents` stays `kept` in the erasure table.
-- **Gate: privacy 2026-12-22.** `model.ErasesHealthDataOnWithdrawal` is true for a valid version of 2026-12-22 or later,
-  read from the serving `PRIVACY_POLICY_VERSION`. The text in force today (2026-12-17) tells users that stored data stays
-  until they ask, so merging this must delete nothing before a text that says otherwise is in force. Later versions
+  longer than a withdrawal may, and a failing erasure must never undo or delay the withdrawal. The erasure transaction
+  takes the usual locks, finds the job under them, erases and sets `erased_at` together, so two runners erase once and
+  a failure rolls back both. The consent row is the place because a committed withdrawal always has its job, it needs
+  no new table, grant or event, and the restore runbook already carries it. `consents` stays `kept` in the erasure table.
+- **Gate: privacy 2026-12-22, by the consent row.** `model.ErasesHealthDataOnWithdrawal` is true for a valid version of
+  2026-12-22 or later. A revoked row gets its job when the serving `PRIVACY_POLICY_VERSION` says so **or** the row's own
+  `policy_version` does (evaluated in Go, under the apply lock, so an invalid version never passes). The text in force
+  today (2026-12-17) tells users that stored data stays until they ask, so merging this deletes nothing before a text
+  that says otherwise is in force. A service rolled back to the 2026-12-17 config still erases the withdrawal of a
+  consent given under 2026-12-22. `DELETE /v1/me/consent` therefore does not read the serving version: it looks for a
+  pending job with a cheap read without locks and runs the erasure on the request only if there is one. Later versions
   keep the behaviour by default. A withdrawal made under an older version never gets a job afterwards (no backfill).
+- **Rolling back below this change.** Before the services go to an image older than this change, **pause grants**
+  (`consent.grants`, D432). An older image does not know the job: it records a grant next to a pending job, so the
+  account has a current consent and a pending job together. The erasure then refuses it (`ErrConsentActive`, reported
+  every tick) and never erases, because that would erase data the new consent covers. The way out is a second withdrawal
+  by the user, which erases everything and closes the old job too; or the owner closes the stale job by SQL. A withdrawal
+  that an older image records has no job; OPERATIONS gives the SQL that finds withdrawals from 2026-12-22 on without one.
 - **A re-grant never brings data back.** While an account has a pending job, a grant records nothing
-  (`ErrErasurePending`). `POST /v1/me/consent` then runs the erasure and asks again once; if the erasure fails it
-  answers `503` with `Retry-After` (no new code for the app). The erasure does not move `consent_rev`, so the same
-  request's revision still passes.
+  (`ErrErasurePending`). `POST /v1/me/consent` then runs the erasure and asks again once, on a context of its own (the
+  request's 15 s may be spent); if the erasure fails it answers `503` with `Retry-After` (no new code for the app). The
+  erasure does not move `consent_rev`, so the same request's revision still passes.
 - **Merge.** `MergeUsers` refuses with a plain `409`, also with `force=1` and in the dry run, while either account has a
-  pending job: it would move un-erased health data into a consenting account.
-- **Failure.** An inline failure is logged and counted and the answer stays `204`. The tick retries the accounts that
-  waited longest, five at a time, inside 25 s, placed right after the database steps so provider steps cannot starve
-  it. A failing step fails the tick, which is the existing alert (policy 3, tick missing, after three ticks). A job
-  older than 24 hours also writes an ERROR line `health data erasure overdue`. A job that cannot finish by itself is run
-  with the operator's route.
+  pending job (it would move un-erased health data into a consenting account), and when the target has no current
+  consent and had an automatic erasure (it would be refilled with data no consent covers). Accounts without a job keep
+  the rule of D319.
+- **Session writes.** A session save and a session completion recheck the grant that admitted them under the apply lock
+  (`SaveSessionUnder`, `CompleteSessionUnder`; taken before the session lock, as the import does). Without it the session
+  is still saved, but no body weight, muscular load, strain or workout link is stored, nor the volume of a session with a
+  bodyweight exercise or a body weight. With consent not enforced the writes carry no grant and are unchanged. The
+  journal routes have no consent gate today; a gate changes the contract and is a follow-up.
+- **Failure.** An inline failure is logged and counted and the answer stays `204`. One inline erasure runs at a time per
+  api instance (a busy one leaves the job to the tick; a grant then answers `503`), so repeated requests cannot hold the
+  instance's database connections. The tick retries the accounts that waited longest, five at a time, inside 25 s, placed
+  right after the database steps so provider steps cannot starve it. A job whose try failed less than an hour ago is left
+  alone, except the first retry after the withdrawal's own inline try (a try within two minutes of the due time does not
+  count). The step fails while any job is older than 24 hours, also on a tick that tried nothing, so the tick alert
+  (policy 3, tick missing, after three ticks) opens and stays open; such a job also writes an ERROR line
+  `health data erasure overdue`. A job that cannot finish by itself is run with the operator's route.
+- **The manual route is cut at 60 s.** Cloud Run ends a request after 60 s (`timeoutSeconds` in `deploy/run/api.yaml`),
+  so the operator's route on a large account can answer `504` even though its own limit is 2 minutes. The erasure is one
+  transaction: it may be cut, with nothing half done, or finish. Check the pending query and the audit before repeating.
 - **Feedback.** Feedback stays with the account (the privacy text says so), except entries with health details, which a
   server cannot recognise. The operator reads the feedback of accounts erased since the last look once a week and
   deletes what holds health details (OPERATIONS, section "Erasure after a withdrawal (automatic)").
-- **Rollback.** An older api revision ignores the new columns, so a job stays pending and runs when a newer revision
-  serves again. The columns stay (additive migration). A restore brings the marks with the consent rows, and the
-  Backups step 6 block sets them again on the reapplied withdrawals.
-- **Risk we accept.** An erasure that needs more than 25 s fails every tick until the operator runs it with the manual
-  route (2 minutes). For the beta's account sizes this is not expected.
+- **Rollback and restore.** An older api revision ignores the new columns, so a job stays pending and runs when a newer
+  revision serves again (see the grants pause above). The columns stay (additive migration). A restore brings the marks
+  with the consent rows, and the Backups step 6 block sets them again on the reapplied withdrawals (migrate first, matching
+  rows by id and account, services closed until it has run).
+- **Risk we accept.** An erasure that needs more than 25 s fails on the tick until the operator runs it with the manual
+  route. For the beta's account sizes this is not expected.

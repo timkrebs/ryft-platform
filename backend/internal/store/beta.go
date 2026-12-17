@@ -227,9 +227,11 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // a grant is recorded after it, as the lock ordered them. The revision moves on even when no grant is active, so
 // a grant read before this withdrawal is refused (D319).
 //
-// Under a serving policy that says a withdrawal erases the health data (model.ErasesHealthDataOnWithdrawal, D442) the
-// same statement marks the rows it revokes as due for the erasure (erase_due_at). The erasure itself is not part of
-// the withdrawal: the caller runs it afterwards (RunDueHealthErasure), and the api's tick retries what failed.
+// A revoked row is marked as due for the erasure (erase_due_at, D442) in the same statement when the serving policy says
+// a withdrawal erases the health data, or when the row's own policy version does (model.ErasesHealthDataOnWithdrawal):
+// a service rolled back to an older config still erases the withdrawal of a consent given under the newer text. The
+// erasure itself is not part of the withdrawal: the caller runs it afterwards (RunDueHealthErasure), and the api's tick
+// retries what failed.
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 	erase := model.ErasesHealthDataOnWithdrawal(s.PrivacyPolicyVersion)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -237,18 +239,43 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 	})
 }
 
-// revokeConsent withdraws the current consent; with erase it also makes the revoked rows due for the erasure of the
-// account's health data (D442), in the same statement, so a withdrawal that commits always carries its job and a
-// repeated one, which revokes nothing, makes none.
+// revokeConsent withdraws the current consent. erase says the serving policy erases on withdrawal; a row whose own
+// version erases gets its job either way. The job is set in the revoking statement, so a withdrawal that commits always
+// carries it and a repeated one, which revokes nothing, makes none. The versions are read under the apply lock, so the
+// rows that are revoked are the rows that were read, and the validity rule of the model function stays in Go.
 func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, erase bool) error {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return err
 	}
-	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`),
-		erase_due_at = CASE WHEN $2::boolean THEN statement_timestamp() END
-		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID, erase)
+	rows, err := tx.Query(ctx, `SELECT id, policy_version FROM consents WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
 	if err != nil {
 		return err
+	}
+	due := []int64{}
+	for rows.Next() {
+		var id int64
+		var version string
+		if err := rows.Scan(&id, &version); err != nil {
+			return err
+		}
+		if erase || model.ErasesHealthDataOnWithdrawal(version) {
+			due = append(due, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return err
+	}
+	// The jobs follow in the same transaction, one row each (no array parameter: not every pool registers the array
+	// types); both statements commit or roll back together, under the apply lock.
+	for _, id := range due {
+		if _, err := tx.Exec(ctx, `UPDATE consents SET erase_due_at = statement_timestamp() WHERE id=$1 AND user_id=$2`, id, userID); err != nil {
+			return err
+		}
 	}
 	// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
 	// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal

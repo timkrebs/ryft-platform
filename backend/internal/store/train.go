@@ -486,11 +486,40 @@ type SaveResult struct {
 	NewSets  int            // completed sets that were not stored before
 }
 
-// SaveSession applies a PUT /v1/sessions/{id} body (validated with
-// train.CheckSession) under train.Merge, in one transaction.
+// grantHeld takes the account's apply lock and says whether the grant that admitted a write is still the account's
+// current consent. A nil grant (consent not enforced) takes no lock and holds. The lock comes first in a write that
+// also takes lockSession, the order the import takes them in (lockNamedGrant, then lockSession).
+func grantHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grant *model.Consent) (bool, error) {
+	if grant == nil {
+		return true, nil
+	}
+	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+		return false, err
+	}
+	current, err := currentConsent(ctx, tx, userID)
+	if err != nil {
+		return false, err
+	}
+	return sameGrant(current, grant), nil
+}
+
+// SaveSession is SaveSessionUnder without a grant: consent is not enforced.
 func (s *Store) SaveSession(ctx context.Context, userID uuid.UUID, body model.Session) (SaveResult, error) {
+	return s.SaveSessionUnder(ctx, userID, nil, body)
+}
+
+// SaveSessionUnder applies a PUT /v1/sessions/{id} body (validated with
+// train.CheckSession) under train.Merge, in one transaction. grant is the consent that admitted the request, nil when
+// consent is not enforced. Under a grant, the transaction checks it again under the apply lock (D442): the session is
+// always saved, but once the grant is no longer the current consent, for example because a withdrawal and its erasure
+// ran after the request was admitted, the body weight of the body is not stored.
+func (s *Store) SaveSessionUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, body model.Session) (SaveResult, error) {
 	var res SaveResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		held, err := grantHeld(ctx, tx, userID, grant)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, lockSession, userID, body.ID); err != nil {
 			return err
 		}
@@ -512,6 +541,9 @@ func (s *Store) SaveSession(ctx context.Context, userID uuid.UUID, body model.Se
 		if conflict {
 			res.Conflict, res.Session = true, *stored
 			return nil
+		}
+		if !held {
+			merged.BodyweightKG = nil
 		}
 		res.NewSets = newCompletedSets(stored, merged)
 		return writeSession(ctx, tx, userID, merged, stored != nil && stored.Status == model.SessionCompleted)
@@ -700,15 +732,36 @@ func (s *Store) CompleteSession(ctx context.Context, userID, id uuid.UUID, c Com
 	return s.CompleteSessionWith(ctx, userID, id, c, nil)
 }
 
-// CompleteSessionWith is CompleteSession with also run in the same transaction: the
-// session.completed event written into the outbox (D101).
+// CompleteSessionWith is CompleteSessionUnder without a grant: consent is not enforced.
 func (s *Store) CompleteSessionWith(ctx context.Context, userID, id uuid.UUID, c Completion, also func(pgx.Tx) error) error {
+	return s.CompleteSessionUnder(ctx, userID, id, nil, c, also)
+}
+
+// CompleteSessionUnder is CompleteSession with also run in the same transaction: the
+// session.completed event written into the outbox (D101). grant is the consent that admitted the request, nil when
+// consent is not enforced. Under a grant the transaction checks it again under the apply lock (D442), the first thing it
+// takes, before the session row, as scoring's session pass does. The session is always completed. Once the grant is no
+// longer the current consent (a withdrawal and its erasure ran after the request was admitted), what was computed
+// from health data is not stored: the body weight, the muscular load, the strain and the workout link are NULL, and so
+// is the volume of a session that has a bodyweight exercise or a body weight, which was computed with it (the
+// erasure's own rule). The volume of the others is the sets' alone and stays.
+func (s *Store) CompleteSessionUnder(ctx context.Context, userID, id uuid.UUID, grant *model.Consent, c Completion, also func(pgx.Tx) error) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		held, err := grantHeld(ctx, tx, userID, grant)
+		if err != nil {
+			return err
+		}
 		var status string
-		if err := tx.QueryRow(ctx, `UPDATE sessions SET status='completed', ended_at=$3, bodyweight_kg=COALESCE($4, bodyweight_kg),
-			muscular_trimp=$5, strain=$6, volume_kg=$7, workout_id=$8, updated_at=now()
-			WHERE user_id=$1 AND id=$2 AND status <> 'discarded' RETURNING status`,
-			userID, id, c.EndedAt, c.BodyweightKG, c.MuscularTRIMP, c.Strain, c.VolumeKG, c.WorkoutID).Scan(&status); err != nil {
+		if err := tx.QueryRow(ctx, `UPDATE sessions s SET status='completed', ended_at=$3,
+			bodyweight_kg=CASE WHEN $9::boolean THEN COALESCE($4, s.bodyweight_kg) END,
+			muscular_trimp=CASE WHEN $9::boolean THEN $5::float8 END, strain=CASE WHEN $9::boolean THEN $6::float8 END,
+			volume_kg=CASE WHEN $9::boolean THEN $7::float8
+			  WHEN s.bodyweight_kg IS NOT NULL OR $10::boolean OR EXISTS (SELECT 1 FROM session_exercises x JOIN exercises e ON e.id = x.exercise_id
+			    WHERE x.user_id = s.user_id AND x.session_id = s.id AND e.load_type = 'bodyweight') THEN NULL
+			  ELSE $7::float8 END,
+			workout_id=CASE WHEN $9::boolean THEN $8::uuid END, updated_at=now()
+			WHERE s.user_id=$1 AND s.id=$2 AND s.status <> 'discarded' RETURNING s.status`,
+			userID, id, c.EndedAt, c.BodyweightKG, c.MuscularTRIMP, c.Strain, c.VolumeKG, c.WorkoutID, held, c.BodyweightKG != nil).Scan(&status); err != nil {
 			return err
 		}
 		if also != nil {

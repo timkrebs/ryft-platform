@@ -1192,10 +1192,25 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 		}
 	}
 	run(before)
+	// An account that consented after the backup, in a restored database whose id sequence was rewound: the CSV holds a
+	// withdrawal of ANOTHER account with this consent row's id. The block must not withdraw or erase this account.
+	victim := account{id: uuid.New()}
+	if _, err := st.EnsureUser(ctx, Identity{ID: victim.id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, victim.id, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM consents WHERE user_id=$1`, victim.id).Scan(&victim.consent); err != nil {
+		t.Fatal(err)
+	}
 	for _, a := range []account{reapplied, again, already} { // the CSV of every past withdrawal
 		if _, err := tx.Exec(ctx, `INSERT INTO withdrawn_before VALUES ($1,$2,$3,$4)`, a.consent, a.id, a.revokedAt, a.dueAt); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO withdrawn_before VALUES ($1,$2,now(),now())`, victim.consent, uuid.New()); err != nil {
+		t.Fatal(err)
 	}
 	run(after)
 	if err := tx.Commit(ctx); err != nil {
@@ -1240,5 +1255,11 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 	}
 	if pending, err := hasPendingErasure(ctx, pool, again.id); err != nil || pending {
 		t.Errorf("the account that consented again: pending %v (%v)", pending, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM consents WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND erase_due_at IS NULL`, victim.consent, victim.id); n != 1 {
+		t.Error("a CSV row of another account with the same consent id withdrew or marked this account's consent")
+	}
+	if pending, err := hasPendingErasure(ctx, pool, victim.id); err != nil || pending {
+		t.Errorf("the account with a reused consent id: pending %v (%v)", pending, err)
 	}
 }

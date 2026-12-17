@@ -5283,9 +5283,11 @@ at its start).
 7. **Read the answer.** `200` with `erased`: rows deleted, emptied or cleared per group (API.md → Erasure of an account's
    health data). Repeating it is safe: it answers `200` with zeros, which is also what a nothing-to-erase account
    gives. `409` with `consent_active`: step 3. A plain `409`: the account never withdrew a consent; stop, it is the
-   wrong account or the wrong state. `404`: the id is not the whole id, or the account is gone. **A timeout or a `5xx` does not
-   mean nothing was committed:** the api works on after the client gives up (up to 2 minutes). Check the audit before
-   you retry: `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`, for a row of `DELETE /v1/admin/users/{id}/health-data`
+   wrong account or the wrong state. `404`: the id is not the whole id, or the account is gone. **Cloud Run ends a
+   request after 60 seconds** (`timeoutSeconds: 60` in `deploy/run/api.yaml`): for a large account expect a `504`. **A
+   timeout or a `5xx` does not mean nothing was committed:** the erasure is one transaction, and the api works on after the
+   client gives up (its own limit is 2 minutes, but the platform may cut it earlier, with nothing half done). Check the
+   audit before you retry: `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`, for a row of `DELETE /v1/admin/users/{id}/health-data`
    with this account as target, status `200` and **`details.dry_run` false**. Your own dry run (step 5) writes a `200` row
    for the same route and account, so a row with `dry_run` true proves nothing. A `dry_run` false row means it went
    through, and the zeros of a retry are then the first call's work, not an empty account. **No such row** can mean the
@@ -5334,18 +5336,39 @@ account that wants its history re-uploaded, never after an erasure unless the us
 
 ## Erasure after a withdrawal (automatic)
 
-**What runs (D442).** From the privacy version `2026-12-22` (the value of `PRIVACY_POLICY_VERSION` in
-`deploy/run/config.env`; **never set it to that date or a later one before the text is published**, because the text in
-force before it tells users that stored data stays), `DELETE /v1/me/consent` marks the consent rows it revokes as due for
-the erasure (`erase_due_at`). The api then erases the account's health data before it answers, with the same list as the
-manual route (API.md, Erasure of an account's health data), and marks the job done (`erased_at`) in the same transaction.
-What fails is retried by the api's tick, every 15 minutes, in the step `health data erasure`: up to five accounts, the
-ones that waited longest since their last try first, 25 seconds in all. The withdrawal itself is never undone by a failing
-erasure. A user who consents again while the job is pending gets `503` with `Retry-After: 30` until it has run, and the
-server never gives erased data back. Withdrawals made before that version have no job and are never erased by
-themselves: they stay on **Erasure by email**. After a restore, **Backups** step 6 sets the jobs again. If the services
-are rolled back to an older api revision, jobs stay pending and run when a newer revision serves again. Nothing for you to
-do when it works.
+**What runs (D442).** `DELETE /v1/me/consent` marks the consent rows it revokes as due for the erasure (`erase_due_at`)
+when the served privacy version (`PRIVACY_POLICY_VERSION` in `deploy/run/config.env`) is `2026-12-22` or later, **or** when
+the withdrawn consent itself was given under such a version (so a service rolled back to an older config still erases the
+withdrawal of a newer consent). **Never set the served version to `2026-12-22` or later before that text is
+published**: the text in force before it tells users that stored data stays. When a job exists, the api erases the
+account's health data before it answers (up to 40 seconds), with the same list as the manual route (API.md, Erasure of
+an account's health data), and marks the job done (`erased_at`) in the same transaction. What fails is retried by the
+api's tick, every 15 minutes, in the step `health data erasure`: up to five accounts, the ones that waited longest since
+their last try first, 25 seconds in all. The tick tries the first retry at once and then leaves a failed job alone for an
+hour. The withdrawal itself is never undone by a failing erasure. A user who consents again while the job is pending gets
+`503` with `Retry-After: 30` until it has run, and the server never gives erased data back. Withdrawals made without a
+job are never erased by themselves: they stay on **Erasure by email**. After a restore, **Backups** step 6 sets the jobs
+again. Nothing for you to do when it works.
+
+**Before any rollback below this change, pause grants.** An older api image does not know the job. While it serves, it
+can record a grant next to a pending job, and it records withdrawals without a job. So first pause grants (flag
+`consent.grants`, D432; a withdrawal is never paused), then roll back, and open grants again only on an image that
+has this change. Then check two things:
+
+- **A current consent next to a pending job** (an older image recorded a grant). The new image refuses to erase it
+  (it would erase data the new consent covers) and reports it on every tick. Find it with the query below: the account
+  has a pending row and a consent row without `revoked_at`. Ask the user to withdraw again in the app: that erases
+  everything and closes the old job. If the user cannot, the owner decides; closing the stale job by SQL is
+  `UPDATE consents SET erased_at = now() WHERE id = <the pending row's id>`.
+- **Withdrawals without a job** (an older image recorded them after the text of `2026-12-22` was in force). Find them
+  and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor):
+
+  ```sql
+  SELECT id, user_id, policy_version, revoked_at FROM consents
+   WHERE kind = 'health_processing' AND revoked_at >= '2026-12-22' AND erase_due_at IS NULL
+   ORDER BY revoked_at;
+  -- for each row you confirm:  UPDATE consents SET erase_due_at = now() WHERE id = <id> AND erase_due_at IS NULL;
+  ```
 
 **See what is pending** (SQL editor, read only; normally no row, or rows younger than 15 minutes):
 
@@ -5364,16 +5387,21 @@ SELECT user_id, revoked_at, erase_due_at, erase_attempted_at, now() - erase_due_
 - The tick step then fails: the line `tick: step failed` has `step` `health data erasure` and `err` `health data erasure
   failed for N of M accounts`. The tick counts as an error, so after about 45 minutes with no good tick the alert
   **RYFT · Tick missing** (policy 3, critical) opens for the api. Read `tick: step failed` first: it names the step.
-- A job older than 24 hours writes an ERROR line `health data erasure overdue` with `accounts` and `oldest_hours` on
-  every tick, until it is done. It shows in the `ryft_errors` panel; no policy pages for it.
+- A failed job rests for an hour, so most ticks do not try it. The step still fails on every tick while a job is older
+  than 24 hours (`err` `health data erasure is overdue for N accounts`), so the alert stays open until the job is done.
+  Such a job also writes an ERROR line `health data erasure overdue` with `accounts` and `oldest_hours` on every
+  tick. The line shows in the `ryft_errors` panel.
 - Counts: `ryft_health_erasures_total{trigger,result}`, `ryft_health_erasure_pending` and
   `ryft_health_erasure_oldest_seconds` (docs/OBSERVABILITY.md). Cloud Run does not serve `/metrics` (D224): use the logs.
 
 **If one job fails again and again.** Usual causes: an account too large for the tick's 25 seconds, or a database error.
 
 1. Get the whole account id from the query above, and the reason from the WARN lines of its `target_user`.
-2. Run the manual route, which has 2 minutes and does the same erasure. The user's own withdrawal is the request, so
-   skip the identity steps of **Erasure by email**. Set up `adm` and `$API` as there, then:
+2. Run the manual route, which does the same erasure. **Cloud Run ends a request after 60 seconds**
+   (`timeoutSeconds: 60` in `deploy/run/api.yaml`), so for a large account expect a `504`: the erasure is one
+   transaction, so it was either cut with nothing half done or it finished. Before you repeat the call, run the pending
+   query above and look in the audit (**Erasure by email**, step 7): no pending row means it finished. The user's own
+   withdrawal is the request, so skip the identity steps of **Erasure by email**. Set up `adm` and `$API` as there, then:
 
    ```bash
    ID=<the whole account id>
@@ -5381,8 +5409,9 @@ SELECT user_id, revoked_at, erase_due_at, erase_attempted_at, now() - erase_due_
    adm -X DELETE "$API/v1/admin/users/$ID/health-data" | jq             # erases and marks the job done
    ```
 
-   `409 consent_active` means the account holds a current consent next to the pending job, which only SQL by hand can
-   cause: nothing is erased; look at the account's `consents` rows before you do anything else.
+   `409 consent_active` means the account holds a current consent next to the pending job (an older image recorded a
+   grant, or SQL by hand did; see the rollback note above): nothing is erased; look at the account's `consents` rows
+   before you do anything else.
 3. If the manual route fails too, stop. Do not delete rows by hand. The account's data stays, the job stays pending, and
    the user cannot consent again until it has run: tell the platform lead with the account's short id and the error.
 
@@ -6781,10 +6810,14 @@ There is no dump job of RYFT's own. Before restoring a backup:
    the restored account looks consented again and neither the automatic erasure nor the manual route would run (the
    route refuses it with `409 consent_active`). With step 1, before restoring, also download `SELECT id, user_id,
    revoked_at, erase_due_at FROM consents WHERE kind = 'health_processing' AND revoked_at IS NOT NULL` as CSV.
-   `erase_due_at` is the mark of the automatic erasure (empty for a withdrawal made before it existed). After the
-   restore keep **every service closed, not only the api: ingest and scoring write health data, notify
-   pushes it** (as for the hydration repair below, keep client traffic and application writes closed) until the
-   withdrawals are reapplied. The CSV holds every past withdrawal, so the transaction below touches only the accounts
+   `erase_due_at` is the mark of the automatic erasure (empty for a withdrawal made before it existed). **The order:**
+   restore, then **migrate first** (the block needs the columns of migration 0117, which a backup from before it lacks:
+   run the migrate job on the restored database), with **every service closed, not only the api: ingest and scoring write
+   health data, notify pushes it** (as for the hydration repair below, keep client traffic and application writes
+   closed), then run the block, and only then open the services. The block matches a consent row by its id and its
+   account, because a restore rewinds the id sequence: the id of a withdrawal in the CSV can belong to another account's
+   newer consent in the restored database, and that one must not be withdrawn. The CSV holds every past withdrawal, so
+   the transaction below touches only the accounts
    whose consent row it really reapplied (the restored database showed it as active) and that have no current
    health-data consent after that: an account that consented again is left alone. It reapplies the withdrawals and
    deletes what a withdrawal deletes at once (RYFT Age weeks, the heart-zone minutes of each day, the coach's data and
@@ -6804,13 +6837,13 @@ There is no dump job of RYFT's own. Before restoring a backup:
    CREATE TEMP TABLE reapplied (user_id uuid PRIMARY KEY) ON COMMIT DROP;
    WITH u AS (
        UPDATE consents c SET revoked_at = t.revoked_at FROM withdrawn_before t
-       WHERE c.id = t.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL RETURNING c.user_id)
+       WHERE c.id = t.id AND c.user_id = t.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL RETURNING c.user_id)
    INSERT INTO reapplied SELECT DISTINCT user_id FROM u;
    DELETE FROM reapplied r WHERE EXISTS (SELECT 1 FROM consents c
        WHERE c.user_id = r.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL);
    UPDATE consents c SET erase_due_at = t.erase_due_at, erase_attempted_at = NULL, erased_at = NULL
        FROM withdrawn_before t
-       WHERE c.id = t.id AND t.erase_due_at IS NOT NULL AND c.user_id IN (SELECT user_id FROM reapplied);
+       WHERE c.id = t.id AND c.user_id = t.user_id AND t.erase_due_at IS NOT NULL AND c.user_id IN (SELECT user_id FROM reapplied);
    UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM reapplied);
    DELETE FROM ryft_age_weeks WHERE user_id IN (SELECT user_id FROM reapplied);
    UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake'

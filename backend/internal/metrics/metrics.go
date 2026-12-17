@@ -206,10 +206,11 @@ var (
 	}, []string{"action"})
 	// HealthErasures counts the runs of the automatic erasure after a withdrawal (D442), by what started it
 	// (trigger: withdrawal, grant, tick) and how it ended (result: ok = erased, nothing = no pending job left,
-	// error = failed and rolled back, retried by the tick).
+	// error = failed and rolled back, retried by the tick, busy = another erasure ran on the request path of this
+	// instance, so the job was left to the tick).
 	HealthErasures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_health_erasures_total",
-		Help: "Runs of the automatic health-data erasure after a withdrawal by trigger (withdrawal, grant, tick) and result (ok, nothing, error).",
+		Help: "Runs of the automatic health-data erasure after a withdrawal by trigger (withdrawal, grant, tick) and result (ok, nothing, error, busy).",
 	}, []string{"trigger", "result"})
 	// HealthErasurePending is the number of accounts whose erasure after a withdrawal has not run yet, and
 	// HealthErasureOldestSeconds how long the oldest one has been due; both are set by the tick's step.

@@ -186,6 +186,9 @@ func writeMergeError(w http.ResponseWriter, r *http.Request, err error) {
 		// D442: a plain 409 like the hydration one, also with force=1 and in the dry run.
 		metrics.AdminRequests.WithLabelValues("invalid").Inc()
 		httpx.WriteError(w, http.StatusConflict, "merge is unavailable while an account has a health-data erasure pending: it runs by itself, or run it by hand first")
+	case errors.Is(err, store.ErrMergeTargetErased):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusConflict, "merge is unavailable while the target account has withdrawn its consent and was erased: it holds no consent for the data a merge moves in; it consents again first")
 	default:
 		metrics.AdminRequests.WithLabelValues("error").Inc()
 		httpx.Fail(w, r, err)

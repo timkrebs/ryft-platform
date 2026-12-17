@@ -16,10 +16,14 @@
     `backend/internal/store/erase_health.go` classify every table with a user column; tests read the live schema.
     Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row
     policies) and `UPDATE` of `devices.last_sync_summary`.
-  - **By itself (D442, migration 0117).** From the privacy version `2026-12-22` (`model.ErasesHealthDataOnWithdrawal`,
-    read from the serving `PRIVACY_POLICY_VERSION`) `DELETE /v1/me/consent` sets `erase_due_at` on the rows it revokes and
-    the api runs the same erasure before it answers (45 s, detached), still `204` when it fails. The tick step
-    `health data erasure` (after the database steps, 25 s, five accounts, the longest-waiting first) retries. The erasure
+  - **By itself (D442, migration 0117).** `DELETE /v1/me/consent` sets `erase_due_at` on the rows it revokes when the
+    serving `PRIVACY_POLICY_VERSION` or the row's own version is `2026-12-22` or later
+    (`model.ErasesHealthDataOnWithdrawal`), and the api runs the same erasure before it answers when a cheap read finds a
+    job (40 s, detached, one at a time per instance), still `204` when it fails. The tick step
+    `health data erasure` (after the database steps, 25 s, five accounts, the longest-waiting first, a failed job rests for
+    an hour, the step fails while a job is overdue) retries. A session save and completion recheck their grant and store no
+    body weight or load without it. The merge also refuses a target that was erased and holds no consent. Before any
+    rollback below this change pause grants (OPERATIONS). The erasure
     sets `erased_at` in its own transaction and does nothing when no job is pending, so runners erase once; the
     operator's real run marks the jobs done too. A grant with a pending job runs the erasure first, `503` with
     `Retry-After: 30` if it cannot, and records nothing. The admin merge refuses with a plain `409` while either account
@@ -31,9 +35,10 @@
     emptied the account's sources once the local policy is `2026-12-22` or later.
 - **Open.** The privacy text that says a withdrawal erases (version `2026-12-22`) and `PRIVACY_POLICY_VERSION` move with
   another change (PR #431); until then no job is created. The app must say, next to the withdrawal, that the data is
-  erased and offer the export first, and must allow up to 45 s for `DELETE /v1/me/consent`. A user who consents again
-  gets no history back: a device may upload what it still has. An erasure that needs more than 25 s fails on every tick
-  until the operator runs the manual route (2 minutes). The weekly feedback look is a manual step (OPERATIONS). `make
+  erased and offer the export first, and must allow at least 45 s for `DELETE /v1/me/consent`. A user who consents again
+  gets no history back: a device may upload what it still has. An erasure that needs more than 25 s fails on the tick
+  until the operator runs the manual route (Cloud Run ends it at 60 s: expect a `504` for a large account, then check).
+  The journal routes have no consent gate: a follow-up. The weekly feedback look is a manual step (OPERATIONS). `make
   smoke` cannot run on this Mac (no container runtime) and neither could the Postgres-backed tests: CI's `test` job runs
   them.
 - **Deploy.** Nothing by hand: the merge to `main` runs `deploy.yml`, whose migrate job applies 0116 and 0117 before the

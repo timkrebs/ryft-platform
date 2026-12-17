@@ -500,7 +500,7 @@ func (h *handler) putSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, user := r.Context(), userOf(r).ID
-	res, err := h.st.SaveSession(ctx, user, body)
+	res, err := h.st.SaveSessionUnder(ctx, user, h.recoveryGrant(r), body) // D442: the grant is checked again under the apply lock
 	if err != nil {
 		failTrain(w, r, err, "session")
 		return
@@ -647,7 +647,7 @@ func (h *handler) settle(ctx context.Context, r *http.Request, s model.Session, 
 			}
 			also = func(tx pgx.Tx) error { return outbox.Insert(ctx, tx, "api", m) }
 		}
-		if err := h.st.CompleteSessionWith(ctx, user, s.ID, store.Completion{EndedAt: *s.EndedAt, BodyweightKG: s.BodyweightKG,
+		if err := h.st.CompleteSessionUnder(ctx, user, s.ID, h.recoveryGrant(r), store.Completion{EndedAt: *s.EndedAt, BodyweightKG: s.BodyweightKG,
 			MuscularTRIMP: load.TRIMP, Strain: load.Strain, VolumeKG: load.VolumeKG, WorkoutID: workoutID}, also); err != nil {
 			if also != nil && !errors.Is(err, store.ErrTaken) && !errors.Is(err, store.ErrNotFound) {
 				h.log.ErrorContext(ctx, "complete session with its event", "err", err)

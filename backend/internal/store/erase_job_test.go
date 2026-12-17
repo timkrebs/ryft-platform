@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/train"
 )
 
 // The automatic erasure of an account's health data after a withdrawal (erase_job.go, D442). The Postgres-backed tests
@@ -154,6 +155,201 @@ func TestWithdrawalMakesAJobOnlyUnderAPolicyThatErases(t *testing.T) {
 			t.Fatalf("run: ran %v err %v, samples %d: a withdrawal from before must erase nothing by itself", ran, err, samplesOf(t, pool, id))
 		}
 	})
+	// A service rolled back to the 2026-12-17 config (or with no version) still gives a job to the withdrawal of a consent
+	// whose own version erases, and to that row only; a version that is no valid date never does.
+	t.Run("the row's own version", func(t *testing.T) {
+		for _, serving := range []string{"", "2026-12-17"} {
+			s := New(pool)
+			s.PrivacyPolicyVersion = serving
+			id := jobAccount(t, root, pool) // a 2026-12-01 consent
+			for _, version := range []string{jobPolicy, "2026-12-22x"} {
+				if err := root.GrantConsent(ctx, id, version, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.RevokeConsent(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if due, _, _ := jobMarks(t, pool, id); due != 1 {
+				t.Fatalf("serving %q: %d rows have a job, want only the 2026-12-22 consent's", serving, due)
+			}
+			if n := count(t, pool, `SELECT count(*) FROM consents WHERE user_id=$1 AND erase_due_at IS NOT NULL AND policy_version=$2`, id, jobPolicy); n != 1 {
+				t.Fatalf("serving %q: the job is not on the 2026-12-22 row", serving)
+			}
+			if _, ran, err := s.RunDueHealthErasure(ctx, id, erasureRules); err != nil || !ran || samplesOf(t, pool, id) != 0 {
+				t.Fatalf("serving %q: run ran %v err %v, samples %d", serving, ran, err, samplesOf(t, pool, id))
+			}
+		}
+	})
+}
+
+// A job whose try failed less than an hour ago is left alone by the tick, except the first retry after the withdrawal's
+// own inline try; the account is listed again after the hour. An account deleted meanwhile is not a failure.
+func TestTheTickLeavesAFailedJobAloneForAnHour(t *testing.T) {
+	root, pool := testStore(t)
+	api := policyStore(t, pool, jobPolicy)
+	ctx := context.Background()
+	id := jobAccount(t, root, pool)
+	if err := api.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() bool {
+		t.Helper()
+		list, err := api.DueHealthErasures(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list) == 1 && list[0].User == id
+	}
+	set := func(due, tried string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE consents SET erase_due_at = now() - $1::interval, erase_attempted_at = now() - $2::interval WHERE user_id=$3`, due, tried, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		due, tried string
+		want       bool
+	}{
+		{"never tried", "3 hours", "", true},
+		{"the inline try right after the withdrawal: the next tick retries", "3 hours", "2 hours 59 minutes 30 seconds", true},
+		{"a try ten minutes ago", "3 hours", "10 minutes", false},
+		{"a try just under an hour ago", "3 hours", "59 minutes", false},
+		{"a try two hours ago", "3 hours", "2 hours", true},
+	} {
+		if tc.tried == "" {
+			if _, err := pool.Exec(ctx, `UPDATE consents SET erase_due_at = now() - $1::interval, erase_attempted_at = NULL WHERE user_id=$2`, tc.due, id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			set(tc.due, tc.tried)
+		}
+		if got := listed(); got != tc.want {
+			t.Errorf("%s: listed %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// The job is still pending in the backlog while it rests.
+	set("3 hours", "10 minutes")
+	if bl, err := api.HealthErasureBacklog(ctx, 24*time.Hour); err != nil || bl.Pending != 1 {
+		t.Errorf("backlog of a resting job: %+v %v", bl, err)
+	}
+	// A deleted account has no job and is no failure.
+	out, ran, err := api.RunDueHealthErasure(ctx, uuid.New(), erasureRules)
+	if err != nil || ran || out.Total() != 0 {
+		t.Errorf("run for an unknown account: ran %v err %v, want nothing to do", ran, err)
+	}
+}
+
+// The merge also refuses a target that withdrew, was erased and holds no consent, and takes one that consented again.
+func TestMergeRefusesATargetThatWasErased(t *testing.T) {
+	root, pool := testStore(t)
+	api := policyStore(t, pool, jobPolicy)
+	ctx := context.Background()
+	from, to := jobAccount(t, root, pool), jobAccount(t, root, pool)
+	if err := api.RevokeConsent(ctx, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := api.RunDueHealthErasure(ctx, to, erasureRules); err != nil || !ran {
+		t.Fatalf("run: ran %v err %v", ran, err)
+	}
+	for _, dry := range []bool{true, false} {
+		if _, err := root.MergeUsers(ctx, from, to, dry); !errors.Is(err, ErrMergeTargetErased) {
+			t.Fatalf("merge into an erased account, dry run %v: %v", dry, err)
+		}
+	}
+	// Consented again, it may receive the data; without a job (a withdrawal from before) the merge's rule is unchanged.
+	if err := root.GrantConsent(ctx, to, jobPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.MergeUsers(ctx, from, to, true); err != nil {
+		t.Fatalf("the dry run into an account that consented again: %v", err)
+	}
+	plain := jobAccount(t, root, pool)
+	if err := root.RevokeConsent(ctx, plain); err != nil { // the root store serves no version: no job
+		t.Fatal(err)
+	}
+	if _, err := root.MergeUsers(ctx, from, plain, true); err != nil {
+		t.Fatalf("the dry run into an account that withdrew without a job: %v", err)
+	}
+}
+
+// A session save and a completion check the grant that admitted them under the apply lock: with it they store what they
+// computed from health data, without it (withdrawn, and erased, since) the session is saved all the same and the body
+// weight, the load and the workout link are NULL, and so is the volume that was computed with a body weight.
+func TestSessionWritesRecheckTheirGrant(t *testing.T) {
+	root, pool := testStore(t)
+	ctx := context.Background()
+	id := jobAccount(t, root, pool)
+	bodyweight := train2Bodyweight(t, root, id)
+	curl, err := train.NewExercise(model.ExerciseInput{ID: uuid.New(), Name: "Curl", Kind: model.KindBarbell,
+		PrimaryMuscles: []string{"biceps"}, LoadType: model.LoadWeight})
+	if err != nil {
+		t.Fatal(err)
+	}
+	curl.LoadFactor = 1
+	if _, _, err := root.SaveCustomExercise(ctx, id, curl); err != nil {
+		t.Fatal(err)
+	}
+	held := currentGrant(t, root, id)
+	save := func(grant *model.Consent, ex uuid.UUID, at time.Time, kg *float64) uuid.UUID {
+		t.Helper()
+		s := newSession(ex, lift(0, 8, 60, at))
+		s.StartedAt, s.BodyweightKG = at, kg
+		if _, err := root.SaveSessionUnder(ctx, id, grant, s); err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	complete := func(grant *model.Consent, session uuid.UUID, kg *float64) {
+		t.Helper()
+		c := Completion{EndedAt: time.Now().UTC(), BodyweightKG: kg, MuscularTRIMP: 11, Strain: 6.5, VolumeKG: 480, WorkoutID: uuid.New()}
+		if err := root.CompleteSessionUnder(ctx, id, session, grant, c, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type row struct {
+		bodyweight, trimp, strain, volume *float64
+		workout                           *uuid.UUID
+		status                            string
+	}
+	read := func(session uuid.UUID) (r row) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT bodyweight_kg::float8, muscular_trimp::float8, strain::float8, volume_kg::float8, workout_id, status
+			FROM sessions WHERE user_id=$1 AND id=$2`, id, session).Scan(&r.bodyweight, &r.trimp, &r.strain, &r.volume, &r.workout, &r.status); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	// With the grant that admitted them, a nil grant too (consent not enforced): everything is stored.
+	day := t0
+	for _, g := range []*model.Consent{held, nil} {
+		s := save(g, bodyweight, day, ptr(82.0))
+		complete(g, s, ptr(82.0))
+		if r := read(s); r.bodyweight == nil || *r.bodyweight != 82 || r.trimp == nil || r.strain == nil || r.volume == nil || r.workout == nil || r.status != "completed" {
+			t.Fatalf("a completion under a held grant %v: %+v", g != nil, r)
+		}
+		day = day.Add(24 * time.Hour)
+	}
+
+	if err := root.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	// The request was admitted under `held`; the withdrawal came first.
+	saved := save(held, bodyweight, day.Add(48*time.Hour), ptr(82.0))
+	if r := read(saved); r.bodyweight != nil {
+		t.Errorf("a save admitted before the withdrawal: %+v, want the session stored with no body weight", r)
+	}
+	complete(held, saved, ptr(82.0))
+	if r := read(saved); r.status != "completed" || r.bodyweight != nil || r.trimp != nil || r.strain != nil || r.volume != nil || r.workout != nil {
+		t.Errorf("a completion after the withdrawal: %+v, want the session completed and nothing computed from health data", r)
+	}
+	weight := save(held, curl.ID, day.Add(72*time.Hour), nil)
+	complete(held, weight, nil)
+	if r := read(weight); r.status != "completed" || r.bodyweight != nil || r.trimp != nil || r.strain != nil || r.workout != nil || r.volume == nil || *r.volume != 480 {
+		t.Errorf("the completion of a weight session after the withdrawal: %+v, want the sets' volume kept", r)
+	}
 }
 
 // The withdrawal's job erases the whole list of the operator's erasure, once: the data is gone, the job is marked done,

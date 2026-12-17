@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
@@ -452,6 +453,9 @@ type publisher interface {
 }
 
 type handler struct {
+	// inlineErasure lets one request at a time run the erasure after a withdrawal on this instance (D442, eraseInline).
+	inlineErasure sync.Mutex
+
 	photoConfig                       aigateway.Config
 	photoGateway                      *aigateway.Gateway
 	photoLimit, unsupportedPhotoLimit int

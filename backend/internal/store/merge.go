@@ -134,12 +134,25 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 	// D442: while either account's erasure after a withdrawal is pending, the merge would move un-erased health data
 	// into an account that may consent again. Read under both apply locks, so a runner is not half way. Also with
 	// force and in the dry run.
-	pending, err := hasPendingErasure(ctx, tx, from, to)
-	if err != nil {
-		return res, fmt.Errorf("check pending erasure: %w", err)
+	for _, account := range []uuid.UUID{from, to} {
+		pending, err := hasPendingErasure(ctx, tx, account)
+		if err != nil {
+			return res, fmt.Errorf("check pending erasure: %w", err)
+		}
+		if pending {
+			return res, ErrMergeErasurePending
+		}
 	}
-	if pending {
-		return res, ErrMergeErasurePending
+	// D442: and not into an account that withdrew and had its health data erased and holds no consent now: the merge
+	// would fill it again with data that no consent covers. An account that consented again may receive it. Accounts
+	// without an automatic erasure keep the merge's rule of D319.
+	var targetErased bool
+	if err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL)
+		AND EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing' AND erase_due_at IS NOT NULL)`, to).Scan(&targetErased); err != nil {
+		return res, fmt.Errorf("check target erasure: %w", err)
+	}
+	if targetErased {
+		return res, ErrMergeTargetErased
 	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
 	if err := m.run(&res, namesStatus, s.CoachDecisionNames); err != nil {

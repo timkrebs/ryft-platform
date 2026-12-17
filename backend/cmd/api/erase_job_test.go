@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -248,10 +249,10 @@ func TestWithdrawalErasesTheHealthDataBeforeItAnswers(t *testing.T) {
 		t.Errorf("ryft_health_erasures_total{withdrawal,ok} rose by %v, want 1", got)
 	}
 
-	// A repeated DELETE finds nothing to do.
+	// A repeated DELETE finds no job by a read with no lock and never opens the erasure's transaction.
 	g.withdraw(t, user)
-	if got := count(nothing) - nothingBefore; got != 1 {
-		t.Errorf("a repeated DELETE: {withdrawal,nothing} rose by %v, want 1", got)
+	if got := count(nothing) - nothingBefore; got != 0 {
+		t.Errorf("a repeated DELETE ran the erasure: {withdrawal,nothing} rose by %v, want 0", got)
 	}
 	if got := count(ok) - okBefore; got != 1 {
 		t.Errorf("a repeated DELETE erased again: {withdrawal,ok} rose by %v", got)
@@ -387,8 +388,15 @@ func TestAnOverdueErasureIsAnErrorLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.logs.Reset()
-	if err := g.h.runDueErasures(ctx); err == nil {
-		t.Fatal("the tick step passed while the erasure fails")
+	// The job was tried a moment ago, so this tick leaves it alone (an hour of rest after a failed try), and the step
+	// still fails because the job is overdue: the tick's alert opens even when this tick tried nothing.
+	tried := count(metrics.HealthErasures.WithLabelValues("tick", "error"))
+	err := g.h.runDueErasures(ctx)
+	if err == nil || !strings.Contains(err.Error(), "overdue for 1 accounts") {
+		t.Fatalf("the tick step with an overdue job it did not try: %v, want the overdue error", err)
+	}
+	if got := count(metrics.HealthErasures.WithLabelValues("tick", "error")) - tried; got != 0 {
+		t.Errorf("the tick tried a job in its hour of rest: {tick,error} rose by %v", got)
 	}
 	overdue := g.checkLogs(t, user)["health data erasure overdue"]
 	if len(overdue) != 1 || overdue[0]["level"] != "ERROR" || overdue[0]["accounts"] != float64(1) || overdue[0]["oldest_hours"].(float64) < 25 {
@@ -482,12 +490,104 @@ func TestTickRunsTheErasureBeforeTheProviderSteps(t *testing.T) {
 	}
 }
 
-// The merge's refusal is a plain 409 like the hydration one, also with force.
-func TestAdminMergeErasurePendingErrorResponse(t *testing.T) {
-	r := httptest.NewRequest(http.MethodPost, "/v1/admin/users/from/merge-into/to?force=1", nil)
-	w := httptest.NewRecorder()
-	writeMergeError(w, r, store.ErrMergeErasurePending)
-	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), `"code"`) || !strings.Contains(w.Body.String(), "erasure pending") {
-		t.Errorf("merge refusal: %d %s, want a plain 409", w.Code, w.Body)
+// The merge's refusals are plain 409s like the hydration one, also with force.
+func TestAdminMergeErasureErrorResponses(t *testing.T) {
+	for err, want := range map[error]string{
+		store.ErrMergeErasurePending: "erasure pending",
+		store.ErrMergeTargetErased:   "was erased",
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/admin/users/from/merge-into/to?force=1", nil)
+		w := httptest.NewRecorder()
+		writeMergeError(w, r, err)
+		if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), `"code"`) || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("merge refusal for %v: %d %s, want a plain 409 saying %q", err, w.Code, w.Body, want)
+		}
 	}
+}
+
+// The job does not depend on the version this instance serves: a service rolled back to the 2026-12-17 config still
+// erases the withdrawal of a consent given under 2026-12-22, on the request, and leaves an older consent's row alone.
+func TestWithdrawalOfANewerConsentErasesOnARolledBackService(t *testing.T) {
+	g := newErasureRig(t, keepingPolicy)
+	user := g.account(t) // consent 2026-12-08
+	if err := g.st.GrantConsent(context.Background(), user, erasingPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.withdraw(t, user)
+	g.erased(t, user)
+	if due, done := g.count(t, `SELECT count(*) FROM consents WHERE user_id=$1 AND erase_due_at IS NOT NULL`, user),
+		g.count(t, `SELECT count(*) FROM consents WHERE user_id=$1 AND erased_at IS NOT NULL`, user); due != 1 || done != 1 {
+		t.Errorf("job marks: due %d, done %d, want the newer consent's row only", due, done)
+	}
+}
+
+// One inline erasure at a time per instance: while one runs, a withdrawal answers 204 and leaves its job to the tick, a
+// grant answers 503, and the tick finishes the job.
+func TestOnlyOneInlineErasureRunsPerInstance(t *testing.T) {
+	g := newErasureRig(t, erasingPolicy)
+	ctx := context.Background()
+	user := g.account(t)
+	busy := count(metrics.HealthErasures.WithLabelValues("withdrawal", "busy"))
+	g.h.inlineErasure.Lock() // an erasure of another request is running
+	g.withdraw(t, user)
+	g.everythingStays(t, user)
+	if got := count(metrics.HealthErasures.WithLabelValues("withdrawal", "busy")) - busy; got != 1 {
+		t.Errorf("{withdrawal,busy} rose by %v, want 1", got)
+	}
+	rec := call(t, g.h.postConsent, g.user(t, user), "POST", "/v1/me/consent", `{"policy_version": "`+erasingPolicy+`"}`)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "30" {
+		t.Errorf("a grant while an erasure runs on the instance: %d %s", rec.Code, rec.Body)
+	}
+	g.h.inlineErasure.Unlock()
+	if err := g.h.runDueErasures(ctx); err != nil {
+		t.Fatalf("the tick: %v", err)
+	}
+	g.erased(t, user)
+}
+
+// slowAccountErasure makes the erasure of one account take a while without failing it.
+func slowAccountErasure(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, seconds float64) {
+	t.Helper()
+	ctx := context.Background()
+	name := "slow_erase_" + strings.ReplaceAll(user.String(), "-", "")
+	for _, q := range []string{
+		fmt.Sprintf(`CREATE FUNCTION public.%s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(%g); RETURN OLD; END $$`, name, seconds),
+		`CREATE TRIGGER ` + name + ` BEFORE DELETE ON public.daily_scores FOR EACH ROW WHEN (OLD.user_id = '` + user.String() + `')
+			EXECUTE FUNCTION public.` + name + `()`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DROP TRIGGER IF EXISTS `+name+` ON public.daily_scores`)
+		_, _ = pool.Exec(ctx, `DROP FUNCTION IF EXISTS public.`+name+`()`)
+	})
+}
+
+// The grant's second attempt does not use the request's own context: the erasure before it may have spent it. Here the
+// request's deadline passes while the erasure runs, and the grant still lands.
+func TestTheGrantsSecondAttemptOutlivesTheRequestContext(t *testing.T) {
+	g := newErasureRig(t, erasingPolicy)
+	user := g.account(t)
+	release := failAccountErasure(t, g.pool, user)
+	g.withdraw(t, user) // the inline erasure fails: the job is pending
+	release()
+	slowAccountErasure(t, g.pool, user, 2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r := httptest.NewRequest(http.MethodPost, "/v1/me/consent", strings.NewReader(`{"policy_version": "`+erasingPolicy+`"}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	g.h.postConsent(rec, asUser(r, g.user(t, user)))
+	if ctx.Err() == nil {
+		t.Fatal("the fixture's erasure did not outlast the request's deadline")
+	}
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("a grant whose request context expired during the erasure: %d %s, want 204", rec.Code, rec.Body)
+	}
+	if c := g.user(t, user).Consent; c == nil || c.PolicyVersion != erasingPolicy {
+		t.Errorf("consent after the grant: %+v", c)
+	}
+	g.erased(t, user)
 }

@@ -84,7 +84,10 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 			writeErasurePending(w, r)
 			return
 		}
-		err = h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+		// The second attempt runs on a context of its own: the erasure may have used the request's 15 s.
+		again, cancel := httpx.Detach(r.Context(), grantRetryBudget)
+		err = h.st.GrantConsentSeen(again, u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+		cancel()
 		if errors.Is(err, store.ErrErasurePending) {
 			writeErasurePending(w, r)
 			return
@@ -121,13 +124,12 @@ func (h *handler) deleteConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	metrics.Consents.WithLabelValues("revoked").Inc()
 	h.log.InfoContext(r.Context(), "consent revoked")
-	// D442: from the privacy policy that says so, the withdrawal erases the account's health data. The withdrawal is
-	// committed; the erasure is a job on its row that runs here, before the answer, so the user usually finds the data
-	// gone. A failure is logged and counted (runHealthErasure) and the api's tick retries it: the answer stays 204, because
-	// the withdrawal stands whatever happens to the erasure. A repeated DELETE also finishes a job that failed before.
-	if h.erasesOnWithdrawal() {
-		_ = h.eraseInline(r, user, "withdrawal")
-	}
+	// D442: a withdrawal that has a job (the store sets it from the serving policy or the withdrawn consent's own
+	// version, so this does not depend on the version this instance serves) erases the account's health data. The
+	// withdrawal is committed; the erasure runs here, before the answer, so the user usually finds the data gone. A failure
+	// is logged and counted (runHealthErasure) and the api's tick retries it: the answer stays 204, because the withdrawal
+	// stands whatever happens to the erasure. A repeated DELETE also finishes a job that failed before.
+	h.eraseAfterWithdrawal(r, user)
 	w.WriteHeader(http.StatusNoContent)
 }
 
