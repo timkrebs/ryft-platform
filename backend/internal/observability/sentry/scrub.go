@@ -73,10 +73,15 @@ func maskText(value string) string {
 // values already serialized inside the SDK and its optional envelope metadata.
 func scrubEvent(event *sentry.Event) *sentry.Event {
 	tags := scrubTags(event.Tags)
+	message := maskText(event.Message)
+	// Preserve the fixed startup message after applying the ordinary tag scrubber.
+	if event.Type == "" && event.Message == testEventMessage {
+		message = testEventMessage
+	}
 	route := routeTag(tags["route"])
 	clean := &sentry.Event{
 		Environment: event.Environment, EventID: event.EventID, Level: event.Level,
-		Message: maskText(event.Message), Platform: event.Platform, Release: event.Release,
+		Message: message, Platform: event.Platform, Release: event.Release,
 		Sdk: event.Sdk, ServerName: event.ServerName, Timestamp: event.Timestamp,
 		Tags: tags, Contexts: scrubContexts(event.Contexts), Transaction: route,
 		Type: event.Type, StartTime: event.StartTime,

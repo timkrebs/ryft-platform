@@ -115,6 +115,7 @@ spec:
             - { name: LOG_LEVEL, value: "${LOG_LEVEL}" }
             ${SENTRY_SECRET_ENV}
             - { name: SENTRY_ENVIRONMENT, value: "${SENTRY_ENVIRONMENT}" }
+            - { name: SENTRY_TEST_EVENT, value: "${SENTRY_TEST_EVENT}" }
             - { name: SENTRY_TRACES_SAMPLE_RATE, value: "${SENTRY_TRACES_SAMPLE_RATE}" }
   # Every deploy sends all traffic to the new revision, which also ends a rollback's pin
   # (gcloud run services update-traffic, docs/OPERATIONS.md → GCP).

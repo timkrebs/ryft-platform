@@ -229,7 +229,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 94 files (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 95 files (Postgres) |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 18 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
@@ -269,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/mealphoto` | prepares meal images and validates model answers in memory. | none | 4 files |
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
 | `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 13 files |
-| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 12 files |
+| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 13 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 4 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
 | `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 7 files |
@@ -279,7 +279,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
 | `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
-| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 52 files (Postgres) |
+| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, logx, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 52 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |

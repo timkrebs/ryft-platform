@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -64,7 +66,7 @@ func TestSettings(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("want %s error, got %v", tt.wantErr, err)
 				}
-				if _, _, err := Init("api"); err == nil {
+				if _, _, err := Init(t.Context(), "api", slog.New(slog.DiscardHandler)); err == nil {
 					t.Fatal("Init accepted invalid settings")
 				}
 				return
@@ -115,12 +117,13 @@ func TestNoDataCollection(t *testing.T) {
 
 func TestDisabled(t *testing.T) {
 	t.Setenv("SENTRY_DSN", "")
+	t.Setenv("SENTRY_TEST_EVENT", "on")
 	t.Setenv("SENTRY_ENVIRONMENT", "")
 	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "")
 	// No client exists to send anything: Init returns no monitor, the middleware is the
 	// handler itself, a 500 and a panic behave as before, and no goroutine is left.
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	monitor, shutdown, err := Init("api")
+	monitor, shutdown, err := Init(t.Context(), "api", slog.New(slog.DiscardHandler))
 	if err != nil || monitor != nil {
 		t.Fatalf("Init with an empty DSN: monitor %v, err %v", monitor, err)
 	}
@@ -139,6 +142,104 @@ func TestDisabled(t *testing.T) {
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), `"error":"internal error"`) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
+	}
+}
+
+func TestStartupTestEvent(t *testing.T) {
+	const privateLabel = "12345678-1234-4321-8765-123456789abc"
+	const release = "abcd1234abcd1234abcd1234abcd1234abcd1234"
+	for _, tt := range []struct {
+		name, value string
+		status      int
+		wantEvent   bool
+		wantWarn    string
+	}{
+		{name: "absent"},
+		{name: "empty"},
+		{name: "off", value: "off", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "uppercase", value: "ON", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "padded", value: " on ", wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "uuid", value: privateLabel, wantWarn: "invalid SENTRY_TEST_EVENT"},
+		{name: "accepted", value: "on", status: http.StatusOK, wantEvent: true},
+		{name: "rejected", value: "on", status: http.StatusForbidden, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "redirect", value: "on", status: http.StatusTemporaryRedirect, wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "offline", value: "on", wantEvent: true, wantWarn: "sentry test event delivery failed"},
+		{name: "cleared after enabling"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SENTRY_TEST_EVENT", tt.value)
+			if tt.name == "absent" {
+				if err := os.Unsetenv("SENTRY_TEST_EVENT"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := clientOptions("scoring", settings{dsn: testDSN(), environment: "local", release: release, rate: 1})
+			scrub := opts.BeforeSend
+			opts.BeforeSend = func(e *sentry.Event, h *sentry.EventHint) *sentry.Event {
+				e.User = sentry.User{ID: "private account data"}
+				e.Request = &sentry.Request{URL: "https://example.invalid/private"}
+				e.Tags["test_label"] = privateLabel
+				return scrub(e, h)
+			}
+			var attempts atomic.Int32
+			opts.HTTPTransport = fixtureRoundTripper(func(r *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > FlushTimeout {
+					t.Error("startup delivery exceeds the flush deadline")
+				}
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("reading startup envelope: %v", err)
+				}
+				lines := bytes.SplitN(raw, []byte("\n"), 3)
+				var event sentry.Event
+				if len(lines) != 3 || json.Unmarshal(lines[2], &event) != nil {
+					t.Error("startup envelope has no event")
+				} else if event.Message != testEventMessage || event.Level != sentry.LevelInfo ||
+					event.Release != release || len(event.Tags) != 1 || event.Tags["service"] != "scoring" {
+					t.Error("unexpected startup event payload")
+				}
+				for _, value := range []string{strconv.Quote(tt.value), privateLabel, "test_label", "private account data", "example.invalid"} {
+					if bytes.Contains(raw, []byte(value)) {
+						t.Error("startup envelope contains raw input or private data")
+					}
+				}
+				if tt.status == 0 {
+					return nil, errors.New("private transport detail")
+				}
+				header := http.Header{}
+				if tt.status == http.StatusTemporaryRedirect {
+					header.Set("Location", "https://example.invalid")
+				}
+				return &http.Response{StatusCode: tt.status, Header: header, Body: http.NoBody}, nil
+			})
+			var logs bytes.Buffer
+			log := slog.New(slog.NewJSONHandler(&logs, nil))
+			client, err := initClient(t.Context(), log, opts, startupTestEnabled(t.Context(), log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			wantEvents := 0
+			if tt.wantEvent {
+				wantEvents = 1
+			}
+			if attempts.Load() != int32(wantEvents) {
+				t.Fatalf("got %d attempts, want %d", attempts.Load(), wantEvents)
+			}
+			if tt.wantWarn == "" {
+				if logs.Len() != 0 {
+					t.Errorf("unexpected startup log: %s", &logs)
+				}
+			} else if strings.Count(logs.String(), "\n") != 1 ||
+				!strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), tt.wantWarn) {
+				t.Errorf("missing warning %q: %s", tt.wantWarn, &logs)
+			}
+			if strings.Contains(logs.String(), "private transport detail") ||
+				(tt.value != "" && strings.Contains(logs.String(), tt.value)) {
+				t.Error("startup warning logged raw input or a transport error")
+			}
+		})
 	}
 }
 
