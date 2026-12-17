@@ -74,7 +74,7 @@ output "monitoring" {
     uptime_checks = sort(keys(google_monitoring_uptime_check_config.this))
     log_metrics = sort(concat(
       [google_logging_metric.ticks.name, google_logging_metric.errors.name, google_logging_metric.notices.name],
-      [google_logging_metric.connect_pushes.name],
+      [google_logging_metric.connect_pushes.name, google_logging_metric.apns_refusals.name],
       [for m in google_logging_metric.edge : m.name],
     ))
     dashboard             = local.dashboard_name
