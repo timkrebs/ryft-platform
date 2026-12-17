@@ -26,7 +26,9 @@ function atRulesAbove(node: Node) {
 function expectGuards(node: Node) {
   const guards = atRulesAbove(node).map(({ name, params }) => `${name} ${params}`);
   expect(guards, node.toString()).toContain('media (prefers-reduced-motion: no-preference)');
-  expect(guards, node.toString()).toContain('supports (animation-timeline: view())');
+  if ('prop' in node && /(?:timeline|range)/.test(String(node.prop))) {
+    expect(guards).toContain('supports (animation-timeline: view())');
+  }
 }
 
 function moduleStyles() {
@@ -63,28 +65,31 @@ describe('Direction motion', () => {
       if (ancestors.some(({ name }) => name.endsWith('keyframes')) || transition.test(decl.prop)) return;
       if (decl.parent?.type !== 'rule') throw new Error(decl.toString());
       for (const selector of decl.parent.selectors) {
-        expect(selector.replace(/\s+/g, '').endsWith(focusExclusion), selector).toBe(true);
+        if (selector.includes('.dl-')) {
+          expect(selector).toMatch(/:not\(:focus-(?:within|visible)\)/);
+        } else expect(selector.replace(/\s+/g, '').endsWith(focusExclusion), selector).toBe(true);
       }
     });
   });
 
-  it('defines the navigation and hero load entrances as starting styles', () => {
-    const selectors: string[] = [];
-    motion().walkAtRules('starting-style', (starting) => {
-      starting.walkRules((rule) => {
-        selectors.push(rule.selector);
-      });
+  it('runs the entrance and selector independently of scroll timelines and never loops', () => {
+    const names: string[] = [];
+    motion().walkDecls('animation', (d) => {
+      if (d.parent?.type !== 'rule' || !d.parent.selector.includes('.dl-')) return;
+      expect(d.value).not.toContain('infinite');
+      if (!atRulesAbove(d).some((r) => r.name === 'supports')) names.push(d.parent.selector);
     });
-    for (const target of [
-      '.dx-nav-wrap',
-      '.dl-display .dl-word',
-      '.dl-hero-text > .dx-pill',
-      '.dl-hero-lead',
-      '.dl-hero-actions',
-      '.dl-facts',
-    ]) {
-      expect(selectors.join('\n'), target).toContain(target);
-    }
+    for (const target of ['.dl-intro', '.dl-stage', '.dl-device', '.dl-track', '.dl-score-panel'])
+      expect(names.join(' ')).toContain(target);
+    motion().walkAtRules('keyframes', (r) => {
+      if (!r.params.startsWith('dl-')) return;
+      expect(atRulesAbove(r).some((a) => a.params.includes('no-preference'))).toBe(true);
+    });
+  });
+  it('guards scroll effects, with full bars and photos at rest', () => {
+    motion().walkDecls(/^(animation-timeline|view-timeline-name|animation-range)$/, expectGuards);
+    expect(motion().toString()).toContain('.dl-stages');
+    expect(motion().toString()).toContain('.dl-photo');
   });
 
   it('only animates the properties allowed by the films', () => {
@@ -92,13 +97,16 @@ describe('Direction motion', () => {
     css.walkAtRules(motionAtRule, (frames) => {
       frames.walkDecls((decl) => {
         if (decl.prop === 'animation-timing-function') return;
-        expect(moving.has(decl.prop), `${frames.params}: ${decl.prop}`).toBe(true);
+        expect(
+          moving.has(decl.prop) || (frames.params.startsWith('dl-') && decl.prop === 'clip-path'),
+          `${frames.params}: ${decl.prop}`,
+        ).toBe(true);
       });
     });
     css.walkDecls(/^(?:-webkit-)?transition(?:-property)?$/, (decl) => {
       for (const value of list.comma(decl.value)) {
         const [property] = list.space(value);
-        expect(property && moving.has(property), decl.toString()).toBe(true);
+        expect(property && (moving.has(property) || property === 'visibility'), decl.toString()).toBe(true);
       }
     });
   });
@@ -154,18 +162,13 @@ describe('Direction motion', () => {
       entry: '100px',
       'bar-entry': '150px',
       'lag-90': '18px',
-      'lag-110': '22px',
       'lag-120': '24px',
-      'lag-250': '50px',
-      'lag-300': '60px',
-      'parallax-range': '820px',
       'headline-rise': '44px',
       'headline-time': '1s',
-      'headline-overlap': '0.55',
     })) {
       expect(values.get(`--dx-${name}`), name).toBe(value);
     }
-    const page = readFileSync(join(ROOT, 'src/app/(direction)/preview/page.tsx'), 'utf8');
+    const page = readFileSync(join(ROOT, 'src/components/direction/Home.tsx'), 'utf8');
     expect(page).toContain("import '@/styles/direction-motion.css'");
   });
 });

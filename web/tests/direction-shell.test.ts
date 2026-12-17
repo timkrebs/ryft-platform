@@ -7,6 +7,10 @@ import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
 import icons from '../src/components/direction/icons.json';
 import { WORDMARK_PATHS } from '../src/components/direction/wordmark-paths';
 import tokens from '../src/styles/tokens.json';
+import { directionDiscoveryTests } from './helpers/direction-discovery';
+
+// CI explicitly runs this suite again after the static export.
+describe('Direction discovery', directionDiscoveryTests);
 
 // The Direction shell and parts (web D33 step 3, D36): /preview/parts, the CSS file that styles them, and the
 // icons and wordmark they carry. What the page level promises that D35's token tests could not: the colours
@@ -245,6 +249,33 @@ describe('direction.css: text and contrast', () => {
   });
 });
 
+describe('the sticky landing bar', () => {
+  const rule = (selector: string) => RULES.find((r) => r.selector === selector)?.decls;
+
+  it('keeps the photo full bleed and reserves clearance for anchors and keyboard focus', () => {
+    expect(rule('.dl-page > .dl-main')?.get('width')).toBe('100%');
+    expect(rule('.dx-nav-wrap')?.get('position')).toBe('sticky');
+    expect(rule('.dl-page > .dx-nav-wrap')?.get('top')).toBe('var(--dl-nav-top)');
+    expect(rule('.direction:has(.dl-page)')?.get('scroll-padding-top')).toBe(
+      'calc(var(--dl-nav-height) + 16px)',
+    );
+    expect(rule('.dl-page .dx-nav-links')?.get('display')).toBe('flex');
+    expect(rule('.dl-page .dx-nav a:focus-visible')?.get('outline-color')).toBe('var(--direction-pure)');
+  });
+
+  it('keeps white controls readable on the solid fallback and on glass over white', () => {
+    const nav = rule('.dl-page .dx-nav')!;
+    const tint = rule('.dl-page .dx-nav::before')!;
+    expect(tokenOf(nav.get('background'))).toBe('carbon');
+    expect(tokenOf(nav.get('color'))).toBe('pure');
+    expect(tokenOf(tint.get('background'))).toBe('carbon');
+    const ink = token('pure');
+    expect(contrast(ink, over(token('carbon'), Number(tint.get('opacity')), ink))).toBeGreaterThanOrEqual(
+      4.5,
+    );
+  });
+});
+
 describe('direction.css: the glass bar, focus, motion', () => {
   // The condition is "backdrop-filter or -webkit-backdrop-filter", and the block opens right after it.
   const GUARD = /@supports\s*\(\s*\(\s*backdrop-filter:[^{]*\bor\b[^{]*-webkit-backdrop-filter:[^{]*\{/;
@@ -256,7 +287,6 @@ describe('direction.css: the glass bar, focus, motion', () => {
     const inside = blockAfter(CSS, GUARD);
     expect(inside).toMatch(/-webkit-backdrop-filter:/);
     expect(inside).toMatch(/(?<!-webkit-)backdrop-filter:/);
-    // Outside the guard (its condition names the property too) no rule sets it.
     expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:/);
     // The tint is a token on its own layer, and its opacity is the only thing that makes it glass.
     const tint = RULES.find((r) => r.selector === '.dx-nav::before')!;
@@ -293,9 +323,11 @@ describe('direction.css: the glass bar, focus, motion', () => {
     ]);
   });
 
-  it('has one breakpoint, 960px, and no width media query besides it', () => {
+  it('keeps the 760px hero breakpoint local to the landing bar', () => {
     const queries = [...CSS.matchAll(/@media\s*([^{]+)\{/g)].map((m) => m[1]!.trim());
-    expect([...new Set(queries)]).toEqual(['(min-width: 960px)']);
+    expect([...new Set(queries)]).toEqual(['(min-width: 960px)', '(min-width: 760px)']);
+    const landing = blockAfter(CSS, /@media \(min-width: 760px\)\s*\{/);
+    for (const { selector } of rules(landing)) expect(selector).toContain('.dl-page');
   });
 });
 
@@ -367,9 +399,15 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     }
   });
 
-  it('links to public pages, the Science preview and its own sections', () => {
-    const destinations = ['/', '/science', '/preview/science', '/beta', '/support', '/faq'];
-    destinations.push('/privacy', '/terms', '/licenses', '/impressum');
+  it('links to preview destinations and its own sections', () => {
+    const destinations = [
+      '/preview',
+      '/preview/science',
+      '/preview/beta',
+      '/preview/support',
+      '/preview/faq',
+    ];
+    destinations.push('/preview/privacy', '/preview/terms', '/preview/licenses', '/preview/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/preview/parts';
       if (href!.startsWith('#') || path === '/preview/parts') continue;
@@ -394,7 +432,7 @@ describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', (
   const page = (path: string) => readFileSync(join(OUT, `${path}.html`), 'utf8');
   const previews = ['faq', 'open', 'sticker', 'not-found'].map((name) => `preview/${name}`);
 
-  it('ports every live FAQ question, answer and link exactly, including consent withdrawal', async () => {
+  it('preserves the live FAQ text and uses preview destinations, including consent withdrawal', async () => {
     const { DomUtils, parseDocument } = await import('htmlparser2');
     const { brand } = await import('../src/components/direction/copy');
     const { default: en } = await import('../messages/en.json');
@@ -426,7 +464,7 @@ describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', (
         live.map(({ question, answer, link }) => ({
           question: brand(question),
           answer: brand(answer),
-          link: link && { ...link, label: brand(link.label) },
+          link: link && { href: '/preview' + link.href, label: brand(link.label) },
         })),
       ),
     );

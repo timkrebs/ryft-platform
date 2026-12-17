@@ -35,7 +35,7 @@ export const metadata: Metadata = {
 };
 
 const t = messages('en');
-const HOME = '/preview/parts';
+const HOME = '/preview';
 
 const SECTIONS: [id: string, title: string][] = [
   ['shell', 'Navigation and footer'],
@@ -69,7 +69,7 @@ export default function Page() {
           title="Direction parts"
           lead="The shared parts of the new site design on one page. Sample text only; this page is not indexed and nothing links to it."
         >
-          <Button href="/beta" arrow>
+          <Button href="/preview/beta" arrow>
             {t.direction.join}
           </Button>
         </PageHeader>
@@ -100,19 +100,19 @@ export default function Page() {
 
             <Section id="buttons" title="Buttons and pills">
               <div className="dx-row">
-                <Button href="/beta">{t.direction.join}</Button>
-                <Button href="/science" variant="secondary">
+                <Button href="/preview/beta">{t.direction.join}</Button>
+                <Button href="/preview/science" variant="secondary">
                   Read the science
                 </Button>
-                <Button href="/beta" arrow>
+                <Button href="/preview/beta" arrow>
                   How to join
                 </Button>
               </div>
               <div className="dx-row">
-                <Button href="/beta" small>
+                <Button href="/preview/beta" small>
                   {t.direction.join}
                 </Button>
-                <Button href="/science" variant="secondary" small>
+                <Button href="/preview/science" variant="secondary" small>
                   Science
                 </Button>
               </div>
@@ -144,7 +144,7 @@ export default function Page() {
                 <CardTitle as="h3">One Volt card per page at most</CardTitle>
                 <CardText>The call to action. Its button is Carbon.</CardText>
                 <p className="dx-row">
-                  <Button href="/beta" variant="dark" arrow>
+                  <Button href="/preview/beta" variant="dark" arrow>
                     How to join
                   </Button>
                 </p>

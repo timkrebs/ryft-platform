@@ -34,11 +34,12 @@
     "check:policy": "node scripts/check-policy-version.mjs",
     "licenses:check": "node scripts/licenses.mjs --check",
     "og": "node scripts/og.mjs",
+    "og:direction": "node scripts/direction-og.mjs",
     "hosting": "node scripts/hosting.mjs serve",
     "e2e:hosting": "node scripts/hosting.mjs exec",
     "check:hosting": "node scripts/check-hosting.mjs",
     "e2e": "playwright test",
-    "links": "linkinator http://localhost:8080/ http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33 http://localhost:8080/preview http://localhost:8080/preview/parts http://localhost:8080/preview/science --config linkinator.config.json",
+    "links": "linkinator http://localhost:8080/ http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33 http://localhost:8080/preview http://localhost:8080/preview/de http://localhost:8080/preview/parts http://localhost:8080/preview/science --config linkinator.config.json",
     "lighthouse": "lhci autorun",
     "brand:report": "node scripts/brand-report.mjs"
   },

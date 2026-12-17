@@ -10,7 +10,7 @@ import { DirectionFooter, DirectionNav } from './Shell';
 const en = messages('en');
 export const directionPageMetadata = {
   applicationName: brand(SITE_NAME),
-  description: brand(en.site.description),
+  description: 'RYFT is an iPhone fitness app for training, sleep and recovery with Apple Health.',
 } satisfies Metadata;
 
 const faqTitle = brand('Frequently asked questions');
@@ -71,7 +71,7 @@ export function DirectionFaq() {
                     <div className="dp-faq-answer">
                       <p>{brand(a)}</p>
                       {link && (
-                        <a className="dp-link" href={link.href}>
+                        <a className="dp-link" href={`/preview${link.href}`}>
                           {brand(link.label)}
                         </a>
                       )}
@@ -81,7 +81,7 @@ export function DirectionFaq() {
               </section>
             ))}
           </div>
-          <a className="dp-link dp-faq-support" href="/support">
+          <a className="dp-link dp-faq-support" href="/preview/support">
             Visit support <Icon name="right" />
           </a>
         </div>
@@ -161,7 +161,7 @@ export function DirectionNotFound() {
       actions={
         <>
           <Button href="/preview">{copy.home}</Button>
-          <Button href="/support" variant="secondary">
+          <Button href="/preview/support" variant="secondary">
             {copy.support}
           </Button>
         </>

@@ -133,7 +133,7 @@ describe('the Direction subpages', () => {
           .map(({ q, a, link }) => ({
             q: brand(q),
             a: brand(a),
-            link: link && { href: link.href, label: brand(link.label) },
+            link: link && { href: `/preview${link.href}`, label: brand(link.label) },
           })),
       ),
     );

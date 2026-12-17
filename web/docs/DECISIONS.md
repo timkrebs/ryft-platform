@@ -1141,3 +1141,55 @@ Strain. Every link, button and summary has a `:focus-visible` outline. The mobil
 `details`. No motion in this step.
 
 Would change if the handover draws the in-between widths, or the landing step needs a second breakpoint.
+
+## D37 — Direction studio in English and German (2026-12-17, RFT-236 W)
+
+`/preview` and `/preview/de` share one static landing and the Direction shell. Both pages support
+language changes on narrow screens. The navigation uses the same beta state as the landing.
+The English Science page and published English documents are shared while German documents
+remain drafts. The Direction Science prose transform removes the old Today placement claim
+from Readiness. The MDX, scoring model, public pages and legal copy stay unchanged.
+
+The preview’s German route sits below the preview prefix. The metadata helper therefore takes
+both home paths explicitly. Each page names its own canonical, the other language, English
+as x-default and a localized runner card. Visible footer text supplies MobileApplication
+microdata without a script. Noindex stays in the HTML. Robots, sitemap and public pages do
+not advertise either preview route. This lets us verify the final HTML while the current site
+remains live.
+
+The owner-supplied photographs have responsive derivatives in `public/studio/`. Source filenames,
+Pexels IDs and widths live in `config/direction-landing.json`. Both 1200 × 630 social cards use
+the dawn runner from Pexels 10168171. A white sans-serif headline ends in an italic serif
+phrase, matching the hero. The full-width hero uses the original 3:2 frame on wide screens
+and a 4:5 crop below 760px. That crop keeps the runner two thirds across the image with
+the complete stride visible. The 800px portrait AVIF has its own encoder settings so
+we can meet the mobile LCP budget without reducing desktop quality. The closing beta
+invitation loads Pexels 33995259 lazily.
+
+On both preview homes, postbuild joins the exported tokens, type and accessibility sheets in
+source order under a shared content hash. It leaves them separate if a source contains an import
+or URL, or if the expected sequence changes. The export tests check the hash and original bytes.
+The larger sheets stay separate. Both hero images load eagerly. The full-bleed runner receives
+high fetch priority and the Today illustration receives low priority.
+
+On both homes a sticky navigation bar floats over the full-width photograph. White links
+and focus outlines sit on dark frosted glass with a solid Carbon fallback. Below 760px the
+three links move to a visible second row. The page reserves the height of the bar, its top
+inset and another 16px when scrolling to anchors or focused controls. Other preview pages
+keep their existing navigation.
+
+After the hero action, four time links lead to the morning scores, journal, workout and
+sleep sections in reading order. Both languages use the same local targets. The Today
+screen is the only device in the hero. The hero, charts and score panels use CSS motion.
+Scroll effects require browser support for view timelines. Reduced motion keeps the page
+static and anchor jumps immediate. Native links, radio buttons and disclosure controls work
+without JavaScript. Inactive score links leave the tab order as soon as the selection changes.
+
+The hero uses the original Figma Today screen (`app-today@3x.png`) in Apple’s official black
+iPhone 18 Pro portrait frame. The owner supplied the mounted Apple package. Keep the frame
+outside Git and the export. Ship only finished responsive Today composites. Both languages
+label the screen as illustrative sample data. The percentage shown for Strain and the Fuel
+label belong to the design sample. The interactive explanation uses the 0–21 Strain scale.
+Before public release, compare the artwork with the shipping app and resolve both discrepancies.
+
+See [review and switch checks](../README.md#direction-preview) before changing any public URL.

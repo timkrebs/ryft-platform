@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { BETA_OPEN } from '../src/lib/site';
 
 // /preview/parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36):
 // renders under the marketing CSP, no script, request or storage, no serious axe finding, a visible focus
@@ -66,13 +67,15 @@ for (const { width, height, desktop } of WIDTHS) {
     });
 
     test(
-      desktop ? 'shows the wordmark, three links and the button' : 'shows the wordmark and the button only',
+      desktop ? 'shows the wordmark, two links and the button' : 'shows the wordmark and the button only',
       async ({ page }) => {
         await page.goto(PATH);
         const nav = page.getByRole('navigation', { name: 'Main' });
         await expect(nav.getByRole('link', { name: 'RYFT' })).toBeVisible();
-        await expect(nav.getByRole('link', { name: 'Join the beta' })).toBeVisible();
-        for (const name of ['How it works', 'Science', 'Beta']) {
+        await expect(
+          nav.getByRole('link', { name: BETA_OPEN ? 'Join the beta' : 'Beta details' }),
+        ).toBeVisible();
+        for (const name of ['How it works', 'Science']) {
           const link = nav.getByRole('link', { name, exact: true });
           if (desktop) await expect(link).toBeVisible();
           else await expect(link).toBeHidden();

@@ -10,6 +10,7 @@ import {
   SUPPORT_STEPS_ID,
   type DocumentHeading,
 } from '@/lib/direction-documents';
+import { previewHomes } from '@/lib/direction-home';
 import { format, intlLocale, localePath, messages, type Locale } from '@/lib/i18n';
 import {
   currentVersionOf,
@@ -34,7 +35,7 @@ function previewMetadata(locale: Locale, path: string, title: string, descriptio
     ...pageMetadata({ locale, path, noindex: true }),
     title: { absolute: title },
     applicationName: brand(SITE_NAME),
-    description: brand(description ?? messages(locale).site.description),
+    description: brand(description ?? `${title} · RYFT`),
     alternates: undefined,
     openGraph: undefined,
     twitter: undefined,
@@ -51,7 +52,7 @@ export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, v
 function DocumentFrame({ locale, children }: { locale: Locale; children: ReactNode }) {
   return (
     <div className="dd-page">
-      <DirectionNav home="/preview" locale={locale} />
+      <DirectionNav home={previewHomes[locale]} locale={locale} />
       <main className="dx-container" id="main" tabIndex={-1}>
         {children}
       </main>

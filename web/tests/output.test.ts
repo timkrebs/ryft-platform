@@ -98,13 +98,19 @@ describe.skipIf(!built)('built site', () => {
       }
       for (const file of [
         'preview.html',
+        'preview/de.html',
         'preview/parts.html',
         'preview/beta.html',
         'preview/de/beta.html',
       ]) {
-        expect(readFileSync(join(OUT, file), 'utf8').match(/href="\/preview\/science"/g), file).toHaveLength(
-          file === 'preview.html' ? 3 : 2,
-        );
+        const doc = parseDocument(readFileSync(join(OUT, file), 'utf8'));
+        for (const className of ['dx-nav', 'dx-footer-groups']) {
+          const nav = DomUtils.findOne((tag) => tag.attribs.class === className, doc.children)!;
+          const science = DomUtils.getElementsByTagName('a', nav.children).filter(
+            (a) => a.attribs.href === path,
+          );
+          expect(science, file).toHaveLength(1);
+        }
       }
     });
 
@@ -138,6 +144,12 @@ describe.skipIf(!built)('built site', () => {
       const usualRangeText = usualRange!.slice(1).join(' ').replace(/\s+/g, ' ');
       expect(DomUtils.textContent(article).replace(/\s+/g, ' ')).toContain(brand(usualRangeText));
       const live = parseDocument(readFileSync(join(OUT, 'science.html'), 'utf8'));
+      const position = 'The number at the top of Today. It blends Recovery';
+      expect(DomUtils.textContent(live)).toContain(position);
+      expect(DomUtils.textContent(article)).not.toContain(position);
+      expect(DomUtils.textContent(article)).toContain(
+        "Readiness blends Recovery with last night's sleep performance",
+      );
       expect(DomUtils.textContent(live).replace(/\s+/g, ' ')).toContain(usualRangeText);
       expect(
         DomUtils.findAll((tag) => /\b(direction|ds-page)\b/.test(tag.attribs.class ?? ''), live.children),
