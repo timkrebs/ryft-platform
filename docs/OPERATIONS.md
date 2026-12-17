@@ -1218,11 +1218,12 @@ you sign in. Testers wait for C2 in force (step 15).
 
 Cloud Monitoring is RYFT's only observability (D236, which supersedes D224's Grafana half): what
 Google measures itself (Cloud Run, Pub/Sub), log-based metrics counted from lines the services
-write, five uptime checks, the dashboard "RYFT · Overview" and six alert policies, all in
+write, five uptime checks, the dashboard "RYFT · Overview" and eight alert policies, all in
 `infra/gcp` (`monitoring.tf`, `alerts.tf`). Step 11 built five, with two metrics; the sixth, feedback
 and admin access on a third metric, is your decision of 2026-11-19 (D244) and its own apply, step
-14a.9. Six is the cap, a test (`six_conditions_at_most`). The first five use the email `ryft-timkrebs`
-and the Google Cloud app channel created in the console. Notices use the email only (D281). See
+14a.9. D441 added conditions 7 and 8. Eight is the cap, a test (`eight_conditions_at_most`).
+Seven use the email `ryft-timkrebs` and the Google Cloud app channel created in the console.
+Notices use the email only (D281). See
 **When an alert fires** for each policy and OBSERVABILITY → Cloud Monitoring for the complete setup.
 The Grafana steps that stood here (the reader key, the data source, the OTLP push, the synthetics,
 the app rules) never ran, and are gone with D236.
@@ -1319,7 +1320,31 @@ whole resource name); the two entries of a policy's `notification_channels` are 
 on `monitoring.*` (the four roles above); or `grafana-reader` has a key (delete it with
 `gcloud iam service-accounts keys delete`, then find out who made it).
 
+**D441 incremental plan** for a workspace that already has the six pre-beta policies.
+
+From the repository root on main, use the four targets and saved plan in the
+[D441 status fragment](status/2026-12-16-beta-alerts.md).
+
+```text
+# alert_app_channel set: 3 to add, 1 to change, 0 to destroy.
+#   + google_logging_metric.apns_refusals                         ryft_apns_refusals
+#   + google_monitoring_alert_policy.promql["notify-failing"]      RYFT · Notify failing
+#   + google_monitoring_alert_policy.promql["instances-at-limit"]  RYFT · Instances at the limit
+#   ~ google_monitoring_alert_policy.promql["push-backlog"]         5 minutes for scoring, 15 for others
+# alert_app_channel unset throughout: 1 to add, 0 to change, 0 to destroy (the metric only).
+# Counts for the D441 changes are the same under the stop line.
+```
+
+With alerting on, verify eight policies directly in Cloud Monitoring while the tick runs and seven
+with the stop line active. Review both channels on the new policies and an in-place backlog update.
+
+**Stop if** the plan destroys anything or changes any resource outside those four addresses.
+
 **11.3 The apply.**
+
+For D441, follow the saved-plan apply, Cloud Monitoring and Cloud Logging checks, and targeted
+re-plan in the status fragment linked in 11.2.
+These commands are for step 11's original setup.
 
 ```bash
 terraform -chdir=infra/gcp apply monitoring.tfplan
@@ -3854,10 +3879,10 @@ is gone. The tick's clean deletes it 7 days after it was published.
 
 ### When an alert fires
 
-Cloud Monitoring's first five policies (`infra/gcp/alerts.tf`, D236, D244) reach the email `ryft-timkrebs`
+Seven of Cloud Monitoring's eight policies (`infra/gcp/alerts.tf`, D236, D244, D441) reach the email `ryft-timkrebs`
 and the Google Cloud app. The sixth policy, Notices, sends to the email only (D281). Each notification
 links its incident (Monitoring → Alerting → Incidents), which names the check, service, subscription or
-kind. The dashboard **RYFT · Overview** has the context of the first five; **RYFT · Connections**
+kind. The dashboard **RYFT · Overview** has the context of the seven; **RYFT · Connections**
 (D257) that of the inbox's backlog and dead letters and of the connection notices. An incident closes by
 itself once its query returns nothing, or 30 minutes after its data stops; the sixth's when its
 data stops, without a closing notice.
@@ -3868,15 +3893,27 @@ data stops, without a closing notice.
 | RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). A deploy just before: roll back (Deploy, roll back, rotate) |
 | RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
-| RYFT · Event backlog over 15 minutes (warning) | an event subscription's oldest unacked event is over 15 minutes old, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
+| RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others) (warning) | an event subscription's oldest unacked event is over 5 minutes old for scoring or 15 minutes old for other consumers, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
 | RYFT · Notices: feedback, admin access, connections (warning; D244, D257) | a line of one kind in the last 5 minutes, held 1: on api `feedback received`, `admin signed in` (an operator session begun, per instance), `admin auth rejected` but for `reason` `missing` and `expired`, `connect capacity`, `connect no data`, `connect deregistration stuck`; on ingest `connect inbox failed`. The four connection kinds come at most once a day each (the tick of 06:00–06:14 UTC) while their condition holds. One incident per kind; it stays one while the lines keep coming | by the kind in the subject. **feedback received**: `/admin` → Feedback, or `scripts/beta_report.sh feedback` (GCP 14a.8); Resolve it once read. **admin signed in**: if it wasn't you, **Beta → Admin sign-in → Lost phone, or any doubt about the admin account**, at once, then `/admin` → Audit. **admin auth rejected**: Logs Explorer `resource.labels.service_name="api" jsonPayload.message="admin auth rejected"`, its `reason`: `not_a_token` a scanner or a wrong key; `signature`, `unknown_key` a forged or foreign token; `role`, `not_admin`, `not_allowed` a valid token that isn't an operator's; any other reason (`malformed`, `issuer`, `audience`, `key_mismatch`, …, `internal/auth/supabase.go`) a token that isn't one of the project's. Many, or ongoing: the admin routes' per-address limit answers them with `429` (**Beta → Admin sign-in**). **connect capacity**: **Direct connections → The cap**. **connect no data**: **Direct connections → Connected but no data** (the dashboard RYFT · Connections first). **connect deregistration stuck**: **Direct connections → The deregistration queue**. **connect inbox failed**: **Direct connections → Failed inbox rows** |
+| RYFT · Notify failing (critical) | at least 3 APNs refusals with status 403, 429 or 5xx in 30 minutes, or at least 3 notify Cloud Run 5xx responses in 10 minutes | In Metrics Explorer, group `ryft_apns_refusals` by `status`. For 403s check the deployed APNs provider credential configuration. For 429s or APNs 5xx check provider availability. Check notify's Cloud Run request 5xx and service errors in Logs Explorer. |
+| RYFT · Instances at the limit (warning) | a service's active instance count is at or above the committed `maxScale` for 15 minutes. Scoring and notify have CPU throttling and `maxScale` 1, so one busy instance for 15 minutes fires the alert | In **RYFT · Overview**, check the named service on **Instances, by service and state** against `deploy/run/<service>.yaml`. After a traffic rollback to a revision with a different `maxScale`, compare the count with the serving revision's limit using the commands below. Check its request rate, latency, 429s, 5xx and any Pub/Sub backlog to identify the load. If the backlog is growing, raise `maxScale` by a config PR. Otherwise, treat it as a burst. |
+
+The first command shows the service template's annotations. After a traffic rollback, use
+`status.traffic` to find the revision receiving traffic and read its `autoscaling.knative.dev/maxScale`
+annotation.
+
+```bash
+gcloud run services describe <service> --region=europe-west1 --project=ryftlab-prod --format='value(spec.template.metadata.annotations)'
+gcloud run services describe <service> --region=europe-west1 --project=ryftlab-prod --format='yaml(status.traffic)'
+gcloud run revisions describe <revision> --region=europe-west1 --project=ryftlab-prod --format='value(metadata.annotations)'
+```
 
 What no policy covers since D236 (OBSERVABILITY → Cloud Monitoring → What D236 dropped): a slow
-sync (ingest's p95 panel), 429s (their panel), APNs, the admin page's other events (`admin second
+sync (ingest's p95 panel), 429s (their panel), the admin page's other events (`admin second
 factor required`, `admin auth unavailable`: **Beta → Admin sign-in** → Alerts), the www redirect and
 the certificate's days left (its panel; Google renews it, and a failed renewal fails TLS, which the
 uptime checks see). Feedback and the admin sign-ins have the sixth policy since D244, and the direct
-connections' four notices since D257 (no seventh policy).
+connections' four notices since D257. D441 added conditions 7 and 8.
 
 ### A deploy: what the old pod logs
 
@@ -6430,6 +6467,7 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
 | `SENTRY_ENABLED` | `off` until activation. `on` requires the live policy gate and injects the server DSN. |
 | `SENTRY_DSN_VERSION` | Numbered version of `sentry-dsn-server`, initially `1`. |
 | `SENTRY_ENVIRONMENT` | `production` |
+| `SENTRY_TEST_EVENT` | Empty by default. Set to `on` for one deploy and empty it in the next. |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.1` |
 
 ### Enable Sentry
@@ -6457,6 +6495,11 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
    15 minutes for `https://ryftlab.de/privacy` to serve the configured revision, published and in
    force, with the Sentry disclosure. If the check times out, once that revision is live and in
    force, dispatch `gh workflow run deploy.yml --ref main`.
+
+4. To check delivery, set `SENTRY_TEST_EVENT=on` in the deploy PR.
+   In Sentry, look for `sentry test event` with the deployed git SHA as the release and each service's `service` tag.
+   Each process start makes one attempt, including additional instances started by Cloud Run while
+   the switch is on. Empty the value in the next deploy.
 
 - **Rotate.** Create a new dedicated server client key and add its DSN as a new secret version
   with the prompt above. Merge a PR bumping `SENTRY_DSN_VERSION`, wait for all four services to

@@ -25,6 +25,7 @@ import (
 // the engine's bound, flags are booleans): a score logged under an allowed key
 // fails on its type. An integer under a count key is not caught by type alone.
 var engineLogKeys = logcheck.Lines{
+	"sync scored": {"sync_to_score_ms": logcheck.CountMax(int((1<<63 - 1) / time.Millisecond))},
 	"scored day": {"day": logcheck.Day, "model_version": logcheck.Enum(ModelVersion),
 		"inputs_changed": logcheck.Bool},
 	"rescored days after a history change": {"days": logcheck.CountMax(MaxRangeDays), "through": logcheck.Day},
@@ -36,6 +37,33 @@ var engineLogKeys = logcheck.Lines{
 
 // logLineKeys are on every line: logx's and the context's.
 var logLineKeys = logcheck.Standard("scoring")
+
+func TestEngineLogsSyncToScoreOnce(t *testing.T) {
+	st, engine, user := engineStore(t)
+	var buf bytes.Buffer
+	engine.log = logx.NewWriter(&buf, "scoring", slog.LevelInfo)
+	requestID := uuid.NewString()
+	ctx := logx.WithFields(context.Background(), &logx.Fields{RequestID: requestID, UserID: user.String()})
+	day := time.Now().UTC().Format(time.DateOnly)
+	if err := st.QueueDays(ctx, user, []string{day}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := engine.ComputeDay(ctx, user, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines, problems := logcheck.Check(buf.String(), logLineKeys, engineLogKeys, logcheck.Forbidden{})
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	if scored := lines["sync scored"]; len(scored) != 1 {
+		t.Fatalf("got %d sync scored lines, want one", len(scored))
+	} else if rec := scored[0]; rec["level"] != "INFO" || rec["request_id"] != requestID ||
+		rec["sync_to_score_ms"] == nil || rec["day"] != nil || rec["user_id"] != nil {
+		t.Errorf("unexpected sync scored line: %v", rec)
+	}
+}
 
 // A scoring run at debug level — ten days in order, a late night that re-scores
 // the days after it, a learned sleep baseline — logs which days it scored and

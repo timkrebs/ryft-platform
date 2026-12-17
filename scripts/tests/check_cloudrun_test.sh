@@ -158,7 +158,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
-  printf '%s\n' SENTRY_ENABLED=off SENTRY_DSN_VERSION=1 SENTRY_ENVIRONMENT=production SENTRY_TRACES_SAMPLE_RATE=0.1
+  printf '%s\n' SENTRY_ENABLED=off SENTRY_DSN_VERSION=1 SENTRY_ENVIRONMENT=production SENTRY_TEST_EVENT= SENTRY_TRACES_SAMPLE_RATE=0.1
   printf '%s\n' "SUPABASE_PROJECT_REF=$ref" SUPABASE_POOLER_HOST=aws-0-eu-central-1.pooler.supabase.com \
     "APPLE_KEY_ID=$akey" "APNS_KEY_ID=$nkey"
   printf 'SMOKE_USER_ID=%s\nSMOKE_SA_ID=2%020d\n' "$(printf '%08x-0000-4000-8000-%012x' 77 77)" 0
@@ -198,6 +198,16 @@ edit scoring.yaml "$sentry_slot" "$sentry_slot" "${sentry_pin/7/8}"
 bad "a wrong Sentry secret version" "SENTRY_DSN pins version '8', want SENTRY_DSN_VERSION='7'"
 add migrate.yaml 'name: LOG_LEVEL,' "$sentry_pin"
 bad "Sentry in the migrate job" "SENTRY_DSN from sentry-dsn-server is not in"
+
+baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=on'
+ok "Sentry test switch configured on all four services"
+drop scoring.yaml 'name: SENTRY_TEST_EVENT,'
+bad "missing Sentry test switch row" "SENTRY_TEST_EVENT is missing"
+baseline config.env '^SENTRY_TEST_EVENT=' 'SENTRY_TEST_EVENT=on'
+edit scoring.yaml 'name: SENTRY_TEST_EVENT,' '${SENTRY_TEST_EVENT}' ''
+bad "a Sentry test switch bypasses config.env" "want 'on'"
+add migrate.yaml 'name: LOG_LEVEL,' '- { name: SENTRY_TEST_EVENT, value: "" }'
+bad "Sentry test switch in the migrate job" "SENTRY_TEST_EVENT is not in"
 
 # design §3: limits, scaling, billing.
 edit api.yaml 'limits: {' 'memory: 512Mi' 'memory: 1Gi'

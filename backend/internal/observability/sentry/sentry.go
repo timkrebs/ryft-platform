@@ -3,12 +3,14 @@ package sentryx
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/getsentry/sentry-go"
@@ -17,10 +19,11 @@ import (
 	"github.com/timkrebs/ryft/internal/httpx"
 )
 
-// FlushTimeout bounds the last delivery attempt during service shutdown.
+// FlushTimeout bounds the delivery wait at startup and shutdown.
 const FlushTimeout = 2 * time.Second
 
 const unexpectedUnavailableMessage = "unexpected 503 Service Unavailable"
+const testEventMessage = "sentry test event"
 
 var buildRelease string // Set by the service image's linker flags.
 
@@ -78,20 +81,88 @@ type Monitor struct {
 // The returned shutdown reports whether pending events were flushed within
 // FlushTimeout and returns true when disabled. The SDK's Close can wait for its
 // telemetry processor (5 s) and an in-flight send (30 s), beyond Cloud Run's budget.
-func Init(service string) (*Monitor, func() bool, error) {
+func Init(ctx context.Context, service string, log *slog.Logger) (*Monitor, func() bool, error) {
 	cfg, err := loadSettings()
 	if err != nil {
 		return nil, nil, err
 	}
+	testEvent := startupTestEnabled(ctx, log)
 	if cfg.dsn == "" {
 		return nil, func() bool { return true }, nil
 	}
-	client, err := sentry.NewClient(clientOptions(service, cfg))
+	client, err := initClient(ctx, log, clientOptions(service, cfg), testEvent)
 	if err != nil {
 		// SDK errors may include the invalid value.
 		return nil, nil, errors.New("could not initialize Sentry")
 	}
 	return &Monitor{client: client}, func() bool { return client.Flush(FlushTimeout) }, nil
+}
+
+func startupTestEnabled(ctx context.Context, log *slog.Logger) bool {
+	switch os.Getenv("SENTRY_TEST_EVENT") {
+	case "on":
+		return true
+	case "":
+		return false
+	default:
+		log.WarnContext(ctx, "invalid SENTRY_TEST_EVENT")
+		return false
+	}
+}
+
+func initClient(ctx context.Context, log *slog.Logger, opts sentry.ClientOptions, testEvent bool) (*sentry.Client, error) {
+	if !testEvent {
+		return sentry.NewClient(opts)
+	}
+
+	deadline, cancel := context.WithTimeout(ctx, FlushTimeout)
+	defer cancel()
+	transport := opts.HTTPTransport
+	if transport == nil {
+		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	delivery := &startupDelivery{RoundTripper: transport, ctx: deadline}
+	opts.HTTPTransport = delivery
+	client, err := sentry.NewClient(opts)
+	if err != nil {
+		return nil, err
+	}
+	event := &sentry.Event{
+		Message: testEventMessage,
+		Level:   sentry.LevelInfo,
+		Tags:    map[string]string{"service": opts.ServerName},
+	}
+	// Flush reports that the queue drained. The HTTP result tells us if Sentry accepted it.
+	if client.CaptureEvent(event, nil, nil) == nil || !client.FlushWithContext(deadline) || !delivery.accepted.Load() {
+		log.WarnContext(ctx, "sentry test event delivery failed")
+	}
+	return client, nil
+}
+
+// The startup event is the only one queued before the client is returned.
+// Bound its HTTP request by the same deadline as the flush.
+type startupDelivery struct {
+	http.RoundTripper
+	ctx      context.Context
+	started  atomic.Bool
+	accepted atomic.Bool
+}
+
+func (d *startupDelivery) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !d.started.CompareAndSwap(false, true) {
+		return d.RoundTripper.RoundTrip(r)
+	}
+	res, err := d.RoundTripper.RoundTrip(r.WithContext(d.ctx))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		// The deploy check makes one attempt against the configured EU endpoint.
+		_ = res.Body.Close()
+		return nil, errors.New("sentry redirected the startup test event")
+	}
+	d.accepted.Store(res.StatusCode >= 200 && res.StatusCode < 300)
+	return res, nil
 }
 
 type requestKey struct{}
