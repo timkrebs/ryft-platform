@@ -36,7 +36,11 @@ workouts (§3 logs, EN). It also found no erasure runbook: gap 9 in `api-check.m
 **For the lawyer.** Do the analytics events about drinks need Art. 9 consent next to Art. 6(1)(a)? Imported training
 rests on Art. 9 consent and training logged in RYFT on the contract, though both can hold a body weight. After a
 withdrawal, imports and drinks stay until the user asks (Art. 17(1)(b)), and the app still reads other apps' water and
-can use the weight on the phone.
+can use the weight on the phone. How long may we keep the proof of an erasure (dates and account identifier)? §8 names
+no period yet.
+
+**After the erasure PR (#432).** §8 now lists what its `DELETE /v1/admin/users/{id}/health-data` erases and what stays.
+If that list changes there, §8 changes here.
 
 **Not checked.** The app's code: whether "the app's last 20 requests" in a problem report can contain a tag ID.
 
