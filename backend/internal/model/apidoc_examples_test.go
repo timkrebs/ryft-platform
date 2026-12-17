@@ -48,6 +48,7 @@ var docExampleAllowList = []struct{ firstLine, reason, missingType string }{
 	{`{ "user_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "reason": "App Review demo account"`, literalReason + "admin sandbox tester list uses store.PlusSandboxTester", ""},
 	{`{ "reason": "App Review demo account" }`, literalReason + "admin sandbox tester input is local to the handler", ""},
 	{`"captured_at": "2026-12-07T18:45:00Z"`, literalReason + "key-only operator recognition export uses store.RecognitionExport", ""},
+	{`{ "id": "7c5f0d2e-4a6b-4c1d-9e8f-3b2a1c0d9e8f", "erased": {`, literalReason + "key-only erasure answer is the handler-local HealthErased (cmd/api)", ""},
 	{`"error": "human-readable message"`, "error body: written by httpx, no model type", ""},
 	{`"error": "strings must not contain the NUL character`, "error body: written by httpx, no model type", ""},
 	{`"status": "deleted", "auth_user_deleted"`, "DELETE /v1/me response: an inline map in the handler, no model type", ""},

@@ -1,0 +1,59 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/metrics"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+// HealthErased is the DELETE /v1/admin/users/{id}/health-data answer: the account and the rows erased, emptied or
+// cleared per group (store.HealthErasureGroups); every group is present, 0 on a repeat.
+type HealthErased struct {
+	ID     uuid.UUID           `json:"id"`
+	Erased store.HealthErasure `json:"erased"`
+}
+
+// eraseHealthData is DELETE /v1/admin/users/{id}/health-data (key only, audited): the operator's erasure of the
+// health data of an account that withdrew its consent and asked for it, without deleting the account (privacy
+// policy §8). 404 for an unknown account (a short id too: the route is destructive, it takes the whole id), 409
+// consent_active while the account has a current consent, 200 with the counts otherwise; repeating it answers 200 with
+// zeros. The work runs to the end even if the client hangs up (not past the shutdown's hard stop, httpx.Detach).
+func (a admin) eraseHealthData(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusNotFound, "id not found: this route takes the whole account id")
+		return
+	}
+	auditTarget(r, id)
+	work, cancel := httpx.Detach(r.Context(), deleteTimeout)
+	defer cancel()
+	res, err := a.h.st.EraseHealthData(work, id, scoring.PersonalRecords)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusNotFound, "id not found")
+		return
+	case errors.Is(err, store.ErrConsentActive):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeConsentActive,
+			"the account has a current health-data consent: the user withdraws it in the app first")
+		return
+	case err != nil:
+		metrics.AdminRequests.WithLabelValues("error").Inc()
+		httpx.Fail(w, r, err)
+		return
+	}
+	a.h.cache.forget(id)
+	auditDetail(r, "rows", res.Total())
+	metrics.AdminRequests.WithLabelValues("ok").Inc()
+	a.info(r, "health data erased", "target_user", id.String()[:8], "rows", res.Total())
+	httpx.WriteJSON(w, http.StatusOK, HealthErased{ID: id, Erased: res})
+}

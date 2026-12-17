@@ -95,7 +95,8 @@ var grants = map[string]map[string][]string{
 	"ryft_api": {
 		"users": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
 		"samples": {"SELECT", "DELETE"}, "sleep_segments": {"SELECT", "DELETE"}, "workouts": {"SELECT", "DELETE"},
-		"workout_folds": {"SELECT"}, "workout_deletions": {"SELECT", "DELETE"}, // and UPDATE (user_id) for merges (0108)
+		// and UPDATE (user_id) for merges (0108); DELETE on the folds is 0116's, for the erasure of health data on request
+		"workout_folds": {"SELECT", "DELETE"}, "workout_deletions": {"SELECT", "DELETE"},
 		"daily_scores": {"SELECT", "DELETE"}, "deleted_users": {"SELECT", "INSERT", "UPDATE"},
 		"schema_migrations": {"SELECT"}, "apple_tokens": {"SELECT", "INSERT", "UPDATE", "DELETE"},
 		"feature_flags": crud, "push_tokens": crud, "notifications_sent": {"SELECT", "DELETE"},

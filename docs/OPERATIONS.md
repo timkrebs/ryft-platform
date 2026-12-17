@@ -5181,6 +5181,77 @@ would derive other ids and store that history a second time. So after a merge th
 not import the same file again: tell them when you merge. A server-held import namespace that
 the merge carries over is an open point (D141).
 
+## Erasure by email
+
+**When:** someone writes to `support@ryftlab.de` that they withdrew the health-data consent and want their health data
+erased, without deleting the account. The privacy policy (§8, last bullet) promises this within one month, and the
+deadline runs from the day the mail arrives (Art. 12(3) GDPR). Withdrawing in the app deletes only some derived data
+(RYFT Age, the heart-zone minutes, the coach's state, meal-photo drafts) and never imported training, because that
+cannot be undone: everything else stays until the user asks. This is the step that asks. Do it only on a request, never
+for an account that did not write.
+
+The route is `DELETE /v1/admin/users/{id}/health-data` (the admin key only, audited, API.md → Admin routes). Set up
+`adm` and `$API` as in **GCP → The beta gate: warn, then on → 1. The admin key, never on screen** (the shell step
+at its start).
+
+1. **Is the sender the account's owner?** The mail must come from the address the account signs in with. Look the
+   address up: `scripts/user.sh <the sender's address> --emails`. It finds the account only when the address is the
+   account's. If it does not (another address, or an Apple "Hide My Email" relay address): reply and ask them to write
+   again from the address they sign in with, or to tell you which one it is; if you are still in doubt, ask them to
+   confirm from that address. Never ask for health details, a screenshot of the app or an ID: the address is enough, and
+   asking for more collects more.
+2. **Find the account ID.** The page of `scripts/user.sh` prints the whole id (a short id is refused by this route, on
+   purpose). Copy it into a variable:
+
+   ```bash
+   ID=<the whole account id>
+   scripts/user.sh $ID
+   ```
+
+3. **Has the consent been withdrawn?** The page's `consent` line says so. If it does not (a grant is current), reply that
+   the user withdraws it in the app first (the health-data consent, in the app's privacy settings) and writes back; the
+   route refuses a current consent on its own (`409 consent_active`), nothing is erased, and the operator cannot
+   withdraw for the user. The one-month deadline still runs from the first mail.
+4. **Erase.** One transaction, all or nothing:
+
+   ```bash
+   adm -X DELETE "$API/v1/admin/users/$ID/health-data" | jq
+   ```
+
+5. **Read the answer.** `200` with `erased`: rows deleted, emptied or cleared per group (API.md → Erasure of an account's
+   health data). Repeating it is safe: it answers `200` with zeros, which is also what a nothing-to-erase account
+   gives. `409` with `consent_active`: step 3. `404`: the id is not the whole id, or the account is gone (deleted it
+   already?). Anything else (`5xx`, a timeout): nothing was committed, run it again; the audit row shows the attempt:
+   `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`.
+6. **What it did, for your reply.** Erased: what came from Apple Health and from direct connections (samples, sleep,
+   workouts, day scores, sources), the morning check-ins, status periods, RYFT Age, the journal, the coach's state, what
+   earlier versions left (meals, glucose, meal-photo drafts), drinks and stickers (the app deletes them on its next sync),
+   the training imported from a file (sessions, plans, custom exercises only they used; the records of the other
+   exercises are recomputed), and the sex, the weight the user typed in and the learned sleep need. Cleared on the
+   sessions the user logged in the app: the body weight and the computed load. **Stays:** the account and sign-in,
+   the consent history, devices and push tokens, settings (time zone, birth year, goal), feedback, RYFT Plus, the
+   sessions, plans and exercises the user logged in the app, their own foods. The user can import the file again after a
+   new consent if they still have it.
+7. **Backups.** Database backups at Supabase keep deleted data for up to 7 days (privacy policy §8). Say so in the reply;
+   there is nothing to do for it, except after a restore from before the erasure, which needs the erasure again
+   (**Backups**, step 6).
+8. **Reply** within the month, from `support@ryftlab.de`, to the address that wrote. Short, no numbers from their data:
+   *"Your health data in RYFT (the data from Apple Health and what was computed from it, your sex and weight, drinks,
+   the training you imported) is erased as of <date>. Your account, your settings and the training you logged in the app
+   stay. Backups follow within 7 days. If you want the whole account deleted too, you can do it in the app (Delete
+   account). If you give your consent again later, RYFT starts storing again from then on."*
+9. **Record** the date the request arrived, the date you erased and the account ID, in your record of data-subject
+   requests. Nothing else: no health data, no counts, no copy of the mail's content.
+
+**If they want the whole account deleted.** The user deletes it in the app (Delete account, `DELETE /v1/me`): everything
+at once, with the sign-in at Supabase and the Sign in with Apple authorization, and the account cannot reappear
+(policy §8). Do not run the erasure first, it is not needed. There is no operator route that deletes an account; if the
+user cannot sign in any more, that is a separate decision, not a step of this runbook.
+
+**If they give their consent again later.** The erasure does not stop that: the app stores new data from then on and
+gives the old history nothing back. The device may upload again what it still has; `--resync-hint` is only for an
+account that wants its history re-uploaded, never after an erasure unless the user says so.
+
 ## The coverage gate went red
 
 `coverage-gate` (the `test` job of a pull request, D148) says "internal/ coverage fell from X% on main to Y%".
@@ -6551,6 +6622,10 @@ There is no dump job of RYFT's own. Before restoring a backup:
 
    A notice per account and provider, or none. api's next tick sends the events, and scoring rescores
    the days.
+6. **Health data erased on request** (**Erasure by email**) comes back with a backup from before the erasure: no
+   tombstone keeps it away. With the restored database serving, run `DELETE /v1/admin/users/<id>/health-data` again for
+   every account in your record of erasure requests that was erased after the backup was taken. An account that has
+   given its consent again since is refused with `409 consent_active`: note it down and decide separately.
 
 **Hydration** (D390, D396). Keep client traffic and application writes closed from the pre-restore exports
 through the database repairs. With step 1, export one snapshot of every hydration tag and log and the
