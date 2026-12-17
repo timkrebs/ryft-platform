@@ -80,7 +80,7 @@ MIGRATE = dict(timeout=600, memory="512Mi")
 SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsub.googleapis.com",
           "PUSH_AUDIENCE": None, "PUSH_SA_EMAIL": f"ryft-push@{PROJECT}.iam.gserviceaccount.com",
           "PUSH_SA_ID": None, "LOG_LEVEL": None, "DATABASE_URL": None,
-          "SENTRY_ENVIRONMENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
+          "SENTRY_ENVIRONMENT": None, "SENTRY_TEST_EVENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
 # BETA_GATE (D238), XFF_TRUSTED_HOPS (D240) and App Attest's pair (D245, D247) are the rows ticket-b.md's
 # tables lack, all from config.env, all in the two public services only: the beta gate's mode, the proxies the edge limit trusts (scoring and notify are internal and run
 # no edge limit), and App Attest's mode and exempt accounts (only the app's requests carry a token).
@@ -215,8 +215,8 @@ def fakes(committed):
          "SMOKE_USER_ID": "00000000-0000-4000-8000-0000000000a5", "SMOKE_SA_ID": digits[::-1]}
     m = re.search(r"^PRIVACY_POLICY_VERSION=(.*)$", committed, re.M)
     v["PRIVACY_POLICY_VERSION"] = m.group(1) if m else "2026-01-01"
-    # Keep the activation and version: the checker compares the rendered pin with this config.
-    for name in ("SENTRY_ENABLED", "SENTRY_DSN_VERSION"):
+    # Keep the activation, version and optional label to check the settings in use.
+    for name in ("SENTRY_ENABLED", "SENTRY_DSN_VERSION", "SENTRY_TEST_EVENT"):
         v[name] = re.search(rf"^{name}=(.*)$", committed, re.M).group(1)
     # The committed gate mode (the lint before this has checked its shape), so the render is what deploys.
     m = re.search(r"^BETA_GATE=(.*)$", committed, re.M)

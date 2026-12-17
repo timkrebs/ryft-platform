@@ -111,6 +111,8 @@ func newBench(t *testing.T, beta config.Beta) *bench {
 	h := b.h
 	api := http.NewServeMux()
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
+	api.HandleFunc("POST /v1/feedback", h.postFeedback)
+	api.HandleFunc("POST /v1/recompute", h.recompute)
 	api.HandleFunc("POST /v1/exercises", h.writeConsent(h.createExercise)) // the Train writes through the gate, as in main (D338)
 	api.HandleFunc("DELETE /v1/exercises/{id}", h.archiveExercise)
 	api.HandleFunc("GET /v1/exercises/{id}/history", h.exerciseHistory)
