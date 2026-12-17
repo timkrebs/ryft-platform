@@ -1027,7 +1027,11 @@ path=/${rest#*/}
 echo "$method $host $path${encoding:+ $encoding}" >> "$CURL_LOG"
 status=200 body='{}'
 case "$method $host $path" in
-  "GET api.fake.test /v1/me") status=401 ;;
+  "GET api.fake.test /v1/me")   # without a token (no -f): 401; the contract check's read: the K1 fields
+    if [ -n "$fail" ]; then body=${FAKE_K1:-'{"goal_detail": null, "focus_metrics": []}'}; else status=401; fi ;;
+  "GET api.fake.test /v1/me/sync")
+    status=${FAKE_K3_STATUS:-200}
+    body=${FAKE_K3:-'{"import_coverage": {"from": null, "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true}}'} ;;
   "GET ingest.fake.test /v1/sync") status=404 ;;
   "GET api.fake.test /v1/config") body="{\"privacy_policy_version\": \"$FAKE_POLICY\"}" ;;
   "GET api.fake.test /v1/model") body='{"current": "m1"}' ;;
@@ -1045,7 +1049,10 @@ case "$method $host $path" in
       [ -f "$CURL_LOG.page" ] && [ "$data" = "$(cat "$CURL_LOG.page")" ] || exit 1
       status=${FAKE_PLAIN_STATUS:-200}
     fi ;;
-  "GET api.fake.test /v1/days/"*) body='{"score": {"computed_at": "9999-01-01T00:00:00", "model_version": "m1"}}' ;;
+  "GET api.fake.test /v1/days/"*)   # FAKE_K2: the rest of the score; FAKE_K2_LATE=n: no drivers in the first n answers
+    drivers=${FAKE_K2-', "drivers": []'}
+    if [ "$(grep -c '/v1/days/2' "$CURL_LOG")" -le "${FAKE_K2_LATE:-0}" ]; then drivers=; fi
+    body="{\"score\": {\"computed_at\": \"9999-01-01T00:00:00\", \"model_version\": \"m1\"$drivers}}" ;;
   "GET api.fake.test /v1/days")
     if [ "$FAKE_INVITE" = on ]; then status=403 body='{"error": "forbidden", "code": "invite_required"}'; fi ;;
 esac
@@ -1054,7 +1061,8 @@ if [ -n "$out" ] && [ "$out" != /dev/null ]; then printf '%s' "$body" > "$out"; 
 if [ -n "$fail" ] && [ "$status" -ge 400 ]; then exit 22; fi
 if [ -n "$fmt" ]; then printf '%s' "$status"; elif [ -z "$out" ]; then printf '%s' "$body"; fi
 SH
-chmod +x "$tmp/fake/python3" "$tmp/fake/curl"
+printf '%s\n' '#!/usr/bin/env bash' > "$tmp/fake/sleep"   # the waits between reads cost the test nothing
+chmod +x "$tmp/fake/python3" "$tmp/fake/curl" "$tmp/fake/sleep"
 fake_me() {  # consent JSON → the smoke account's /v1/me
   printf '{"id": "20261125-0000-4000-8000-0000000000a1", "beta_access": true, "tz": "UTC", "consent": %s}' "$1"
 }
@@ -1079,6 +1087,56 @@ POST ingest.fake.test /v1/sync'
 [ "$(grep '^POST' "$tmp/api.log")" = "$sync_posts" ] || { echo 'expected gzip then plain sync' >&2; exit 1; }
 grep -qF 'a sync (gzip and plain)' "$tmp/run.out"
 grep -qF 'gates: invite unknown (no ADMIN_API_KEY), consent not probed (D286: the smoke token writes no consent)' "$tmp/run.out"
+
+# The contract fields of K1-K3 (D436, D437, D438), read after the sync and named in one line.
+grep -qxF '→ contract fields: goal_detail, focus_metrics; score.drivers (empty, so no usual to read); import_coverage' "$tmp/run.out" \
+  || { echo 'no contract line' >&2; cat "$tmp/run.out" >&2; exit 1; }
+for route in /v1/me /v1/me/sync; do
+  grep -qx "GET api.fake.test $route" <(sed '1,/^POST ingest.fake.test \/v1\/sync$/d' "$tmp/api.log") \
+    || { echo "the contract check did not read $route after the sync" >&2; cat "$tmp/api.log" >&2; exit 1; }
+done
+driver='"metric": "rhr", "value": 53, "unit": "bpm", "position": null'
+smoke_fake FAKE_K1='{"goal_detail": "event", "focus_metrics": ["hrv", "rhr"]}' \
+  FAKE_K2=", \"drivers\": [{$driver, \"usual\": null}, {$driver, \"usual\": {\"low\": 50, \"high\": 55.5, \"days\": 29}}]" \
+  FAKE_K3='{"import_coverage": {"from": "2026-09-20", "to": "2026-10-21", "sleep_nights": 22, "workouts": 18, "heart_rate_days": 28, "complete": false}}' \
+  || { echo 'smoke_prod.sh failed with every contract field set' >&2; cat "$tmp/run.out" >&2; exit 1; }
+grep -qxF '→ contract fields: goal_detail, focus_metrics; score.drivers with usual; import_coverage' "$tmp/run.out"
+# The optional drivers read: absent twice, then served, passes (poll + two reads); absent for good fails below.
+smoke_fake FAKE_K2_LATE=3 || { echo 'a late score.drivers failed the smoke' >&2; cat "$tmp/run.out" >&2; exit 1; }
+# A field that is missing or has another type fails the smoke (so the deploy rolls back) and is named, without a value.
+coverage='"from": null, "to": null, "sleep_nights": 0, "workouts": 0'
+contract_fails() {  # the expected text after "contract, ", then NAME=value...
+  local want=$1
+  shift
+  smoke_fake "$@" && { echo "smoke-prod passed with $*" >&2; exit 1; }
+  grep -qF "✗ smoke-prod: contract, $want" "$tmp/run.out" || { echo "want: $want" >&2; cat "$tmp/run.out" >&2; exit 1; }
+  if grep -q '^✓ smoke-prod:' "$tmp/run.out"; then echo "a success line after $want" >&2; exit 1; fi
+  if grep -q 'S3CRET' "$tmp/run.out"; then echo "a value from the answer is in the log: $want" >&2; exit 1; fi
+}
+fake_day="GET /v1/days/$(TZ=UTC date +%F)"
+contract_fails 'GET /v1/me: goal_detail is missing' FAKE_K1='{"focus_metrics": []}'
+contract_fails 'GET /v1/me: goal_detail is int, want string or null' FAKE_K1='{"goal_detail": 1, "focus_metrics": []}'
+contract_fails 'GET /v1/me: focus_metrics is missing' FAKE_K1='{"goal_detail": "S3CRET"}'
+contract_fails 'GET /v1/me: focus_metrics is null, want array' FAKE_K1='{"goal_detail": null, "focus_metrics": null}'
+contract_fails 'GET /v1/me: focus_metrics is string, want array' FAKE_K1='{"goal_detail": null, "focus_metrics": "S3CRET"}'
+contract_fails 'GET /v1/me: focus_metrics has an entry that is null' FAKE_K1='{"goal_detail": null, "focus_metrics": [null]}'
+contract_fails 'GET /v1/me: the answer is array, want object' FAKE_K1='[]'
+contract_fails 'GET /v1/me: the answer is not JSON' FAKE_K1='S3CRET'
+contract_fails "$fake_day: score.drivers is missing" FAKE_K2=
+[ "$(grep -c '/v1/days/2' "$tmp/api.log")" -eq 4 ] || { echo 'want one poll and three contract reads of the day' >&2; exit 1; }
+contract_fails "$fake_day: score.drivers is null, want array" FAKE_K2=', "drivers": null'
+contract_fails "$fake_day: score.drivers[].usual is missing" FAKE_K2=", \"drivers\": [{$driver}]"
+contract_fails "$fake_day: score.drivers[].usual is array, want object or null" FAKE_K2=", \"drivers\": [{$driver, \"usual\": []}]"
+contract_fails "$fake_day: score.drivers[].usual.high is missing" FAKE_K2=", \"drivers\": [{$driver, \"usual\": {\"low\": 50, \"days\": 29}}]"
+contract_fails "$fake_day: score.drivers[].usual.days is number, want int" FAKE_K2=", \"drivers\": [{$driver, \"usual\": {\"low\": 50, \"high\": 55, \"days\": 29.5}}]"
+contract_fails 'GET /v1/me/sync: import_coverage is missing' FAKE_K3='{}'
+contract_fails 'GET /v1/me/sync: import_coverage is null, want object' FAKE_K3='{"import_coverage": null}'
+contract_fails 'GET /v1/me/sync: import_coverage.heart_rate_days is missing' FAKE_K3="{\"import_coverage\": {$coverage, \"complete\": true}}"
+contract_fails 'GET /v1/me/sync: import_coverage.heart_rate_days is bool, want int' FAKE_K3="{\"import_coverage\": {$coverage, \"heart_rate_days\": true, \"complete\": true}}"
+contract_fails 'GET /v1/me/sync: import_coverage.complete is int, want bool' FAKE_K3="{\"import_coverage\": {$coverage, \"heart_rate_days\": 0, \"complete\": 1}}"
+contract_fails 'GET /v1/me/sync: import_coverage.from is not a YYYY-MM-DD day' \
+  FAKE_K3='{"import_coverage": {"from": "S3CRET", "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true}}'
+contract_fails 'GET /v1/me/sync: the request failed (a 403 is an api revision from before this check' FAKE_K3_STATUS=403
 
 # Either probe can fail the smoke. A failed gzip probe prevents the plain POST.
 for failure in FAKE_GZIP_STATUS=415 FAKE_GZIP_STATUS=302 FAKE_GZIP_WRONG_DAY=1; do

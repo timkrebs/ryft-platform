@@ -4,7 +4,8 @@
 # id is SMOKE_USER_ID, bound by scripts/sql/bind_smoke_account.sql) is authenticated as the service
 # account ryft-smoke (a Google ID token that api and ingest map to that one user, D286), reads
 # /v1/me, sends a sync (gzip and plain) and reads the day back once scoring has scored it
-# with the current model. Changes nothing but that user's step count for today.
+# with the current model, then checks the contract fields the app reads since K1-K3
+# (scripts/lib/smoke_contract.py). Changes nothing but that user's step count for today.
 #
 # From a shell: `gcloud auth login` once (your account needs
 # roles/iam.serviceAccountOpenIdTokenCreator on ryft-smoke), then `make smoke-prod`. It reads
@@ -161,6 +162,24 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -n "$scored" ] || fail "$today was not rescored within 60 s of the sync (scoring, Pub/Sub: docs/OPERATIONS.md → Dead letters and the outbox)"
+
+# ---- the contract fields the app reads since K1-K3 (D436, D437, D438): present, with their documented types --------
+contract() {   # me|day|sync url → the checker's line: the fields it read (0), or the first one that is wrong (1)
+  local body
+  body=$(call "$2") || { echo "the request failed"; return 1; }
+  printf '%s' "$body" | python3 -I "$HERE/lib/smoke_contract.py" "$1"
+}
+k1=$(contract me "$API/v1/me") || fail "contract, GET /v1/me: $k1"
+# score.drivers is the one optional read: the route leaves the key out when that read takes over 2 s (a new instance).
+# So a failed check reads the day again, twice; a key that is really gone still fails.
+for try in 1 2 3; do
+  if k2=$(contract day "$API/v1/days/$today"); then break; fi
+  [ "$try" -lt 3 ] || fail "contract, GET /v1/days/$today: $k2"
+  sleep 2
+done
+k3=$(contract sync "$API/v1/me/sync") \
+  || fail "contract, GET /v1/me/sync: $k3 (a 403 is an api revision from before this check: its smoke allowlist lacks the route)"
+echo "→ contract fields: $k1; $k2; $k3"
 
 # ---- the gates: on (403 with the code), warn (served, X-RYFT-Gate), off ------------
 mode_of() {   # status file, headers file, body file, code → on|warn|off|unknown

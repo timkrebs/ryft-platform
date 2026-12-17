@@ -3157,6 +3157,11 @@ main only), and only while the repository variable `GCP_DEPLOY` is `on`. One run
    error sends every listed service back. That includes a failed lookup of a new revision after
    its replace, and the services after it are never replaced. No input skips this smoke.
    `migrate_only` skips the whole rollout.
+   The smoke also reads the contract fields the app depends on: `goal_detail` and `focus_metrics` (`/v1/me`),
+   `score.drivers` with each entry's `usual` (`/v1/days/{day}`) and `import_coverage` (`/v1/me/sync`). A missing
+   field or a wrong type fails it. Look for `→ contract fields:` in the log. The smoke account syncs only steps, so
+   it has no drivers, and the line says no `usual` was read. Against an api revision from before this check, main's
+   script fails on `/v1/me/sync` (403); smoke a rollback that far with that revision's own commit.
    Before anything moves, the step prints "Restore by hand", one `update-traffic` command per
    service, to its log and its summary. Every gcloud call and the smoke has a deadline. The
    forward calls never run past the job's 60 minutes minus the time the four restores need (90 s
