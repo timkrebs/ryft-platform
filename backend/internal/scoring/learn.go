@@ -55,8 +55,8 @@ func (e *Engine) LearnBaseline(ctx context.Context, userID uuid.UUID, today stri
 		return "", fmt.Errorf("bad day %q: %w", today, err)
 	}
 	// What admission required, rechecked when the estimate is stored (ReconcileLearnedBase does the same): with the
-	// consent check on, the grant read here (the callers admit the account first, Engine.Admits). A grant withdrawn
-	// since (the erasure of health data on request) stores nothing: the weekly pass never writes a learned need back
+	// consent check on, the grant read here (the callers admit the account first, Engine.Admits), and none stores nothing.
+	// A grant withdrawn since (the erasure of health data on request) stores nothing: the weekly pass never writes a learned need back
 	// after a withdrawal.
 	user, _, err := e.st.GetUser(ctx, userID)
 	if err != nil {
@@ -64,6 +64,11 @@ func (e *Engine) LearnBaseline(ctx context.Context, userID uuid.UUID, today stri
 	}
 	var grant *model.Consent
 	if e.consent == config.ModeOn {
+		// No current grant (a withdrawal between the caller's admission and this read) leaves nothing to recheck, so
+		// nothing is stored.
+		if user.Consent == nil {
+			return LearnInsufficient, nil
+		}
 		grant = user.Consent
 	}
 	minutes, ok, err := e.learnedBase(ctx, userID, today)

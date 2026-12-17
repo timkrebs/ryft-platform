@@ -94,7 +94,7 @@ func TestHealthErasureTableIsWellFormed(t *testing.T) {
 			t.Errorf("%s: the table is schema.table of public or nutrition", parts[0])
 		}
 		if c := ErasureClass(parts[1]); c != ErasureErased && c != ErasureCleared && c != ErasurePartial && c != ErasureKept {
-			t.Errorf("%s: class %q is none of erased, cleared, kept", parts[0], parts[1])
+			t.Errorf("%s: class %q is none of erased, cleared, partial, kept", parts[0], parts[1])
 		}
 		if strings.TrimSpace(parts[2]) == "" {
 			t.Errorf("%s: a decision needs its reason", parts[0])
@@ -1047,5 +1047,144 @@ func TestEraseHealthDataRefusesAGrantThatWonTheLock(t *testing.T) {
 	}
 	if n := count(t, pool, `SELECT count(*) FROM samples WHERE user_id=$1`, a); n != seeded {
 		t.Fatalf("the refused erasure removed samples: %d left, want the seeded %d", n, seeded)
+	}
+}
+
+// The restore step of docs/OPERATIONS.md → Backups (step 6) reapplies the withdrawals a backup lost and deletes what a
+// withdrawal deletes at once, for the accounts it reapplied that have no current consent after it. The test runs the
+// fenced SQL block of the runbook as written (the psql \copy line becomes inserts, BEGIN and COMMIT the test's own).
+func TestRestoreWithdrawalsSQL(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	raw, err := os.ReadFile("../../../docs/OPERATIONS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block []string
+	marked, inside := false, false
+	for _, line := range strings.Split(string(raw), "\n") {
+		s := strings.TrimSpace(line)
+		switch {
+		case s == "<!-- restore-withdrawals -->":
+			marked = true
+		case marked && !inside && s == "```sql":
+			inside = true
+		case inside && s == "```":
+			marked, inside = false, false
+		case inside:
+			block = append(block, s)
+		}
+	}
+	var before, after []string
+	copied := false
+	for _, s := range block {
+		switch {
+		case strings.HasPrefix(s, `\copy`):
+			copied = true
+		case s == "BEGIN;" || s == "COMMIT;":
+		case copied:
+			after = append(after, s)
+		default:
+			before = append(before, s)
+		}
+	}
+	if !copied || len(after) < 8 {
+		t.Fatalf("the runbook has no restore-withdrawals SQL block with a \\copy line: %d lines", len(block))
+	}
+
+	type account struct {
+		id        uuid.UUID
+		consent   int64
+		revokedAt time.Time
+	}
+	// The account of a backup from before its withdrawal, and one that also has a newer, current consent.
+	setup := func(again bool) account {
+		a := account{id: uuid.New()}
+		if _, err := st.EnsureUser(ctx, Identity{ID: a.id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantConsent(ctx, a.id, "2026-12-01", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RevokeConsent(ctx, a.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT id, revoked_at FROM consents WHERE user_id=$1`, a.id).Scan(&a.consent, &a.revokedAt); err != nil {
+			t.Fatal(err)
+		}
+		// The restore: the backup has the consent without its withdrawal. Then what the withdrawal would have deleted.
+		for _, q := range []string{
+			`UPDATE consents SET revoked_at=NULL WHERE id=$2 AND user_id=$1`,
+			`INSERT INTO ryft_age_weeks (user_id, week_end, window_from, status, chronological_age, age, delta, confidence, valid_weeks, components, model_version, inputs_digest)
+				VALUES ($1,'2026-11-29','2026-08-31','ok',30,29,-1,'high',5,'[]','2026.11.3',decode('00','hex'))`,
+			`INSERT INTO coach_decisions(user_id,day,brief,model_version,coaching_version,grant_id)
+				SELECT $1,current_date,'{}','test','test',id FROM consents WHERE user_id=$1 ORDER BY id LIMIT 1`,
+			`INSERT INTO coach_decision_pending(user_id,day,kind,grant_id)
+				SELECT $1,current_date,'row',id FROM consents WHERE user_id=$1 ORDER BY id LIMIT 1`,
+			`INSERT INTO coach_guardrail_periods(user_id,claimed_on,seen_on) VALUES ($1,current_date,current_date)`,
+			`INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, current_date, 'COACH_GUARDRAIL')`,
+			`INSERT INTO daily_scores (user_id, day, details) VALUES ($1, current_date, '{"heart_zone_minutes":{"z1":3},"hr_minutes_awake":4,"keep":1}')`,
+		} {
+			args := []any{a.id}
+			if strings.Contains(q, "$2") {
+				args = append(args, a.consent)
+			}
+			if _, err := pool.Exec(ctx, q, args...); err != nil {
+				t.Fatalf("%.50s: %v", q, err)
+			}
+		}
+		if again {
+			if err := st.GrantConsent(ctx, a.id, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return a
+	}
+	state := func(a account) string {
+		return strings.Join([]string{
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM consents WHERE user_id=$1 AND revoked_at IS NOT NULL`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT consent_rev FROM users WHERE id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM coach_decisions WHERE user_id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM coach_decision_pending WHERE user_id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM coach_guardrail_periods WHERE user_id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM notifications_sent WHERE user_id=$1`, a.id)),
+			fmt.Sprint(count(t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details ? 'heart_zone_minutes'`, a.id)),
+		}, " ")
+	}
+	reapplied, again := setup(false), setup(true)
+	beforeAgain := state(again)
+	rev := count(t, pool, `SELECT consent_rev FROM users WHERE id=$1`, reapplied.id)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	run := func(lines []string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, strings.Join(lines, "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("the runbook's SQL: %v", err)
+		}
+	}
+	run(before)
+	for _, a := range []account{reapplied, again} { // the CSV of every past withdrawal
+		if _, err := tx.Exec(ctx, `INSERT INTO withdrawn_before VALUES ($1,$2,$3)`, a.consent, a.id, a.revokedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(after)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := state(reapplied), fmt.Sprintf("1 %d 0 0 0 0 0 0", rev+1); got != want {
+		t.Errorf("the reapplied account: %q, want %q (withdrawn, revision moved, everything a withdrawal deletes gone)", got, want)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details->>'keep' = '1'`, reapplied.id); n != 1 {
+		t.Error("the day row lost more than the heart-zone keys")
+	}
+	if got := state(again); got != beforeAgain {
+		t.Errorf("an account that consented again was touched: %q, was %q", got, beforeAgain)
 	}
 }

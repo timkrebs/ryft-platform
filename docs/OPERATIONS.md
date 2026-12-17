@@ -5290,14 +5290,15 @@ at its start).
 8. **What it did, for your reply.** Erased: what came from Apple Health and from direct connections (samples, sleep,
    workouts, day scores, sources), the morning check-ins, status periods, RYFT Age, the journal, the coach's state, what
    earlier versions left (meals, glucose, meal-photo drafts, nutrition targets, the user's own foods and favorites),
-   drinks and stickers (the app deletes them on its next sync), the training imported from a file (sessions, plans, and
+   drinks and NFC tags (the app deletes them on its next sync), the training imported from a file (sessions, plans, and
    custom exercises that only those imports used, **also one the user made by hand: nothing marks an exercise as
-   imported**; the records of the other exercises are recomputed), and the sex, the weight the user typed in, the
+   imported**; the personal records of the exercises they touched are recomputed from the training that stays), and the sex, the weight the user typed in, the
    maximum heart rate the user typed in (it goes back to the estimate) and the learned sleep need. Cleared on the
    sessions the user logged in the app: the body weight and the computed load, and, for a session with a bodyweight
    exercise or a body weight, the volume and the training targets shown (they would give the weight back); and on each
    device what its last sync carried. **Stays:** the account and sign-in, the consent history, devices
-   and push tokens, settings (time zone, birth year, goal), feedback, RYFT Plus, the sessions, plans and exercises the
+   and push tokens, settings (time zone, birth year, goal), feedback (except entries with health details, which you
+   deleted in step 4), RYFT Plus, the sessions, plans and exercises the
    user logged in the app (the user can recreate a deleted exercise by hand). The user can import the file again after
    a new consent if they still have it.
 9. **Backups.** Database backups at Supabase keep deleted data for up to 7 days (privacy policy §8). Say so in the reply;
@@ -5307,11 +5308,11 @@ at its start).
     *"Your health data in RYFT is erased as of <date>: the data from Apple Health and from connected services and
     everything computed from it (scores, workouts, sleep, heart-rate data), your morning check-ins, sick or injured
     periods, RYFT Age, your journal, the coach's data, meals, glucose, meal-photo drafts, nutrition targets, your own
-    foods and favorites left from earlier versions, your drinks and stickers, the training you imported (sessions and
-    plans), your sex, the weight and maximum heart rate you entered, the sleep need RYFT learned, the body weight, load,
+    foods and favorites left from earlier versions, your drinks and NFC tags, the training you imported (sessions and
+    plans; your personal records are recomputed from the training that stays), your sex, the weight and maximum heart rate you entered, the sleep need RYFT learned, the body weight, load,
     volume and target figures of the sessions you logged yourself, and what your devices' last sync reported. A custom
     exercise that only your imported training used is deleted with it, also one you made yourself; you can create it
-    again. Your account, sign-in, consent history, devices and push settings, settings, feedback, RYFT Plus and the
+    again. Your account, sign-in, consent history, devices and push settings, settings, feedback (except entries with health details, which are deleted), RYFT Plus and the
     training you logged in the app (its sets) stay. Backups follow within 7 days. If you want the whole account
     deleted too, you can do it in the app (Delete account). If you give your consent again later, RYFT starts storing
     again from then on."*
@@ -6710,17 +6711,37 @@ There is no dump job of RYFT's own. Before restoring a backup:
    download `SELECT id, user_id, revoked_at FROM consents WHERE kind = 'health_processing' AND revoked_at IS NOT NULL` as
    CSV. After the restore keep **every service closed, not only the api: ingest and scoring write health data, notify
    pushes it** (as for the hydration repair below, keep client traffic and application writes closed) until the
-   withdrawals are reapplied. Import the CSV into a temporary table and, in one transaction, reapply the withdrawals the
-   restored database shows as active and delete what a withdrawal deletes at once, for those accounts (RYFT Age weeks,
-   the heart-zone minutes of each day, the coach's data and its push claims; the meal-photo drafts go with the
-   `revoked_at` update by a trigger):
-   `UPDATE consents c SET revoked_at = t.revoked_at FROM <tmp> t WHERE c.id = t.id AND c.revoked_at IS NULL`;
-   `UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM <tmp>)`;
-   `DELETE FROM ryft_age_weeks WHERE user_id IN (SELECT user_id FROM <tmp>)`;
-   `UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake' WHERE user_id IN (SELECT user_id FROM <tmp>)`;
-   `DELETE FROM coach_decisions WHERE user_id IN (SELECT user_id FROM <tmp>)`, the same for `coach_decision_pending` and
-   `coach_guardrail_periods`, and `DELETE FROM notifications_sent WHERE category = 'COACH_GUARDRAIL' AND user_id IN
-   (SELECT user_id FROM <tmp>)`. Then open the services. With the api serving, repeat
+   withdrawals are reapplied. The CSV holds every past withdrawal, so the transaction below touches only the accounts
+   whose consent row it really reapplied (the restored database showed it as active) and that have no current
+   health-data consent after that: an account that consented again is left alone. It reapplies the withdrawals and
+   deletes what a withdrawal deletes at once (RYFT Age weeks, the heart-zone minutes of each day, the coach's data and
+   its push claims; the meal-photo drafts go with the `revoked_at` update by a trigger). Run it in `psql` as the owner,
+   with the absolute path of the CSV:
+
+   <!-- restore-withdrawals -->
+   ```sql
+   BEGIN;
+   CREATE TEMP TABLE withdrawn_before (id bigint, user_id uuid, revoked_at timestamptz) ON COMMIT DROP;
+   \copy withdrawn_before FROM '/absolute/private/path/withdrawals.csv' WITH (FORMAT csv, HEADER true)
+   CREATE TEMP TABLE reapplied (user_id uuid PRIMARY KEY) ON COMMIT DROP;
+   WITH u AS (
+       UPDATE consents c SET revoked_at = t.revoked_at FROM withdrawn_before t
+       WHERE c.id = t.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL RETURNING c.user_id)
+   INSERT INTO reapplied SELECT DISTINCT user_id FROM u;
+   DELETE FROM reapplied r WHERE EXISTS (SELECT 1 FROM consents c
+       WHERE c.user_id = r.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL);
+   UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM reapplied);
+   DELETE FROM ryft_age_weeks WHERE user_id IN (SELECT user_id FROM reapplied);
+   UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake'
+       WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_decisions WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_decision_pending WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_guardrail_periods WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM notifications_sent WHERE category = 'COACH_GUARDRAIL' AND user_id IN (SELECT user_id FROM reapplied);
+   COMMIT;
+   ```
+
+   A Postgres test (`TestRestoreWithdrawalsSQL`) runs this exact block. Then open the services. With the api serving, repeat
    `DELETE /v1/admin/users/<id>/health-data` for every account in your record of erasure requests whose erasure is later
    than the backup. An account that has granted its consent again since is refused with `409 consent_active`: note it
    down and decide separately.
