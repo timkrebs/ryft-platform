@@ -6079,10 +6079,15 @@ account after each claim and drops excluded jobs before fetching. The import tra
 after a fetch. If the account was removed in the meantime, only the scrubbed lease is committed.
 
 Pass `--policy-in-force YYYY-MM-DD` on both preview and apply when the owner confirms that policy
-is in force. To release `recovery.checkin`, the date must be on or after 2026-12-17 and must have
-arrived on the local calendar. Omitting the argument holds check-in. If `GET /v1/config` is readable,
-its `privacy_policy_version` must match the supplied date. A 401 or 403 leaves the calendar and
-owner checks in effect. Other errors and invalid versions abort before writes.
+is in force. To release `recovery.checkin`, the confirmed policy version must be 2026-12-17 or later.
+The script reads that version's effective date from the English privacy page in the same checkout and
+requires exactly one `status: published` entry in its front matter. The effective date must arrive on the local
+calendar before release. An unpublished page or unreadable front matter holds check-in while the other flags
+proceed. Omitting the argument holds check-in and checks the effective date of privacy 2026-12-17.
+If `GET /v1/config` is readable, its `privacy_policy_version` must match the supplied version.
+The endpoint requires a user token. On 401 or 403 the script reports that it skipped the deployed
+policy check, so the owner's confirmation and the effective date determine whether check-in can be released.
+Other config errors and invalid deployed versions abort before writes.
 Add `--push` after the owner's device test of the five morning cases. `app.design_ryft` is
 retired (D439): the script puts it off for every account and no longer takes `--design-ryft`, so a
 stale command fails with a usage error before any request. The switch for the new design is
@@ -6194,6 +6199,11 @@ and an alert no device took is retried. The api logs `push registration supersed
 registration a signed-out account sent before the next account signed in on that install. If you held
 `push.enabled` off (`"enabled": false`) during setup, no server push is sent; enable it once sending works
 (D416).
+A morning alert no device took stays in `notifications_sent` with `devices = -1` (undelivered): the next
+morning check (every tick, 10:00–21:00 local) or the day's next scored event takes it over and sends it once,
+the scored text if the night arrived meanwhile (D435 → Hardening). `release claim` (warning, `category` and the
+error's `class` or `sqlstate` only, no account or day) is a give-back that failed; notify tries it again on the next
+tick. Several in a row mean the database is failing, not APNs.
 
 ## Apex site and apple-app-site-association
 

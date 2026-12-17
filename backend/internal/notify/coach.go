@@ -161,7 +161,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		grant: result.NutritionGrant,
 		mayGo: func() bool { return s.guardrailMayGo(&r, ev.Day) },
 	}
-	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
+	return s.deliverClaimed(ctx, &r, category, ev.Day, time.Time{}, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})

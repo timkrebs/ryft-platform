@@ -12,10 +12,10 @@ import styles from './prose.module.css';
  * A display formula. MathML is native in current browsers and read by screen readers.
  * `tex` is a string literal in a content file, rendered at build time (see renderFormula).
  */
-export function Formula({ tex }: { tex: string }) {
+export function Formula({ tex, className = styles.formula }: { tex: string; className?: string }) {
   const mathml = renderFormula(tex);
   // Wide formulas scroll sideways inside their box, which must then be reachable by keyboard.
-  return <div className={styles.formula} tabIndex={0} dangerouslySetInnerHTML={{ __html: mathml }} />;
+  return <div className={className} tabIndex={0} dangerouslySetInnerHTML={{ __html: mathml }} />;
 }
 
 /** The long-text frame: measure, rhythm, tables and links in the app's tokens. */

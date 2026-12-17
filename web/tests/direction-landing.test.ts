@@ -504,8 +504,8 @@ describe.skipIf(!built)('the built /preview', () => {
     }
   });
 
-  it('links only to live public pages, its own sections, or itself', () => {
-    const live = [
+  it('links to public pages, the Science preview and its own sections', () => {
+    const destinations = [
       '/',
       '/science',
       '/beta',
@@ -516,18 +516,19 @@ describe.skipIf(!built)('the built /preview', () => {
       '/licenses',
       '/impressum',
       '/preview',
+      '/preview/science',
     ];
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/preview';
       if (href!.startsWith('#')) continue;
-      expect(live, href).toContain(path);
+      expect(destinations, href).toContain(path);
     }
     // The drawn links: Join the beta and How to join to /beta, Explore the scores to #scores, Read the science.
     const p = page();
     yes(p, 'href="#scores"');
-    yes(p, /<a class="dx-button dx-button-primary" href="\/science">Read the science/);
+    yes(p, /<a class="dx-button dx-button-primary" href="\/preview\/science">Read the science/);
     expect(p.match(/href="\/beta"/g)!.length).toBeGreaterThanOrEqual(3);
-    for (const id of ['readiness', 'recovery', 'sleep', 'strain']) yes(p, `href="/science#${id}"`);
+    for (const id of ['readiness', 'recovery', 'sleep', 'strain']) yes(p, `href="/preview/science#${id}"`);
   });
 
   it('is served by the marketing CSP and no other: one CSP rule matches /preview', () => {
