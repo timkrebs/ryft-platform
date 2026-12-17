@@ -244,21 +244,13 @@ func TestRetryGivebackAndRegrantAsNotify(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details, steps) VALUES ($1, $2, NULL, '{"no_night": true}', 4200)`, a, day); err != nil {
 		t.Fatal(err)
 	}
-	dbNow := func() time.Time {
+	claim := func() (time.Time, bool) {
 		t.Helper()
-		var at time.Time
-		if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
-			t.Fatal(err)
-		}
-		return at
-	}
-	claim := func() bool {
-		t.Helper()
-		ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore)
+		at, ok, err := ns.ClaimNotificationAt(ctx, a, day, model.NotifyMorningScore)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return ok
+		return at, ok
 	}
 	listed := func() int {
 		t.Helper()
@@ -268,42 +260,59 @@ func TestRetryGivebackAndRegrantAsNotify(t *testing.T) {
 		}
 		return len(got)
 	}
-
-	// The held claim from before the failure goes back.
-	if !claim() {
-		t.Fatal("first claim")
-	}
-	failedAt := dbNow()
-	if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, false, failedAt); err != nil {
-		t.Fatal(err)
-	}
-	if !claim() {
-		t.Fatal("the retried release gave the held claim back")
-	}
-	// A claim made after the failure (a takeover) is left alone, as release and as undelivered mark.
-	for _, undelivered := range []bool{false, true} {
-		if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, undelivered, failedAt); err != nil {
+	retry := func(undelivered bool, gen time.Time) {
+		t.Helper()
+		if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, undelivered, gen); err != nil {
 			t.Fatal(err)
 		}
-		if claim() || listed() != 0 {
+	}
+
+	// The held claim of the same generation goes back.
+	gen1, ok := claim()
+	if !ok || gen1.IsZero() {
+		t.Fatal("first claim")
+	}
+	retry(false, gen1)
+	gen2, ok := claim()
+	if !ok || !gen2.After(gen1) {
+		t.Fatal("the retried release gave the held claim back", gen1, gen2)
+	}
+	// An older generation's retry leaves the newer claim alone, as release and as undelivered mark.
+	for _, undelivered := range []bool{false, true} {
+		retry(undelivered, gen1)
+		if _, ok := claim(); ok || listed() != 0 {
 			t.Fatalf("undelivered=%v: a newer claim was reopened", undelivered)
 		}
 	}
-	// A settled claim is left alone, whenever the failure was.
+	// Codex round 2 (Y1): the mark lands, its answer is lost, a takeover follows; the retry finds a new generation.
+	retry(true, gen2)
+	if listed() != 1 {
+		t.Fatal("the undelivered mark of the held generation is listed")
+	}
+	gen3, ok := claim()
+	if !ok || !gen3.After(gen2) {
+		t.Fatal("the takeover moves the generation", gen2, gen3)
+	}
+	retry(true, gen2)
+	if _, ok := claim(); ok || listed() != 0 {
+		t.Fatal("a retry of the old generation reopened the takeover")
+	}
+	// A settled claim is left alone, also by its own generation.
 	if err := ns.NotificationSent(ctx, a, day, model.NotifyMorningScore, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, true, dbNow()); err != nil {
-		t.Fatal(err)
-	}
-	if claim() || listed() != 0 {
+	retry(true, gen3)
+	if _, ok := claim(); ok || listed() != 0 {
 		t.Fatal("a settled claim was reopened")
 	}
-	if err := ns.RetryGiveback(ctx, a, day, model.NotifyCoachGuardrail, false, dbNow()); err == nil {
+	if err := ns.RetryGiveback(ctx, a, day, model.NotifyCoachGuardrail, false, gen3); err == nil {
 		t.Fatal("a guardrail release is not retried")
 	}
+	if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, false, time.Time{}); err == nil {
+		t.Fatal("a give-back without its generation is not retried")
+	}
 
-	// Undelivered, then a withdrawal and a new grant: not listed under the new grant.
+	// Undelivered, then a withdrawal and a new grant: neither listed nor taken over under the new grant (Y2).
 	if _, err := pool.Exec(ctx, `UPDATE notifications_sent SET devices = -1 WHERE user_id=$1 AND day=$2`, a, day); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +326,10 @@ func TestRetryGivebackAndRegrantAsNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	if listed() != 0 {
-		t.Fatal("a new grant does not send what was queued before the withdrawal")
+		t.Fatal("a new grant does not list what was queued before the withdrawal")
+	}
+	if _, ok := claim(); ok {
+		t.Fatal("a new grant does not take over what was queued before the withdrawal")
 	}
 }
 
@@ -445,7 +457,7 @@ func TestHoldHealthPushBindingAsNotify(t *testing.T) {
 	if err != nil || len(r.Tokens) != 1 {
 		t.Fatal(r, err)
 	}
-	release, grant, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil)
+	release, grant, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, time.Time{})
 	if err != nil || grant == nil {
 		t.Fatal(grant, err)
 	}
@@ -460,17 +472,22 @@ func TestHoldHealthPushBindingAsNotify(t *testing.T) {
 	if err := <-revoked; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil); !errors.Is(err, ErrConsentRequired) {
+	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, time.Time{}); !errors.Is(err, ErrConsentRequired) {
 		t.Fatalf("after the withdrawal: %v", err)
 	}
-	// A new grant: a delivery that began under the withdrawn one does not go on under it (class 1); a new one does.
+	// A new grant: a delivery that began under the withdrawn one does not go on under it (class 1), and neither
+	// does one whose claim is older than the new grant (claimed before the withdrawal); a new one does.
+	claimedAt := grant.GrantedAt
 	if err := st.GrantConsent(ctx, a, "2026-12-01", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], grant); !errors.Is(err, ErrConsentRequired) {
+	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], grant, time.Time{}); !errors.Is(err, ErrConsentRequired) {
 		t.Fatalf("the earlier grant's delivery after a new grant: %v", err)
 	}
-	release, again, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil)
+	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, claimedAt); !errors.Is(err, ErrConsentRequired) {
+		t.Fatalf("a claim older than the new grant: %v", err)
+	}
+	release, again, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, time.Time{})
 	if err != nil || again == nil || again.ID == grant.ID {
 		t.Fatal(again, err)
 	}

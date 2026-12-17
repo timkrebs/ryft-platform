@@ -210,7 +210,8 @@ func TestRetriedGiveBackNeverReopensANewerClaim(t *testing.T) {
 	ap.mu.Lock()
 	ap.down = false
 	ap.mu.Unlock()
-	s.Now = func() time.Time { return at(11, 5) }
+	// Codex round 2 (Y1): the takeover may come before notify even saw the error, so not by time but by the
+	// claim's generation: the event runs at the very same clock time as the failure.
 	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +303,92 @@ func TestTickSendsTheScoredMorningWithTheBriefWording(t *testing.T) {
 	if err := s.CheckMorning(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Your brief for today is ready." {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// Codex round 2 (Y2; class 1): a morning left undelivered under one grant, then a withdrawal and a new grant.
+// Neither the next scored event (a takeover) nor the next tick sends what was queued before the withdrawal.
+func TestUndeliveredMorningIsNotSentUnderANewGrant(t *testing.T) {
+	day := "2026-12-15"
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
+	rec, ready := 71, 69
+	s, st, ap := service(at(11, 0), model.NotificationPrefs{})
+	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+	st.morning = store.Morning{NoNight: true}
+	ap.down = true
+	_ = s.CheckMorning(t.Context())
+	if !st.undelivered[key(day, model.NotifyMorningScore)] {
+		t.Fatal("undelivered")
+	}
+	ap.mu.Lock()
+	ap.down = false
+	ap.mu.Unlock()
+	st.mu.Lock()
+	st.grantedAt = at(11, 10) // withdrawn and granted again
+	st.morning, st.nightArrived = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}, true
+	st.mu.Unlock()
+	s.Now = func() time.Time { return at(11, 15) }
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.CheckMorning(t.Context())
+	if a := alertsOf(t, ap); len(a) != 0 {
+		t.Fatalf("sent under the new grant: %+v", a)
+	}
+}
+
+// Codex round 2 (Y3; class 1): device B's binding changed, so its hold fails; a withdrawal and a new grant come
+// before device C. The delivery keeps device A's grant, so C is not sent to.
+func TestFailedHoldKeepsTheDeliverysGrant(t *testing.T) {
+	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
+	ended, strain := now.Add(-20*time.Minute), 11.2
+	s, st, ap := service(now, model.NotificationPrefs{})
+	st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain}
+	third := model.PushToken{DeviceID: uuid.New(), Token: "cccc", Env: tokens[0].Env, Locale: "en"}
+	st.recipient.Tokens = []model.PushToken{tokens[0], tokens[1], third}
+	st.move(tokens[1].Token)
+	st.regrantAt = 3 // the hold for C sees the new grant
+	if err := s.Handle(t.Context(), events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: st.recipient.ID,
+		SessionID: uuid.New(), Day: "2026-10-19"}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := alertsOf(t, ap); len(a) != 1 || ap.sent[0].Token != tokens[0].Token {
+		t.Fatalf("device A only: %d", len(a))
+	}
+}
+
+// flakyFlags fails the first fails flag reads.
+type flakyFlags struct {
+	*fakeStore
+	fails int
+}
+
+func (f *flakyFlags) Flags(ctx context.Context) ([]model.FeatureFlag, error) {
+	if f.fails > 0 {
+		f.fails--
+		return nil, errors.New("flags unavailable")
+	}
+	return f.fakeStore.Flags(ctx)
+}
+
+// Codex round 2 (Y4; classes 7 and 10): the brief wording cannot be read, so the tick sends nothing (not the
+// readiness to an account the brief is served to) and the next tick sends the brief prompt.
+func TestTickWaitsWhenTheBriefWordingCannotBeRead(t *testing.T) {
+	day := "2026-12-15"
+	rec, ready := 71, 69
+	s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
+	s.Coach = &coach.Coach{Policy: pushPolicy()}
+	s.St = &flakyFlags{fakeStore: st, fails: 1}
+	st.flags = []model.FeatureFlag{{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{st.recipient.ID}}}
+	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+	st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+	_ = s.CheckMorning(t.Context())
+	if len(ap.sent) != 0 || !st.undelivered[key(day, model.NotifyMorningScore)] {
+		t.Fatalf("nothing sent, the claim undelivered: %d %v", len(ap.sent), st.undelivered)
+	}
+	_ = s.CheckMorning(t.Context())
 	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Your brief for today is ready." {
 		t.Fatalf("%+v", a)
 	}

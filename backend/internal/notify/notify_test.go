@@ -189,9 +189,11 @@ type fakeStore struct {
 	undelivered  map[string]bool      // claims a failed send gave back undelivered (store.NotificationUndelivered)
 	releaseErr   error                // ReleaseNotification, NotificationUndelivered and RetryGiveback fail
 	releaseLands bool                 // with releaseErr: the write lands and only its answer is lost
-	claimedAt    map[string]time.Time // each claim's sent_at, from clock
+	claimedAt    map[string]time.Time // each claim's sent_at (its generation), from clock
+	stamps       int                  // writes that set a sent_at, so each is unique
 	clock        func() time.Time     // the service's clock
 	regrantAt    int                  // > 0: from this health hold on, the consent is a new grant (withdrawn and given again)
+	grantedAt    time.Time            // when the grant in force was made (zero: long before any claim)
 
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
@@ -245,26 +247,38 @@ func (f *fakeStore) StaleCandidates(context.Context, time.Time) ([]store.Recipie
 // ClaimNotification claims, or takes over a claim a failed send left undelivered (store.ClaimNotification).
 // In the fake, -1 is a claim held and not yet settled (the store writes 0 and keeps -1 for undelivered,
 // which the fake tracks in f.undelivered instead).
-func (f *fakeStore) ClaimNotification(_ context.Context, _ uuid.UUID, day, category string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.claims[key(day, category)]; ok && !f.undelivered[key(day, category)] {
-		return false, nil
-	}
-	delete(f.undelivered, key(day, category))
-	f.claims[key(day, category)] = -1
-	f.stamp(key(day, category))
-	return true, nil
+func (f *fakeStore) ClaimNotification(ctx context.Context, user uuid.UUID, day, category string) (bool, error) {
+	_, ok, err := f.ClaimNotificationAt(ctx, user, day, category)
+	return ok, err
 }
 
-// stamp is the claim's sent_at: set by a claim, a takeover and a settlement.
+// ClaimNotificationAt also returns the claim's generation. An undelivered claim older than the grant in force
+// (f.grantedAt) is not taken over.
+func (f *fakeStore) ClaimNotificationAt(_ context.Context, _ uuid.UUID, day, category string) (time.Time, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(day, category)
+	if _, ok := f.claims[k]; ok && (!f.undelivered[k] || f.grantedAt.After(f.claimedAt[k])) {
+		return time.Time{}, false, nil
+	}
+	delete(f.undelivered, k)
+	f.claims[k] = -1
+	f.stamp(k)
+	return f.claimedAt[k], true, nil
+}
+
+// stamp is the claim's sent_at: set by a claim, a takeover and a settlement, from the service's clock and
+// unique per write, as the database's now() is per transaction.
 func (f *fakeStore) stamp(k string) {
 	if f.claimedAt == nil {
 		f.claimedAt = map[string]time.Time{}
 	}
+	f.stamps++
+	at := time.Time{}
 	if f.clock != nil {
-		f.claimedAt[k] = f.clock()
+		at = f.clock()
 	}
+	f.claimedAt[k] = at.Add(time.Duration(f.stamps) * time.Microsecond)
 }
 func (f *fakeStore) ReleaseNotification(_ context.Context, _ uuid.UUID, day, category string) error {
 	f.mu.Lock()
@@ -296,15 +310,15 @@ func (f *fakeStore) markUndelivered(k string) {
 	}
 }
 
-// RetryGiveback touches only the claim still held unsettled since before failedAt (store.RetryGiveback).
-func (f *fakeStore) RetryGiveback(_ context.Context, _ uuid.UUID, day, category string, undelivered bool, failedAt time.Time) error {
+// RetryGiveback touches only the claim still held unsettled with the same generation (store.RetryGiveback).
+func (f *fakeStore) RetryGiveback(_ context.Context, _ uuid.UUID, day, category string, undelivered bool, claimedAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.releaseErr != nil {
 		return f.releaseErr
 	}
 	k := key(day, category)
-	if v, ok := f.claims[k]; !ok || v != -1 || f.undelivered[k] || f.claimedAt[k].After(failedAt) {
+	if v, ok := f.claims[k]; !ok || v != -1 || f.undelivered[k] || !f.claimedAt[k].Equal(claimedAt) {
 		return nil
 	}
 	if undelivered {
@@ -809,7 +823,7 @@ func TestSendAllWithoutTokensDoesNotTakeBindingSlot(t *testing.T) {
 	s.St = f
 	r := st.recipient
 	r.Tokens = nil
-	accepted, err, held := s.sendAll(t.Context(), &r, Refresh, apns.PushBackground, false, nil, nil)
+	accepted, err, held := s.sendAll(t.Context(), &r, Refresh, apns.PushBackground, false, time.Time{}, nil, nil)
 	if accepted != 0 || err != nil || held || len(f.trace) != 0 {
 		t.Fatalf("no devices: accepted = %d, err = %v, held = %t, trace = %v", accepted, err, held, f.trace)
 	}

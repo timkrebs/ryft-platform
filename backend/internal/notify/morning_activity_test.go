@@ -25,8 +25,9 @@ func (f *fakeStore) NoNightCandidates(context.Context, time.Time) ([]store.NoNig
 	var out []store.NoNightCandidate
 	for _, c := range f.noNight {
 		k := key(c.Day, model.NotifyMorningScore)
-		// As the store: a day without a claim while it has no night, or a claim given back undelivered.
-		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || f.undelivered[k] {
+		// As the store: a day without a claim while it has no night, or a claim given back undelivered under
+		// the grant in force.
+		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || (f.undelivered[k] && !f.grantedAt.After(f.claimedAt[k])) {
 			out = append(out, c)
 		}
 	}
@@ -67,51 +68,61 @@ func (f *fakeStore) ClaimActivity(ctx context.Context, user uuid.UUID, day strin
 // hold on the consent is withdrawn, and from the f.regrantAt-th it is a new grant (withdrawn and given
 // again); a hold given the delivery's earlier grant then refuses (store.TestHoldHealthPushBindingAsNotify
 // pins the lock and the grant).
-func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
-	current, err := f.healthGrant(grant)
+func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := f.HoldPushBinding(ctx, user, token)
-	return release, current, err
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
+}
+
+// heldWith is the store's answer: the grant with a hold, nothing with an error.
+func heldWith(current *model.Consent) func(func(), error) (func(), *model.Consent, error) {
+	return func(release func(), err error) (func(), *model.Consent, error) {
+		if err != nil {
+			return nil, nil, err
+		}
+		return release, current, nil
+	}
 }
 
 // healthGrant counts one health hold and returns the grant in force, or ErrConsentRequired when there is
-// none or it is not the delivery's grant.
-func (f *fakeStore) healthGrant(grant *model.Consent) (*model.Consent, error) {
+// none, it is not the delivery's grant, or (first device) it is newer than the claim.
+func (f *fakeStore) healthGrant(grant *model.Consent, claimedAt time.Time) (*model.Consent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.healthHolds++
 	if f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt {
 		return nil, store.ErrConsentRequired
 	}
-	current := &model.Consent{ID: 1}
+	current := &model.Consent{ID: 1, GrantedAt: f.grantedAt}
 	if f.regrantAt > 0 && f.healthHolds >= f.regrantAt {
-		current = &model.Consent{ID: 2}
+		current = &model.Consent{ID: 2, GrantedAt: f.grantedAt}
 	}
-	if grant != nil && grant.ID != current.ID {
+	if (grant != nil && grant.ID != current.ID) || (grant == nil && !claimedAt.IsZero() && current.GrantedAt.After(claimedAt)) {
 		return nil, store.ErrConsentRequired
 	}
 	return current, nil
 }
 
 // The wrapping fakes take their own binding hold after the same consent check.
-func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
-	current, err := f.healthGrant(grant)
+func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := f.HoldPushBinding(ctx, user, token)
-	return release, current, err
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
-func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
-	current, err := f.healthGrant(grant)
+func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
 	if err != nil {
 		return nil, nil, err
 	}
-	release, err := f.HoldPushBinding(ctx, user, token)
-	return release, current, err
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
 type alert struct {
