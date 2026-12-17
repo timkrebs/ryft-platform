@@ -67,7 +67,7 @@ HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpa
   with the new version and the site with the new page, and the `site` job's live check fails while
   ryftlab.de/privacy shows another version (the window is in `../docs/OPERATIONS.md`).
 - **Science numbers come from `../docs/SCORING.md` and `../docs/ARCHITECTURE.md`**, by
-  hand, for the model version in `content/science/meta.json`. A test fails when the
+  hand, for the model version in the front matter of `content/science/en.mdx` (`model:`). A test fails when the
   platform's model version moves.
 - **No medical claims.** RYFT is a wellness app, not a medical device; say so near scores.
 - **Locales** (web D27, amends D18). English is available everywhere. German is available for
