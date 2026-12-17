@@ -236,6 +236,8 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/de/privacy/2026-12-08', CACHE.pages],
       ['/privacy/2026-12-17', CACHE.pages],
       ['/de/privacy/2026-12-17', CACHE.pages],
+      ['/privacy/2026-12-22', CACHE.pages],
+      ['/de/privacy/2026-12-22', CACHE.pages],
       ['/de/privacy', germanServed.includes('/privacy') ? CACHE.pages : CACHE.german],
       ['/de/privacy/2026-10-20', CACHE.german],
       ['/de/x.png', CACHE.german],

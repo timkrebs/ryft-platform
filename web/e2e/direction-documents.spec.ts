@@ -8,7 +8,7 @@ const PAGES = [
     path: `/preview/${doc}`,
     locale: 'en' as const,
   })),
-  { path: '/preview/de/privacy/2026-12-17', locale: 'de' as const },
+  { path: '/preview/de/privacy/2026-12-22', locale: 'de' as const },
   { path: `/preview/de/support/${germanSupport.version}`, locale: 'de' as const },
 ];
 const VIEWPORTS = [

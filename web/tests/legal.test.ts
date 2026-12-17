@@ -86,15 +86,16 @@ describe('legal content', () => {
     );
   });
 
-  // D440: English 2026-12-17 (the beta-scope text) is in force from 16 December 2026 (the owner moved the
-  // effective day forward; the version ID stays); German stays a draft.
-  it('serves the published English 2026-12-17 policy and keeps the German one a draft', async () => {
-    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-16' };
+  // English 2026-12-22 (the beta scope with the training import and drinks by NFC tag) is in force from
+  // 22 December 2026; German stays a draft.
+  it('serves the published English 2026-12-22 policy and keeps the German one a draft', async () => {
+    const published = { version: '2026-12-22', status: 'published', effective: '2026-12-22' };
     expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
-    expect((await loadLegal('en', 'privacy', '2026-12-08')).data).toMatchObject({
-      version: '2026-12-08',
+    expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
+      version: '2026-12-17',
       status: 'published',
+      effective: '2026-12-16',
     });
     const draft = { status: 'draft', effective: null };
     expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
@@ -105,19 +106,11 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
   });
 
-  // The next version, for the training import and drinks by NFC tag: the owner approves the wording and
-  // puts it in force. The step that does so replaces this test.
-  describe('the privacy draft for the training import and drinks by NFC tag', () => {
-    const draft = 'privacy/2026-12-22.mdx';
-    const questions = (locale: string) => read(locale, draft).content.match(/<Todo>\[OWNER: /g) ?? [];
-
-    it.each(locales)('is a draft without an effective date in %s', (locale) => {
-      const front = { version: '2026-12-22', status: 'draft', effective: null };
-      expect(read(locale, draft).data).toMatchObject(front);
-    });
+  describe('privacy 2026-12-22, the training import and drinks by NFC tag', () => {
+    const text = 'privacy/2026-12-22.mdx';
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
-      const body = read(locale, draft).content.split(/^(?:Changed|Geändert) /m)[0];
+      const body = read(locale, text).content.split(/^(?:Changed|Geändert) /m)[0];
       expect(body).toMatch(/\*\*(?:Training import|Trainingsimport)\.\*\*/);
       expect(body).toMatch(/\*\*(?:Drinks and NFC tags|Getränke und NFC-Tags)\.\*\*/);
       // The owner's answers of 2026-12-17: the source app stays unnamed, and the erasure covers imports.
@@ -127,13 +120,20 @@ describe('legal content', () => {
       expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
     });
 
-    it('asks the owner the same questions in both languages', () => {
-      expect(questions('en').length).toBeGreaterThan(0);
-      expect(questions('de')).toHaveLength(questions('en').length);
+    it('names the same erasure scope in the German support page', () => {
+      const scope =
+        'deine Getränke und NFC-Tags, deine importierten Trainingsdaten und das Körpergewicht darin, dein Geschlecht und dein Gewicht (Art. 17 Abs. 1 lit. b DSGVO)';
+      expect(read('de', text).content).toContain(scope);
+      expect(read('de', 'support.mdx').content).toContain(scope);
+    });
+
+    // Fails on purpose while an owner's question is open: a text with a marker must not go live.
+    it.each(locales)('has no open question to the owner in %s', (locale) => {
+      expect(read(locale, text).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
     });
   });
 
-  it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
+  it.each(locales)('keeps the core beta scope in the %s text of 2026-12-17', (locale) => {
     const { content } = read(locale, 'privacy/2026-12-17.mdx');
     expect(content).toMatch(/morning check-in|Morgen-Check-in/i);
     expect(content).toMatch(/athlete status|Athletenstatus/i);
@@ -145,7 +145,7 @@ describe('legal content', () => {
     );
   });
 
-  it.each(locales)('describes earlier imports, sync analytics and deletion in the %s draft', (locale) => {
+  it.each(locales)('describes earlier imports, sync and deletion in the %s text of 2026-12-17', (locale) => {
     const { content } = read(locale, 'privacy/2026-12-17.mdx');
     expect(content).not.toMatch(/you can import training history|Trainingsverlauf und Pläne kannst du/i);
     expect(content).not.toMatch(/an import that has not been sent|ein Import, der noch nicht gesendet/i);
@@ -274,7 +274,7 @@ describe('legal content', () => {
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
   const company = 'RYFT Lab UG (haftungsbeschränkt) i. G.';
-  const { content: draft } = read(locale, 'privacy/2026-12-17.mdx');
+  const { content: draft } = read(locale, 'privacy/2026-12-22.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
   it('identifies the provider and credits the photographs in the December 11 imprint', () => {

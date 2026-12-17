@@ -478,7 +478,7 @@ func TestHydrationRecoveryRejectsQueuedRevisions(t *testing.T) {
 func TestHydrationConsentMustNameHydration(t *testing.T) {
 	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn, config.ModeOff} {
 		t.Run(string(mode), func(t *testing.T) {
-			const oldPolicy, namingPolicy = "2026-12-01", "2026-12-08"
+			const oldPolicy, namingPolicy = "2026-12-17", "2026-12-22"
 			var h *handler
 			rig := newNutritionRig(t, func(handler *handler) {
 				h = handler

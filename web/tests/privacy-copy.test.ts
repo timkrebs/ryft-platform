@@ -164,6 +164,10 @@ it('the withdrawal answer carries the consent withdrawal details of privacy §8'
   expect(withdrawal.a).toContain('without deleting the account');
   expect(withdrawal.a).toContain('support@ryftlab.de');
   expect(withdrawal.a).toContain(`within ${period}`);
+  // What the erasure covers, word for word: drinks, NFC tags and imported training since 2026-12-22.
+  const erased = capture(policy, /: (we erase it, [^.]+ within one month)/);
+  expect(erased).toMatch(/your drinks and NFC tags, your imported training and the body weight in it/);
+  expect(withdrawal.a).toContain(erased);
 });
 
 it.each([
@@ -178,8 +182,10 @@ it.each([
     policy,
     /a JSON file of (your account, days, workouts and training sessions and what you added by hand)/,
   );
-  // §9 (2026-12-17) names the journal and morning check-ins; the copy may name more kept from earlier versions.
-  expect(policy).toContain('anything else, such as the journal or morning check-ins, on request');
+  // §9 (2026-12-22) also names exercises, sets and plans and the drinks; the copy names examples.
+  expect(policy).toContain(
+    'anything else, such as exercises, sets and plans, the journal, morning check-ins or your drinks and NFC tags, on request',
+  );
   expect(copy).toContain(held);
   expect(copy).toContain('such as the journal, morning check-ins');
   expect(copy).toContain('heart-rate minutes outside sleep');
@@ -194,7 +200,9 @@ it('German support names what the export holds and what is on request, as privac
     policy,
     /eine JSON-Datei mit (deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben)/,
   );
-  expect(policy).toContain('alles Weitere, etwa das Tagebuch oder Morgen-Check-ins, auf Anfrage');
+  expect(policy).toContain(
+    'alles Weitere, etwa Übungen, Sätze und Pläne, das Tagebuch, Morgen-Check-ins oder deine Getränke und NFC-Tags, auf Anfrage',
+  );
   const copy = [...de.legal.steps.export.items, ...de.legal.steps.delete.items].join(' ');
   expect(copy).toContain(held);
   expect(copy).toContain('etwa das Tagebuch, Morgen-Check-ins');

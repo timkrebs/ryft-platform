@@ -19,8 +19,8 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 		t.Fatalf("%s is missing PRIVACY_POLICY_VERSION=YYYY-MM-DD", configPath)
 	}
 	version := string(match[1])
-	if version != "2026-12-17" {
-		t.Fatalf("privacy policy in force = %s, want 2026-12-17 (D440)", version)
+	if version != "2026-12-22" {
+		t.Fatalf("privacy policy in force = %s, want 2026-12-22", version)
 	}
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
 	if err != nil {
@@ -43,14 +43,14 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 		{"athlete status", NamesAthleteStatus, true},
 		{"RYFT Age (including heart-zone minutes)", NamesRyftAge, true},
 		{"sex in Strain", NamesSexInStrain, true},
-		{"training import", NamesTrainImport, false},
+		{"training import", NamesTrainImport, true},
+		{"hydration", NamesHydration, true},
 		{"food diary", NamesFoodDiary, false},
 		{"direct connections", NamesDirectConnections, false},
 		{"coach brief", NamesCoachBrief, false},
 		{"coach decisions", NamesCoachDecisions, false},
 		{"nutrition pilot", NamesNutritionPilot, false},
 		{"sex in coaching", NamesSexInCoaching, false},
-		{"hydration", NamesHydration, false},
 		{"public meal photos", NamesMealPhotoPublic, false},
 		{"meal-photo AI on Anthropic", func(v string) bool { return NamesMealPhotoAI(v, MealPhotoRouteAnthropic) }, false},
 		{"meal-photo AI on Vertex", func(v string) bool { return NamesMealPhotoAI(v, MealPhotoRouteVertex) }, false},
@@ -60,12 +60,11 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 			if feature.want {
 				verb = "names"
 			}
-			t.Errorf("the text in force (D440) %s %s; changing it needs a new privacy version", verb, feature.name)
+			t.Errorf("the text in force %s %s; changing it needs a new privacy version", verb, feature.name)
 		}
 	}
 
-	// Keep the scope of every earlier published grant, including 2026-12-08,
-	// which names all three uses the policy in force leaves out.
+	// Keep the scope of every earlier published grant: 2026-12-08 names all three uses, 2026-12-17 (D433) none.
 	for _, earlier := range published {
 		if earlier >= version {
 			continue
@@ -78,7 +77,7 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 			{"hydration", "2026-12-08", NamesHydration},
 			{"training import", "2026-10-26", NamesTrainImport},
 		} {
-			if got, want := feature.names(earlier), earlier >= feature.first; got != want {
+			if got, want := feature.names(earlier), earlier >= feature.first && earlier != "2026-12-17"; got != want {
 				t.Errorf("published grant %s names %s = %t, want %t", earlier, feature.name, got, want)
 			}
 		}
