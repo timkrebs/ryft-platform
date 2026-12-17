@@ -1049,6 +1049,7 @@ case "$method $host $path" in
       [ -z "$encoding" ] && [ -z "$binary" ] && [ -n "$data" ] || exit 1
       [ -f "$CURL_LOG.page" ] && [ "$data" = "$(cat "$CURL_LOG.page")" ] || exit 1
       status=${FAKE_PLAIN_STATUS:-200}
+      if [ "${FAKE_PLAIN_WRONG_DAY:-}" = 1 ]; then body='{"days_touched": [], "note": "S3CRET"}'; fi
     fi ;;
   "GET api.fake.test /v1/days/"*)   # FAKE_K2: the rest of the score; FAKE_K2_LATE=n: no drivers in the first n answers
     drivers=${FAKE_K2-', "drivers": []'}
@@ -1147,7 +1148,7 @@ contract_fails 'GET /v1/me/sync: import_coverage.heart_rate_days is bool, want i
 contract_fails 'GET /v1/me/sync: import_coverage.complete is int, want bool' FAKE_K3="{\"import_coverage\": {$coverage, \"heart_rate_days\": 0, \"complete\": 1}}"
 contract_fails 'GET /v1/me/sync: import_coverage.from is not a YYYY-MM-DD day' \
   FAKE_K3='{"import_coverage": {"from": "S3CRET", "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true}}'
-contract_fails "GET /v1/me/sync: the request failed (a 403: the serving api's smoke allowlist lacks the route)" FAKE_K3_STATUS=403
+contract_fails "GET /v1/me/sync: the request failed (curl's line above has the status; if 403, the serving api's smoke allowlist lacks the route)" FAKE_K3_STATUS=403
 
 # Either probe can fail the smoke. A failed gzip probe prevents the plain POST.
 for failure in FAKE_GZIP_STATUS=415 FAKE_GZIP_STATUS=302 FAKE_GZIP_WRONG_DAY=1; do
@@ -1158,6 +1159,9 @@ done
 smoke_fake FAKE_PLAIN_STATUS=400 && { echo 'smoke-prod passed with a failed plain probe' >&2; exit 1; }
 [ "$(grep '^POST' "$tmp/api.log")" = "$sync_posts" ]
 grep -qF '✗ smoke-prod: POST /v1/sync' "$tmp/run.out"
+# A plain sync that missed today fails without printing its answer (smoke_fake looks for S3CRET).
+smoke_fake FAKE_PLAIN_WRONG_DAY=1 && { echo 'smoke-prod passed with a plain sync that missed today' >&2; exit 1; }
+grep -qE '^✗ smoke-prod: the sync did not touch [0-9-]+$' "$tmp/run.out"
 
 cat > "$tmp/fake/gzip" <<'SH'
 #!/usr/bin/env bash

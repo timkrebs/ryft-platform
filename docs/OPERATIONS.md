@@ -3398,7 +3398,9 @@ Alerting; the dashboard RYFT · Overview) for 30 minutes. What each outcome leav
   notify, scoring) and failed: check `status.traffic` of the four (step 8's loop, and the run's
   summary), then run `make smoke-prod` once yourself against that state (step 9's environment). The
   new revisions stay, unrouted, until the next deploy. If the recorded revisions predate D286, the
-  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below).
+  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below). If the recorded api predates
+  #434, main's smoke ends with `contract, GET /v1/me/sync: the request failed` (403) although that api is
+  healthy: run `make smoke-prod` from a checkout of that revision's own commit.
 
 Merges close together are safe. A run deploys only while its commit is main's head (checked
 when `ci-ok` is found and again before `migrate`), so an older commit never deploys over a newer
@@ -3658,7 +3660,9 @@ By traffic:
    not a failed rollback. The next push then stops as "bootstrap pending": dispatch
    `gh workflow run deploy.yml --ref main -R "$R"` (it runs the bootstrap check by itself, **The smoke
    authentication**), and its post-rollout smoke runs as always. Once #248 has written meal labels,
-   don't roll the api back to such a revision at all (**The D285 floor**).
+   don't roll the api back to such a revision at all (**The D285 floor**). An api revision from before
+   #434 refuses `GET /v1/me/sync` to the smoke token (403, `contract, GET /v1/me/sync: the request failed`):
+   that is expected too. Run the smoke from a checkout of that revision's own commit.
 5. Merge the fix or the revert. With the hold set, nothing deploys. Delete the hold and run
    `deploy.yml` by hand. That deploy ends the traffic pin.
 

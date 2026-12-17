@@ -171,7 +171,7 @@ contract() {   # me|day|sync url → the checker's line: the fields it read (0),
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep 2
     if ! body=$(call "$2"); then
-      said="the request failed (a 403: the serving api's smoke allowlist lacks the route)"
+      said="the request failed (curl's line above has the status; if 403, the serving api's smoke allowlist lacks the route)"
     elif said=$(printf '%s' "$body" | python3 -I "$HERE/lib/smoke_contract.py" "$1"); then
       echo "$said"
       return 0
