@@ -127,9 +127,19 @@ describe('legal content', () => {
       expect(read('de', 'support.mdx').content).toContain(scope);
     });
 
-    // Fails on purpose while an owner's question is open: a text with a marker must not go live.
+    // A text with an open question must not go live.
     it.each(locales)('has no open question to the owner in %s', (locale) => {
       expect(read(locale, text).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
+    });
+
+    // The owner's answer of 2026-12-17: the app's export carries the drinks and the tags.
+    it('says in both languages that drinks and NFC tags are in the export file', () => {
+      expect(read('en', text).content).toContain(
+        'Your drinks and the settings of your NFC tags (a sticker or, later, a bottle with a tag) are in the JSON file too.',
+      );
+      expect(read('de', text).content).toContain(
+        'Deine Getränke und die Einstellungen deiner NFC-Tags (ein Sticker oder später eine Flasche mit NFC-Tag) sind ebenfalls in der JSON-Datei.',
+      );
     });
   });
 

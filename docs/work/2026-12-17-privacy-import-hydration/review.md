@@ -26,7 +26,7 @@ workouts (§3 logs, EN). It also found no erasure runbook: gap 9 in `api-check.m
 | # | Severity | Finding | Outcome |
 | --- | --- | --- | --- |
 | 1 | blocker | §7 says no drink times are sent, but every event carries the time of the action | fixed |
-| 2 | blocker | §9 still has the `[OWNER: …]` marker | open on purpose, the owner's answer; the publishing PR's tests fail until it is gone |
+| 2 | blocker | §9 still has the `[OWNER: …]` marker | fixed: the owner answered on 17 Dec that the app's export carries them, and the marker is gone |
 | 3 | blocker | §8's erasure is not in the code | the erasure PR, before the text is in force |
 | 4 | should fix | §5 gives no purpose for drinks | fixed |
 | 5 | should fix | §3: after a sign-out the app may not find its Apple Health entries | fixed; the app change must confirm it |

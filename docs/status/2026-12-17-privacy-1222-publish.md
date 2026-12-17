@@ -6,9 +6,12 @@
   import, hydration, profile body, athlete status, RYFT Age and sex in Strain, and for nothing else.
   `beta_flags.py` turns `train.import` and `hydration.enabled` on once that version is in force, and runs from stdin.
   The page an NFC tag opens, the homepage's withdrawal answer and the German support page follow the new text.
-- **Open.** The question in §9 (copies of drinks and NFC tags on request): two web tests fail until its marker is gone
-  from both texts. Also before the merge: the lawyer's review, the erasure (#432), and the app release that deletes its
-  list of Apple Health entries and knows `2026-12-22`. A decision number is needed from the head architect.
+- **Decision.** D443. §9's question is answered: drinks and NFC tags are in the app's export.
+- **Open.** The owner approves the sentences in
+  `docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`: §8, §9's list, the homepage and the
+  support pages still say that health data stays after a withdrawal until the user asks. Also before the merge: the
+  lawyer's review, the erasure (#432, D442), and the app release that exports drinks and tags, deletes its list of
+  Apple Health entries, says what a withdrawal erases, and knows `2026-12-22`.
 - **Deploy.** `docs/OPERATIONS.md` → **Going live with privacy 2026-12-22**: pause grants, the smoke account's consent,
   merge, check, reopen grants, then `python3 -I scripts/beta_flags.py --policy-in-force 2026-12-22` and the same with
   `--apply`.

@@ -89,7 +89,7 @@ const (
 const FlagSyncFitnessTypes = "sync.fitness_types"
 
 // The 2026-12-17 privacy text was narrowed to the beta's scope before publication
-// (D433) and took effect with D440. 2026-12-22 adds the training import and hydration to
+// (D433) and took effect with D440. 2026-12-22 (D443) adds the training import and hydration to
 // that scope and nothing else. The naming lists below match both texts.
 
 // Training file import is described from October 26, left out by 2026-12-17 and described again by 2026-12-22.

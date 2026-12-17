@@ -5164,11 +5164,14 @@ Data stored under 2026-12-08 stays; reads, exports and every `DELETE` keep worki
 **Going live with privacy 2026-12-22 (the beta scope with the training import and hydration).** Before the merge,
 all of these are done:
 
-- The question in §9 is answered: the marker is gone from the English and the German text. The web tests fail until then.
+- §8 and §9, the homepage, the support pages and the app say what the server does: a withdrawal erases the health data
+  by itself (D442), and drinks and NFC tags are in the app's export. The sentences still to change are in
+  `docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`; the owner approves them.
 - The lawyer has reviewed the text. A change to it after the merge is a new version.
-- The operator's erasure of health data is live (**Erasure by email**). §8 promises it for drinks, NFC tags and imports.
-- The app release is out that deletes its list of Apple Health entries at sign-out and account deletion (§8) and
-  carries `2026-12-22` in its own version lists. An older app does not offer the crash-report choice for this version.
+- The erasure of health data (#432, D442) is deployed. It starts to run by itself with this version.
+- The app release is out that deletes its list of Apple Health entries at sign-out and account deletion (§8), exports
+  drinks and NFC tags (§9), says before a withdrawal that the health data is erased, and carries `2026-12-22` in its own
+  version lists. An older app does not offer the crash-report choice for this version.
 
 Then, in this order, from 01:00 Berlin time on 22 December 2026, never earlier. CI does not check the date: an early
 merge publishes "In force since 22 December 2026" while the Sentry gate stops the services' rollout. If the merge is on
