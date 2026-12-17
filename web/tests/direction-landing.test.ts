@@ -108,6 +108,7 @@ describe('Direction studio', () => {
     const text = html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
     it(locale + ' shows the complete Today export with an external sample caption', () => {
       expect(html).not.toMatch(/dl-(today|brief|target|recovery|sleep)\b/);
+      expect(html).toContain('class="dl-detail" aria-hidden="true"');
       expect(html).toContain('/studio/stride-portrait-800.avif');
       expect(html).toContain('/studio/stride-1920.avif');
       for (const chart of ['dl-hrv', 'dl-gauge', 'dl-timeline', 'dl-stages', 'dl-log'])

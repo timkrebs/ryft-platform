@@ -73,6 +73,16 @@ const segments = [
   [1, 84, 4],
 ];
 
+function PulseBars() {
+  return (
+    <svg className="dl-hrv" viewBox="0 0 280 72" aria-hidden="true">
+      {[11, 21, 15, 28, 21, 38, 33, 19, 29, 44, 32, 47, 37, 55, 43, 59, 48, 70].map((h, i) => (
+        <rect key={i} x={i * 16} y={72 - h} width={8} height={h} rx={4} />
+      ))}
+    </svg>
+  );
+}
+
 function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }) {
   const [label, value] = c.scores[id];
   return (
@@ -81,11 +91,7 @@ function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }
       <strong>{value}</strong>
       {id === 'recovery' ? (
         <>
-          <svg className="dl-hrv" viewBox="0 0 280 72" aria-hidden="true">
-            {[11, 21, 15, 28, 21, 38, 33, 19, 29, 44, 32, 47, 37, 55, 43, 59, 48, 70].map((h, i) => (
-              <rect key={i} x={i * 16} y={72 - h} width={8} height={h} rx={4} />
-            ))}
-          </svg>
+          <PulseBars />
           <div>HRV 68 ms · +9% {c.week}</div>
         </>
       ) : id === 'strain' ? (
@@ -156,18 +162,20 @@ function Scores({ copy: c }: Content) {
             </Fragment>
           ))}
         </div>
-        {scores.map((id) => (
-          <div key={id} id={id + '-panel'} className="dl-score-panel">
-            <ScoreArt id={id} copy={c} />
-            <div className="dl-interpretation">
-              <p>{c.scores[id][2]}</p>
-              <a href={'/preview/science#' + id}>
-                {c.formula}
-                <Icon name="right" />
-              </a>
+        <div className="dl-panels">
+          {scores.map((id) => (
+            <div key={id} id={id + '-panel'} className="dl-score-panel">
+              <ScoreArt id={id} copy={c} />
+              <div className="dl-interpretation">
+                <p>{c.scores[id][2]}</p>
+                <a href={'/preview/science#' + id}>
+                  {c.formula}
+                  <Icon name="right" />
+                </a>
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
         <small>{c.wellness}</small>
       </fieldset>
     </section>
@@ -263,15 +271,25 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           </Button>
         </div>
         <div className="dl-stage">
-          <Photo id="stride" alt={c.runner} sizes="75vw" />
+          <Photo id="stride" alt={c.runner} sizes="min(58vw, 835px)" />
           <figure className="dl-device">
             <Photo
               id="today-pro"
               alt={c.todayAlt}
-              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(184px, 21vw, 310px)"
+              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(184px, min(22.5vw, 36svh), 330px)"
             />
             <figcaption>{c.previewCaption}</figcaption>
           </figure>
+          <div className="dl-detail" aria-hidden="true">
+            <div className="dl-snapshot">
+              <b>{c.scores.recovery[0]}</b>
+              <strong>
+                82<span>%</span>
+              </strong>
+              <PulseBars />
+              <div>HRV 68 ms · +9%</div>
+            </div>
+          </div>
         </div>
       </section>
       <Scores copy={c} />

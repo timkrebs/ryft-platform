@@ -28,8 +28,8 @@ for (const [path, alternate] of [
 }
 
 for (const path of ['/preview', '/preview/de']) {
-  for (const width of [320, 390, 768, 1024, 1440]) {
-    test(`photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
+  for (const width of [320, 390, 759, 760, 768, 1024, 1440]) {
+    test(`sticky photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
       test.skip(isMobile, 'Explicit sizes cover narrow and wide layouts.');
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -40,35 +40,66 @@ for (const path of ['/preview', '/preview/de']) {
       const home = nav.locator('.dx-nav-home');
       const beta = nav.locator('.dx-button');
       const language = nav.locator('[hreflang]');
-      await expect(header).toHaveCSS('position', 'absolute');
-      await expect(nav).toHaveCSS('box-shadow', 'none');
-      await expect(nav).toHaveCSS('backdrop-filter', 'none');
-      await expect(nav).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-      expect(await nav.evaluate((el) => getComputedStyle(el, '::before').content)).toBe('none');
+      const links = nav.locator('.dx-nav-links a');
+      await expect(header).toHaveCSS('position', 'sticky');
+      await expect(nav).toHaveCSS('backdrop-filter', /blur/);
+      const glass = await nav.evaluate((el) => {
+        const tint = getComputedStyle(el, '::before');
+        const edge = getComputedStyle(el, '::after');
+        return [tint.backgroundColor, tint.opacity, edge.borderTopStyle, edge.borderTopColor];
+      });
+      expect(glass).toEqual(['rgb(21, 21, 21)', '0.8', 'solid', 'rgb(255, 255, 255)']);
+      await expect(links).toHaveText(
+        path === '/preview'
+          ? ['How it works', 'Science', 'FAQ']
+          : ["So funktioniert's", 'Wissenschaft', 'FAQ'],
+      );
+      await expect(links.nth(1)).toHaveAttribute('href', '/preview/science');
       expect(await header.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
       const bounds = (await hero.boundingBox())!;
       expect(bounds.x).toBe(0);
       expect(bounds.y).toBe(0);
       expect(bounds.width).toBe(width);
-      const gutter = Math.max(20, width * 0.05, (width - 1280) / 2);
+      const bar = (await nav.boundingBox())!;
+      expect(bar.x).toBeGreaterThanOrEqual(12);
+      expect(bar.x + bar.width / 2).toBeCloseTo(width / 2, 0);
+      expect(bar.y).toBe(width < 760 ? 12 : 20);
+      expect(bar.height).toBe(width < 760 ? 100 : 68);
+      const bottom = bar.y + bar.height;
       const logoBox = (await home.boundingBox())!;
       const betaBox = (await beta.boundingBox())!;
-      expect(logoBox.x).toBeCloseTo(gutter, 0);
-      expect(width - betaBox.x - betaBox.width).toBeCloseTo(gutter, 0);
-      expect(logoBox.x + logoBox.width).toBeLessThan((await language.boundingBox())!.x);
-      expect(betaBox.height).toBeGreaterThanOrEqual(44);
-      await expect(language).toBeInViewport({ ratio: 1 });
-      for (const link of [home, language, ...(await nav.locator('.dx-nav-links a:visible').all())]) {
+      const langBox = (await language.boundingBox())!;
+      const first = (await links.first().boundingBox())!;
+      const last = (await links.last().boundingBox())!;
+      expect((first.x + last.x + last.width) / 2).toBeCloseTo(width / 2, 0);
+      expect(logoBox.x + logoBox.width).toBeLessThan(langBox.x);
+      expect(langBox.x + langBox.width).toBeLessThan(betaBox.x);
+      if (width < 760) {
+        expect(first.y).toBeGreaterThanOrEqual(betaBox.y + betaBox.height);
+      } else {
+        expect(first.x).toBeGreaterThan(logoBox.x + logoBox.width);
+        expect(last.x + last.width).toBeLessThan(langBox.x);
+      }
+      for (const link of await nav.locator('a').all()) {
+        await expect(link).toBeInViewport({ ratio: 1 });
+        const rect = (await link.boundingBox())!;
+        expect(rect.x).toBeGreaterThan(bar.x);
+        expect(rect.x + rect.width).toBeLessThan(bar.x + bar.width);
+        expect(rect.height).toBeGreaterThanOrEqual(44);
+        expect(rect.y + rect.height).toBeLessThan(bottom);
+      }
+      for (const link of [home, language, ...(await links.all())]) {
         await expect(link).toHaveCSS('color', 'rgb(255, 255, 255)');
       }
       await expect(beta).toHaveCSS('background-color', 'rgb(209, 250, 56)');
       await page.screenshot({ path: info.outputPath('navigation.png') });
       await page.keyboard.press('Tab');
       await expect(page.locator('.dx-skip')).toBeFocused();
-      for (const link of await nav.locator('a:visible').all()) {
+      for (const link of await nav.locator('a').all()) {
         await page.keyboard.press('Tab');
         await expect(link).toBeFocused();
         await expect(link).toHaveCSS('outline-style', 'solid');
+        await expect(link).toHaveCSS('outline-color', 'rgb(255, 255, 255)');
         await expect(link).toBeInViewport({ ratio: 1 });
       }
       // A solid outline alone can still disappear on Carbon if the shared
@@ -87,8 +118,22 @@ for (const path of ['/preview', '/preview/de']) {
       await expect(science).toBeFocused();
       await expect(science).toHaveCSS('outline-style', 'solid');
       await expect(science).toHaveCSS('outline-color', 'rgb(209, 250, 56)');
-      await page.locator('#how').evaluate((el) => el.scrollIntoView());
-      await expect(header).not.toBeInViewport();
+      expect((await science.boundingBox())!.y).toBeGreaterThan(bottom);
+      // A fragment updates the URL before smooth scrolling reaches its target.
+      const smooth = width === 390 || width === 1440;
+      if (smooth) await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect(page.locator('html')).toHaveCSS('scroll-behavior', smooth ? 'smooth' : 'auto');
+      for (const id of ['faq', 'how']) {
+        await nav.locator(`[href="#${id}"]`).click();
+        await expect(page).toHaveURL(path + '#' + id);
+        const section = page.locator('#' + id);
+        await expect
+          .poll(async () => Math.abs((await section.boundingBox())!.y - bottom - 16))
+          .toBeLessThan(1);
+        expect(await nav.boundingBox()).toEqual(bar);
+        await page.screenshot({ path: info.outputPath(id + '-navigation.png') });
+      }
+      if (smooth) await page.emulateMedia({ reducedMotion: 'reduce' });
       const training = page.locator('.dl-training');
       const photo = training.locator('.dl-photo img');
       const bench = training.locator('.dl-bench');

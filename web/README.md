@@ -39,6 +39,11 @@ From `web/`, run `npm run build` then `npm run preview`. Review [English](http:/
 and [German](http://localhost:4321/preview/de). Use the Hosting emulator below to check headers
 and redirects. The preview is noindex and accessible by URL. It has no access control.
 
+Check the sticky bar over the hero and the light sections. Below 760px, How it works, Science
+and FAQ share a second row. Follow the How it works and FAQ links in each language and check
+that the headings and keyboard focus clear the bar. With reduced motion enabled, anchor jumps
+are immediate and the hero and score charts stay still. Navigation works without JavaScript.
+
 The [photo manifest](config/direction-landing.json) records the local originals. Regenerate the
 derivatives with `node scripts/direction-landing.mjs /path/to/ryft-web-bilder` and the share
 cards with `npm run og:direction` using Playwright Chromium. Keep originals outside the repo.

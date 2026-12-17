@@ -3,9 +3,15 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
   test('score selection with ' + reducedMotion, async ({ page }) => {
     await page.emulateMedia({ reducedMotion });
     await page.goto('/preview');
-    expect(await page.locator('.dl-hero').evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(
-      0,
-    );
+    const active = reducedMotion === 'no-preference';
+    await expect(page.locator('html.direction')).toHaveCSS('scroll-behavior', active ? 'smooth' : 'auto');
+    for (const selector of ['.dl-intro h1', '.dl-stage > picture img', '.dl-device picture']) {
+      const target = page.locator(selector);
+      expect(await target.evaluate((el) => getComputedStyle(el).animationName !== 'none')).toBe(active);
+      await expect(target).toHaveCSS('opacity', '1');
+    }
+    if (!active)
+      expect(await page.locator('main').evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
     await page.locator('.dl-options label').last().click();
     const panel = page.locator('.dl-score-panel').last();
     await expect(panel).toBeVisible();

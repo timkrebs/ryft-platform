@@ -24,12 +24,14 @@ export function SkipLink({ locale = 'en' }: { locale?: Locale }) {
 export function DirectionNav({
   home,
   how,
+  faq,
   locale = 'en',
   alternate,
   open = BETA_OPEN,
 }: {
   home: string;
   how?: string;
+  faq?: string;
   locale?: Locale;
   alternate?: string;
   open?: boolean;
@@ -50,6 +52,11 @@ export function DirectionNav({
           <li>
             <a href="/preview/science">{t.nav.science}</a>
           </li>
+          {faq && (
+            <li>
+              <a href={faq}>{t.direction.faq}</a>
+            </li>
+          )}
         </ul>
         <div className="dx-nav-actions">
           {alternate && (

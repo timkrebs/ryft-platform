@@ -26,7 +26,9 @@ function atRulesAbove(node: Node) {
 function expectGuards(node: Node) {
   const guards = atRulesAbove(node).map(({ name, params }) => `${name} ${params}`);
   expect(guards, node.toString()).toContain('media (prefers-reduced-motion: no-preference)');
-  expect(guards, node.toString()).toContain('supports (animation-timeline: view())');
+  if ('prop' in node && /(?:timeline|range)/.test(String(node.prop))) {
+    expect(guards).toContain('supports (animation-timeline: view())');
+  }
 }
 
 function moduleStyles() {
@@ -63,23 +65,31 @@ describe('Direction motion', () => {
       if (ancestors.some(({ name }) => name.endsWith('keyframes')) || transition.test(decl.prop)) return;
       if (decl.parent?.type !== 'rule') throw new Error(decl.toString());
       for (const selector of decl.parent.selectors) {
-        expect(selector.replace(/\s+/g, '').endsWith(focusExclusion), selector).toBe(true);
+        if (selector.includes('.dl-')) {
+          expect(selector).toMatch(/:not\(:focus-(?:within|visible)\)/);
+        } else expect(selector.replace(/\s+/g, '').endsWith(focusExclusion), selector).toBe(true);
       }
     });
   });
 
-  it('limits landing motion to score selection and the four Recovery fills', () => {
-    const selectors: string[] = [];
-    motion().walkRules((rule) => {
-      if (rule.selector.includes('.dl-'))
-        rule.walkDecls('animation', () => {
-          selectors.push(rule.selector);
-        });
+  it('runs the entrance and selector independently of scroll timelines and never loops', () => {
+    const names: string[] = [];
+    motion().walkDecls('animation', (d) => {
+      if (d.parent?.type !== 'rule' || !d.parent.selector.includes('.dl-')) return;
+      expect(d.value).not.toContain('infinite');
+      if (!atRulesAbove(d).some((r) => r.name === 'supports')) names.push(d.parent.selector);
     });
-    expect(selectors).toHaveLength(2);
-    expect(selectors.join(' ')).toContain('.dl-score-panel');
-    expect(selectors.join(' ')).toContain('.dl-science dl rect');
-    expect(motion().toString()).not.toContain('.dl-hero');
+    for (const target of ['.dl-intro', '.dl-stage', '.dl-device', '.dl-detail', '.dl-score-panel'])
+      expect(names.join(' ')).toContain(target);
+    motion().walkAtRules('keyframes', (r) => {
+      if (!r.params.startsWith('dl-')) return;
+      expect(atRulesAbove(r).some((a) => a.params.includes('no-preference'))).toBe(true);
+    });
+  });
+  it('guards scroll effects, with full bars and photos at rest', () => {
+    motion().walkDecls(/^(animation-timeline|view-timeline-name|animation-range)$/, expectGuards);
+    expect(motion().toString()).toContain('.dl-stages');
+    expect(motion().toString()).toContain('.dl-photo');
   });
 
   it('only animates the properties allowed by the films', () => {
@@ -87,13 +97,16 @@ describe('Direction motion', () => {
     css.walkAtRules(motionAtRule, (frames) => {
       frames.walkDecls((decl) => {
         if (decl.prop === 'animation-timing-function') return;
-        expect(moving.has(decl.prop), `${frames.params}: ${decl.prop}`).toBe(true);
+        expect(
+          moving.has(decl.prop) || (frames.params.startsWith('dl-') && decl.prop === 'clip-path'),
+          `${frames.params}: ${decl.prop}`,
+        ).toBe(true);
       });
     });
     css.walkDecls(/^(?:-webkit-)?transition(?:-property)?$/, (decl) => {
       for (const value of list.comma(decl.value)) {
         const [property] = list.space(value);
-        expect(property && moving.has(property), decl.toString()).toBe(true);
+        expect(property && (moving.has(property) || property === 'visibility'), decl.toString()).toBe(true);
       }
     });
   });

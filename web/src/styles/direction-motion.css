@@ -197,14 +197,179 @@
       }
     }
 
-    @keyframes dl-score-reveal {
-      from {
-        transform: translateY(8px);
+    @supports (animation-range: cover 10% cover 35%) {
+      /* The outer layers track scroll independently of the inner entrance. */
+      .dl-hero {
+        view-timeline-name: --dl-hero-exit;
+      }
+      @keyframes dl-drift {
+        to {
+          transform: translateY(var(--dl-travel));
+        }
+      }
+      @media (min-width: 760px) {
+        .dl-detail {
+          --dl-travel: -56px;
+        }
+        .dl-device {
+          --dl-travel: -20px;
+        }
+        .dl-hero :is(.dl-device, .dl-detail):not(:focus-within) {
+          animation: dl-drift 1s linear both;
+          animation-timeline: --dl-hero-exit;
+          animation-range: exit 0% exit 90%;
+        }
+      }
+      @keyframes dl-unfold {
+        from {
+          clip-path: inset(5% 0 15% round var(--dx-radius-md));
+          transform: scale(1.055);
+        }
+        to {
+          clip-path: inset(0 round var(--dx-radius-md));
+          transform: scale(1);
+        }
+      }
+      @keyframes dl-rise {
+        from {
+          transform: translateY(50px) scale(0.96);
+        }
+      }
+      .dl-main :is(.dl-photo, .dl-night) > picture:not(:focus-within) {
+        animation: dl-unfold 1s var(--dx-ease-move) both;
+        animation-timeline: view();
+        animation-range: cover 0% cover 45%;
+      }
+      .dl-main
+        :is(
+          .dl-training > picture,
+          .dl-log,
+          .dl-stages,
+          .dl-how > div,
+          .dl-science > div,
+          .dl-beta > div
+        ):not(:focus-within) {
+        animation: dl-rise 1s var(--dx-ease-move) both;
+        animation-timeline: view();
+        animation-range: cover 0% cover 38%;
+      }
+      .dl-stages svg,
+      .dl-how .dl-hrv {
+        view-timeline-name: --dl-bars;
+      }
+      .dl-stages rect:not(:focus-within),
+      .dl-how .dl-hrv rect:not(:focus-within) {
+        animation: dx-reveal-from-left 1s var(--dx-ease-move) both;
+        animation-timeline: --dl-bars;
+        animation-range: cover 0% cover 28%;
+        transform-origin: left;
+        transform-box: fill-box;
+      }
+      .dl-how .dl-hrv rect:not(:focus-within) {
+        animation-name: dl-sprout;
+        transform-origin: bottom;
       }
     }
+  }
 
-    .dl-options:focus-within ~ .dl-score-panel:not(:focus-visible):not(:has(:focus-visible)) {
-      animation: dl-score-reveal 320ms var(--dx-ease-move);
+  html.direction:has(.dl-page) {
+    scroll-behavior: smooth;
+  }
+
+  /* Keep the LCP image and type painted from frame one. */
+  @keyframes dl-stride {
+    from {
+      transform: scale(1.085);
+    }
+  }
+  @keyframes dl-typeset {
+    from {
+      transform: translateY(26px);
+    }
+  }
+  @keyframes dl-arrive {
+    from {
+      transform: translateY(48px) scale(0.97);
+    }
+  }
+  @keyframes dl-sprout {
+    from {
+      transform: scaleY(0.08);
+    }
+  }
+  .dl-stage > picture img:not(:focus-within) {
+    transform-origin: 50% 52%;
+    animation: dl-stride 1350ms var(--dx-ease-move) both;
+  }
+  .dl-intro h1:not(:focus-within),
+  .dl-intro h1 span:not(:focus-within),
+  .dl-intro p:not(:focus-within) {
+    animation: dl-typeset 860ms var(--dx-ease-move) both;
+  }
+  .dl-intro h1 span:not(:focus-within) {
+    animation-delay: 75ms;
+  }
+  .dl-intro p:not(:focus-within) {
+    animation-delay: 120ms;
+  }
+  .dl-device picture:not(:focus-within) {
+    animation: dl-arrive 980ms var(--dx-ease-move) 150ms both;
+  }
+  .dl-detail .dl-snapshot:not(:focus-within) {
+    animation: dl-arrive 880ms var(--dx-ease-move) 320ms both;
+  }
+  .dl-detail rect:not(:focus-within) {
+    transform-origin: bottom;
+    transform-box: fill-box;
+    animation: dl-sprout 700ms var(--dx-ease-move) var(--dl-delay, 520ms) both;
+  }
+  .dl-detail rect:nth-child(n + 5) {
+    --dl-delay: 600ms;
+  }
+  .dl-detail rect:nth-child(n + 10) {
+    --dl-delay: 680ms;
+  }
+  .dl-detail rect:nth-child(n + 15) {
+    --dl-delay: 760ms;
+  }
+
+  @keyframes dl-score-reveal {
+    from {
+      transform: translateY(12px);
+      opacity: 0;
+    }
+  }
+  @keyframes dl-chart {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+  }
+  .dl-options:focus-within ~ .dl-panels .dl-score-panel:not(:focus-within) {
+    animation: var(--dl-panel-motion, dl-score-reveal) 420ms var(--dx-ease-move);
+    transition:
+      opacity 190ms ease-out,
+      visibility 190ms;
+    opacity: var(--dl-panel-alpha, 1);
+  }
+  .dl-options:focus-within ~ .dl-panels .dl-score-panel:not(:focus-within) svg:not(:focus-within) {
+    animation: var(--dl-panel-motion, dl-chart) 620ms var(--dx-ease-move);
+  }
+  @media (hover: hover) {
+    .dl-main .dx-button:not(:focus-visible),
+    .dl-main .dx-button:not(:focus-visible) svg {
+      transition: transform 240ms var(--dx-ease-move);
+    }
+    .dl-main .dx-button:hover:not(:focus-visible) {
+      transform: translateY(-3px);
+    }
+    .dl-main .dx-button:hover svg:not(:focus-visible) {
+      transform: translateX(4px);
+    }
+    .dl-intro .dx-button:hover svg:not(:focus-visible) {
+      transform: translateY(4px);
+    }
+    .dl-main .dx-button:active:not(:focus-visible) {
+      transform: scale(0.97);
     }
   }
 }

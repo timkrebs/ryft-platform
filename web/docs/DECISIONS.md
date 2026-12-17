@@ -1167,9 +1167,16 @@ The larger sheets stay separate. Both hero images load eagerly. The full-bleed r
 high fetch priority and the Today illustration receives low priority. The social cards use
 the same stride photograph, with a white wordmark and headline and a Volt caption.
 
-On these two homes the navigation overlays the photograph and scrolls away with it. White
-links and keyboard outlines sit over a Carbon scrim. The navigation, hero text and sections
-below share a responsive gutter. Other preview pages retain their sticky glass navigation.
+On both homes a sticky navigation bar floats over the full-width photograph. White links
+and focus outlines sit on dark frosted glass with a solid Carbon fallback. Below 760px the
+three links move to a visible second row. The page reserves the height of the bar, its top
+inset and another 16px when scrolling to anchors or focused controls. Other preview pages
+keep their existing navigation.
+
+The hero, the enlarged desktop Recovery illustration and the score panels use CSS motion.
+Scroll effects require browser support for view timelines. Reduced motion keeps the page
+static and anchor jumps immediate. Native links, radio buttons and disclosure controls work
+without JavaScript. Inactive score links leave the tab order as soon as the selection changes.
 
 The hero uses the original Figma Today screen (`app-today@3x.png`) in Apple’s official black
 iPhone 18 Pro portrait frame. The owner supplied the mounted Apple package. Keep the frame

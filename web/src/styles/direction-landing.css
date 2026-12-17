@@ -88,10 +88,27 @@
 .direction .dl-hero a:focus-visible {
   outline-color: var(--direction-pure);
 }
+.dl-detail {
+  display: none;
+}
 .dl-device {
+  position: relative;
+  isolation: isolate;
   width: clamp(244px, 71vw, 300px);
   justify-self: center;
   margin-top: 24px;
+}
+.dl-device::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: -10% -55% 12%;
+  background: radial-gradient(
+    ellipse,
+    color-mix(in srgb, var(--direction-pure) 20%, transparent),
+    transparent 68%
+  );
 }
 .dl-device img {
   width: 100%;
@@ -278,6 +295,7 @@
   fill: var(--direction-carbon);
 }
 .dl-interpretation a {
+  visibility: var(--dl-link-visibility, inherit);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -292,10 +310,20 @@
 }
 
 @supports selector(:has(input:checked)) {
-  .dl-options:has(#recovery:checked) ~ .dl-score-panel:not(#recovery-panel),
-  .dl-options:has(#strain:checked) ~ .dl-score-panel:not(#strain-panel),
-  .dl-options:has(#sleep:checked) ~ .dl-score-panel:not(#sleep-panel) {
-    display: none;
+  .dl-panels {
+    display: grid;
+  }
+  .dl-score-panel {
+    grid-area: 1/1;
+  }
+  .dl-options:has(#recovery:checked) ~ .dl-panels > .dl-score-panel:not(#recovery-panel),
+  .dl-options:has(#strain:checked) ~ .dl-panels > .dl-score-panel:not(#strain-panel),
+  .dl-options:has(#sleep:checked) ~ .dl-panels > .dl-score-panel:not(#sleep-panel) {
+    visibility: hidden;
+    pointer-events: none;
+    --dl-panel-motion: none;
+    --dl-panel-alpha: 0;
+    --dl-link-visibility: hidden;
   }
 }
 @supports not selector(:has(input:checked)) {
@@ -513,15 +541,16 @@
     gap: 4%;
   }
   .dl-hero {
-    grid-template-columns: 1fr auto;
+    --dl-phone: clamp(184px, min(22.5vw, 36svh), 330px);
+    grid-template-columns: 1fr var(--dl-phone);
     align-items: center;
-    padding: calc(var(--dl-nav-height) + 12px) var(--dl-gutter) 44px;
-    min-height: clamp(640px, min(95svh, 85vw), 990px);
+    padding: calc(var(--dl-nav-height) + 16px) calc(var(--dl-gutter) + min(6vw, 86px)) 36px var(--dl-gutter);
+    min-height: max(clamp(640px, min(95svh, 85vw), 990px), min(52vw, 750px));
     background: var(--direction-carbon);
   }
   .dl-main .dl-stage > picture {
-    inset: 0 max(0px, (100% - 1440px) / 2) auto auto;
-    width: min(68%, 980px);
+    inset: 0 calc(max(0px, (100% - 1440px) / 2) + min(11.5vw, 166px)) auto auto;
+    width: min(58%, 835px);
     height: auto;
     mask-image:
       linear-gradient(
@@ -539,7 +568,7 @@
     height: auto;
   }
   .dl-intro h1 {
-    font-size: min(6.6vw, 95px);
+    font-size: min(6.35vw, 91px);
   }
   .dl-intro p {
     max-width: min(34vw, 36ch);
@@ -551,8 +580,59 @@
     padding-inline: 30px;
   }
   .dl-device {
-    width: clamp(184px, min(21vw, 34svh), 310px);
+    grid-area: 1/2;
+    width: var(--dl-phone);
     margin-top: 0;
+  }
+  .dl-detail {
+    display: block;
+    position: relative;
+    grid-area: 1/2;
+    justify-self: end;
+    align-self: end;
+    right: calc(var(--dl-phone) + clamp(18px, 2vw, 34px));
+    width: clamp(152px, 18vw, 260px);
+    margin-bottom: clamp(60px, 6svh, 85px);
+    container-type: inline-size;
+  }
+  .dl-snapshot {
+    background:
+      radial-gradient(
+        ellipse at right 70%,
+        color-mix(in srgb, var(--direction-volt) 53%, transparent),
+        transparent 40%
+      ),
+      linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--direction-carbon) 55%, var(--direction-recovery)),
+        color-mix(in srgb, var(--direction-carbon) 24%, var(--direction-recovery)) 76%,
+        var(--direction-recovery)
+      );
+    padding: 9cqi;
+    border-radius: 14cqi;
+    font-size: clamp(var(--direction-type-caption-size), 7cqi, var(--direction-type-lead-size));
+    line-height: 1.2;
+    box-shadow: 0 20px 50px color-mix(in srgb, var(--direction-carbon) 44%, transparent);
+  }
+  .dl-snapshot b {
+    font-size: 1.25em;
+  }
+  .dl-snapshot strong {
+    display: block;
+    font-size: 33cqi;
+    letter-spacing: var(--direction-type-score-tracking);
+    line-height: 1.15;
+  }
+  .dl-snapshot strong span {
+    font-size: 0.52em;
+    margin-left: 0.06em;
+  }
+  .dl-snapshot .dl-hrv {
+    margin: 6cqi 0;
+    opacity: 1;
+  }
+  .dl-snapshot .dl-hrv rect:nth-child(-n + 8) {
+    opacity: 0.65;
   }
   .dl-device figcaption {
     color: var(--direction-pure);

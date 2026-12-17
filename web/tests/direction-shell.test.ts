@@ -249,22 +249,28 @@ describe('direction.css: text and contrast', () => {
   });
 });
 
-describe('the landing-only photo overlay', () => {
-  it('pins the header to the hero and keeps the full main outside the document gutter', () => {
-    const rule = (selector: string) => RULES.find((r) => r.selector === selector)?.decls;
-    expect(rule('.dl-page')?.get('position')).toBe('relative');
+describe('the sticky landing bar', () => {
+  const rule = (selector: string) => RULES.find((r) => r.selector === selector)?.decls;
+
+  it('keeps the photo full bleed and reserves clearance for anchors and keyboard focus', () => {
     expect(rule('.dl-page > .dl-main')?.get('width')).toBe('100%');
-    expect(rule('.dl-page > .dx-nav-wrap')?.get('position')).toBe('absolute');
-    expect(rule('.dl-page .dx-nav')?.get('background')).toBe('transparent');
-    expect(rule('.dl-page .dx-nav')?.get('backdrop-filter')).toBe('none');
-    expect(rule('.dl-page .dx-nav::before')?.get('content')).toBe('none');
+    expect(rule('.dx-nav-wrap')?.get('position')).toBe('sticky');
+    expect(rule('.dl-page > .dx-nav-wrap')?.get('top')).toBe('var(--dl-nav-top)');
+    expect(rule('.direction:has(.dl-page)')?.get('scroll-padding-top')).toBe(
+      'calc(var(--dl-nav-height) + 16px)',
+    );
+    expect(rule('.dl-page .dx-nav-links')?.get('display')).toBe('flex');
+    expect(rule('.dl-page .dx-nav a:focus-visible')?.get('outline-color')).toBe('var(--direction-pure)');
   });
 
-  it('keeps white nav text readable even over a white area of the photograph', () => {
-    const scrim = RULES.find((r) => r.selector === '.dl-page > .dx-nav-wrap::before')!.decls;
-    expect(scrim.get('background')).toBe('var(--direction-carbon)');
+  it('keeps white controls readable on the solid fallback and on glass over white', () => {
+    const nav = rule('.dl-page .dx-nav')!;
+    const tint = rule('.dl-page .dx-nav::before')!;
+    expect(tokenOf(nav.get('background'))).toBe('carbon');
+    expect(tokenOf(nav.get('color'))).toBe('pure');
+    expect(tokenOf(tint.get('background'))).toBe('carbon');
     const ink = token('pure');
-    expect(contrast(ink, over(token('carbon'), Number(scrim.get('opacity')), ink))).toBeGreaterThanOrEqual(
+    expect(contrast(ink, over(token('carbon'), Number(tint.get('opacity')), ink))).toBeGreaterThanOrEqual(
       4.5,
     );
   });
@@ -281,8 +287,7 @@ describe('direction.css: the glass bar, focus, motion', () => {
     const inside = blockAfter(CSS, GUARD);
     expect(inside).toMatch(/-webkit-backdrop-filter:/);
     expect(inside).toMatch(/(?<!-webkit-)backdrop-filter:/);
-    // Outside the guard only the landing override may turn the blur off.
-    expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:(?!\s*none\b)/);
+    expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:/);
     // The tint is a token on its own layer, and its opacity is the only thing that makes it glass.
     const tint = RULES.find((r) => r.selector === '.dx-nav::before')!;
     expect(tokenOf(tint.decls.get('background'))).toBe('pure');
@@ -318,9 +323,11 @@ describe('direction.css: the glass bar, focus, motion', () => {
     ]);
   });
 
-  it('has one breakpoint, 960px, and no width media query besides it', () => {
+  it('keeps the 760px hero breakpoint local to the landing bar', () => {
     const queries = [...CSS.matchAll(/@media\s*([^{]+)\{/g)].map((m) => m[1]!.trim());
-    expect([...new Set(queries)]).toEqual(['(min-width: 960px)']);
+    expect([...new Set(queries)]).toEqual(['(min-width: 960px)', '(min-width: 760px)']);
+    const landing = blockAfter(CSS, /@media \(min-width: 760px\)\s*\{/);
+    for (const { selector } of rules(landing)) expect(selector).toContain('.dl-page');
   });
 });
 

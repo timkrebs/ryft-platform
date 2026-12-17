@@ -34,7 +34,13 @@ for (const path of ['/preview', '/preview/de']) {
       expect(hero!.width).toBeCloseTo(width, 0);
       expect(hero!.y).toBeCloseTo(0, 0);
       if (width >= 760) {
-        expect(box.x).toBeGreaterThan(width * 0.71);
+        const detail = await page.locator('.dl-detail').boundingBox();
+        expect(detail!.width).toBeGreaterThanOrEqual(150);
+        expect(detail!.x + detail!.width).toBeLessThan(box.x);
+        expect(detail!.x).toBeGreaterThan(width * 0.38);
+        expect(detail!.y + detail!.height).toBeLessThan(hero!.height);
+        expect(box.x).toBeGreaterThan(width * 0.57);
+        expect(box.x + box.width).toBeLessThan(width * 0.92);
         expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
       } else expect(box.y).toBeLessThan(760);
       const caption = await page.locator('.dl-device figcaption').boundingBox();

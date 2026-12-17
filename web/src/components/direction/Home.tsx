@@ -12,6 +12,7 @@ export function DirectionHome({ locale }: { locale: Locale }) {
         home={previewHomes[locale]}
         locale={locale}
         how="#how"
+        faq="#faq"
         alternate={previewHomes[locale === 'en' ? 'de' : 'en']}
       />
       <main id="main" className="dx-container dl-main" tabIndex={-1}>
