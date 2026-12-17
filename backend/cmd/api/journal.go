@@ -219,6 +219,11 @@ func (h *handler) putJournal(w http.ResponseWriter, r *http.Request) {
 	if h.recoveryConsentChanged(w, r, err) {
 		return
 	}
+	if err != nil && r.Context().Err() == nil {
+		// Not the store's error in the log: a Postgres error can quote the row, an answer's value with it.
+		httpx.Fail(w, r, errors.New("journal store operation failed"))
+		return
+	}
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

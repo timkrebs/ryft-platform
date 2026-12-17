@@ -152,6 +152,9 @@ func TestJournalSaveNeedsConsent(t *testing.T) {
 				if resp.Code != http.StatusOK {
 					t.Fatalf("consent off, withdrawn: %d %s, want the save served", resp.Code, resp.Body)
 				}
+				if days, entries := rr.journalRows(user); days != 1 || entries != 1 {
+					t.Fatalf("consent off: %d days and %d answers stored, want 1 and 1", days, entries)
+				}
 				return
 			}
 			if resp.Code != http.StatusForbidden || errorCode(t, resp.Body.Bytes()) != model.CodeConsentRequired {

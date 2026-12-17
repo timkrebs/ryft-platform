@@ -43,8 +43,15 @@
   strain or workout link is stored, nor the volume of a session with a bodyweight exercise or a body weight, nor the
   shown target of such a session or exercise (the erasure's own rule, decided before the body weight is dropped; a nil
   target keeps the cleared stored one). That is everything `writeSession` stores that the erasure clears. With consent
-  not enforced the writes carry no grant and are unchanged. The
-  journal routes have no consent gate today; a gate changes the contract and is a follow-up.
+  not enforced the writes carry no grant and are unchanged.
+- **Journal saves (#435, the follow-up of review row 13).** `PUT /v1/journal/{day}` goes through the write consent gate
+  of the Train and recovery writes (`403 consent_required` before the body; `warn` acts as `on`, `off` serves), and
+  `PutJournalDayUnder` rechecks the admitting grant under the apply lock as the check-ins do (`requireGrant`: the grant
+  must still be the current one), so a save admitted before a withdrawal stores nothing; a new grant admits it again.
+  Unlike a session, a journal save is all health data, so it is refused, not stored in part. Like the check-ins it has
+  no lock timeout: behind a running erasure it waits for the lock. `GET` stays open. Still ungated, an open item for
+  the owner: `POST` and `PATCH /v1/behaviors` (a custom behavior's name and which behaviors are tracked, both erased as
+  health data); gating them is a contract change of its own.
 - **Failure.** An inline failure is logged and counted and the answer stays `204`. One inline erasure runs at a time per
   api instance (a busy one leaves the job to the tick; a grant then answers `503`). While a job is pending, a repeated
   withdrawal and a grant wait two seconds at most for the account's lock (`lock_timeout` in their transaction) and then
