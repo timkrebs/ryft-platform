@@ -52,3 +52,31 @@ If that list changes there, §8 changes here.
 | 2 | should fix | The owner's commands: the undo can fail, and a trailing comment in zsh sends the admin key to another host | `OPERATIONS.md:24` | fixed |
 | 3 | nit | `make smoke` allow-lists a hydration account only; the import stops before that | `scripts/check_api.py` | fixed |
 | 4 | nit | Nothing asserts that the English draft is noindex, unlinked and not in the sitemap | `web/tests/output.test.ts:422` | fixed |
+
+## The publishing PR (#431), both reviewers at `d1b5d32d`
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | should fix | Nothing in CI stops a merge before 22 December | the runbook and the premerge block say it; a CI check is not built |
+| 2 | should fix | In production `beta_flags.py` cannot read the deployed version (`401`), so only the owner's argument, the page and the date decide | the same as for the check-in and documented; the API refuses both features without the consent, so the cost is a visible feature that answers `403` |
+| 3 | should fix | Step 4 reused a check that cannot match `2026-12-22` | fixed: `check-hosting.mjs --policy-only` |
+| 4 | should fix | No warning about a service rollback after grants reopen | fixed |
+| 5 | should fix | The RYFT Age rollback SQL lacked `2026-12-17` and `2026-12-22`: run as written it would delete those accounts' weekly values and heart-zone minutes | fixed |
+| 6 | should fix | A merge after 22 December would publish a wrong "In force since" | fixed in the runbook |
+| 7 | should fix | `/support` (English) contradicted §8 on deletion and withdrawal | fixed |
+| 8 | nit | The runbook said the import is on for everyone and told the owner to allow-list hydration | fixed |
+| 9 | nit | The flag script assumes that later versions keep naming both features | left: the server's lists decide |
+
+## security-privacy-reviewer: the approved erasure sentences (#430 at `3d516ea3`, #431 at `b7581fe6`)
+
+Every approved sentence is in both languages word for word, and no other sentence of the privacy text changed.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | blocker for the merge | #432 is not in this branch: without its deploy first, a withdrawal starts no erasure | already a step before the merge, in the runbook and the premerge block |
+| 2 | should fix | The FAQ did not say which consent starts the erasure | fixed: it opens with §8's approved words |
+| 3 | should fix | §4d still says that RYFT keeps an earlier athlete status "until the period ends or you remove the status" („bis der Zeitraum endet oder du den Status entfernst“); a withdrawal erases it too | open: needs the owner's approval |
+| 4 | nit | §8 keeps the heart-zone minutes "like the day scores, until you delete your account" („wie die Tageswerte bis zur Kontolöschung“); the next words do say that a withdrawal deletes them at once | open: needs the owner's approval |
+| 5 | nit | EN §8: "; backups follow within 7 days, as above" now follows the sentence about writing to support, not the one about the erasure | open: approved as it stands |
+| 6 | nit | DE change note: „löscht RYFT deine Gesundheitsdaten jetzt“ can read as "right now" instead of "from this version on" | open: the owner reads this sentence anyway |
+| 7 | should fix in #432 | The first try may take 40 s, each retry 25 s: an account too large for that is never finished by itself, and "within one month at the latest" then rests on the operator acting on the 24-hour alert | open: #432 stays as it is until the owner answers |

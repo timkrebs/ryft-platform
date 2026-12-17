@@ -166,6 +166,7 @@ write_privacy("2026-12-17", "'2026-12-16'")
 write_privacy("2026-12-18", '"2026-12-18"', '"published"')
 
 uid = "00000000-0000-4000-8000-000000000001"
+GATED = "recovery.checkin/hydration.enabled/train.import"
 def row(key, pct=0, users=None):
     return dict(key=key, enabled=True, rollout_pct=pct, allow_user_ids=users or [])
 base = {r["key"]: r for r in [row("outside.beta", 73, [uid]), row("nutrition.enabled", 50, [uid]),
@@ -205,7 +206,7 @@ out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-16")  # held rows ar
 writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
 assert [key for key, _ in writes] == [k for k in on if k not in {"recovery.checkin","push.enabled","app.design_direction"}] + ["today.recommendation","nutrition.enabled"]
 assert reqs[-1][:2] == ["GET","/v1/admin/flags"]
-assert out.rstrip().endswith("3 held")
+assert out.rstrip().endswith("5 held")
 reset()
 args = ["--apply", "--policy-in-force", "2026-12-17", "--push", "--design-direction"]
 out, reqs = run(0, *args)
@@ -239,7 +240,7 @@ def test_restore_commands(out, writes):
             assert command == ["adm", "-X", "DELETE", url]
 
 test_restore_commands(out, writes)
-assert out.rstrip().endswith("beta_flags: 16 changed, 14 unchanged, 0 held")
+assert out.rstrip().endswith("beta_flags: 16 changed, 12 unchanged, 2 held")
 out, reqs = run(0, *args)
 assert all(method == "GET" for method, _, _ in reqs)
 assert "restore: run" not in out and journal(out) == ["readback matched"]
@@ -259,7 +260,7 @@ def test_partial_apply_record():
     assert journal(out)[-2:] == ["readback mismatched", guidance]
     assert guidance in out.splitlines()
     assert "sleep.planner: expected " in out and "nutrition.enabled: expected " in out
-    assert out.splitlines()[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 14 not applied"
+    assert out.splitlines()[-1] == "beta_flags: 2 changed, 12 unchanged, 2 held, 14 not applied"
 
     (work / "fail").unlink()
     for status in ("408", "409", "429", "connection error"):
@@ -270,7 +271,7 @@ def test_partial_apply_record():
         assert journal(out)[-3:] == [f"uncertain sleep.planner: {status}", "readback mismatched", guidance]
         assert guidance in out.splitlines()
         assert "sleep.planner: uncertain, readback shows the old value" in out.splitlines()
-        assert out.splitlines()[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 14 not applied"
+        assert out.splitlines()[-1] == "beta_flags: 2 changed, 12 unchanged, 2 held, 14 not applied"
         assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
         fault.unlink()
     reset()
@@ -294,7 +295,7 @@ def test_gateway_timeout_after_commit():
     assert "refused sleep.planner: 504" not in lines
     after = out.split("\nAfter\n", 1)[1].splitlines()
     assert "sleep.planner: enabled=true rollout=100% allow=1" in after and guidance in after
-    assert after[-1] == "beta_flags: 2 changed, 14 unchanged, 0 held, 13 not applied, 1 uncertain"
+    assert after[-1] == "beta_flags: 2 changed, 12 unchanged, 2 held, 13 not applied, 1 uncertain"
 
 test_gateway_timeout_after_commit()
 out, reqs = run(2, "--policy-in-force", "2026-02-30")
@@ -327,7 +328,7 @@ test_readback_drift()
 
 def test_checkin_calendar_veto():
     checkin = ["PUT", "/v1/admin/flags/recovery.checkin"]
-    veto = "recovery.checkin: calendar vetoed release"
+    veto = GATED + ": calendar vetoed release"
     reset()
     out, reqs = run(0, *args, today="2026-12-16")
     assert any(r[:2] == checkin for r in reqs), out
@@ -370,7 +371,7 @@ def test_checkin_privacy_front_matter_invalid():
                 file.write_text(content)
             reset()
             out, reqs = run(0, *args)
-            assert "recovery.checkin: effective date of privacy 2026-12-17 unreadable, held" in out.splitlines(), (case, out)
+            assert GATED + ": effective date of privacy 2026-12-17 unreadable, held" in out, (case, out)
             assert "calendar vetoed" not in out
             assert [r for r in reqs if r[0] == "PUT"] == writes
     finally:
@@ -379,7 +380,7 @@ def test_checkin_privacy_front_matter_invalid():
 test_checkin_privacy_front_matter_invalid()
 
 def test_checkin_confirmation():
-    skipped = "recovery.checkin: deployed-policy check skipped"
+    skipped = GATED + ": deployed-policy check skipped"
     for status in (401, 403, 503):
         reset()
         (work / "config-status").write_text(str(status))
@@ -412,11 +413,11 @@ def test_checkin_confirmation():
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     (work / "policy").write_text("2026-12-17")
     out, reqs = run(0, *later, today="2026-12-18")
-    assert "recovery.checkin: deployed policy vetoed release" in out.splitlines()
+    assert GATED + ": deployed policy vetoed release" in out.splitlines()
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     (work / "policy").write_text("2026-12-18")
     out, reqs = run(0, *args, today="2026-12-18")
-    assert "recovery.checkin: deployed policy vetoed release" in out.splitlines()
+    assert GATED + ": deployed policy vetoed release" in out.splitlines()
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     out, reqs = run(0, *later, today="2026-12-18")
     assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
@@ -429,8 +430,8 @@ assert effective_date("2026-12-17") == "2026-12-16"
 
 # Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
 off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled
-nutrition.diary_enabled hydration.enabled activities.recording activity.live_hr activities.manual
-train.import connect.garmin app.glass""".split()
+nutrition.diary_enabled activities.recording activity.live_hr activities.manual
+connect.garmin app.glass""".split()
 rows = json.loads((work / "rows").read_text())
 rows.update({key: row(key, 0, [uid]) for key in off})
 (work / "rows").write_text(json.dumps(rows))
@@ -438,6 +439,57 @@ out, reqs = run(0, *args)
 assert [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"] == [
     (key, dict(enabled=False, rollout_pct=0, allow_user_ids=[])) for key in off
 ]
+
+def test_import_and_hydration_wait_for_2026_12_22():
+    keys = ["hydration.enabled", "train.import"]
+    hold = "held: privacy 2026-12-22 not in force"
+    # A tester's allow-list stays while the key is held, and stays when it goes on for everyone.
+    start = {key: row(key, 0, [uid]) for key in keys}
+    on_for_all = dict(enabled=True, rollout_pct=100, allow_user_ids=[uid])
+
+    def apply(policy, today, deployed=None):
+        (work / "rows").write_text(json.dumps(start))
+        (work / "policy").unlink(missing_ok=True)
+        if deployed:
+            (work / "policy").write_text(deployed)
+        out, reqs = run(0, "--apply", "--policy-in-force", policy, today=today)
+        return out, {p.split("/")[-1]: body for method, p, body in reqs if method == "PUT"}
+
+    for policy, status, effective, today, deployed in [
+        ("2026-12-17", "published", "2026-12-22", "2026-12-22", None),          # the earlier text leaves both out
+        ("2026-12-22", "draft", "null", "2026-12-22", None),                    # still a draft
+        ("2026-12-22", "published", "2026-12-22", "2026-12-21", None),          # not yet effective
+        ("2026-12-22", "published", "2026-12-22", "2026-12-22", "2026-12-17"),  # not deployed
+    ]:
+        write_privacy("2026-12-22", effective, status)
+        out, writes = apply(policy, today, deployed)
+        assert not set(keys) & set(writes), (policy, status, today, out)
+        assert ("recovery.checkin" in writes) == (policy == "2026-12-17"), out
+        assert sum(hold in line for line in out.splitlines()) == 2, out
+        assert "removes from the allow-list" not in out
+
+    out, writes = apply("2026-12-22", "2026-12-22", "2026-12-22")
+    assert "recovery.checkin" in writes and [writes[key] for key in keys] == [on_for_all, on_for_all], out
+    assert hold not in out
+    (work / "policy").unlink()
+    (privacy / "2026-12-22.mdx").unlink()
+
+test_import_and_hydration_wait_for_2026_12_22()
+
+def test_piped_from_stdin():
+    # python3 -I - < scripts/beta_flags.py: __file__ is "<stdin>", so the privacy page is read from the current directory.
+    if (work / "client.py").exists():
+        return  # no TCP here, and a piped script cannot take the socket-pair client
+    source = (tree / "scripts/beta_flags.py").read_text()
+    for cwd, readable in [(tree, True), (work, False)]:
+        reset()
+        proc = subprocess.run([sys.executable, "-I", "-", "--policy-in-force", "2026-12-17"], input=source, cwd=cwd,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert proc.returncode == 0 and "Traceback" not in proc.stdout, proc.stdout
+        assert ("unreadable, held" in proc.stdout) != readable, proc.stdout
+        assert ("recovery.checkin: absent -> enabled=true rollout=100% allow=0  # on for beta" in proc.stdout) == readable, proc.stdout
+
+test_piped_from_stdin()
 
 # nutrition.enabled, owner 2026-12-10: off for every account, the owner's own allow-listed accounts included.
 owners = [uid, "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]
