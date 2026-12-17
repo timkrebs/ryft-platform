@@ -24,7 +24,10 @@ func (f *fakeStore) NoNightCandidates(context.Context, time.Time) ([]store.NoNig
 	defer f.mu.Unlock()
 	var out []store.NoNightCandidate
 	for _, c := range f.noNight {
-		if _, claimed := f.claims[key(c.Day, model.NotifyMorningScore)]; !claimed {
+		k := key(c.Day, model.NotifyMorningScore)
+		// As the store: a day without a claim while it has no night, or a claim given back undelivered and
+		// not withdrawn since.
+		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || (f.undelivered[k] && !f.withdrawnAt.After(f.claimedAt[k])) {
 			out = append(out, c)
 		}
 	}
@@ -62,35 +65,64 @@ func (f *fakeStore) ClaimActivity(ctx context.Context, user uuid.UUID, day strin
 }
 
 // HoldHealthPushBinding is HoldPushBinding plus the consent at the write: from the f.withdrawAt-th health
-// hold on the consent is withdrawn (store.TestHoldHealthPushBindingAsNotify pins the lock).
-func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+// hold on the consent is withdrawn, and from the f.regrantAt-th it is a new grant (withdrawn and given
+// again); a hold given the delivery's earlier grant then refuses (store.TestHoldHealthPushBindingAsNotify
+// pins the lock and the grant).
+func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
-// withdrawn counts one health hold and reports whether the consent is gone by now.
-func (f *fakeStore) withdrawn() bool {
+// heldWith is the store's answer: the grant with a hold, nothing with an error.
+func heldWith(current *model.Consent) func(func(), error) (func(), *model.Consent, error) {
+	return func(release func(), err error) (func(), *model.Consent, error) {
+		if err != nil {
+			return nil, nil, err
+		}
+		return release, current, nil
+	}
+}
+
+// healthGrant counts one health hold and returns the grant in force, or ErrConsentRequired when there is
+// none, it is not the delivery's grant, or (first device) a withdrawal came after the claim.
+func (f *fakeStore) healthGrant(grant *model.Consent, claimedAt time.Time) (*model.Consent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.healthHolds++
-	return f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt
+	if f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt {
+		return nil, store.ErrConsentRequired
+	}
+	current := &model.Consent{ID: 1}
+	if f.regrantAt > 0 && f.healthHolds >= f.regrantAt {
+		current = &model.Consent{ID: 2}
+	}
+	if (grant != nil && grant.ID != current.ID) || (grant == nil && !claimedAt.IsZero() && f.withdrawnAt.After(claimedAt)) {
+		return nil, store.ErrConsentRequired
+	}
+	return current, nil
 }
 
 // The wrapping fakes take their own binding hold after the same consent check.
-func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
-func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent,
+	claimedAt time.Time) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant, claimedAt)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
 type alert struct {
@@ -155,7 +187,7 @@ func TestMorningFiveCases(t *testing.T) {
 	t.Run("3 no night", func(t *testing.T) {
 		s, st, ap := service(at(9, 59), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{}
+		st.morning = store.Morning{NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil || len(ap.sent) != 0 {
 			t.Fatalf("before 10:00 the night may still sync: %v %d", err, len(ap.sent))
 		}
@@ -177,7 +209,7 @@ func TestMorningFiveCases(t *testing.T) {
 	t.Run("4 the night arrives late", func(t *testing.T) {
 		s, st, ap := service(at(10, 5), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{}
+		st.morning = store.Morning{NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +244,7 @@ func TestMorningFiveCases(t *testing.T) {
 		// A first day without a night is case 3: no number, whatever calibration says.
 		s, st, ap2 := service(at(11, 0), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{State: model.StateCalibrating}
+		st.morning = store.Morning{State: model.StateCalibrating, NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -229,17 +261,17 @@ func TestMorningCheckQuietMutedAndRetry(t *testing.T) {
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
 	s, st, ap := service(at(10, 30), model.NotificationPrefs{QuietHours: &model.QuietHours{From: "22:00", To: "11:00"}})
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-	st.morning = store.Morning{}
+	st.morning = store.Morning{NoNight: true}
 	_ = s.CheckMorning(t.Context())
 	if len(ap.sent) != 0 || len(st.claims) != 0 {
 		t.Fatal("quiet hours: nothing sent, nothing claimed")
 	}
-	// APNs down after quiet hours: the claim goes back and the next tick sends it, once.
+	// APNs down after quiet hours: the claim goes back undelivered and the next tick sends it, once.
 	s.Now = func() time.Time { return at(11, 0) }
 	ap.down = true
 	_ = s.CheckMorning(t.Context())
-	if len(st.claims) != 0 {
-		t.Fatalf("an undelivered claim is released: %v", st.claims)
+	if len(st.held()) != 0 || !st.undelivered[key(day, model.NotifyMorningScore)] {
+		t.Fatalf("an undelivered claim is given back: %v %v", st.claims, st.undelivered)
 	}
 	ap.down = false
 	_ = s.CheckMorning(t.Context())
@@ -386,7 +418,7 @@ func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
 	paths := map[string]func(*Service, *fakeStore) error{
 		"no-night check": func(s *Service, st *fakeStore) error {
 			st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-			st.morning = store.Morning{}
+			st.morning = store.Morning{NoNight: true}
 			return s.CheckMorning(t.Context())
 		},
 		"scored morning": func(s *Service, st *fakeStore) error {
