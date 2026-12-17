@@ -142,6 +142,15 @@ flight finish before the delete and later ones fail. Tokens of a deleted account
 `401`. api's tick step `account reconcile` (every 15 minutes) retries failed
 Supabase deletions and erases accounts that reappeared, e.g. after a restore.
 
+**Erasure after a withdrawal (D442).** From the privacy version `2026-12-22`, `DELETE /v1/me/consent` (api) sets
+`erase_due_at` on the consent rows it revokes, in the same statement, and the erasure of the account's health data
+(`store.EraseHealthData`'s list) runs after the withdrawal committed: on the request, before the `204`, and from api's
+tick step `health data erasure` for what failed. The job is the consent row (`erase_due_at`, `erase_attempted_at`,
+`erased_at`, migration 0117): the erasure transaction takes the user and apply locks, finds the pending job under them,
+erases and sets `erased_at` together, so two runners erase once and a failure leaves nothing half done. A grant while a
+job is pending runs it first and records nothing if it cannot; the admin merge refuses while either account has one.
+The operator's route stays the manual path.
+
 **Remote config.** `feature_flags` holds one row per flag (`enabled`, `rollout_pct`,
 `allow_user_ids`); `GET /v1/config` evaluates all of them for the caller with the pure
 `internal/flags` (D69). The operator changes flags through `/v1/admin/flags` with
@@ -211,7 +220,7 @@ Each service may publish only to its own topics (ingest `ryft-ingested` and `ryf
 `ryft-session-completed`, scoring its three, notify `ryft-notify-wait`; D99). No service
 runs a timer: Cloud Scheduler's `ryft-tick` publishes every 15 minutes, and each service's
 `POST /internal/tick` runs its periodic steps within a budget (the outbox sweep, scoring's
-pass, notify's stale check, api's deletion reconcile and invite email purge, api's connection refresh and deregistration, ingest's inbox upkeep). The topology
+pass, notify's stale check, api's deletion reconcile and invite email purge, api's health data erasure after a withdrawal (D442), api's connection refresh and deregistration, ingest's inbox upkeep). The topology
 is Go (`internal/events/pubsub/topology.go`); `go run ./cmd/pubsub-topology` generates
 Terraform's `infra/gcp/pubsub.auto.tfvars.json` and the emulator's
 `deploy/pubsub-emulator/init.sh`. Design: [`MESSAGING_DESIGN.md`](MESSAGING_DESIGN.md). If
@@ -229,7 +238,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 96 files (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 97 files (Postgres) |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 18 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
@@ -250,7 +259,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 7 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 3 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 36 files (Postgres) |
+| `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 37 files (Postgres) |
 | `internal/energy` | models exercise expenditure, training load and energy balance. | model, wearables | 3 files |
 | `internal/evaluation` | computes forecast errors and bounded calibration updates. | energy, model | 2 files |
 | `internal/eventbus` | owns building a service's Pub/Sub transport from its configuration: the Bus, the push verifier, the push and tick handlers and the wait sender. | auth, config, events, events/pubsub | 1 file |
@@ -283,7 +292,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 96 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 97 files (Postgres) |
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |

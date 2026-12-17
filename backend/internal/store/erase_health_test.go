@@ -1092,10 +1092,15 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 		t.Fatalf("the runbook has no restore-withdrawals SQL block with a \\copy line: %d lines", len(block))
 	}
 
+	// The serving policy of the withdrawals below: under it a withdrawal also makes the erasure of the health data due
+	// (D442), and the CSV carries that mark.
+	stDue := New(pool)
+	stDue.PrivacyPolicyVersion = "2026-12-22"
 	type account struct {
 		id        uuid.UUID
 		consent   int64
 		revokedAt time.Time
+		dueAt     *time.Time
 	}
 	// The account of a backup from before its withdrawal, and one that also has a newer, current consent.
 	setup := func(again bool) account {
@@ -1106,15 +1111,20 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 		if err := st.GrantConsent(ctx, a.id, "2026-12-01", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.RevokeConsent(ctx, a.id); err != nil {
+		if err := stDue.RevokeConsent(ctx, a.id); err != nil {
 			t.Fatal(err)
 		}
-		if err := pool.QueryRow(ctx, `SELECT id, revoked_at FROM consents WHERE user_id=$1`, a.id).Scan(&a.consent, &a.revokedAt); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT id, revoked_at, erase_due_at FROM consents WHERE user_id=$1`, a.id).Scan(&a.consent, &a.revokedAt, &a.dueAt); err != nil {
 			t.Fatal(err)
 		}
-		// The restore: the backup has the consent without its withdrawal. Then what the withdrawal would have deleted.
+		if a.dueAt == nil {
+			t.Fatal("the withdrawal under the erasing policy made no job")
+		}
+		// The restore: the backup has the consent without its withdrawal and without its due mark; the two marks of a
+		// try and of a finished erasure are set here to prove that the block clears them (the health data of the backup
+		// is back, so the erasure has to run again). Then what the withdrawal would have deleted.
 		for _, q := range []string{
-			`UPDATE consents SET revoked_at=NULL WHERE id=$2 AND user_id=$1`,
+			`UPDATE consents SET revoked_at=NULL, erase_due_at=NULL, erase_attempted_at=now(), erased_at=now() WHERE id=$2 AND user_id=$1`,
 			`INSERT INTO ryft_age_weeks (user_id, week_end, window_from, status, chronological_age, age, delta, confidence, valid_weeks, components, model_version, inputs_digest)
 				VALUES ($1,'2026-11-29','2026-08-31','ok',30,29,-1,'high',5,'[]','2026.11.3',decode('00','hex'))`,
 			`INSERT INTO coach_decisions(user_id,day,brief,model_version,coaching_version,grant_id)
@@ -1154,6 +1164,21 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 	reapplied, again := setup(false), setup(true)
 	beforeAgain := state(again)
 	rev := count(t, pool, `SELECT consent_rev FROM users WHERE id=$1`, reapplied.id)
+	// An account whose withdrawal the backup already had, with its erasure still pending: the erasure ran only after the
+	// backup. Its row is not reapplied (it is withdrawn already) and keeps its marks, so it comes back pending by itself.
+	already := account{id: uuid.New()}
+	if _, err := st.EnsureUser(ctx, Identity{ID: already.id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, already.id, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := stDue.RevokeConsent(ctx, already.id); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id, revoked_at, erase_due_at FROM consents WHERE user_id=$1`, already.id).Scan(&already.consent, &already.revokedAt, &already.dueAt); err != nil {
+		t.Fatal(err)
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -1167,8 +1192,8 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 		}
 	}
 	run(before)
-	for _, a := range []account{reapplied, again} { // the CSV of every past withdrawal
-		if _, err := tx.Exec(ctx, `INSERT INTO withdrawn_before VALUES ($1,$2,$3)`, a.consent, a.id, a.revokedAt); err != nil {
+	for _, a := range []account{reapplied, again, already} { // the CSV of every past withdrawal
+		if _, err := tx.Exec(ctx, `INSERT INTO withdrawn_before VALUES ($1,$2,$3,$4)`, a.consent, a.id, a.revokedAt, a.dueAt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1192,5 +1217,28 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 	}
 	if got := state(again); got != beforeAgain {
 		t.Errorf("an account that consented again was touched: %q, was %q", got, beforeAgain)
+	}
+
+	// D442: the reapplied account's erasure is pending again, with the CSV's due time, so the api's tick runs it once the
+	// services open. The account that consented again has no job (a current consent and a job together would be refused
+	// for good), and the withdrawal the backup already had keeps its own marks and is pending.
+	if n := count(t, pool, `SELECT count(*) FROM consents WHERE id=$1 AND erase_due_at = $2 AND erased_at IS NULL AND erase_attempted_at IS NULL`,
+		reapplied.consent, reapplied.dueAt); n != 1 {
+		t.Errorf("the reapplied account's job is not pending again with the CSV's due time (%d)", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM consents WHERE id=$1 AND erase_due_at IS NULL`, again.consent); n != 1 {
+		t.Error("the account that consented again was given a job")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM consents WHERE id=$1 AND erase_due_at = $2 AND erased_at IS NULL AND revoked_at = $3`,
+		already.consent, already.dueAt, already.revokedAt); n != 1 {
+		t.Error("the withdrawal the backup already had lost its pending job")
+	}
+	for _, a := range []account{reapplied, already} {
+		if pending, err := hasPendingErasure(ctx, pool, a.id); err != nil || !pending {
+			t.Errorf("account %s: pending %v (%v), want a pending erasure", a.id.String()[:8], pending, err)
+		}
+	}
+	if pending, err := hasPendingErasure(ctx, pool, again.id); err != nil || pending {
+		t.Errorf("the account that consented again: pending %v (%v)", pending, err)
 	}
 }

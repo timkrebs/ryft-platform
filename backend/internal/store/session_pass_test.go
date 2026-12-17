@@ -200,7 +200,7 @@ func TestSessionPassWaitsForUncommittedWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if err := revokeConsent(ctx, tx, user); err != nil {
+	if err := revokeConsent(ctx, tx, user, false); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

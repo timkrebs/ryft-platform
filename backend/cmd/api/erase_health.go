@@ -25,7 +25,10 @@ type HealthErased struct {
 
 // eraseHealthData is DELETE /v1/admin/users/{id}/health-data[?dry_run=1] (key only, audited): the operator's erasure of
 // the health data of an account that withdrew its consent and asked for it, without deleting the account (privacy
-// policy §8). 404 for an unknown account (a short id too: the route is destructive, it takes the whole id), 409
+// policy §8). It is the manual path: from the policy that says so, a withdrawal erases by itself (erase_job.go, D442),
+// and this route is for a user who withdrew before, or who writes anyway. A real run also marks the account's pending
+// automatic jobs done, so the tick does not erase again. 404 for an unknown account (a short id too: the route is
+// destructive, it takes the whole id), 409
 // consent_active while the account has a current consent, a plain 409 for an account that never withdrew one, 200 with
 // the counts otherwise; repeating it answers 200 with zeros. dry_run=1 (as the merge's) makes the same checks and
 // answers the same counts and writes nothing. The work runs to the end even if the client hangs up (not past the

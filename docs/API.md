@@ -2214,7 +2214,9 @@ Push notifications).
 is not to the policy in force (a new `privacy_policy_version` not yet agreed to, or a withdrawn consent) is
 **dropped, not stored**, and because there is no history it cannot be fetched later. So when
 `privacy_policy_version` changes, ask for consent at the next launch, before anything else. A withdrawn
-consent does not end the connection, and stored data stays readable as today.
+consent does not end the connection. Under a privacy policy before `2026-12-22` stored data stays readable as before; from
+it the withdrawal erases the data received through connections with the rest of the account's health data (the link stays;
+**Erasure after a withdrawal** under `DELETE /v1/me/consent`).
 
 **Statuses** (`Connection.status`, a **closed** enum of three):
 
@@ -3099,9 +3101,33 @@ newest grant keeps the first `granted_at`; a grant of any other version, also an
 one than the user's newest grant, becomes the current consent. `409 consent_changed` when another grant or a
 withdrawal of the account was recorded after this request read it: nothing is recorded (Errors; D319). `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
-(stored scores stay readable). Withdrawing deletes nothing, **with two exceptions (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age), **and it strips `heart_zone_minutes` and `hr_minutes_awake` from the account's stored day rows** (`DailyScore.heart_zone_minutes`, `hr_minutes_awake` and the same two keys in `details`; they are `null` / absent from the next read on, and the rest of the day is untouched). A grant to a version that does not name RYFT Age strips the two values too (the server's sweep), and the app sends `POST /v1/recompute` after a later grant to a version that names it; the
+(stored scores stay readable under a privacy policy before `2026-12-22`; from it a withdrawal erases them, see **Erasure after a withdrawal** below). Under a policy before `2026-12-22` withdrawing deletes nothing more than this, **with two exceptions (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age), **and it strips `heart_zone_minutes` and `hr_minutes_awake` from the account's stored day rows** (`DailyScore.heart_zone_minutes`, `hr_minutes_awake` and the same two keys in `details`; they are `null` / absent from the next read on, and the rest of the day is untouched). A grant to a version that does not name RYFT Age strips the two values too (the server's sweep), and the app sends `POST /v1/recompute` after a later grant to a version that names it; the
 app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. **A withdrawal also deletes the coach's notes** (D367, not served yet: `GET /v1/coach/notes` is `[]` from then on, and the note work still pending is dropped); the AI choice (`User.ai_consent`) stays as it was, and no note is written again until a consent to the version in force is recorded. **A withdrawal also deletes every meal recognition draft** (D372, D374, not served yet: `GET /v1/nutrition/recognition/{id}` is `404` from then on, and a photo log in progress ends); both AI choices (`User.ai_consents`) stay as they were, **but `ai_consents.meal_photo.revision` is replaced** (a photo request carries the revision it was taken under, so one from before the withdrawal answers `409 consent_changed` for good; **Nutrition → Meal recognition from a photo**). Every grant and withdrawal
 is kept with its time, policy version and app version.
+
+**Erasure after a withdrawal (D442; from the privacy policy `2026-12-22`).** While the field `privacy_policy_version` of
+`GET /v1/config` is `2026-12-22` or later, `DELETE /v1/me/consent` also erases the account's health data, without a
+request. The list is the operator's erasure (Admin routes, **Erasure of an account's health data**): the data from Apple
+Health and from direct connections and what was computed from it (scores, workouts, sleep, check-ins, status periods, RYFT
+Age, the journal, the coach's state, nutrition data the health consent admitted, drinks and stickers), imported training,
+and the account's sex, manual weight, learned sleep need and manual maximum heart rate. The account, its sign-in, the
+consent history, devices, push tokens, settings, feedback, RYFT Plus, the sessions the user logged themselves (without
+their body weight and the load computed with it), the user's own plans and the connections' links stay. Behaviour of the
+call:
+
+- The withdrawal is recorded first, in its own transaction. The server then erases before it answers, so usually the data
+  is gone when the `204` arrives; this can take up to 45 seconds. The app must not time out earlier than that on this call,
+  and must say, next to the withdrawal, that the data is erased and offer the export first (the app's Profile, Export data).
+- The answer is `204` also when the erasure failed: the withdrawal stands, nothing is half erased (the erasure is one
+  transaction), and the server repeats it by itself within about 15 minutes. A repeated `DELETE` finishes it too and erases
+  nothing twice. The app has no signal for a pending erasure and needs none.
+- A withdrawal made under a privacy policy before `2026-12-22`, and every withdrawal made before this change, is never
+  erased by itself: those users ask by email (privacy policy §8) and the operator uses the manual route.
+- A grant never brings erased data back. `POST /v1/me/consent` while the erasure after the last withdrawal has not finished
+  runs it first and then records the grant (`204`). If it cannot finish, the answer is `503` with `Retry-After: 30` and the
+  standard error body, without a `code`; nothing is recorded, and the app sends the same request again (as for the paused
+  grants above). A device that still holds old data may upload it again under a new consent, as after the operator's
+  erasure.
 
 ### `POST /v1/me/ai-consent` — the AI consent (D367, D372)
 
@@ -3923,7 +3949,7 @@ policy version that names the profile body data (`User.consent.policy_version`; 
 `PATCH /v1/me` `sex`/`weight_kg`); without that consent the estimate is `null`. It uses the weight `GET /v1/me`
 serves: when that is a newer HealthKit weigh-in (`weight_source: "healthkit"`), there is no estimate (`null`, and
 `missing` keeps `resting`) rather than one from an older manual weight. A measured total stored while a consent was
-active is still served after a withdrawal (retained data, privacy policy §8); the estimate is not. `healthkit` needs `basal_energy`
+active is still served after a withdrawal under a policy before `2026-12-22` (retained data, privacy policy §8; from `2026-12-22` the withdrawal erases it); the estimate is not. `healthkit` needs `basal_energy`
 samples, which the server stores only while `flags["sync.fitness_types"]` is on, and it scores them only under a
 current consent to such a policy version: a day scored without one has no measured resting total, and the estimate
 may apply. Until one of the two sources exists, `resting_kcal` is `null`, `missing` has `resting` and `net_kcal` is
@@ -6881,7 +6907,8 @@ Hydration belongs to the signed-in account. The gates follow the diary's order. 
 | 4 | Current health-data consent for `POST`, `PUT` and `PATCH`. The grant's policy version must name hydration. `2026-12-08` is the first such version. | `403 consent_required` with `CONSENT_ENFORCE=on` or `warn`. Hydration writes treat `warn` as `on`, like the diary. |
 
 Both `DELETE`s work with the flag off and without consent. Owner reads continue after a withdrawal while the flag
-is on. Withdrawal leaves the saved data in place and the goal's sweat source becomes `none`. When consent is
+is on. Withdrawal under a policy before `2026-12-22` leaves the saved data in place; from `2026-12-22` it also empties the drinks
+and stickers into tombstones (**Erasure after a withdrawal** under `DELETE /v1/me/consent`). The goal's sweat source becomes `none`. When consent is
 enforced, a write whose admitting grant was withdrawn or replaced before its transaction acquires the consent
 lock returns the gate's `403 consent_required` and stores nothing. With `CONSENT_ENFORCE=off`, writes follow
 the diary and bypass this consent gate. The account export
@@ -7758,10 +7785,18 @@ Both the dry run and live merge also return a plain `409` when the source has an
 tombstones or only sync state. `force=1` has no effect on this guard. The message is
 `merge is unavailable for the source account while it has hydration records`.
 
+The merge also answers a plain `409` (no `code`) while either account has a pending health-data erasure after a
+withdrawal (D442), in the dry run and live, and `force=1` has no effect on it: moving un-erased health data into an account
+that may consent again is refused. The message is `merge is unavailable while an account has a health-data erasure
+pending: it runs by itself, or run it by hand first`. The erasure runs within about 15 minutes; retry the merge after it.
+
 **Erasure of an account's health data** (`DELETE /v1/admin/users/{id}/health-data`; key only, audited; additive,
 2026-12-17). The operator's step after a user withdrew the health-data consent and asked, by email, for the health data
 to be erased without deleting the account (privacy policy §8, last bullet: within one month). `DELETE /v1/me/consent`
-is unchanged and still deletes only what it did before: a withdrawal alone never deletes imported training. `{id}` is
+erases the same data by itself from the privacy policy `2026-12-22` on (**Erasure after a withdrawal** under the consent
+routes), usually before it answers. Under an older policy a withdrawal alone never deletes imported training, because it
+cannot be undone, and this route is the manual path: for a user who withdrew under an older policy, or who writes by
+email anyway. A real run also marks the account's pending automatic erasure done, so it is not run twice. `{id}` is
 the whole account id; a short id or an id that is not a UUID is `404`. The route cannot be undone, so it checks the
 state itself, in one transaction under the account's apply lock:
 
@@ -10264,7 +10299,8 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-17 | **Erasure of an account's health data on request** (platform PR `privacy: erase an account's health data on request after a withdrawal`; the decision number comes from the head architect). Additive, operator only; the app never calls it and never receives its code. New route `DELETE /v1/admin/users/{id}/health-data` (key only, audited; Admin routes): the operator's step after a user withdrew the health-data consent and asked for the data to be erased without deleting the account (privacy policy §8). `404` for an unknown account (a short id too), `409` with the new `code` `consent_active` while the account has a current consent (Errors; in the table and the mirror's `APIErrorCode` as `consentActive`), a plain `409` for an account that never withdrew one, `?dry_run=1` as on the merge (any other query is `422`), `200` with `id`, `dry_run` and `erased`, the rows deleted, emptied or cleared per group, zeros on a repeat. A logged session's `volume_kg` and its exercises' `shown_target_kg` are `null` after it when the session has a bodyweight exercise or a body weight (both are nullable already). `DELETE /v1/me/consent` is unchanged. No field renamed or removed. Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row policies) and `UPDATE` of `devices.last_sync_summary`. |
+| 2026-12-17 | **Automatic erasure after a withdrawal** (D442; migration 0117). Additive; no field, route, code or shape is new or changed, and the app needs no new code. From the privacy policy `2026-12-22` on (while `GET /v1/config` `privacy_policy_version` is that or a later date), `DELETE /v1/me/consent` also erases the account's health data by the list of the operator's erasure, usually before its `204` (up to 45 seconds) and otherwise by itself within about 15 minutes; it still answers `204` when the erasure failed. The app must say so next to the withdrawal and offer the export first. Under an older policy, and for withdrawals made before, nothing is erased by itself (no backfill): `DELETE /v1/admin/users/{id}/health-data` stays the manual path and also marks the pending automatic erasure done. `POST /v1/me/consent` while the erasure after the last withdrawal is pending runs it first and then records the grant; if it cannot, it answers `503` with `Retry-After: 30` and the standard error body (no `code`) and records nothing. The admin merge answers a plain `409` while either account has a pending erasure, also with `force=1`. The statements that a withdrawal deletes nothing, keeps stored scores readable or never deletes imported training now say "under a policy before `2026-12-22`". Migration 0117 adds three nullable columns and a partial index to `consents`. **Swift:** none. |
+| 2026-12-17 | **Erasure of an account's health data on request** (platform PR `privacy: erase an account's health data on request after a withdrawal`; the decision number comes from the head architect). Additive, operator only; the app never calls it and never receives its code. New route `DELETE /v1/admin/users/{id}/health-data` (key only, audited; Admin routes): the operator's step after a user withdrew the health-data consent and asked for the data to be erased without deleting the account (privacy policy §8). `404` for an unknown account (a short id too), `409` with the new `code` `consent_active` while the account has a current consent (Errors; in the table and the mirror's `APIErrorCode` as `consentActive`), a plain `409` for an account that never withdrew one, `?dry_run=1` as on the merge (any other query is `422`), `200` with `id`, `dry_run` and `erased`, the rows deleted, emptied or cleared per group, zeros on a repeat. A logged session's `volume_kg` and its exercises' `shown_target_kg` are `null` after it when the session has a bodyweight exercise or a body weight (both are nullable already). `DELETE /v1/me/consent` was unchanged by this entry (the entry above it changes it, from privacy `2026-12-22`). No field renamed or removed. Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row policies) and `UPDATE` of `devices.last_sync_summary`. |
 | 2026-12-16 | **Privacy 2026-12-17 in force** (D440; the beta-scope text). With the merge, `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17`, so every account is asked to consent again (`403 consent_required` on writes until it does, as for every new version; reads, exports and every `DELETE` keep working). A 2026-12-17 grant opens what the text names (profile body, athlete status, RYFT Age and the heart-zone minutes, sex in Strain, the check-in and RPE) and not what it doesn't: training import, the food diary, hydration, meal photos, direct connections and the coach brief answer their existing `403 consent_required` or closed shapes. No field, route or shape changes. **Swift:** none. |
 | 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |

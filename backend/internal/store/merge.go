@@ -131,6 +131,16 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 	if hasHydration {
 		return res, ErrMergeSourceHasHydration
 	}
+	// D442: while either account's erasure after a withdrawal is pending, the merge would move un-erased health data
+	// into an account that may consent again. Read under both apply locks, so a runner is not half way. Also with
+	// force and in the dry run.
+	pending, err := hasPendingErasure(ctx, tx, from, to)
+	if err != nil {
+		return res, fmt.Errorf("check pending erasure: %w", err)
+	}
+	if pending {
+		return res, ErrMergeErasurePending
+	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
 	if err := m.run(&res, namesStatus, s.CoachDecisionNames); err != nil {
 		return res, err

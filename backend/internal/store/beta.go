@@ -199,6 +199,16 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 				return ErrConsentChanged
 			}
 		}
+		// D442: a grant never brings erased health data back. While the withdrawal's erasure is pending nothing is
+		// recorded; the caller runs the erasure (RunDueHealthErasure) and asks again. The erasure does not move
+		// consent_rev, so the same request's revision still passes the check above.
+		pending, err := hasPendingErasure(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrErasurePending
+		}
 		var grantID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
 			VALUES ($1, 'health_processing', $2, $3, (`+consentEventAtSQL+`)) RETURNING id`, userID, policyVersion, appVersion).Scan(&grantID); err != nil {
@@ -216,18 +226,27 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // time (consentEventAtSQL): after the lock and after every grant the account has, so a withdrawal that waited for
 // a grant is recorded after it, as the lock ordered them. The revision moves on even when no grant is active, so
 // a grant read before this withdrawal is refused (D319).
+//
+// Under a serving policy that says a withdrawal erases the health data (model.ErasesHealthDataOnWithdrawal, D442) the
+// same statement marks the rows it revokes as due for the erasure (erase_due_at). The erasure itself is not part of
+// the withdrawal: the caller runs it afterwards (RunDueHealthErasure), and the api's tick retries what failed.
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
+	erase := model.ErasesHealthDataOnWithdrawal(s.PrivacyPolicyVersion)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return revokeConsent(ctx, tx, userID)
+		return revokeConsent(ctx, tx, userID, erase)
 	})
 }
 
-func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+// revokeConsent withdraws the current consent; with erase it also makes the revoked rows due for the erasure of the
+// account's health data (D442), in the same statement, so a withdrawal that commits always carries its job and a
+// repeated one, which revokes nothing, makes none.
+func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, erase bool) error {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return err
 	}
-	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
-		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`),
+		erase_due_at = CASE WHEN $2::boolean THEN statement_timestamp() END
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID, erase)
 	if err != nil {
 		return err
 	}

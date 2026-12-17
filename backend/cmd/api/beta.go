@@ -76,6 +76,20 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userOf(r)
 	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+	if errors.Is(err, store.ErrErasurePending) {
+		// D442: the erasure after the last withdrawal has not finished (it failed inline and waits for the tick). A
+		// grant never brings erased data back, so it finishes first and the grant is asked once more, with the same
+		// revision: the erasure does not move it. If the erasure cannot finish, nothing is recorded and the app asks again.
+		if h.eraseInline(r, u.ID, "grant") != nil {
+			writeErasurePending(w, r)
+			return
+		}
+		err = h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+		if errors.Is(err, store.ErrErasurePending) {
+			writeErasurePending(w, r)
+			return
+		}
+	}
 	if errors.Is(err, store.ErrConsentGrantsPaused) {
 		writeConsentGrantsPaused(w, r)
 		return
@@ -100,12 +114,20 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteConsent(w http.ResponseWriter, r *http.Request) {
-	if err := h.st.RevokeConsent(r.Context(), userOf(r).ID); err != nil {
+	user := userOf(r).ID
+	if err := h.st.RevokeConsent(r.Context(), user); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	metrics.Consents.WithLabelValues("revoked").Inc()
 	h.log.InfoContext(r.Context(), "consent revoked")
+	// D442: from the privacy policy that says so, the withdrawal erases the account's health data. The withdrawal is
+	// committed; the erasure is a job on its row that runs here, before the answer, so the user usually finds the data
+	// gone. A failure is logged and counted (runHealthErasure) and the api's tick retries it: the answer stays 204, because
+	// the withdrawal stands whatever happens to the erasure. A repeated DELETE also finishes a job that failed before.
+	if h.erasesOnWithdrawal() {
+		_ = h.eraseInline(r, user, "withdrawal")
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

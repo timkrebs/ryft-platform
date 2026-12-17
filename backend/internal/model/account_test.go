@@ -155,3 +155,29 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 		}
 	}
 }
+
+// D442: a withdrawal erases the health data by itself only under a valid policy version from 2026-12-22 on. The text
+// in force before it tells users that stored data stays until they ask.
+func TestErasesHealthDataOnWithdrawal(t *testing.T) {
+	for version, want := range map[string]bool{
+		"2026-12-22":  true,
+		"2026-12-23":  true,
+		"2027-01-12":  true,
+		"2026-12-21":  false,
+		"2026-12-17":  false,
+		"2026-12-08":  false,
+		"2026-10-20":  false,
+		"":            false,
+		"2026-12-2":   false,
+		"2026-12-22x": false,
+		" 2026-12-22": false,
+		"2026-13-01":  false,
+		"2027-02-30":  false,
+		"20261222":    false,
+		"test-policy": false,
+	} {
+		if got := ErasesHealthDataOnWithdrawal(version); got != want {
+			t.Errorf("ErasesHealthDataOnWithdrawal(%q) = %v, want %v", version, got, want)
+		}
+	}
+}

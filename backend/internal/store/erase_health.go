@@ -15,10 +15,12 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// The operator's erasure of one account's health data after a withdrawal of the health-data consent (privacy policy
-// §8, last bullet: the data from Apple Health, what was computed from it, sex and weight, within one month, without
-// deleting the account). It runs on request (DELETE /v1/admin/users/{id}/health-data), never by itself: a withdrawal
-// alone deletes imported training too late to undo, and the policy says stored data stays until the user asks.
+// The erasure of one account's health data after a withdrawal of the health-data consent (privacy policy §8, last
+// bullet: the data from Apple Health, what was computed from it, sex and weight, without deleting the account). It
+// runs two ways. On request, by the operator (DELETE /v1/admin/users/{id}/health-data): the manual path for a user who
+// withdrew under a policy that keeps stored data until they ask, or who writes anyway. By itself, as a job on the
+// withdrawn consent row (erase_job.go, D442) under a policy that says so (model.ErasesHealthDataOnWithdrawal): the same
+// erasure, the same transaction, started by the withdrawal and retried by the api's tick.
 
 // ErrConsentActive is EraseHealthData's refusal while the account holds a current health-data consent: the user
 // withdraws it in the app first.
@@ -80,7 +82,7 @@ public.push_tokens | kept | Push tokens stay (decided).
 public.apple_tokens | kept | Sign-in: the encrypted Sign in with Apple token.
 public.app_attest_keys | kept | Sign-in and device check: the account's keys.
 public.app_attest_challenges | kept | Device check: short-lived challenges.
-public.consents | kept | Consent history is the proof of consent (decided).
+public.consents | kept | Consent history is the proof of consent (decided). The rows also carry the automatic erasure's job marks (erase_due_at, erase_attempted_at, erased_at; D442): the erasure sets erased_at and nothing else.
 public.ai_consents | kept | Per-purpose consent record: proof of consent.
 public.ai_consent_history | kept | Per-purpose consent history: proof of consent.
 public.feedback | kept | Feedback the user wrote stays (decided).
@@ -273,21 +275,27 @@ func (e HealthErasure) Total() int64 {
 //
 // ErrNotFound for an unknown account, ErrConsentActive while a consent is current, ErrNoWithdrawal for an account with
 // no revoked health-data consent. Repeating it erases nothing and answers zeros. With dryRun the same checks run and
-// the same counts are returned, in a transaction that is rolled back: nothing is written.
+// the same counts are returned, in a transaction that is rolled back: nothing is written. A real run also marks the
+// account's pending erasure jobs done (erased_at, D442), in the same transaction, so the tick does not erase again.
 func (s *Store) EraseHealthData(ctx context.Context, user uuid.UUID, rules ErasureRules, dryRun bool) (HealthErasure, error) {
 	if rules.Records == nil || rules.MaxHR == nil {
 		return nil, ErrRecordsRule
 	}
-	out, err := s.eraseHealthData(ctx, user, rules, dryRun)
+	out, _, err := s.eraseHealthData(ctx, user, rules, dryRun, false)
 	if isDeadlock(err) {
-		out, err = s.eraseHealthData(ctx, user, rules, dryRun)
+		out, _, err = s.eraseHealthData(ctx, user, rules, dryRun, false)
 	}
 	return out, err
 }
 
-func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, rules ErasureRules, dryRun bool) (HealthErasure, error) {
-	out := newHealthErasure()
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+// eraseHealthData is the one transaction behind both paths. With job (RunDueHealthErasure) it first looks, under the
+// locks, for a pending job of the account and does nothing when there is none (ran false): two runners erase once,
+// because the second finds the first one's erased_at. The operator's path (job false) checks the withdrawal instead.
+// Both refuse a current consent, and a real run marks the pending jobs done before it commits, so a failure anywhere
+// rolls back the erasure and the mark together.
+func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, rules ErasureRules, dryRun, job bool) (out HealthErasure, ran bool, err error) {
+	out = newHealthErasure()
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		for _, lock := range []string{lockUser, lockApply} {
 			if _, err := tx.Exec(ctx, lock, user); err != nil {
 				return err
@@ -300,6 +308,15 @@ func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, rules Erasu
 		}
 		if err != nil {
 			return err
+		}
+		if job {
+			due, err := hasPendingErasure(ctx, tx, user)
+			if err != nil {
+				return err
+			}
+			if !due {
+				return nil
+			}
 		}
 		current, err := currentConsent(ctx, tx, user)
 		if err != nil {
@@ -323,19 +340,32 @@ func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, rules Erasu
 		if err := e.all(rules); err != nil {
 			return err
 		}
+		if afterHealthErasureRows != nil {
+			if err := afterHealthErasureRows(); err != nil {
+				return err
+			}
+		}
 		if dryRun {
 			return errDryRun
 		}
+		if _, err := tx.Exec(ctx, `UPDATE consents SET erased_at = statement_timestamp() WHERE user_id=$1 AND `+pendingErasureWhere, user); err != nil {
+			return fmt.Errorf("erase mark done: %w", err)
+		}
+		ran = true
 		return nil
 	})
 	if dryRun && errors.Is(err, errDryRun) {
 		err = nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out, nil
+	return out, ran, nil
 }
+
+// afterHealthErasureRows runs in tests inside the erasure's transaction once every row is erased and before the jobs
+// are marked done: an error from it must roll back all of it.
+var afterHealthErasureRows func() error
 
 // eraser is one erasure's transaction. Every statement takes the account as $1.
 type eraser struct {

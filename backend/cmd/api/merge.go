@@ -182,6 +182,10 @@ func writeMergeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrMergeSourceHasHydration):
 		metrics.AdminRequests.WithLabelValues("invalid").Inc()
 		httpx.WriteError(w, http.StatusConflict, "merge is unavailable for the source account while it has hydration records")
+	case errors.Is(err, store.ErrMergeErasurePending):
+		// D442: a plain 409 like the hydration one, also with force=1 and in the dry run.
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusConflict, "merge is unavailable while an account has a health-data erasure pending: it runs by itself, or run it by hand first")
 	default:
 		metrics.AdminRequests.WithLabelValues("error").Inc()
 		httpx.Fail(w, r, err)

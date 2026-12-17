@@ -203,16 +203,17 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	purgeSeries()
 	pool := d.Pool
 	tick, err := d.Tick(tickSteps{ // the metrics push is the tick's final step (app)
-		ping:      func(ctx context.Context) error { return db.Ping(ctx, pool, "api") },
-		sweep:     ob.Sweep,
-		reconcile: acct.reconcile,
-		settings:  guard.Refresh,
-		purge:     func(ctx context.Context) error { return purgeInviteEmails(ctx, st, log) },
-		attest:    func(ctx context.Context) error { return purgeAppAttest(ctx, st, log) },
-		n2r:       h.refreshN2R,
-		coaching:  h.refreshCoaching,
-		wearables: h.processWearables,
-		ageSweep:  st.SweepRyftAgeWeeks,
+		ping:          func(ctx context.Context) error { return db.Ping(ctx, pool, "api") },
+		sweep:         ob.Sweep,
+		reconcile:     acct.reconcile,
+		settings:      guard.Refresh,
+		purge:         func(ctx context.Context) error { return purgeInviteEmails(ctx, st, log) },
+		attest:        func(ctx context.Context) error { return purgeAppAttest(ctx, st, log) },
+		healthErasure: h.runDueErasures,
+		n2r:           h.refreshN2R,
+		coaching:      h.refreshCoaching,
+		wearables:     h.processWearables,
+		ageSweep:      st.SweepRyftAgeWeeks,
 		recognitionSpend: func(ctx context.Context) error {
 			return checkMealPhotoSpend(ctx, st.RecognitionMonthlySpend, log, h.photoConfig.MonthlyCeilingMicroUSD, time.Now())
 		},

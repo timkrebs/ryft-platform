@@ -208,6 +208,21 @@ func NamesNutritionPilot(version string) bool {
 	return false
 }
 
+// healthErasureFrom is the first privacy policy version whose text tells users that withdrawing the health-data
+// consent erases their health data (D442). The text in force on 2026-12-17 says that stored data stays until the user
+// asks, so nothing may be erased by itself before this version is in force.
+const healthErasureFrom = "2026-12-22"
+
+// ErasesHealthDataOnWithdrawal reports whether a withdrawal under the serving policy version erases the account's
+// health data by itself (D442): a valid YYYY-MM-DD version that is not before 2026-12-22. Later versions keep it unless
+// their PR changes this. An empty or older version, and anything that is not a date, does not.
+func ErasesHealthDataOnWithdrawal(version string) bool {
+	if _, err := time.Parse(time.DateOnly, version); err != nil {
+		return false
+	}
+	return version >= healthErasureFrom
+}
+
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
 const ryftAgePolicyVersions = "2026-12-01 2026-12-08 2026-12-17"
