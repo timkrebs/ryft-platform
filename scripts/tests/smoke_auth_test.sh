@@ -1068,11 +1068,15 @@ fake_me() {  # consent JSON → the smoke account's /v1/me
 }
 consent_now='{"policy_version": "2026-10-26", "granted_at": "2026-10-26T09:00:00Z"}'
 smoke_fake() {  # NAME=value... → exit status of smoke_prod.sh; the requests are in $tmp/api.log, the output in $tmp/run.out
+  local rc=0
   : > "$tmp/api.log"
   rm -f "$tmp/api.log.page"
   env -i PATH="$tmp/fake:$PATH" REAL_PY="$real_py" CURL_LOG="$tmp/api.log" API_URL=http://api.fake.test \
     INGEST_URL=http://ingest.fake.test FAKE_POLICY=2026-10-26 FAKE_INVITE=off FAKE_ME="$(fake_me "$consent_now")" "$@" \
-    bash "$HERE/scripts/smoke_prod.sh" < /dev/null > "$tmp/run.out" 2>&1
+    bash "$HERE/scripts/smoke_prod.sh" < /dev/null > "$tmp/run.out" 2>&1 || rc=$?
+  # Whatever the outcome, the log has neither the token nor a value from an answer (the fixtures mark theirs S3CRET).
+  if grep -q -e 'fixture-token' -e 'S3CRET' "$tmp/run.out"; then echo "the token or a value is in the log ($*)" >&2; exit 1; fi
+  return "$rc"
 }
 no_consent_write() {  # the smoke token neither grants nor withdraws consent: no request names it, nothing but the sync is written
   if grep -q 'consent' "$tmp/api.log"; then echo 'smoke_prod.sh sent a request about consent' >&2; cat "$tmp/api.log" >&2; exit 1; fi
@@ -1096,7 +1100,7 @@ for route in /v1/me /v1/me/sync; do
     || { echo "the contract check did not read $route after the sync" >&2; cat "$tmp/api.log" >&2; exit 1; }
 done
 driver='"metric": "rhr", "value": 53, "unit": "bpm", "position": null'
-smoke_fake FAKE_K1='{"goal_detail": "event", "focus_metrics": ["hrv", "rhr"]}' \
+smoke_fake FAKE_K1='{"goal_detail": "S3CRET", "focus_metrics": ["S3CRET", "rhr"]}' \
   FAKE_K2=", \"drivers\": [{$driver, \"usual\": null}, {$driver, \"usual\": {\"low\": 50, \"high\": 55.5, \"days\": 29}}]" \
   FAKE_K3='{"import_coverage": {"from": "2026-09-20", "to": "2026-10-21", "sleep_nights": 22, "workouts": 18, "heart_rate_days": 28, "complete": false}}' \
   || { echo 'smoke_prod.sh failed with every contract field set' >&2; cat "$tmp/run.out" >&2; exit 1; }
@@ -1109,11 +1113,12 @@ contract_fails() {  # the expected text after "contract, ", then NAME=value...
   local want=$1
   shift
   smoke_fake "$@" && { echo "smoke-prod passed with $*" >&2; exit 1; }
-  grep -qF "✗ smoke-prod: contract, $want" "$tmp/run.out" || { echo "want: $want" >&2; cat "$tmp/run.out" >&2; exit 1; }
+  # The day is written DAY, so a run across midnight UTC still matches.
+  sed -E 's#/v1/days/[0-9]{4}-[0-9]{2}-[0-9]{2}#/v1/days/DAY#' "$tmp/run.out" | grep -F "✗ smoke-prod: contract, $want" > /dev/null \
+    || { echo "want: $want" >&2; cat "$tmp/run.out" >&2; exit 1; }
   if grep -q '^✓ smoke-prod:' "$tmp/run.out"; then echo "a success line after $want" >&2; exit 1; fi
-  if grep -q 'S3CRET' "$tmp/run.out"; then echo "a value from the answer is in the log: $want" >&2; exit 1; fi
 }
-fake_day="GET /v1/days/$(TZ=UTC date +%F)"
+fake_day='GET /v1/days/DAY'
 contract_fails 'GET /v1/me: goal_detail is missing' FAKE_K1='{"focus_metrics": []}'
 contract_fails 'GET /v1/me: goal_detail is int, want string or null' FAKE_K1='{"goal_detail": 1, "focus_metrics": []}'
 contract_fails 'GET /v1/me: focus_metrics is missing' FAKE_K1='{"goal_detail": "S3CRET"}'
@@ -1136,7 +1141,7 @@ contract_fails 'GET /v1/me/sync: import_coverage.heart_rate_days is bool, want i
 contract_fails 'GET /v1/me/sync: import_coverage.complete is int, want bool' FAKE_K3="{\"import_coverage\": {$coverage, \"heart_rate_days\": 0, \"complete\": 1}}"
 contract_fails 'GET /v1/me/sync: import_coverage.from is not a YYYY-MM-DD day' \
   FAKE_K3='{"import_coverage": {"from": "S3CRET", "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true}}'
-contract_fails 'GET /v1/me/sync: the request failed (a 403 is an api revision from before this check' FAKE_K3_STATUS=403
+contract_fails "GET /v1/me/sync: the request failed (a 403: the serving api's smoke allowlist lacks the route)" FAKE_K3_STATUS=403
 
 # Either probe can fail the smoke. A failed gzip probe prevents the plain POST.
 for failure in FAKE_GZIP_STATUS=415 FAKE_GZIP_STATUS=302 FAKE_GZIP_WRONG_DAY=1; do

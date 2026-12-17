@@ -148,7 +148,7 @@ json '"'"$today"'" in d["days_touched"] or sys.exit(1)' < "$tmp/sync.json" >/dev
   || fail "POST /v1/sync (gzip): the sync did not touch $today"
 
 sync=$(call -X POST "$INGEST/v1/sync" -d "$page") || fail "POST /v1/sync"
-echo "$sync" | json '"'"$today"'" in d["days_touched"] or sys.exit(1)' >/dev/null || fail "the sync did not touch $today: $sync"
+echo "$sync" | json '"'"$today"'" in d["days_touched"] or sys.exit(1)' >/dev/null || fail "the sync did not touch $today"
 
 scored=
 for _ in $(seq 1 60); do
@@ -164,21 +164,25 @@ done
 [ -n "$scored" ] || fail "$today was not rescored within 60 s of the sync (scoring, Pub/Sub: docs/OPERATIONS.md → Dead letters and the outbox)"
 
 # ---- the contract fields the app reads since K1-K3 (D436, D437, D438): present, with their documented types --------
+# Three reads, 2 s apart, before a failure counts: one reset connection must not roll a deploy back, and the day leaves
+# score.drivers out when its optional read takes over 2 s (a new instance). A field that is really gone still fails.
 contract() {   # me|day|sync url → the checker's line: the fields it read (0), or the first one that is wrong (1)
-  local body
-  body=$(call "$2") || { echo "the request failed"; return 1; }
-  printf '%s' "$body" | python3 -I "$HERE/lib/smoke_contract.py" "$1"
+  local body said='' try
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep 2
+    if ! body=$(call "$2"); then
+      said="the request failed (a 403: the serving api's smoke allowlist lacks the route)"
+    elif said=$(printf '%s' "$body" | python3 -I "$HERE/lib/smoke_contract.py" "$1"); then
+      echo "$said"
+      return 0
+    fi
+  done
+  echo "$said"
+  return 1
 }
 k1=$(contract me "$API/v1/me") || fail "contract, GET /v1/me: $k1"
-# score.drivers is the one optional read: the route leaves the key out when that read takes over 2 s (a new instance).
-# So a failed check reads the day again, twice; a key that is really gone still fails.
-for try in 1 2 3; do
-  if k2=$(contract day "$API/v1/days/$today"); then break; fi
-  [ "$try" -lt 3 ] || fail "contract, GET /v1/days/$today: $k2"
-  sleep 2
-done
-k3=$(contract sync "$API/v1/me/sync") \
-  || fail "contract, GET /v1/me/sync: $k3 (a 403 is an api revision from before this check: its smoke allowlist lacks the route)"
+k2=$(contract day "$API/v1/days/$today") || fail "contract, GET /v1/days/$today: $k2"
+k3=$(contract sync "$API/v1/me/sync") || fail "contract, GET /v1/me/sync: $k3"
 echo "→ contract fields: $k1; $k2; $k3"
 
 # ---- the gates: on (403 with the code), warn (served, X-RYFT-Gate), off ------------
