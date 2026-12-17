@@ -3157,6 +3157,11 @@ main only), and only while the repository variable `GCP_DEPLOY` is `on`. One run
    error sends every listed service back. That includes a failed lookup of a new revision after
    its replace, and the services after it are never replaced. No input skips this smoke.
    `migrate_only` skips the whole rollout.
+   The smoke also reads the contract fields the app depends on: `goal_detail` and `focus_metrics` (`/v1/me`),
+   `score.drivers` with each entry's `usual` (`/v1/days/{day}`) and `import_coverage` (`/v1/me/sync`). A missing
+   field or a wrong type fails it. Look for `→ contract fields:` in the log. The smoke account syncs only steps, so
+   it has no drivers, and the line says no `usual` was read. Against an api revision from before this check, main's
+   script fails on `/v1/me/sync` (403); smoke a rollback that far with that revision's own commit.
    Before anything moves, the step prints "Restore by hand", one `update-traffic` command per
    service, to its log and its summary. Every gcloud call and the smoke has a deadline. The
    forward calls never run past the job's 60 minutes minus the time the four restores need (90 s
@@ -3393,7 +3398,9 @@ Alerting; the dashboard RYFT · Overview) for 30 minutes. What each outcome leav
   notify, scoring) and failed: check `status.traffic` of the four (step 8's loop, and the run's
   summary), then run `make smoke-prod` once yourself against that state (step 9's environment). The
   new revisions stay, unrouted, until the next deploy. If the recorded revisions predate D286, the
-  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below).
+  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below). If the recorded api predates
+  #434, main's smoke ends with `contract, GET /v1/me/sync: the request failed` (403) although that api is
+  healthy: run `make smoke-prod` from a checkout of that revision's own commit.
 
 Merges close together are safe. A run deploys only while its commit is main's head (checked
 when `ci-ok` is found and again before `migrate`), so an older commit never deploys over a newer
@@ -3653,7 +3660,9 @@ By traffic:
    not a failed rollback. The next push then stops as "bootstrap pending": dispatch
    `gh workflow run deploy.yml --ref main -R "$R"` (it runs the bootstrap check by itself, **The smoke
    authentication**), and its post-rollout smoke runs as always. Once #248 has written meal labels,
-   don't roll the api back to such a revision at all (**The D285 floor**).
+   don't roll the api back to such a revision at all (**The D285 floor**). An api revision from before
+   #434 refuses `GET /v1/me/sync` to the smoke token (403, `contract, GET /v1/me/sync: the request failed`):
+   that is expected too. Run the smoke from a checkout of that revision's own commit.
 5. Merge the fix or the revert. With the hold set, nothing deploys. Delete the hold and run
    `deploy.yml` by hand. That deploy ends the traffic pin.
 
