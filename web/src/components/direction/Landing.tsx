@@ -170,7 +170,7 @@ export function Scores() {
                     </div>
                   ))}
                 </dl>
-                <a className="dl-score-link" href={`/science#${id}`}>
+                <a className="dl-score-link" href={`/preview/science#${id}`}>
                   <span>
                     {s.more}
                     <span className="visually-hidden">: {item.name}</span>
@@ -337,7 +337,7 @@ export function Science() {
             <Lines lines={r.scienceTitle} />
           </h2>
           <p className="dl-science-lead">{r.scienceIntro}</p>
-          <Button href="/science" arrow>
+          <Button href="/preview/science" arrow>
             {r.scienceLink}
           </Button>
         </div>
