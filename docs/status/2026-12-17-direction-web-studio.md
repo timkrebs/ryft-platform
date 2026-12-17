@@ -1,0 +1,18 @@
+## Direction studio preview in English and German (2026-12-17, RFT-236 W, web D37)
+
+- **PR** uses branch `web/direction-studio` from `c6c354d1`.
+- **Done** includes the bilingual landing, keyboard score selector, photographic derivatives and
+  localized navigation, beta and published document links. Both homes have visible MobileApplication
+  text, localized social cards, self canonicals and reciprocal language links. The preview Science
+  page keeps model 2026.12.4 and omits the former Today placement claim. Public routes, the legal
+  source files, robots, sitemap and CSP stay unchanged.
+- **Review** the static export with `cd web && npm run preview` at `/preview` and `/preview/de`.
+  Run `make web-test web-build web-e2e` from the platform root for the export and Hosting checks.
+  The hero uses the original Figma Today screen and Apple’s black iPhone 18 Pro portrait frame.
+  Only the finished responsive composites belong in the site. See the artwork handoff in `web/README.md`.
+  Local `make smoke` needs the container stack. Neither Docker nor Podman was available.
+- **Open** items are owner review and a separate decision on a public switch. Follow the checklist
+  in `web/README.md`, including the bare `/de` redirect and cache rule. Verify the illustrative Strain
+  percentage and Fuel label against the shipping app before publication. The preview stays noindex.
+- **Deploy** has no manual step. No release or flag change is requested. After a separately approved
+  merge, verify the existing workflow with `gh run list --workflow deploy.yml --branch main --limit 1`.

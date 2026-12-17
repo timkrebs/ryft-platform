@@ -33,6 +33,50 @@ npm run build      # static site in out/ (postbuild: runtime removed, CSP hashes
 `npm run dev` and `npm run build` fetch the fonts and the licence texts themselves when
 they're missing.
 
+## Direction preview
+
+From `web/`, run `npm run build` then `npm run preview`. Review [English](http://localhost:4321/preview)
+and [German](http://localhost:4321/preview/de). Use the Hosting emulator below to check headers
+and redirects. The preview is noindex and accessible by URL. It has no access control.
+
+The [photo manifest](config/direction-landing.json) records the local originals. Regenerate the
+derivatives with `node scripts/direction-landing.mjs /path/to/ryft-web-bilder` and the share
+cards with `npm run og:direction` using Playwright Chromium. Keep originals outside the repo.
+Both languages use the model and calculation anchors from `content/science/en.mdx`.
+
+### Today artwork handoff
+
+The hero combines the original Figma screen in `docs/work/2026-12-15-direction-web/images/app-today@3x.png`
+with Apple’s official iPhone 18 Pro frame in black, portrait orientation. Use the owner’s mounted
+package locally. From `web/`, regenerate the finished responsive images with
+
+```bash
+node scripts/direction-today.mjs "/Volumes/Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Black - Portrait.png"
+```
+
+Keep the standalone frame and package outside Git, `public/` and `out/`. Check both languages
+for a visible design-sample caption and an accessible description of the Today screen.
+
+### Future public switch after owner review
+
+- Compare Today with the shipping app before publication. The Strain percentage and Fuel label
+  in the Figma sample are illustrative. Verify the 0–21 Strain scale and available beta features,
+  then update the screenshot to match before switching the public pages.
+
+- Move the approved homes to `/` and `/de`. Remove the bare `/de` → `/` 301 from
+  `scripts/lib/hosting.mjs` and exclude bare `/de` from its German redirect cache rule.
+  Update `scripts/check-hosting.mjs` and routing tests. Verify `/de` with and without a query
+  returns 200, `/de/` redirects once to `/de`, and unpublished German aliases still fall back.
+- Call `directionHomeMetadata` with the public pair and noindex disabled for approved homes only.
+  Check self canonicals, reciprocal English and German alternates, English x-default, OG URLs,
+  Twitter cards, image dimensions and the visible app properties in exported HTML.
+- Include both public homes in the sitemap. Check robots and the served headers for indexing
+  conflicts. Keep previews out of public links, sitemap and robots. Recheck all anchors,
+  the language switch, privacy destinations and both beta states. Preserve existing public URLs.
+- Run `make web-test web-build web-e2e` at the platform root. Review keyboard navigation,
+  reduced motion and initial image loads at 320, 390, 768, 1024 and 1440 pixels in both languages.
+  Hold the switch if any check fails. Roll back a released switch through a reviewed revert.
+
 ## Firebase Hosting, locally
 
 The Hosting emulator of the pinned firebase-tools (`.firebase-tools-version`, the one place the

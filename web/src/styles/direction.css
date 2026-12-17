@@ -146,7 +146,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 4px;
   height: var(--dx-nav-height);
   padding-inline: 20px 8px;
   border-radius: var(--dx-radius-lg);
@@ -186,6 +186,33 @@
   display: block;
   width: 61px;
   height: auto;
+}
+
+.dx-nav-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: clamp(4px, 1vw, 16px);
+}
+
+.dx-language {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: var(--direction-type-link-size);
+  font-weight: var(--direction-type-link-weight);
+  text-decoration: none;
+  border-radius: 50%;
+}
+
+.dx-language:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.dx-nav .dx-button-small {
+  padding-inline: clamp(10px, 10vw - 22px, 22px);
 }
 
 .dx-nav-links {
@@ -228,10 +255,6 @@
   .dx-nav-links {
     display: flex;
     gap: 8px;
-  }
-
-  .dx-nav .dx-button {
-    justify-self: end;
   }
 }
 
@@ -674,6 +697,7 @@
 }
 
 .dx-footer-tagline {
+  max-width: 34ch;
   margin: 8px 0 0;
   color: var(--direction-muted);
   font-size: var(--dx-body-small-size);
@@ -682,7 +706,9 @@
 
 .dx-footer-groups {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-wrap: anywhere;
+  hyphens: auto;
   gap: 24px 16px;
 }
 
@@ -737,13 +763,11 @@
 }
 
 /*
- * From 960px the link groups get their 220 each (700 with the gaps) and the wordmark column the rest: 500 at
- * 1200 content width, where the design draws them, and nothing squeezed in between (the groups never shrink
- * below the room their links need). The legal lines wrap instead of sharing columns.
+ * From 960px the link groups share up to 700px, leaving space for the localized app summary.
  */
 @media (min-width: 960px) {
   .dx-footer-top {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 700px);
+    grid-template-columns: minmax(0, 1fr) minmax(0, min(65%, 700px));
   }
 
   .dx-footer-groups {
@@ -768,4 +792,102 @@
     order: 0;
     margin-top: 0;
   }
+}
+
+/* Direction homes only. The hero owns its background edge to edge. */
+.dl-page {
+  position: relative;
+  --dl-gutter: max(20px, 5vw, (100vw - 1280px) / 2);
+  --dl-nav-height: clamp(76px, 9vw, 104px);
+}
+
+.direction:has(.dl-page) {
+  scroll-padding-top: 1rem;
+}
+
+.dl-page > .dl-main {
+  width: 100%;
+}
+
+.dl-page > .dl-main > :where(section:not(.dl-hero)),
+.dl-page > .dx-footer {
+  width: auto;
+  margin-inline: var(--dl-gutter);
+}
+
+.dl-page > .dx-nav-wrap {
+  position: absolute;
+  inset: 0 0 auto;
+  width: auto;
+  margin: 0;
+  padding-inline: var(--dl-gutter);
+  color: var(--direction-pure);
+}
+
+/* Cover even the brightest part of the photograph behind the controls.
+   The fade ends outside the header and never intercepts a pointer. */
+.dl-page > .dx-nav-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -32px;
+  pointer-events: none;
+  background: var(--direction-carbon);
+  opacity: 0.66;
+  mask-image: linear-gradient(var(--direction-carbon) calc(var(--dl-nav-height) - 10px), transparent);
+}
+
+.dl-page .dx-nav {
+  height: var(--dl-nav-height);
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.dl-page .dx-nav::before {
+  content: none;
+}
+
+.dl-page .dx-nav-home {
+  justify-self: start;
+  border-radius: 4px;
+}
+
+.dl-page .dx-nav-home,
+.dl-page .dx-nav-links a {
+  color: inherit;
+}
+
+.dl-page .dx-nav-mark {
+  width: clamp(72px, 8vw, 100px);
+}
+
+.dl-page .dx-nav-actions {
+  gap: clamp(4px, 5vw - 12px, 24px);
+}
+
+.dl-page .dx-nav .dx-button-small {
+  height: clamp(44px, 4vw, 48px);
+  padding-inline: clamp(12px, 6vw - 6px, 26px);
+}
+
+.dl-page .dx-nav-links {
+  gap: clamp(8px, 2vw, 32px);
+}
+
+.dl-page .dx-nav-links a,
+.dl-page .dx-language {
+  font-weight: var(--direction-type-button-weight);
+}
+
+.dl-page .dx-nav a:focus-visible {
+  outline-color: var(--direction-pure);
+  outline-offset: 4px;
+}
+
+.dl-page > .dl-main:focus-visible {
+  outline-color: var(--direction-pure);
+  outline-offset: -4px;
 }

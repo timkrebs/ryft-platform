@@ -1,0 +1,178 @@
+import { messages, type Locale } from '@/lib/i18n';
+import { brand } from './copy';
+
+const en = messages('en');
+const de = messages('de');
+
+export function betaCopy(open: boolean, locale: Locale = 'en') {
+  const t = messages(locale);
+  const hero =
+    locale === 'en'
+      ? open
+        ? en.direction.join
+        : en.landing.betaDetails
+      : open
+        ? 'Beta beitreten'
+        : 'Beta-Infos';
+  return {
+    hero,
+    card: open ? brand(t.beta.join.title) : hero,
+    label: open ? t.beta.title : t.landing.betaOpens,
+    lead: open
+      ? brand(t.beta.lead)
+      : locale === 'en'
+        ? en.landing.betaLeadSoon
+        : 'Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig.',
+  };
+}
+
+const privacy = en.home.privacy.items;
+export const landingCopy = {
+  en: {
+    headline: ['Know when', 'to push.'],
+    intro:
+      'Plan your next workout on iPhone. RYFT uses sleep and heart rate from Apple Health to estimate recovery.',
+    action: 'Explore the scores',
+    runner: 'A runner’s stride and shadow crossing a patch of sunlight.',
+    previewCaption: 'Design preview · Sample data',
+    todayAlt: 'RYFT Today on iPhone with a morning briefing, 82% Recovery, 91% Sleep and HRV of 68 ms.',
+    how: 'What moved your score?',
+    stages: ['Awake', 'REM', 'Light', 'Deep'],
+    duration: '7h 32m',
+    target: 'Target 12.2–16.2',
+    week: 'vs. 7 days',
+    log: ['Journal', 'Yesterday', 'Caffeine', 'Yes'],
+    sample: 'Sample data',
+    howBody:
+      'Start with last night. RYFT compares your readings with your own baseline, then puts today’s effort in context.',
+    choose: 'Explore a sample day',
+    scores: {
+      recovery: [
+        'Recovery',
+        '82%',
+        'Your heart rate variability (HRV) rose to 68 ms, 9% above your weekly average. A lower resting heart rate also helped lift your Recovery.',
+      ],
+      strain: [
+        'Strain',
+        '12.4',
+        'Your run and the sets you logged brought you into today’s target of 12.2–16.2. Strain measures effort on a scale of 0–21.',
+      ],
+      sleep: ['Sleep', '91%', 'You slept 7h 32m of the 8h 17m you needed. That’s 91% of your sleep need.'],
+    },
+    formula: 'See the calculation',
+    wellness: brand(en.home.scores.disclaimer),
+    strength: 'One more rep?',
+    lift: 'Check what you lifted last time. Log the weight and reps for each set, then let the rest timer run. The work your muscles do counts toward Strain, too.',
+    hands: 'A lifter tightens a wrist wrap beside a dumbbell.',
+    bench: en.landing.alt.train,
+    night: 'What counts as a good night?',
+    rest: 'Eight hours in bed can feel very different from eight hours asleep. RYFT shows how long you slept, how often you woke up and how much sleep you needed.',
+    room: 'A narrow shaft of sunlight falls across the bedding.',
+    journal: 'Does caffeine make a difference?',
+    patterns:
+      'Log days with and without caffeine in your journal. Once you have at least 5 days in each group with a next-morning Recovery score, RYFT compares the two. A difference alone can’t tell you the cause.',
+    walk: 'A person walking past a tree in long afternoon shadows.',
+    science: 'How Recovery adds up',
+    inputs: en.home.scores.items.recovery.inputs.map(([name]) => name),
+    weights: 'Weights with all four signals',
+    missing: 'A missing signal drops out. The remaining weights are scaled to total 100%.',
+    setup: 'Getting started',
+    steps: [
+      'Pair a watch or ring that writes heart rate and sleep to Apple Health.',
+      'Connect RYFT on your iPhone and choose what to share.',
+      'Wear your device overnight. Check Today in the morning.',
+    ],
+    faq: 'Common questions',
+    questions: [
+      [
+        'Can I train without a watch?',
+        'Yes. Log a strength workout in RYFT and your sets count toward Strain. For overnight Recovery, use a watch or ring.',
+      ],
+      [
+        'When does RYFT learn my baseline?',
+        'Calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days.',
+      ],
+      ['What does the beta cost?', 'The beta is free.'],
+    ],
+    privacy: en.home.redesign.privacyTitle,
+    privacyItems: [privacy[0], { title: privacy[3].title, body: en.landing.privacyExport }, privacy[2]],
+    policy: en.home.privacy.link,
+  },
+  de: {
+    headline: ['Wann gibst', 'du alles?'],
+    intro:
+      'RYFT schätzt deine Erholung anhand von Schlaf und Puls aus Apple Health. Plane dein nächstes Workout auf dem iPhone.',
+    action: 'Werte erkunden',
+    runner: 'Laufschuhe und ein langer Schatten im Sonnenlicht.',
+    previewCaption: 'Designvorschau · Beispieldaten',
+    todayAlt:
+      'Die englische Heute-Ansicht von RYFT auf dem iPhone mit Morgen-Briefing, 82 % Erholung, 91 % Schlaf und einer HRV von 68 ms.',
+    how: 'Was verändert deine Werte?',
+    stages: ['Wach', 'REM', 'Leicht', 'Tief'],
+    duration: '7 Std. 32 Min.',
+    target: 'Ziel 12,2–16,2',
+    week: 'im 7-Tage-Vergleich',
+    log: ['Journal', 'Gestern', 'Koffein', 'Ja'],
+    sample: 'Beispieldaten',
+    howBody:
+      'RYFT vergleicht die letzte Nacht mit deinen üblichen Werten. So kannst du einschätzen, wie viel Belastung heute zu dir passt.',
+    choose: 'Werte für einen Beispieltag',
+    scores: {
+      recovery: [
+        'Erholung',
+        '82%',
+        'Deine Herzfrequenzvariabilität (HRV) lag bei 68 ms und damit 9 % über deinem Wochenschnitt. Auch dein niedrigerer Ruhepuls hat zur besseren Erholung beigetragen.',
+      ],
+      strain: [
+        'Belastung',
+        '12,4',
+        'Mit deinem Lauf und den eingetragenen Sätzen liegst du im heutigen Zielbereich von 12,2 bis 16,2. Die Belastung misst RYFT auf einer Skala von 0 bis 21.',
+      ],
+      sleep: [
+        'Schlaf',
+        '91%',
+        'Du hast 7 Std. 32 Min. geschlafen und 8 Std. 17 Min. gebraucht. Das sind 91 % deines Schlafbedarfs.',
+      ],
+    },
+    formula: 'Berechnung ansehen (Englisch)',
+    wellness: brand(de.beta.wellness),
+    strength: 'Noch eine Wiederholung?',
+    lift: 'Sieh nach, wie viel du zuletzt gestemmt hast. Trag Gewicht und Wiederholungen für jeden Satz ein und starte den Pausentimer. Auch die Arbeit deiner Muskeln zählt zur täglichen Belastung.',
+    hands: 'Hände ziehen neben einer Hantel eine Bandage fest.',
+    bench:
+      'Beispiel für Bankdrücken in RYFT. Zwei von vier Sätzen mit je acht Wiederholungen und 60 kg sind geschafft.',
+    night: 'Was macht eine gute Nacht aus?',
+    rest: 'Acht Stunden im Bett bedeuten selten acht Stunden Schlaf. RYFT zeigt dir, wie lange du geschlafen hast, wie oft du wach warst und wie viel Schlaf du gebraucht hast.',
+    room: 'Ein schmaler Sonnenstrahl fällt auf die Bettdecke.',
+    journal: 'Macht Koffein einen Unterschied?',
+    patterns:
+      'Trag im Journal Tage mit und ohne Koffein ein. Sobald für mindestens 5 Tage pro Gruppe ein Erholungswert vom nächsten Morgen vorliegt, vergleicht RYFT die Werte. Ein Unterschied allein verrät dir noch nicht die Ursache.',
+    walk: 'Eine Person geht am Nachmittag durch den Schatten eines Baums.',
+    science: 'So entsteht der Erholungswert',
+    inputs: ['Herzfrequenzvariabilität', 'Ruhepuls', 'Anteil am Schlafbedarf', 'Atemfrequenz'],
+    weights: 'Gewichtung bei vier Signalen',
+    missing: 'Fehlt ein Signal, werden die übrigen Gewichte proportional auf 100 % umgerechnet.',
+    setup: 'So legst du los',
+    steps: [
+      'Richte deine Uhr oder deinen Ring so ein, dass Herzfrequenz und Schlaf in Apple Health ankommen.',
+      'Verbinde RYFT auf deinem iPhone mit Apple Health und wähle aus, was du teilen möchtest.',
+      'Trag deine Uhr oder deinen Ring über Nacht. Schau morgens unter „Heute“ nach.',
+    ],
+    faq: 'Häufige Fragen',
+    questions: [
+      [
+        'Kann ich ohne Uhr trainieren?',
+        'Ja. Wenn du ein Krafttraining in RYFT einträgst, zählen deine Sätze zur Belastung. Für die Erholung über Nacht brauchst du eine Uhr oder einen Ring.',
+      ],
+      [
+        'Ab wann kennt RYFT meine üblichen Werte?',
+        'Für die Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls.',
+      ],
+      ['Was kostet die Beta?', 'Die Teilnahme an der Beta ist kostenlos.'],
+    ],
+    privacy: de.beta.privacyLink,
+    privacyItems: [{ title: '', body: de.beta.privacy }],
+    policy: de.beta.privacyLink,
+  },
+} as const;
+export type LandingCopy = (typeof landingCopy)[Locale];

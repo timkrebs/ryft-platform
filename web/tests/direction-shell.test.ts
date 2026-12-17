@@ -7,6 +7,10 @@ import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
 import icons from '../src/components/direction/icons.json';
 import { WORDMARK_PATHS } from '../src/components/direction/wordmark-paths';
 import tokens from '../src/styles/tokens.json';
+import { directionDiscoveryTests } from './helpers/direction-discovery';
+
+// CI explicitly runs this suite again after the static export.
+describe('Direction discovery', directionDiscoveryTests);
 
 // The Direction shell and parts (web D33 step 3, D36): /preview/parts, the CSS file that styles them, and the
 // icons and wordmark they carry. What the page level promises that D35's token tests could not: the colours
@@ -245,6 +249,27 @@ describe('direction.css: text and contrast', () => {
   });
 });
 
+describe('the landing-only photo overlay', () => {
+  it('pins the header to the hero and keeps the full main outside the document gutter', () => {
+    const rule = (selector: string) => RULES.find((r) => r.selector === selector)?.decls;
+    expect(rule('.dl-page')?.get('position')).toBe('relative');
+    expect(rule('.dl-page > .dl-main')?.get('width')).toBe('100%');
+    expect(rule('.dl-page > .dx-nav-wrap')?.get('position')).toBe('absolute');
+    expect(rule('.dl-page .dx-nav')?.get('background')).toBe('transparent');
+    expect(rule('.dl-page .dx-nav')?.get('backdrop-filter')).toBe('none');
+    expect(rule('.dl-page .dx-nav::before')?.get('content')).toBe('none');
+  });
+
+  it('keeps white nav text readable even over a white area of the photograph', () => {
+    const scrim = RULES.find((r) => r.selector === '.dl-page > .dx-nav-wrap::before')!.decls;
+    expect(scrim.get('background')).toBe('var(--direction-carbon)');
+    const ink = token('pure');
+    expect(contrast(ink, over(token('carbon'), Number(scrim.get('opacity')), ink))).toBeGreaterThanOrEqual(
+      4.5,
+    );
+  });
+});
+
 describe('direction.css: the glass bar, focus, motion', () => {
   // The condition is "backdrop-filter or -webkit-backdrop-filter", and the block opens right after it.
   const GUARD = /@supports\s*\(\s*\(\s*backdrop-filter:[^{]*\bor\b[^{]*-webkit-backdrop-filter:[^{]*\{/;
@@ -256,8 +281,8 @@ describe('direction.css: the glass bar, focus, motion', () => {
     const inside = blockAfter(CSS, GUARD);
     expect(inside).toMatch(/-webkit-backdrop-filter:/);
     expect(inside).toMatch(/(?<!-webkit-)backdrop-filter:/);
-    // Outside the guard (its condition names the property too) no rule sets it.
-    expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:/);
+    // Outside the guard only the landing override may turn the blur off.
+    expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:(?!\s*none\b)/);
     // The tint is a token on its own layer, and its opacity is the only thing that makes it glass.
     const tint = RULES.find((r) => r.selector === '.dx-nav::before')!;
     expect(tokenOf(tint.decls.get('background'))).toBe('pure');
@@ -367,9 +392,15 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     }
   });
 
-  it('links to public pages, the Science preview and its own sections', () => {
-    const destinations = ['/', '/science', '/preview/science', '/beta', '/support', '/faq'];
-    destinations.push('/privacy', '/terms', '/licenses', '/impressum');
+  it('links to preview destinations and its own sections', () => {
+    const destinations = [
+      '/preview',
+      '/preview/science',
+      '/preview/beta',
+      '/preview/support',
+      '/preview/faq',
+    ];
+    destinations.push('/preview/privacy', '/preview/terms', '/preview/licenses', '/preview/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/preview/parts';
       if (href!.startsWith('#') || path === '/preview/parts') continue;
@@ -394,7 +425,7 @@ describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', (
   const page = (path: string) => readFileSync(join(OUT, `${path}.html`), 'utf8');
   const previews = ['faq', 'open', 'sticker', 'not-found'].map((name) => `preview/${name}`);
 
-  it('ports every live FAQ question, answer and link exactly, including consent withdrawal', async () => {
+  it('preserves the live FAQ text and uses preview destinations, including consent withdrawal', async () => {
     const { DomUtils, parseDocument } = await import('htmlparser2');
     const { brand } = await import('../src/components/direction/copy');
     const { default: en } = await import('../messages/en.json');
@@ -426,7 +457,7 @@ describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', (
         live.map(({ question, answer, link }) => ({
           question: brand(question),
           answer: brand(answer),
-          link: link && { ...link, label: brand(link.label) },
+          link: link && { href: '/preview' + link.href, label: brand(link.label) },
         })),
       ),
     );

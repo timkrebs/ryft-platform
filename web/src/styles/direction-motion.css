@@ -9,68 +9,17 @@
   --dx-entry: 100px;
   --dx-bar-entry: 150px;
   --dx-lag-90: 18px;
-  --dx-lag-110: 22px;
   --dx-lag-120: 24px;
-  --dx-lag-250: 50px;
-  --dx-lag-300: 60px;
-
-  --dx-nav-time: 0.5s;
   --dx-headline-time: 1s;
   --dx-headline-rise: 44px;
-  --dx-headline-overlap: 0.55;
-  --dx-word-step-ratio: calc(1 - var(--dx-headline-overlap));
-  /* The three hero words have two stagger intervals in the total time. */
-  --dx-word-time: calc(var(--dx-headline-time) / (1 + 2 * var(--dx-word-step-ratio)));
-  --dx-word-step: calc(var(--dx-word-time) * var(--dx-word-step-ratio));
   --dx-hero-lag: 90ms;
   --dx-copy-rise: 24px;
   --dx-copy-s: 0.65;
-  --dx-section-rise: 28px;
-  --dx-section-s: 0.8;
-
-  --dx-phone-mobile-rise: 90px;
-  --dx-phone-mobile-time: 1.1s;
-  --dx-phone-desktop-rise: 140px;
-  --dx-phone-desktop-time: 1.2s;
-  --dx-today-mobile-travel: -70px;
-  --dx-today-desktop-travel: -170px;
-  --dx-sleep-travel: -120px;
-  --dx-glow-start-scale: 0.6;
-  --dx-glow-time: 1.4s;
-  --dx-glow-mobile-travel: 90px;
-  --dx-glow-desktop-travel: 160px;
-  --dx-parallax-range: 820px;
-
-  --dx-score-rise: 64px;
-  --dx-score-side: 110px;
-  --dx-score-scale: 0.95;
-  --dx-score-s: 0.85;
-  --dx-ring-scale: 0.3;
-  --dx-ring-turn: -120deg;
-  --dx-number-rise: 22px;
-  --dx-number-s: 0.6;
-  --dx-feature-side: 72px;
-  --dx-feature-rise: 72px;
-  --dx-train-rise: 56px;
-  --dx-train-scale: 0.96;
-  --dx-feature-s: 0.9;
   --dx-bar-s: 0.9;
-  --dx-trend-s: 1.2;
-  --dx-area-s: 0.7;
+  --dx-icon-scale: 0.4;
   --dx-tile-rise: 52px;
   --dx-tile-scale: 0.96;
   --dx-tile-s: 0.8;
-  --dx-icon-scale: 0.4;
-  --dx-card-rise: 44px;
-  --dx-card-scale: 0.94;
-  --dx-card-s: 0.9;
-  --dx-faq-side: 56px;
-  --dx-faq-rise: 36px;
-  --dx-faq-s: 0.7;
-  --dx-beta-screen-rise: 160px;
-  --dx-beta-screen-s: 1.2;
-  --dx-footer-rise: 14px;
-  --dx-footer-s: 0.5;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -90,30 +39,6 @@
       66%,
       to {
         opacity: 1;
-      }
-    }
-
-    @keyframes dx-fade {
-      from {
-        opacity: 0;
-      }
-    }
-
-    @keyframes dx-phone-rise {
-      from {
-        translate: 0 var(--dx-phone-rise, var(--dx-phone-mobile-rise));
-      }
-    }
-
-    @keyframes dx-grow-glow {
-      from {
-        scale: var(--dx-glow-start-scale);
-      }
-    }
-
-    @keyframes dx-parallax {
-      to {
-        transform: translateY(var(--dx-travel));
       }
     }
 
@@ -235,214 +160,6 @@
       }
     }
 
-    .dl-page > .dx-nav-wrap {
-      transition: opacity var(--dx-nav-time) var(--dx-ease-fade);
-    }
-
-    :is(.dl-display .dl-word, .dl-hero-text > .dx-pill, .dl-hero-lead, .dl-hero-actions, .dl-facts) {
-      transition:
-        translate var(--dx-load-time) var(--dx-ease-move),
-        opacity calc(var(--dx-load-time) * 0.66) var(--dx-ease-fade);
-      transition-delay: var(--dx-load-delay, 0ms);
-    }
-
-    @starting-style {
-      .dl-page > .dx-nav-wrap:not(:focus-visible):not(:has(:focus-visible)) {
-        opacity: 0;
-      }
-
-      :is(.dl-display .dl-word, .dl-hero-text > .dx-pill, .dl-hero-lead, .dl-hero-actions, .dl-facts):not(
-          :focus-visible
-        ):not(:has(:focus-visible)) {
-        opacity: 0;
-        translate: 0 var(--dx-load-rise);
-      }
-    }
-
-    .dl-display .dl-word {
-      --dx-load-rise: var(--dx-headline-rise);
-      --dx-load-time: var(--dx-word-time);
-    }
-
-    .dl-display .dl-word:nth-child(2) {
-      --dx-load-delay: var(--dx-word-step);
-    }
-
-    .dl-display > :nth-child(2) .dl-word {
-      --dx-load-delay: calc(2 * var(--dx-word-step));
-    }
-
-    :is(.dl-hero-text > .dx-pill, .dl-hero-lead, .dl-hero-actions, .dl-facts) {
-      --dx-load-rise: var(--dx-copy-rise);
-      --dx-load-time: calc(var(--dx-copy-s) * 1s);
-      --dx-load-delay: calc(var(--dx-hero-lag) * var(--dx-hero-order, 1));
-    }
-
-    .dl-hero-lead {
-      --dx-hero-order: 2;
-    }
-
-    .dl-hero-actions {
-      --dx-hero-order: 3;
-    }
-
-    .dl-facts {
-      --dx-hero-order: 4;
-    }
-
-    /* The load uses the individual translate/scale properties. Parallax has its own transform. */
-    .dl-stage .dl-shot:not(:focus-visible):not(:has(:focus-visible)) {
-      animation:
-        dx-phone-rise var(--dx-phone-time, var(--dx-phone-mobile-time)) var(--dx-ease-move) both,
-        dx-parallax 1s linear both;
-      animation-timeline: auto, scroll(root);
-      animation-range:
-        normal,
-        0px var(--dx-parallax-range);
-    }
-
-    .dl-phone-front {
-      --dx-travel: var(--dx-today-mobile-travel);
-    }
-
-    .dl-phone-back {
-      --dx-travel: var(--dx-sleep-travel);
-    }
-
-    .dl-glow:not(:focus-visible):not(:has(:focus-visible)) {
-      --dx-travel: var(--dx-glow-mobile-travel);
-      animation:
-        dx-grow-glow var(--dx-glow-time) var(--dx-ease-move) both,
-        dx-parallax 1s linear both;
-      animation-timeline: auto, scroll(root);
-      animation-range:
-        normal,
-        0px var(--dx-parallax-range);
-    }
-
-    /* Most entrances use their own box. The SVG paths and the mobile score row share a vertical subject. */
-    :is(
-        .dl-h2 .dl-word,
-        .dl-h2-dark .dl-word,
-        .dl-cta .dl-word,
-        .dl-head .dx-pill,
-        .dl-head .dx-lead,
-        .dl-note,
-        .dl-science-text > .dx-pill,
-        .dl-science-lead,
-        .dl-science-note,
-        .dl-beta-text > .dx-pill,
-        .dl-beta-lead,
-        .dl-score,
-        .dl-score-value,
-        .dl-train,
-        .dl-feature,
-        .dl-step,
-        .dl-science,
-        .dl-faq-item,
-        .dl-beta,
-        .dl-beta-art .dl-phone,
-        .dl-page > .dx-footer
-      ):not(:focus-visible):not(:has(:focus-visible)) {
-      animation:
-        dx-arrive 1s var(--dx-ease-move) both,
-        dx-reveal 1s linear both;
-      animation-timeline: var(--dx-timeline, view());
-      animation-range: cover calc(var(--dx-entry) + var(--dx-lag, 0px)) cover
-        calc(var(--dx-entry) + var(--dx-lag, 0px) + var(--dx-duration) * var(--dx-scroll-per-s));
-    }
-
-    :is(.dl-h2, .dl-h2-dark, .dl-cta) .dl-word {
-      --dx-y: var(--dx-section-rise);
-      --dx-start-scale: 1;
-      --dx-duration: var(--dx-section-s);
-    }
-
-    :is(
-      .dl-head .dx-pill,
-      .dl-head .dx-lead,
-      .dl-note,
-      .dl-science-text > .dx-pill,
-      .dl-science-lead,
-      .dl-science-note,
-      .dl-beta-text > .dx-pill,
-      .dl-beta-lead
-    ) {
-      --dx-y: var(--dx-copy-rise);
-      --dx-start-scale: 1;
-      --dx-duration: var(--dx-copy-s);
-    }
-
-    .dl-score {
-      --dx-y: var(--dx-score-rise);
-      --dx-start-scale: var(--dx-score-scale);
-      --dx-duration: var(--dx-score-s);
-      --dx-lag: var(--dx-score-lag, 0px);
-      view-timeline-name: --dx-score-card;
-    }
-
-    .dl-score:nth-child(2) {
-      --dx-score-lag: var(--dx-lag-110);
-    }
-
-    .dl-score:nth-child(3) {
-      --dx-score-lag: calc(2 * var(--dx-lag-110));
-    }
-
-    .dl-score:nth-child(4) {
-      --dx-score-lag: calc(3 * var(--dx-lag-110));
-    }
-
-    .dl-ring:not(:focus-visible):not(:has(:focus-visible)) {
-      --dx-start-scale: var(--dx-ring-scale);
-      --dx-turn: var(--dx-ring-turn);
-      --dx-ring-entry: calc(var(--dx-entry) + var(--dx-score-lag, 0px) + var(--dx-lag-300));
-      transform-origin: center;
-      transform-box: fill-box;
-      animation: dx-pop 1s var(--dx-ease-back) both;
-      animation-timeline: var(--dx-timeline, --dx-score-card);
-      animation-range: cover var(--dx-ring-entry) cover
-        calc(var(--dx-ring-entry) + var(--dx-number-s) * var(--dx-scroll-per-s));
-    }
-
-    .dl-score-value {
-      --dx-x: 0px;
-      --dx-y: var(--dx-number-rise);
-      --dx-start-scale: 1;
-      --dx-duration: var(--dx-number-s);
-      --dx-lag: calc(var(--dx-score-lag, 0px) + var(--dx-lag-250));
-      --dx-timeline: var(--dx-score-timeline, --dx-score-card);
-    }
-
-    @media (width < 640px) {
-      #scores {
-        --dx-score-timeline: --dx-score-row;
-        timeline-scope: --dx-score-row;
-      }
-
-      .dl-scores-scroll {
-        view-timeline-name: --dx-score-row;
-      }
-
-      .dl-score {
-        --dx-timeline: var(--dx-score-timeline);
-        --dx-x: var(--dx-score-side);
-        --dx-y: 0px;
-      }
-    }
-
-    .dl-train {
-      --dx-y: var(--dx-train-rise);
-      --dx-start-scale: var(--dx-train-scale);
-      --dx-duration: var(--dx-feature-s);
-    }
-
-    .dl-feature {
-      --dx-y: var(--dx-feature-rise);
-      --dx-duration: var(--dx-feature-s);
-    }
-
-    .dl-bar-fill:not(:focus-visible):not(:has(:focus-visible)),
     .ds-weights:not(:focus-within) .ds-weight-fill:not(:focus-visible):not(:has(:focus-visible)) {
       transform-origin: left;
       animation: dx-reveal-from-left 1s var(--dx-ease-move) both;
@@ -451,116 +168,43 @@
         calc(var(--dx-bar-entry) + var(--dx-bar-lag, 0px) + var(--dx-bar-s) * var(--dx-scroll-per-s));
     }
 
-    .dl-bars > .dl-bar:nth-of-type(2) .dl-bar-fill,
-    .dl-weights > :nth-child(2),
     .ds-weights tbody tr:nth-child(2) {
       --dx-bar-lag: var(--dx-lag-120);
     }
 
-    .dl-weights > :nth-child(3),
     .ds-weights tbody tr:nth-child(3) {
       --dx-bar-lag: calc(2 * var(--dx-lag-120));
     }
 
-    .dl-weights > :nth-child(4),
     .ds-weights tbody tr:nth-child(4) {
       --dx-bar-lag: calc(3 * var(--dx-lag-120));
     }
 
-    .dl-trend {
-      --dx-trend-end: calc(var(--dx-entry) + var(--dx-trend-s) * var(--dx-scroll-per-s));
-      view-timeline-name: --dx-trend;
-    }
-
-    .dl-trend-reveal:not(:focus-visible):not(:has(:focus-visible)) {
-      transform-box: fill-box;
-      transform-origin: left;
-      animation: dx-reveal-from-left 1s var(--dx-ease-move) both;
-      animation-timeline: --dx-trend;
-      animation-range: cover var(--dx-entry) cover var(--dx-trend-end);
-    }
-
-    .dl-trend-area:not(:focus-visible):not(:has(:focus-visible)) {
-      animation: dx-fade 1s var(--dx-ease-fade) both;
-      animation-timeline: --dx-trend;
-      animation-range: cover var(--dx-trend-end) cover
-        calc(var(--dx-trend-end) + var(--dx-area-s) * var(--dx-scroll-per-s));
-    }
-
-    .dl-step {
-      --dx-y: var(--dx-tile-rise);
-      --dx-start-scale: var(--dx-tile-scale);
-      --dx-duration: var(--dx-tile-s);
-      view-timeline-name: --dx-step;
-    }
-
-    .dl-step:nth-child(2) {
-      --dx-lag: var(--dx-lag-90);
-    }
-
-    .dl-step:nth-child(3) {
-      --dx-lag: calc(2 * var(--dx-lag-90));
-    }
-
-    .dl-step .dx-tile:not(:focus-visible):not(:has(:focus-visible)) {
-      --dx-start-scale: var(--dx-icon-scale);
-      animation: dx-pop 1s var(--dx-ease-back) both;
-      animation-timeline: --dx-step;
-      animation-range: cover calc(var(--dx-entry) + var(--dx-lag, 0px)) cover
-        calc(var(--dx-entry) + var(--dx-lag, 0px) + var(--dx-tile-s) * var(--dx-scroll-per-s));
-    }
-
-    :is(.dl-science, .dl-beta) {
-      --dx-y: var(--dx-card-rise);
-      --dx-start-scale: var(--dx-card-scale);
-      --dx-duration: var(--dx-card-s);
-    }
-
-    .dl-faq-item {
-      --dx-y: var(--dx-faq-rise);
-      --dx-duration: var(--dx-faq-s);
-    }
-
-    .dl-beta-art .dl-phone {
-      --dx-y: var(--dx-beta-screen-rise);
-      --dx-start-scale: 1;
-      --dx-duration: var(--dx-beta-screen-s);
-    }
-
-    .dl-page > .dx-footer {
-      --dx-y: var(--dx-footer-rise);
-      --dx-duration: var(--dx-footer-s);
-    }
-
-    @media (min-width: 960px) {
-      .dl-stage {
-        --dx-phone-rise: var(--dx-phone-desktop-rise);
-        --dx-phone-time: var(--dx-phone-desktop-time);
+    /* Each SVG clips its own fill. Its fixed track controls progress, so
+       the animation cannot change layout or move its own timeline. */
+    @supports (animation-range: cover 10% cover 35%) {
+      .dl-science dl svg {
+        overflow: hidden;
+        view-timeline-name: --dl-weight;
       }
 
-      .dl-phone-front {
-        --dx-travel: var(--dx-today-desktop-travel);
+      .dl-science dl rect:not(:focus-visible):not(:has(:focus-visible)) {
+        transform-box: fill-box;
+        transform-origin: left;
+        animation: dx-reveal-from-left 1s var(--dx-ease-move) both;
+        animation-timeline: --dl-weight;
+        animation-range: cover 10% cover 35%;
       }
+    }
 
-      .dl-glow:not(:focus-visible):not(:has(:focus-visible)) {
-        --dx-travel: var(--dx-glow-desktop-travel);
+    @keyframes dl-score-reveal {
+      from {
+        transform: translateY(8px);
       }
+    }
 
-      .dl-train {
-        --dx-x: calc(-1 * var(--dx-feature-side));
-        --dx-y: 0px;
-        --dx-start-scale: 1;
-      }
-
-      .dl-feature {
-        --dx-x: var(--dx-feature-side);
-        --dx-y: 0px;
-      }
-
-      .dl-faq-item {
-        --dx-x: var(--dx-faq-side);
-        --dx-y: 0px;
-      }
+    .dl-options:focus-within ~ .dl-score-panel:not(:focus-visible):not(:has(:focus-visible)) {
+      animation: dl-score-reveal 320ms var(--dx-ease-move);
     }
   }
 }

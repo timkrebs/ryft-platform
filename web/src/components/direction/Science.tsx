@@ -24,8 +24,16 @@ const SECTIONS = [
   'limitations',
 ] as const;
 
+// The model is unchanged. Direction no longer leads Today with Readiness.
+export function directionScienceText(text: string) {
+  return brand(text).replace(
+    'The number at the top of Today. It blends Recovery',
+    'Readiness blends Recovery',
+  );
+}
+
 const loadScience = cache(() =>
-  loadMdx<ScienceFrontMatter>('science/en.mdx', { text: brand, splitBeforeH2: true }),
+  loadMdx<ScienceFrontMatter>('science/en.mdx', { text: directionScienceText, splitBeforeH2: true }),
 );
 
 export async function directionScienceMetadata(): Promise<Metadata> {

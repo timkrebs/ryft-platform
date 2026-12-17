@@ -68,23 +68,18 @@ describe('Direction motion', () => {
     });
   });
 
-  it('defines the navigation and hero load entrances as starting styles', () => {
+  it('limits landing motion to score selection and the four Recovery fills', () => {
     const selectors: string[] = [];
-    motion().walkAtRules('starting-style', (starting) => {
-      starting.walkRules((rule) => {
-        selectors.push(rule.selector);
-      });
+    motion().walkRules((rule) => {
+      if (rule.selector.includes('.dl-'))
+        rule.walkDecls('animation', () => {
+          selectors.push(rule.selector);
+        });
     });
-    for (const target of [
-      '.dx-nav-wrap',
-      '.dl-display .dl-word',
-      '.dl-hero-text > .dx-pill',
-      '.dl-hero-lead',
-      '.dl-hero-actions',
-      '.dl-facts',
-    ]) {
-      expect(selectors.join('\n'), target).toContain(target);
-    }
+    expect(selectors).toHaveLength(2);
+    expect(selectors.join(' ')).toContain('.dl-score-panel');
+    expect(selectors.join(' ')).toContain('.dl-science dl rect');
+    expect(motion().toString()).not.toContain('.dl-hero');
   });
 
   it('only animates the properties allowed by the films', () => {
@@ -154,18 +149,13 @@ describe('Direction motion', () => {
       entry: '100px',
       'bar-entry': '150px',
       'lag-90': '18px',
-      'lag-110': '22px',
       'lag-120': '24px',
-      'lag-250': '50px',
-      'lag-300': '60px',
-      'parallax-range': '820px',
       'headline-rise': '44px',
       'headline-time': '1s',
-      'headline-overlap': '0.55',
     })) {
       expect(values.get(`--dx-${name}`), name).toBe(value);
     }
-    const page = readFileSync(join(ROOT, 'src/app/(direction)/preview/page.tsx'), 'utf8');
+    const page = readFileSync(join(ROOT, 'src/components/direction/Home.tsx'), 'utf8');
     expect(page).toContain("import '@/styles/direction-motion.css'");
   });
 });

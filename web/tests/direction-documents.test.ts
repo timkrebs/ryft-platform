@@ -214,7 +214,7 @@ describe.skipIf(!built)('built Direction documents', () => {
       expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(paths);
     }
     for (const name of readdirSync(OUT, { recursive: true, encoding: 'utf8' })) {
-      if (!name.endsWith('.html') || name.startsWith('preview/')) continue;
+      if (!name.endsWith('.html') || name === 'preview.html' || name.startsWith('preview/')) continue;
       const doc = parseDocument(readFileSync(join(OUT, name), 'utf8'));
       expect(
         tags('a', doc.children).filter((a) => paths.test(a.attribs.href)),

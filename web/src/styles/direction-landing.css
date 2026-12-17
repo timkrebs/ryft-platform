@@ -1,971 +1,606 @@
-/*
- * The Direction landing page layout (web D33 step 4): the hero, the four scores, the app views, the steps,
- * the Science card, the privacy tiles, the FAQ and the beta card, at /preview until the switch.
- * It builds on direction.css (the shell and parts) and takes the same rules (tests/direction-landing.test.ts
- * pins them for this file):
- *  - Colours are `var(--direction-*)` only, and `color-mix()` of those where a layer needs an alpha (the hero
- *    glow, the image shadow, the Science card's translucent layers). No hex, rgb, hsl or named colour.
- *    Volt, Recovery, Sleep and Strain are fills, strokes and dots, never text; text is Carbon or Muted on the
- *    light grounds, and Pure (or Pure at 72 %) on Carbon.
- *  - Type is `var(--direction-type-*)` only; the `--dx-*` names below pick the desktop or mobile value.
- *  - The bars are drawn at their width and the rings at their arc. direction-motion.css holds their entrances.
- *  - No inline style: the marketing CSP is `style-src 'self'`, so every value here is a class.
- *  - Breakpoints: 960px is the shell's (desktop frames from it); 1180px is where the four-column grids and the
- *    two phones fit (content 1100 or more); 640px is where the scores leave the sideways row.
- */
-
-.direction {
-  /* Mobile values (390 wide frames); the desktop values are set from 960px, as the shell's are. */
-  --dx-display-size: var(--direction-type-display-size-mobile);
-  --dx-display-line: var(--direction-type-display-line-mobile);
-  --dx-h2-size: var(--direction-type-h2-size-mobile);
-  --dx-h2-line: var(--direction-type-h2-line-mobile);
-  --dx-h2-dark-size: var(--direction-type-h2-dark-size-mobile);
-  --dx-h2-dark-line: var(--direction-type-h2-dark-line-mobile);
-  --dx-cta-size: var(--direction-type-cta-size-mobile);
-  --dx-cta-line: var(--direction-type-cta-line-mobile);
-  --dx-h3-size: var(--direction-type-h3-size-mobile);
-  --dx-h3-line: var(--direction-type-h3-line-mobile);
-  --dx-score-size: var(--direction-type-score-size-mobile);
-  --dx-score-line: var(--direction-type-score-line-mobile);
-  --dx-lead-dark-size: var(--direction-type-lead-size-mobile);
-  --dx-lead-dark-line: var(--direction-type-lead-line-mobile);
-  --dl-section-gap: 32px;
-  --dl-pad: 24px;
-  /* The phone pictures' corner: the measured radius as a share of the picture's width and height. */
-  --dl-phone-radius: 13.28% / 6.26%;
-  --dl-train-radius: 6.58% / 7.27%;
-}
-
-@media (min-width: 960px) {
-  .direction {
-    --dx-display-size: var(--direction-type-display-size);
-    --dx-display-line: var(--direction-type-display-line);
-    --dx-h2-size: var(--direction-type-h2-size);
-    --dx-h2-line: var(--direction-type-h2-line);
-    --dx-h2-dark-size: var(--direction-type-h2-dark-size);
-    --dx-h2-dark-line: var(--direction-type-h2-dark-line);
-    --dx-cta-size: var(--direction-type-cta-size);
-    --dx-cta-line: var(--direction-type-cta-line);
-    --dx-h3-size: var(--direction-type-h3-size);
-    --dx-h3-line: var(--direction-type-h3-line);
-    --dx-score-size: var(--direction-type-score-size);
-    --dx-score-line: var(--direction-type-score-line);
-    --dx-lead-dark-size: var(--direction-type-lead-size);
-    --dx-lead-dark-line: var(--direction-type-lead-line);
-    --dl-section-gap: 48px;
-    --dl-pad: 32px;
-  }
-}
-
-/* The page: the glow sits behind everything and may reach past the margins, so the page clips it
-   (`clip`, not `hidden`: no scroll container, so the sticky navigation keeps working). */
-.dl-page {
-  position: relative;
-  overflow-x: clip;
-}
-
-.dl-glow {
-  position: absolute;
-  inset: 0 0 auto 0;
-  z-index: 0;
-  height: 640px;
-  background: radial-gradient(
-    ellipse 70% 60% at 70% 30%,
-    color-mix(in srgb, var(--direction-volt) 25%, transparent),
-    transparent
-  );
-  /* 25 %, not the drawn 55 %: the hero's muted lead can sit on the centre at narrow widths, and muted text keeps
-     4.5:1 only below about 30 % of Volt over Cloud (tests/direction-landing.test.ts holds it). */
-  pointer-events: none;
-}
-
+/* Direction studio */
 .dl-main {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--dx-gap-section);
-  padding-top: 48px;
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-
-.dl-section {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--dl-section-gap);
-  min-width: 0;
-}
-
-/* The hero: the pill, the headline, the lead, two buttons and three facts; the screens below on a phone and
-   beside on a wide screen. */
-.dl-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 40px;
-  min-width: 0;
-}
-
-.dl-hero-text {
-  display: grid;
-  justify-items: start;
-  gap: 20px;
-  min-width: 0;
-}
-
-.dl-display {
+.dl-main :where(h1, h2, h3, p, figure, fieldset, dl, dd, ol) {
   margin: 0;
-  font-size: var(--dx-display-size);
-  line-height: var(--dx-display-line);
+}
+.dl-main :is(h1, h2) {
   font-weight: var(--direction-type-display-weight);
   letter-spacing: var(--direction-type-display-tracking);
+  text-wrap: balance;
 }
-
-.dl-line {
+.dl-main h2 {
+  font-size: clamp(var(--direction-type-h2-size-mobile), 5cqi, var(--direction-type-cta-size));
+  line-height: 1.02;
+}
+.dl-main p {
+  max-width: 42ch;
+  font-size: var(--dx-lead-size);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.dl-main h2 + p {
+  margin-top: 1.1em;
+}
+.dl-main picture,
+.dl-main img {
   display: block;
 }
-
-.dl-word {
-  display: inline-block;
+.dl-main :is(.dl-stage, .dl-photo, .dl-night) > picture {
+  position: absolute;
+  inset: 0;
 }
-
-.dl-hero-lead {
-  max-width: 31em;
-}
-
-.dl-hero-actions {
-  display: grid;
+.dl-main :is(.dl-stage, .dl-photo, .dl-night) > picture img {
   width: 100%;
-  margin-top: 12px;
+  height: 100%;
+  object-fit: cover;
 }
 
-.dl-hero-actions .dx-button {
-  width: 100%;
-}
-
-.dl-facts {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--direction-type-link-size);
-  line-height: var(--direction-type-link-line);
-  font-weight: var(--direction-type-link-weight);
-}
-
-.dl-facts li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.dl-facts li::before {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--direction-carbon);
-}
-
-@media (min-width: 640px) {
-  .dl-hero-actions {
-    display: flex;
-    flex-wrap: wrap;
-    width: auto;
-  }
-
-  .dl-hero-actions .dx-button {
-    width: auto;
-  }
-
-  .dl-facts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 28px;
-  }
-}
-
-@media (min-width: 960px) {
-  .dl-main {
-    padding-top: 88px;
-  }
-}
-
-/* Preserve the overflow fallbacks when the build removes duplicate declarations. */
-@supports not (overflow: clip) {
-  .dl-stage,
-  .dl-bar,
-  .dx-card.dl-beta,
-  .dl-beta-art {
-    overflow: hidden;
-  }
-}
-
-/* The screens. Below 1180px one screen, Today, cut at the bottom; from it Today in front and Sleep behind. The
-   Sleep picture is hidden below 1180px (display: none), so a lazy image is not fetched. */
-.dl-stage {
-  position: relative;
-  height: 400px;
+.dl-hero {
+  isolation: isolate;
   overflow: hidden;
-  overflow: clip;
+  position: relative;
+  display: grid;
+  justify-items: start;
+  padding: min(68vw, 440px) var(--dl-gutter) 0;
+  color: var(--direction-pure);
+  background: linear-gradient(
+    to bottom,
+    var(--direction-carbon) calc(100% - 220px),
+    transparent calc(100% - 220px)
+  );
 }
-
-.dl-phone {
-  width: min(330px, 100%);
-}
-
-/* The picture element draws nothing of its own: the image is the box. */
-.dl-phone picture,
-.dl-train-art picture {
+.dl-stage {
   display: contents;
 }
-
-.dl-stage .dl-phone {
-  position: absolute;
-  top: 16px;
+.dl-main .dl-stage > picture {
+  z-index: -1;
+  bottom: auto;
+  top: -9vw;
+  height: min(125vw, 750px);
+  mask-image: linear-gradient(var(--direction-carbon) 44%, transparent 83%);
 }
-
-.dl-phone-front {
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
+.dl-stage img {
+  object-position: center top;
 }
-
-.dl-phone-back {
-  display: none;
+.dl-intro h1 {
+  font-size: min(15.6vw, var(--direction-type-display-size));
+  line-height: 0.94;
+  font-weight: calc(var(--direction-type-display-weight) + 100);
 }
-
-/* The device pictures have transparent corners and no shadow: the shadow is CSS, on a border-radius that is the
-   measured corner of the file (scripts/direction-images.mjs prints it, the test checks it). */
-.dl-shot {
+.dl-intro h1 span {
   display: block;
+}
+.dl-intro p {
+  margin-block: 16px;
+  max-width: 35ch;
+  font-size: var(--dx-body-size);
+  line-height: 1.4;
+}
+.dl-intro .dx-button {
+  height: 48px;
+  padding-inline: 24px;
+  gap: 14px;
+}
+.direction .dl-hero a:focus-visible {
+  outline-color: var(--direction-pure);
+}
+.dl-device {
+  width: clamp(244px, 71vw, 300px);
+  justify-self: center;
+  margin-top: 24px;
+}
+.dl-device img {
   width: 100%;
   height: auto;
-  border-radius: var(--dl-phone-radius);
-  box-shadow: 0 24px 48px -12px color-mix(in srgb, var(--direction-carbon) 24%, transparent);
 }
-
-@media (min-width: 1180px) {
-  .dl-hero {
-    grid-template-columns: minmax(0, 1fr) 520px;
-    gap: 40px;
-    align-items: center;
-  }
-
-  .dl-stage {
-    height: 780px;
-    overflow: visible;
-  }
-
-  .dl-stage .dl-phone {
-    top: 0;
-  }
-
-  .dl-phone-front {
-    left: 0;
-    transform: none;
-  }
-
-  .dl-phone-back {
-    display: block;
-    left: 190px;
-    top: 72px;
-    z-index: 1;
-  }
-}
-
-/* Section headers: the title (with the pill above it) and the lead, side by side from 960px. */
-.dl-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-  min-width: 0;
-}
-
-.dl-head-title {
-  display: grid;
-  justify-items: start;
-  gap: 20px;
-}
-
-.dl-h2 {
-  max-width: 11em;
-  margin: 0;
-  text-wrap: balance;
-  font-size: var(--dx-h2-size);
-  line-height: var(--dx-h2-line);
-  font-weight: var(--direction-type-h2-weight);
-  letter-spacing: var(--direction-type-h2-tracking);
-}
-
-.dl-head .dx-lead {
-  max-width: 34em;
-}
-
-@media (min-width: 960px) {
-  .dl-head:has(.dx-lead) {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
-    gap: 48px;
-    align-items: center;
-  }
-}
-
-.dl-note {
-  margin: 0;
-  max-width: 52em;
-  color: var(--direction-muted);
-  font-size: var(--direction-type-caption-size);
-  line-height: var(--direction-type-caption-line);
-  font-weight: var(--direction-type-caption-weight);
-}
-
-/* The four scores. Below 640px one row that scrolls sideways (scroll-snap, a labelled region with a tab stop);
-   then two columns, and four from 1180px. */
-.dl-scores-scroll {
-  margin-inline: calc(-1 * var(--dx-margin));
-  padding: 4px var(--dx-margin);
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
-  scroll-padding-inline: var(--dx-margin);
-}
-
-/* The region's outline sits inside it: it is as wide as the screen on a phone. */
-.direction .dl-scores-scroll:focus-visible {
-  outline-offset: -3px;
-}
-
-.dl-scores {
-  display: flex;
-  gap: var(--dx-gap-card);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.dl-scores .dl-score {
-  flex: 0 0 min(300px, 80%);
-  scroll-snap-align: start;
-}
-
-.dx-card.dl-score {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.dl-score-top {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dl-ring {
-  flex: none;
-}
-
-.dl-ring-track {
-  stroke: var(--direction-hairline);
-}
-
-.dl-ring-arc {
-  stroke: var(--direction-carbon);
-}
-
-.dl-ring-recovery {
-  stroke: var(--direction-recovery);
-}
-
-.dl-ring-sleep {
-  stroke: var(--direction-sleep);
-}
-
-.dl-ring-strain {
-  stroke: var(--direction-strain);
-}
-
-.dl-score-name {
-  margin: 0;
-  font-size: var(--direction-type-body-size);
-  line-height: var(--direction-type-body-line);
-  font-weight: var(--direction-type-card-title-weight);
-}
-
-.dl-score-range {
-  margin: 0;
-  color: var(--direction-muted);
-  font-size: var(--direction-type-caption-size);
-  line-height: var(--direction-type-caption-line);
-}
-
-.dl-score-value {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 24px 0 12px;
-}
-
-.dl-score-number {
-  font-size: var(--dx-score-size);
-  line-height: var(--dx-score-line);
-  font-weight: var(--direction-type-score-weight);
-  letter-spacing: var(--direction-type-score-tracking);
-}
-
-.dl-score-unit {
-  font-size: var(--direction-type-card-title-size);
-  line-height: var(--direction-type-card-title-line);
-  font-weight: var(--direction-type-card-title-weight);
-}
-
-.dl-score-measures {
-  margin: 0;
-  color: var(--direction-muted);
-  font-size: var(--dx-body-small-size);
-  line-height: var(--dx-body-small-line);
-}
-
-.dl-inputs {
-  margin: auto 0 0;
-  padding-top: 20px;
-  font-size: var(--direction-type-caption-size);
-  line-height: var(--direction-type-caption-line);
-}
-
-.dl-inputs > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding-block: 4px;
-}
-
-.dl-inputs dt {
-  min-width: 0;
-}
-
-.dl-inputs dd {
-  flex: none;
-  margin: 0;
-  color: var(--direction-muted);
-  white-space: nowrap;
-}
-
-.dl-score-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 44px;
+.dl-device figcaption {
   margin-top: 12px;
-  border-radius: 8px;
-  font-size: var(--direction-type-link-size);
-  line-height: var(--direction-type-link-line);
-  font-weight: var(--direction-type-link-weight);
-  text-decoration: none;
-}
-
-.dl-score-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-
-.dl-score-link svg {
-  flex: none;
-  width: 16px;
-  height: 16px;
-}
-
-@media (min-width: 640px) {
-  .dl-scores-scroll {
-    margin-inline: 0;
-    padding: 0;
-    overflow: visible;
-  }
-
-  .direction .dl-scores-scroll:focus-visible {
-    outline-offset: 6px;
-  }
-
-  .dl-scores {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .dl-scores .dl-score {
-    flex: none;
-  }
-}
-
-@media (min-width: 1180px) {
-  .dl-scores {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-/* In the app: the Train picture in a card, and the Journal and Insights panels (HTML and SVG, sample data).
-   One column below 960px, two from it; from 1180px the panel sits beside its text. */
-.dl-app {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--dx-gap-card);
-}
-
-.dx-card.dl-train {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.dl-train-art {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  margin-top: 28px;
-  padding: 20px;
-  border-radius: var(--dx-radius-sm);
-  background: var(--direction-cloud);
-}
-
-.dl-train-shot {
-  display: block;
-  width: min(100%, 365px);
-  height: auto;
-  border-radius: var(--dl-train-radius);
-}
-
-.dx-card.dl-feature {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 24px;
-  min-width: 0;
-}
-
-.dl-panel {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  padding: 20px;
-  border-radius: var(--dx-radius-sm);
-  background: var(--direction-cloud);
+  color: var(--direction-muted);
   font-size: var(--direction-type-caption-size);
   line-height: var(--direction-type-caption-line);
+  text-align: center;
 }
-
-.dl-panel p {
-  margin: 0;
+.dl-main > section + section {
+  margin-top: clamp(64px, 10cqi, 128px);
 }
-
-.dl-panel-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.dl-panel-label {
-  font-weight: var(--direction-type-label-weight);
-}
-
-.dl-panel-meta {
-  color: var(--direction-muted);
-}
-
-.dl-panel-figure {
-  font-weight: var(--direction-type-label-weight);
-}
-
-.dl-panel-big {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.dl-panel-number {
-  font-size: var(--direction-type-section-title-size);
-  line-height: var(--direction-type-section-title-line);
-  font-weight: var(--direction-type-section-title-weight);
-  letter-spacing: var(--direction-type-section-title-tracking);
-}
-
-.dl-panel-unit {
-  color: var(--direction-muted);
-  font-size: var(--direction-type-label-size);
-  line-height: var(--direction-type-label-line);
-}
-
-.dl-bars {
+.dl-split {
   display: grid;
-  gap: 6px;
-  margin-top: 12px;
-}
-
-.dl-trend {
-  display: block;
-  width: 100%;
-  height: 72px;
-  margin-block: 8px 4px;
-}
-
-.dl-trend-area {
-  fill: color-mix(in srgb, var(--direction-recovery) 16%, transparent);
-}
-
-#dl-trend-reveal {
-  mask-type: alpha;
-}
-
-.dl-trend-reveal {
-  fill: var(--direction-pure);
-}
-
-.dl-trend-line {
-  stroke: var(--direction-recovery);
-  stroke-width: 2.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
-}
-
-/* A bar: a track and a fill drawn at its width. The classes are the weights and values the page shows. */
-.dl-bar {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--direction-hairline);
-  overflow: hidden;
-  overflow: clip;
-}
-
-.dl-bar-dark {
-  background: color-mix(in srgb, var(--direction-pure) 14%, transparent);
-}
-
-.dl-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-}
-
-.dl-bar-strain {
-  background: var(--direction-strain);
-}
-
-.dl-bar-recovery {
-  background: var(--direction-recovery);
-}
-
-.dl-bar-volt {
-  background: var(--direction-volt);
-}
-
-.dl-w-5 {
-  width: 5%;
-}
-
-.dl-w-25 {
-  width: 25%;
-}
-
-.dl-w-45 {
-  width: 45%;
-}
-
-.dl-w-61 {
-  width: 61%;
-}
-
-.dl-w-75 {
-  width: 75%;
-}
-
-@media (min-width: 960px) {
-  .dl-app {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .dl-train {
-    grid-row: span 2;
-  }
-}
-
-@media (min-width: 1180px) {
-  .dx-card.dl-feature {
-    grid-template-columns: minmax(0, 1fr) 240px;
-    align-items: center;
-  }
-}
-
-/* How it works and privacy: three cards, one column below 960px. */
-.dl-grid-3 {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--dx-gap-card);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.dl-step {
-  min-width: 0;
-}
-
-.dl-step-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: 20px;
-}
-
-.dl-step-top .dx-tile {
-  margin-bottom: 0;
-}
-
-.dl-step-number {
-  color: var(--direction-muted);
-  font-size: var(--direction-type-label-size);
-  line-height: var(--direction-type-label-line);
-  font-weight: var(--direction-type-label-weight);
-}
-
-@media (min-width: 960px) {
-  .dl-grid-3 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-/* Science: the Carbon card with Recovery's inputs and weights. */
-.dl-science {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
   gap: 32px;
-  padding: 32px var(--dl-pad);
-  border-radius: var(--dx-radius-lg);
-  background: var(--direction-carbon);
-  color: var(--direction-pure);
+  align-items: center;
 }
-
-.dl-science-text {
-  display: grid;
-  justify-items: start;
-  gap: 20px;
+.dl-split > * {
   min-width: 0;
 }
-
-.dl-science .dx-pill {
-  background: color-mix(in srgb, var(--direction-pure) 14%, transparent);
-  color: var(--direction-pure);
+.dl-split a:not(.dx-button) {
+  margin-top: 1.4em;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.25em;
+  font-weight: var(--direction-type-button-weight);
 }
-
-.dl-h2-dark {
-  margin: 0;
-  font-size: var(--dx-h2-dark-size);
-  line-height: var(--dx-h2-dark-line);
-  font-weight: var(--direction-type-h2-dark-weight);
-  letter-spacing: var(--direction-type-h2-dark-tracking);
+.dl-split a:not(.dx-button):hover {
+  text-decoration-thickness: 2px;
 }
-
-.dl-science-lead {
-  margin: 0;
-  max-width: 30em;
-  color: color-mix(in srgb, var(--direction-pure) 72%, transparent);
-  font-size: var(--dx-lead-dark-size);
-  line-height: var(--dx-lead-dark-line);
-  font-weight: var(--direction-type-lead-weight);
+.dl-split a svg {
+  flex: none;
 }
-
-.dl-science-panel {
-  min-width: 0;
-  padding: 24px;
-  border-radius: var(--dx-radius-md);
-  background: color-mix(in srgb, var(--direction-pure) 8%, transparent);
+.dl-how {
+  align-items: start;
 }
-
-.dl-science-name {
-  margin: 0;
-  font-size: var(--direction-type-card-title-size);
-  line-height: var(--direction-type-card-title-line);
-  font-weight: var(--direction-type-card-title-weight);
-}
-
-.dl-science-sub,
-.dl-science-note {
-  margin: 0;
-  color: color-mix(in srgb, var(--direction-pure) 72%, transparent);
-  font-size: var(--direction-type-caption-size);
-  line-height: var(--direction-type-caption-line);
-}
-
-.dl-weights {
-  display: grid;
-  gap: 16px;
-  margin: 24px 0;
+.dl-how fieldset {
+  border: 0;
   padding: 0;
-  list-style: none;
-  font-size: var(--dx-body-small-size);
-  line-height: var(--dx-body-small-line);
 }
-
-.dl-weights .dl-panel-row {
-  margin: 0 0 8px;
+.dl-how legend {
+  padding: 0 0 1em;
+  font-weight: var(--direction-type-label-weight);
 }
-
-@media (min-width: 960px) {
-  .dl-science {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 520px);
-    gap: 48px;
-    align-items: center;
-  }
-}
-
-/* The FAQ: native details, the first one open. The mark is two bars, the upright one gone when open. */
-.dl-faq-list {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-
-.dl-faq-item {
-  border-radius: var(--dx-radius-sm);
+.dl-options {
+  position: relative;
+  display: flex;
+  padding: 5px;
+  border-radius: 99px;
   background: var(--direction-pure);
 }
-
-.dl-faq-item summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 64px;
-  padding: 16px 20px 16px 24px;
-  border-radius: var(--dx-radius-sm);
-  font-size: var(--direction-type-button-size);
-  line-height: var(--direction-type-button-line);
-  font-weight: var(--direction-type-card-title-weight);
-  list-style: none;
+.dl-options input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.dl-options label {
+  flex: 1;
   cursor: pointer;
+  padding: 12px 2px;
+  border-radius: 99px;
+  font-weight: var(--direction-type-button-weight);
+  font-size: clamp(var(--direction-type-caption-size), 3.7cqi, var(--direction-type-button-size));
+  text-align: center;
 }
-
-.dl-faq-item summary::-webkit-details-marker {
-  display: none;
-}
-
-.dl-faq-mark {
-  position: relative;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
+.dl-options label:hover {
   background: var(--direction-cloud);
 }
+.dl-options input:checked + label {
+  color: var(--direction-pure);
+  background: var(--direction-carbon);
+}
+.dl-options input:focus-visible + label {
+  outline: 3px solid var(--direction-carbon);
+  outline-offset: 3px;
+}
 
-.dl-faq-mark::before,
-.dl-faq-mark::after {
+.dl-how > div p {
+  max-width: 48ch;
+}
+.dl-how fieldset {
+  margin-top: 36px;
+  min-width: 0;
+}
+.dl-options {
+  max-width: 540px;
+}
+.dl-score-panel {
+  display: grid;
+  align-items: center;
+  gap: 28px;
+  margin-top: 28px;
+}
+.dl-art {
+  border-radius: var(--dx-radius-lg);
+  padding: clamp(22px, 3vw, 48px);
+  background: var(--direction-pure);
+  container-type: inline-size;
+}
+.dl-art h3,
+.dl-stages figcaption {
+  font-size: var(--dx-card-title-size);
+  line-height: 1.2;
+}
+.dl-art strong {
+  display: inline-block;
+  font-size: clamp(62px, 23cqi, 124px);
+  letter-spacing: var(--direction-type-score-tracking);
+  line-height: 1.12;
+  font-weight: var(--direction-type-score-weight);
+}
+.dl-art-recovery {
+  color: var(--direction-pure);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--direction-recovery) 42%, var(--direction-carbon)),
+    color-mix(in srgb, var(--direction-recovery) 62%, var(--direction-carbon)) 67%,
+    var(--direction-recovery)
+  );
+}
+.dl-hrv,
+.dl-gauge {
+  display: block;
+  width: 100%;
+  margin-block: 16px;
+  fill: var(--direction-pure);
+}
+.dl-hrv {
+  opacity: 0.78;
+}
+.dl-gauge {
+  fill: var(--direction-hairline);
+  margin-block: 12% 8%;
+}
+.dl-gauge rect + rect {
+  fill: var(--direction-strain);
+}
+.dl-gauge circle {
+  fill: var(--direction-carbon);
+  stroke: var(--direction-pure);
+}
+.dl-axis {
+  display: flex;
+  justify-content: space-between;
+}
+.dl-art-sleep > span {
+  margin-left: 10px;
+}
+.dl-timeline {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  margin: 12px 0;
+}
+.dl-timeline > div {
+  display: grid;
+  font-size: var(--direction-type-caption-size);
+  line-height: 2;
+}
+.dl-timeline svg {
+  width: 100%;
+  height: 100%;
+  min-height: 100px;
+}
+.dl-timeline path {
+  stroke: var(--direction-inactive);
+}
+.dl-phase-0 {
+  fill: var(--direction-strain);
+}
+.dl-phase-1 {
+  fill: var(--direction-sleep);
+}
+.dl-phase-2 {
+  fill: var(--direction-inactive);
+}
+.dl-phase-3 {
+  fill: var(--direction-carbon);
+}
+.dl-interpretation a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  text-underline-offset: 4px;
+}
+.dl-how small {
+  display: block;
+  margin-top: 1.6em;
+  font-size: var(--direction-type-caption-size);
+  line-height: 1.5;
+}
+
+@supports selector(:has(input:checked)) {
+  .dl-options:has(#recovery:checked) ~ .dl-score-panel:not(#recovery-panel),
+  .dl-options:has(#strain:checked) ~ .dl-score-panel:not(#strain-panel),
+  .dl-options:has(#sleep:checked) ~ .dl-score-panel:not(#sleep-panel) {
+    display: none;
+  }
+}
+@supports not selector(:has(input:checked)) {
+  .dl-options {
+    display: none;
+  }
+}
+
+.dl-photo,
+.dl-night {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--dx-radius-md);
+}
+.dl-photo {
+  aspect-ratio: 3/2;
+}
+
+.dl-training {
+  position: relative;
+  padding-bottom: 24%;
+}
+.dl-training .dl-photo {
+  width: 94%;
+  aspect-ratio: 1.25;
+}
+.dl-training > picture {
+  position: absolute;
+  width: 64%;
+  right: 0;
+  bottom: 0;
+}
+.dl-bench {
+  width: 100%;
+  height: auto;
+}
+.dl-journal .dl-photo {
+  aspect-ratio: 1.1;
+}
+.dl-log,
+.dl-stages {
+  background: var(--direction-pure);
+  color: var(--direction-carbon);
+  padding: clamp(18px, 2.4vw, 36px);
+  border-radius: var(--dx-radius-md);
+}
+.dl-log {
+  position: absolute;
+  bottom: 6%;
+  left: 5%;
+  z-index: 1;
+  width: min(78%, 350px);
+}
+.dl-log > div,
+.dl-log b {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.dl-log > div + div {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--direction-hairline);
+}
+.dl-log b svg {
+  background: var(--direction-volt);
+  border-radius: 50%;
+  padding: 3px;
+}
+.dl-stages {
+  width: min(100%, 440px);
+  justify-self: end;
+}
+.dl-stages figcaption {
+  font-weight: var(--direction-type-button-weight);
+}
+.dl-stages > div {
+  display: grid;
+  grid-template-columns: 4em 1fr 3em;
+  gap: 8px;
+  align-items: center;
+  margin-block: 16px;
+}
+.dl-stages svg {
+  width: 100%;
+  height: 8px;
+  background: var(--direction-cloud);
+}
+.dl-stages b {
+  text-align: right;
+}
+.dl-stages small {
+  color: var(--direction-muted);
+}
+.dl-night,
+.dl-science,
+.dl-beta {
+  color: var(--direction-pure);
+  background: var(--direction-carbon);
+  padding: clamp(24px, 6cqi, 76px);
+  border-radius: var(--dx-radius-lg);
+}
+.dl-night {
+  isolation: isolate;
+  display: grid;
+  align-items: end;
+  gap: 32px;
+  min-height: clamp(480px, 50cqi, 620px);
+}
+.dl-night picture {
+  z-index: -2;
+}
+.dl-night::after {
   content: '';
   position: absolute;
-  top: 50%;
-  left: 50%;
-  border-radius: 1px;
-  background: var(--direction-carbon);
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(
+    color-mix(in srgb, var(--direction-carbon) 67%, transparent),
+    color-mix(in srgb, var(--direction-carbon) 78%, transparent) 46%,
+    transparent 92%
+  );
 }
-
-.dl-faq-mark::before {
-  width: 12px;
-  height: 2px;
-  margin: -1px 0 0 -6px;
+.dl-night h2 {
+  max-width: 13ch;
 }
-
-.dl-faq-mark::after {
-  width: 2px;
-  height: 12px;
-  margin: -6px 0 0 -1px;
+.dl-night p {
+  max-width: 36ch;
 }
-
-.dl-faq-item[open] .dl-faq-mark::after {
+.dl-science :is(figcaption, dd) {
+  font-weight: var(--direction-type-button-weight);
+}
+.dl-science dl > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  margin-top: 20px;
+}
+.dl-science dl svg {
+  grid-column: 1/-1;
+  width: 100%;
+  height: 8px;
+  fill: var(--direction-volt);
+  background: color-mix(in srgb, var(--direction-pure) 20%, transparent);
+}
+.direction .dl-science a:focus-visible {
+  outline-color: var(--direction-volt);
+}
+.dl-main :is(.dl-setup, #faq) {
+  align-items: start;
+}
+.dl-setup ol {
+  padding-left: 1.5em;
+  font-size: var(--dx-lead-size);
+  line-height: 1.45;
+}
+.dl-setup li {
+  padding-left: 0.5em;
+}
+.dl-setup li + li {
+  margin-top: 1em;
+}
+.dl-setup li::marker {
+  font-weight: var(--direction-type-button-weight);
+}
+.dl-main details {
+  border-block-start: 1px solid var(--direction-inactive);
+}
+.dl-main details:last-child {
+  border-block-end: 1px solid var(--direction-inactive);
+}
+.dl-main summary {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+  padding-block: 20px;
+  font-size: var(--dx-lead-size);
+  line-height: 1.35;
+  font-weight: var(--direction-type-button-weight);
+}
+.dl-main summary::-webkit-details-marker {
   display: none;
 }
-
-.dl-faq-answer {
-  margin: 0;
-  max-width: 44em;
-  padding: 0 24px 24px;
-  color: var(--direction-muted);
-  font-size: var(--dx-body-small-size);
-  line-height: var(--dx-body-small-line);
+.dl-main summary svg {
+  flex-shrink: 0;
+}
+.dl-main details[open] svg {
+  transform: rotate(45deg);
+}
+.dl-main details[open] {
+  padding-bottom: 24px;
+}
+.dl-main details p {
+  font-size: var(--dx-body-size);
+  max-width: 60ch;
+}
+.dl-main details p + p {
+  margin-top: 0.75em;
+}
+.dl-beta {
+  background: var(--direction-volt);
+  color: var(--direction-carbon);
+}
+.dl-beta .dx-button {
+  margin-top: 24px;
 }
 
-@media (min-width: 960px) {
-  .dl-faq {
-    grid-template-columns: minmax(0, 400px) minmax(0, 1fr);
-    gap: 64px;
-    align-items: start;
+@media (min-width: 760px) {
+  .dl-split {
+    grid-template-columns: 46% 50%;
+    gap: 4%;
   }
-
-  /* The header stacks in its own column: the title, then the lead. */
-  .dl-faq .dl-head:has(.dx-lead) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
-    align-items: start;
+  .dl-hero {
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    padding: calc(var(--dl-nav-height) + 12px) var(--dl-gutter) 44px;
+    min-height: clamp(640px, min(95svh, 85vw), 990px);
+    background: var(--direction-carbon);
   }
-}
-
-/* The beta card: Volt, with the Health screen cut off at the card's bottom. */
-.dx-card.dl-beta {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 0;
-  overflow: hidden;
-  overflow: clip;
-}
-
-.dl-beta-text {
-  display: grid;
-  justify-items: start;
-  gap: 20px;
-  padding: 40px var(--dl-pad) 32px;
-}
-
-.dl-cta {
-  margin: 0;
-  font-size: var(--dx-cta-size);
-  line-height: var(--dx-cta-line);
-  font-weight: var(--direction-type-cta-weight);
-  letter-spacing: var(--direction-type-cta-tracking);
-}
-
-.dl-beta-lead {
-  margin: 0;
-  max-width: 28em;
-  font-size: var(--dx-lead-size);
-  line-height: var(--dx-lead-line);
-  font-weight: var(--direction-type-lead-weight);
-}
-
-.dl-beta-art {
-  display: flex;
-  justify-content: center;
-  height: 300px;
-  overflow: hidden;
-  overflow: clip;
-}
-
-.dl-beta-art .dl-phone {
-  align-self: flex-start;
-}
-
-.dx-pill-dark {
-  background: var(--direction-carbon);
-  color: var(--direction-pure);
-}
-
-@media (min-width: 960px) {
-  .dx-card.dl-beta {
-    grid-template-columns: minmax(0, 1fr) 400px;
-    align-items: end;
+  .dl-main .dl-stage > picture {
+    inset: 0 max(0px, (100% - 1440px) / 2) auto auto;
+    width: min(68%, 980px);
+    height: auto;
+    mask-image:
+      linear-gradient(
+        to right,
+        transparent,
+        color-mix(in srgb, var(--direction-carbon) 30%, transparent) 10%,
+        var(--direction-carbon) 17%,
+        var(--direction-carbon) 78%,
+        transparent 100%
+      ),
+      linear-gradient(to bottom, var(--direction-carbon) 63%, transparent 100%);
+    mask-composite: intersect;
   }
-
-  .dl-beta-text {
-    align-self: center;
-    padding: 64px var(--dl-pad) 64px 64px;
+  .dl-main .dl-stage > picture img {
+    height: auto;
   }
-
-  .dl-beta-art {
-    height: 340px;
-    margin-top: 64px;
+  .dl-intro h1 {
+    font-size: min(6.6vw, 95px);
+  }
+  .dl-intro p {
+    max-width: min(34vw, 36ch);
+    margin-block: 28px;
+    font-size: var(--dx-lead-size);
+  }
+  .dl-intro .dx-button {
+    height: 58px;
+    padding-inline: 30px;
+  }
+  .dl-device {
+    width: clamp(184px, min(21vw, 34svh), 310px);
+    margin-top: 0;
+  }
+  .dl-device figcaption {
+    color: var(--direction-pure);
+  }
+  .dl-how > div,
+  .dl-score-panel {
+    display: grid;
+    grid-template-columns: 49% 43%;
+    gap: 8%;
+    align-items: center;
+  }
+  .dl-how > div p {
+    margin: 0;
+  }
+  .dl-how fieldset {
+    margin-top: 48px;
+  }
+  .dl-how small {
+    max-width: 70ch;
+  }
+  .dl-night {
+    grid-template-columns: 1fr 44%;
+    align-items: center;
+  }
+  .dl-setup,
+  #faq {
+    grid-template-columns: 42% 52%;
+    gap: 6%;
+  }
+  .dl-lift {
+    grid-template-columns: 52% 40%;
+    gap: 8%;
+  }
+  .dl-journal {
+    grid-template-columns: 48% 44%;
+    gap: 8%;
+  }
+  .dl-night::after {
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--direction-carbon) 95%, transparent),
+      color-mix(in srgb, var(--direction-carbon) 73%, transparent) 54%,
+      transparent 82%
+    );
+  }
+  .dl-science,
+  .dl-beta {
+    grid-template-columns: 43% 49%;
+    gap: 8%;
   }
 }

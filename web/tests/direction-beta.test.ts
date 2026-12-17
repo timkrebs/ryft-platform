@@ -134,7 +134,13 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
 
     for (const copy of [
       t.a11y.skip,
-      t.direction.join,
+      locale === 'de'
+        ? open
+          ? 'Beta beitreten'
+          : 'Beta-Infos'
+        : open
+          ? t.direction.join
+          : en.landing.betaDetails,
       t.direction.product,
       t.direction.help,
       t.direction.legal,
@@ -157,9 +163,9 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
 
     const hrefs = links(doc);
     for (const path of ['/beta', '/support', '/privacy', '/terms', '/impressum', '/faq', '/licenses']) {
-      expect(hrefs).toContain(localePath(locale, path));
+      expect(hrefs).toContain('/preview' + localePath(locale, path));
     }
-    expect(hrefs).toContain('/preview');
+    expect(hrefs).toContain(locale === 'de' ? '/preview/de' : '/preview');
     expect(hrefs).toContain('/preview/science');
     expect(hrefs.some((href) => href.startsWith('mailto:') && !href.includes('?'))).toBe(true);
     if (locale === 'de') {
@@ -234,7 +240,7 @@ describe.skipIf(!built)('built Direction Beta', () => {
       expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(previewPaths);
     }
     for (const name of readdirSync(OUT, { recursive: true, encoding: 'utf8' })) {
-      if (!name.endsWith('.html') || name.startsWith('preview/')) continue;
+      if (!name.endsWith('.html') || name === 'preview.html' || name.startsWith('preview/')) continue;
       const doc = parseDocument(readFileSync(join(OUT, name), 'utf8'));
       expect(
         links(doc).filter((href) => previewPaths.test(href)),

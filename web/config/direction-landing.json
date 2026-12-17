@@ -1,0 +1,40 @@
+{
+  "strength": {
+    "source": "Strength/pexels-alexapopovich-14762138.jpg",
+    "widths": [480, 900, 1440],
+    "width": 1440,
+    "height": 960
+  },
+  "sleep": {
+    "source": "Sleep/pexels-alinadegli-31373203.jpg",
+    "widths": [600, 1200, 2160],
+    "width": 2160,
+    "height": 1440
+  },
+  "walk": {
+    "source": "Everyday/pexels-orkhanshots-38980894.jpg",
+    "widths": [480, 810, 1200],
+    "width": 1200,
+    "height": 820
+  },
+  "stride": {
+    "source": "Running/pexels-matreding-33995259.jpg",
+    "widths": [960, 1440, 1920, 2560],
+    "width": 2560,
+    "height": 1707,
+    "quality": 43
+  },
+  "stride-portrait": {
+    "source": "Running/pexels-matreding-33995259.jpg",
+    "widths": [480, 800, 1200],
+    "width": 1200,
+    "height": 1500,
+    "quality": 39,
+    "crop": {
+      "left": 645,
+      "top": 0,
+      "width": 3736,
+      "height": 4670
+    }
+  }
+}

@@ -1141,3 +1141,41 @@ Strain. Every link, button and summary has a `:focus-visible` outline. The mobil
 `details`. No motion in this step.
 
 Would change if the handover draws the in-between widths, or the landing step needs a second breakpoint.
+
+## D37 — Direction studio in English and German (2026-12-17, RFT-236 W)
+
+`/preview` and `/preview/de` share one static landing and the Direction shell. Both pages support
+language changes on narrow screens. The navigation uses the same beta state as the landing.
+The English Science page and published English documents are shared while German documents
+remain drafts. The Direction Science prose transform removes the old Today placement claim
+from Readiness. The MDX, scoring model, public pages and legal copy stay unchanged.
+
+The preview’s German route sits below the preview prefix. The metadata helper therefore takes
+both home paths explicitly. Each page names its own canonical, the other language, English
+as x-default and a localized runner card. Visible footer text supplies MobileApplication
+microdata without a script. Noindex stays in the HTML. Robots, sitemap and public pages do
+not advertise either preview route. This lets us verify the final HTML while the current site
+remains live.
+
+The owner-supplied photographs have responsive derivatives in `public/studio/`. Source filenames,
+Pexels IDs and widths live in `config/direction-landing.json`. Both 1200 × 630 social cards use
+the runner derivative from Pexels 33995259, the Direction wordmark and system type.
+On both preview homes, postbuild joins the exported tokens, type and accessibility sheets in
+source order under a shared content hash. It leaves them separate if a source contains an import
+or URL, or if the expected sequence changes. The export tests check the hash and original bytes.
+The larger sheets stay separate. Both hero images load eagerly. The full-bleed runner receives
+high fetch priority and the Today illustration receives low priority. The social cards use
+the same stride photograph, with a white wordmark and headline and a Volt caption.
+
+On these two homes the navigation overlays the photograph and scrolls away with it. White
+links and keyboard outlines sit over a Carbon scrim. The navigation, hero text and sections
+below share a responsive gutter. Other preview pages retain their sticky glass navigation.
+
+The hero uses the original Figma Today screen (`app-today@3x.png`) in Apple’s official black
+iPhone 18 Pro portrait frame. The owner supplied the mounted Apple package. Keep the frame
+outside Git and the export. Ship only finished responsive Today composites. Both languages
+label the screen as illustrative sample data. The percentage shown for Strain and the Fuel
+label belong to the design sample. The interactive explanation uses the 0–21 Strain scale.
+Before public release, compare the artwork with the shipping app and resolve both discrepancies.
+
+See [review and switch checks](../README.md#direction-preview) before changing any public URL.

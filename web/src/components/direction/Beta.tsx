@@ -2,13 +2,14 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import trackerData from '@/content/trackers.json';
 import { brandText } from '@/lib/brand';
-import { format, localePath, messages, type Locale } from '@/lib/i18n';
+import { format, messages, type Locale } from '@/lib/i18n';
+import { previewHomes } from '@/lib/direction-home';
 import { pageMetadata } from '@/lib/metadata';
 import { SITE_NAME, SUPPORT_EMAIL } from '@/lib/site';
 import { brand } from './copy';
 import { Icon, type IconName } from './Icon';
 import { Button, Card, CardTitle, IconTile, PageHeader, TableCard } from './Parts';
-import { DirectionFooter, DirectionNav } from './Shell';
+import { DirectionFooter, DirectionNav, previewDocument } from './Shell';
 
 /** The TestFlight link when the beta is open and the link exists; otherwise null (the before state). */
 const joinLink = (open: boolean, testflightUrl: string | null) =>
@@ -177,12 +178,17 @@ export function DirectionBeta({
 }) {
   const { beta: t, landing, footer } = messages(locale);
   const joinUrl = joinLink(open, testflightUrl);
-  const supportPage = localePath(locale, '/support');
+  const supportPage = previewDocument(locale, '/support');
   const supportEmail = SUPPORT_EMAIL ?? 'support@ryftlab.de';
 
   return (
     <div className="db-page">
-      <DirectionNav home="/preview" locale={locale} />
+      <DirectionNav
+        home={previewHomes[locale]}
+        locale={locale}
+        open={Boolean(joinUrl)}
+        alternate={previewHomes[locale === 'en' ? 'de' : 'en'] + '/beta'}
+      />
       <main className="dx-container db-main" id="main" tabIndex={-1}>
         <header className="db-hero">
           <PageHeader
@@ -256,7 +262,7 @@ export function DirectionBeta({
             <Card className="db-rise">
               <CardTitle as="h2">{brand(footer.privacy)}</CardTitle>
               <p className="dx-card-text">{brand(t.privacy)}</p>
-              <a className="db-link" href={localePath(locale, '/privacy')}>
+              <a className="db-link" href={previewDocument(locale, '/privacy')}>
                 {brand(t.privacyLink)} <Icon name="right" />
               </a>
             </Card>

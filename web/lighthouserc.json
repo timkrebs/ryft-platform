@@ -17,6 +17,7 @@
         "http://localhost:8080/preview/privacy",
         "http://localhost:8080/preview/support",
         "http://localhost:8080/preview",
+        "http://localhost:8080/preview/de",
         "http://localhost:8080/preview/parts",
         "http://localhost:8080/preview/science"
       ],
