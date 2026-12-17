@@ -4646,7 +4646,7 @@ the flag row and 0085's grant stay. An older API erases nothing at a withdrawal,
 database owner run once after the deploy, and daily until the roll-forward (its first tick
 takes over), the sweep's two statements with the naming versions written out: every version in
 `ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
-`ARRAY['2026-12-01','2026-12-08']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
+`ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
 without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
 1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
 
@@ -4657,7 +4657,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4670,7 +4670,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4789,18 +4789,22 @@ all of these are done:
 - The app release is out that deletes its list of Apple Health entries at sign-out and account deletion (§8) and
   carries `2026-12-22` in its own version lists. An older app does not offer the crash-report choice for this version.
 
-Then, in this order, on or after 22 December 2026 (the page's `effective` date; the Sentry gate requires it to be no
-later than the UTC date, which it is from 01:00 Berlin time on the 22nd):
+Then, in this order, from 01:00 Berlin time on 22 December 2026, never earlier. CI does not check the date: an early
+merge publishes "In force since 22 December 2026" while the Sentry gate stops the services' rollout. If the merge is on
+a later day, first set the English page's `effective` to that day in the PR (the version stays `2026-12-22`).
 
 1. Pause grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`.
 2. `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-22` in the production Supabase SQL editor as
    `postgres`; expect one current grant for that version.
 3. Merge the PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-22, then `deploy` rolls the
    services with `PRIVACY_POLICY_VERSION=2026-12-22`.
-4. Keep grants paused until both jobs of that run succeeded, then run the three checks of step 5 above with
-   `2026-12-22`. All three say `2026-12-22` → reopen:
+4. Keep grants paused until both jobs of that run succeeded. Then check the site with
+   `node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-22`, and the
+   API and every revision with traffic as in step 5 above. All three say `2026-12-22` → reopen:
    `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`. A failed or rolled-back
-   run keeps grants paused; a bad text is fixed by a new version, never a revert (**Withdrawing a version** above).
+   run keeps grants paused and is fixed forward; a bad text is fixed by a new version, never a revert
+   (**Withdrawing a version** above). **Before any later rollback of the services to 2026-12-17, pause grants
+   again**: the app shows `/privacy` (2026-12-22) while the old services would record a consent to 2026-12-17.
 5. Consent in the app, then `make smoke-prod`.
 6. Rescore every account (**Rescoring → Every account on GCP**) if the rescore for 2026-12-17 has not run since the
    testers consented. Nothing new is scored from this version alone.
@@ -4808,8 +4812,9 @@ later than the UTC date, which it is from 01:00 Berlin time on the 22nd):
    `--apply` (**The beta's flags**). It turns `train.import` and `hydration.enabled` on for everyone, and
    `recovery.checkin` if it is not on yet.
 
-The kill switch for either feature is its flag: `{"enabled": false, "rollout_pct": 100}`. Stored drinks, NFC tags and
-imports stay readable or deletable as `docs/API.md` describes, and nothing is deleted.
+The kill switch for either feature is its flag: `{"enabled": false, "rollout_pct": 100}`. Nothing is deleted. With
+`hydration.enabled` off, the hydration reads answer `404`; deleting a drink or a tag and the account export keep
+working. Imported workouts stay in the training history.
 
 What 2026-12-22 opens and closes (pinned by `policy_in_force_test.go`): what 2026-12-17 names, and the training import
 and hydration. Still not named: the food diary, meal photos, direct connections, the coach brief, the decision log, the
@@ -5280,8 +5285,8 @@ code and gate, then scoring's lines for the same id).
 app parsed from another training app's export, each item in its own transaction, then
 queues the days with one `ingested` event (`reason` `import`) for scoring, then
 recomputes the records. Imported sessions send no `SESSION_SCORED` or `PR` push and move no
-enrolment. The switch is the flag `train.import` (shipped dark, testers by the allow-list; **on for
-everyone since 2026-11-22**, `rollout_pct` 100, D250; Feature flags); the app hides the import while it is off, and the endpoint checks it too
+enrolment. The switch is the flag `train.import` (on for everyone from 2026-11-22, D250; off with the
+beta's scope, D433; on again once privacy 2026-12-22 is in force, **The beta's flags**); the app hides the import while it is off, and the endpoint checks it too
 (`403 import_not_enabled`), so the kill switch does not wait for the app's cached config.
 A resend never overwrites what the user changed in the app since (`newer_on_server`, D141).
 
@@ -5294,7 +5299,7 @@ never a title, a value, an id list or the source app), then scoring's lines for 
 | `429`, `code=import_in_progress` | another import of the account holds the lease (`users.import_lease_until`, 70 s, D132) | nothing: the app waits `Retry-After` (10 s) and resends the same request. An instance that died mid-import blocks that account for up to 70 s; the lease expires on its own, do not clear it by hand |
 | `503`, `result=timeout` or `error` | the 50 s ran out (the items stop at 40 s), or the database failed; what was stored stays stored and was finished | nothing: the app resends, the stored items come back `unchanged`. Many in a row: the database (the api's `tick` line, step `db ping`; the uptime check `ryft-api-ready`; Supabase's status) and the access lines' `dur_ms` |
 | `403`, `code=consent_required` | no consent to the current privacy policy (the import is an upload of health data, D129); on this route `CONSENT_ENFORCE=warn` refuses too (D141) | as for a sync (Beta) |
-| `403`, `code=import_not_enabled` | the flag `train.import` is off for the account (`ryft_train_imports_total{result="disabled"}`) | on for everyone since 2026-11-22, so the flag was turned off or lowered: check it with `adm "$API/v1/admin/flags" \| jq '.[] \| select(.key=="train.import")'` (Feature flags) |
+| `403`, `code=import_not_enabled` | the flag `train.import` is off for the account (`ryft_train_imports_total{result="disabled"}`) | expected while the flag is off (Going live with privacy 2026-12-22); after that it was turned off or lowered: check it with `adm "$API/v1/admin/flags" \| jq '.[] \| select(.key=="train.import")'` (Feature flags) |
 | `429` without a `code` | the import's own rate budget: bursts of 5, then one every 5 s (`ryft_rate_limited_total{class="import"}`) | nothing: the app waits `Retry-After` |
 | `200` with `rejected` items | items the app must change; the `code` and `message` (ids and field names) are in the response only | the app's report; `ryft_train_import_items_total{status="rejected"}` |
 | `days_touched` stay pending | scoring is behind | as for a sync (above) |
@@ -6046,9 +6051,10 @@ adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
 ```
 
 **`hydration.enabled` (D390–D395).** Migration 0104 seeds it enabled at 0 % with an empty allow-list.
-After #338 publishes the privacy text that names hydration logs, use the flag route to allow-list testers.
+`scripts/beta_flags.py` turns it on for everyone once privacy 2026-12-22 is in force (**The beta's flags**).
 Reads and writes that depend on the flag return `404` while it is off. Erasure and the account export keep
-their own access rules.
+their own access rules. To limit it to single testers, use the route below. It takes the feature away from
+everyone else.
 
 ```bash
 adm -X PUT "$API/v1/admin/flags/hydration.enabled" \
