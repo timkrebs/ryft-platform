@@ -44,19 +44,33 @@ func (h *handler) behaviors(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, list)
 }
 
+// behaviorsFail answers 500 without the store's error in the log: a Postgres error can quote a custom behavior's name.
+func behaviorsFail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.Fail(w, r, errors.New("behaviors store operation failed"))
+}
+
 func (h *handler) patchBehaviors(w http.ResponseWriter, r *http.Request) {
 	var p model.BehaviorsPatch
 	if err := httpx.ReadJSON(w, r, &p, httpx.MaxBodyDefault); err != nil {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
-	err := h.st.SetBehaviorsEnabled(r.Context(), userOf(r).ID, p.Enabled)
+	// The grant that admitted the request is checked again in the write's transaction: a withdrawal in between
+	// stores nothing and answers consent_required, as the gate does (D442).
+	err := h.st.SetBehaviorsEnabledUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), p.Enabled)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		httpx.WriteError(w, 422, "every id must be a built-in or one of your own behaviors")
 		return
 	}
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	h.behaviors(w, r)
@@ -91,7 +105,11 @@ func (h *handler) createBehavior(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "unknown category")
 		return
 	}
-	out, created, err := h.st.SaveCustomBehavior(r.Context(), userOf(r).ID, b)
+	// As the PATCH: the grant is checked again in the write's transaction (D442).
+	out, created, err := h.st.SaveCustomBehaviorUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), b)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrTaken):
 		httpx.WriteError(w, 409, "id belongs to a built-in or another user's behavior")
@@ -100,7 +118,7 @@ func (h *handler) createBehavior(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "at most 50 custom behaviors")
 		return
 	case err != nil:
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	if german(r) {

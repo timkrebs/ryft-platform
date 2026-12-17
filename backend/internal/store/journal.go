@@ -43,14 +43,28 @@ func (s *Store) Behaviors(ctx context.Context, userID uuid.UUID) ([]model.Behavi
 }
 
 // SetBehaviorsEnabled stores the user's choice. ErrNotFound when an id is not a
-// built-in or the user's own (or is archived); nothing is changed then.
+// built-in or the user's own (or is archived); nothing is changed then. It checks no consent:
+// SetBehaviorsEnabledUnder with a nil grant.
 func (s *Store) SetBehaviorsEnabled(ctx context.Context, userID uuid.UUID, enabled map[uuid.UUID]bool) error {
+	return s.SetBehaviorsEnabledUnder(ctx, userID, nil, enabled)
+}
+
+// SetBehaviorsEnabledUnder is SetBehaviorsEnabled under the consent that admitted the request: with a grant, the
+// transaction takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), so a withdrawal either committed before the write (it is refused) or
+// waits for it and the erasure then erases what it stored (D442). Which behaviors a user tracks (alcohol, illness,
+// caffeine) is health data. The lock is the one the erasure and RevokeConsent take, and nothing else is locked before
+// it. A nil grant (consent not enforced) takes no lock.
+func (s *Store) SetBehaviorsEnabledUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, enabled map[uuid.UUID]bool) error {
 	ids := make([]uuid.UUID, 0, len(enabled))
 	on := make([]bool, 0, len(enabled))
 	for id, v := range enabled {
 		ids, on = append(ids, id), append(on, v)
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
 		var visible int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM behaviors WHERE id = ANY($2) AND NOT archived
 			AND (user_id IS NULL OR user_id = $1)`, userID, ids).Scan(&visible); err != nil {
@@ -68,10 +82,23 @@ func (s *Store) SetBehaviorsEnabled(ctx context.Context, userID uuid.UUID, enabl
 
 // SaveCustomBehavior creates the user's behavior (enabled) or, for an id sent
 // again, updates its names, kind and category (created false). ErrTaken when the
-// id is a built-in or another user's; ErrLimit past behavior.MaxCustom.
+// id is a built-in or another user's; ErrLimit past behavior.MaxCustom. It checks no consent:
+// SaveCustomBehaviorUnder with a nil grant.
 func (s *Store) SaveCustomBehavior(ctx context.Context, userID uuid.UUID, b model.Behavior) (model.Behavior, bool, error) {
+	return s.SaveCustomBehaviorUnder(ctx, userID, nil, b)
+}
+
+// SaveCustomBehaviorUnder is SaveCustomBehavior under the consent that admitted the request: with a grant, the
+// transaction takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), as PutJournalDayUnder does (D442). A custom behavior's name is
+// health data (what the user chose to track about themselves) and the erasure erases it, so a save must not land
+// after it. A nil grant (consent not enforced) takes no lock.
+func (s *Store) SaveCustomBehaviorUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, b model.Behavior) (model.Behavior, bool, error) {
 	var created bool
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
 		own, exists, err := owner(ctx, tx, "behaviors", b.ID)
 		if err != nil {
 			return err
