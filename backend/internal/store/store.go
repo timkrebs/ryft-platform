@@ -35,6 +35,9 @@ type Store struct {
 	PilotPolicy          PilotPolicy
 	CoachLogNames        func(string) bool // nil uses model.NamesCoachDecisions
 	PrivacyPolicyVersion string            // policy in force for optional health-data uses
+
+	// agePause is the RYFT Age save's pause before its second try; nil draws it (tests pin it).
+	agePause func() time.Duration
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.
