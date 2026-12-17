@@ -264,7 +264,7 @@ func TestPushDecisions(t *testing.T) {
 			setup: func(f *decisionFixture) { f.ap.down = true }, apns: []string{"sandbox:error"}, calls: 1},
 		{name: "apnsRetryableStatus", outcome: "failed", reason: "apns_error", trigger: morning,
 			setup: func(f *decisionFixture) { f.ap.refuse, f.ap.status = true, 429 }, apns: []string{"sandbox:429:TooManyRequests"}, calls: 1},
-		{name: "firstGateWithMixedResults", outcome: "skipped", reason: "binding_changed", trigger: morning,
+		{name: "acceptanceWithMixedResults", outcome: "sent", reason: "accepted", trigger: morning,
 			setup: func(f *decisionFixture) {
 				f.st.move(f.st.recipient.Tokens[0].Token)
 				f.st.recipient.Tokens = append(f.st.recipient.Tokens, tokens[1], model.PushToken{
@@ -371,6 +371,76 @@ func TestPushDecisions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPushDecisionDeviceOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, reason, response string
+		res                             apns.Result
+		err                             error
+	}{
+		{name: "accepted", outcome: "sent", reason: "accepted", response: "production:200", res: apns.Result{Status: 200}},
+		{name: "disabled", outcome: "skipped", reason: "push_disabled", response: "production:held", err: errPushDisabled},
+		{name: "flagUnreadable", outcome: "failed", reason: "flag_unreadable", response: "production:held", err: errPushFlagRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("changedFirst", func(t *testing.T) {
+				tr := &pushTrace{}
+				tr.device(apns.Sandbox, apns.Result{}, errBindingChanged, false)
+				tr.device(apns.Production, tc.res, tc.err, tc.err == nil)
+				checkPushTrace(t, tr, tc.outcome, tc.reason, []string{"sandbox:held", tc.response})
+			})
+			t.Run("changedLast", func(t *testing.T) {
+				tr := &pushTrace{}
+				tr.device(apns.Production, tc.res, tc.err, tc.err == nil)
+				tr.device(apns.Sandbox, apns.Result{}, errBindingChanged, false)
+				checkPushTrace(t, tr, tc.outcome, tc.reason, []string{tc.response, "sandbox:held"})
+			})
+		})
+	}
+}
+
+func checkPushTrace(t *testing.T, tr *pushTrace, outcome, reason string, devices []string) {
+	t.Helper()
+	f := newDecisionFixture(t, 12)
+	f.s.decide(f.ctx, "morning check", model.NotifyMorningScore, decisionDay, tr, nil)
+	lines := f.logs(t)["push decision"]
+	if len(lines) != 1 {
+		t.Fatalf("want one decision, got %v", lines)
+	}
+	checkDecision(t, lines[0], "morning check", model.NotifyMorningScore, decisionDay, outcome, reason, devices)
+}
+
+func TestPushDecisionBlockedResend(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		block  func(*decisionFixture)
+	}{
+		{"push_disabled", func(f *decisionFixture) {
+			f.st.flags = []model.FeatureFlag{{Key: model.FlagPushEnabled, Enabled: false}}
+		}},
+		{"binding_changed", func(f *decisionFixture) {
+			f.st.move(f.st.recipient.Tokens[0].Token)
+		}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := newDecisionFixture(t, 12)
+			sender := &expiringSender{fakeAPNs: f.ap, during: func() { tc.block(f) }}
+			f.respond(sender.Send)
+			if err := f.morningCheck(decisionDay); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.ap.count(apns.PushAlert); got != 1 {
+				t.Errorf("APNs alert requests = %d, want 1", got)
+			}
+			lines := f.logs(t)["push decision"]
+			if len(lines) != 1 {
+				t.Fatalf("want one decision, got %v", lines)
+			}
+			checkDecision(t, lines[0], "morning check", model.NotifyMorningScore, decisionDay, "skipped", tc.reason,
+				[]string{"sandbox:403:ExpiredProviderToken"})
+		})
+	}
 }
 
 type decisionClaimRace struct{ *decisionStore }
@@ -491,6 +561,7 @@ func TestPushDecisionRedactsUntrustedValues(t *testing.T) {
 		checkDecision(t, lines[0], "scored", model.NotifyMorningScore, "0001-01-01", "skipped", "not_today", nil)
 	})
 	for _, tc := range []struct{ name, reason string }{
+		{"apnsReasonAlphabetic", "Lunchrun"},
 		{"apnsReasonEmail", "tester@example.test"},
 		{"apnsReasonHex", strings.Repeat("abcdefAB", 8)},
 	} {

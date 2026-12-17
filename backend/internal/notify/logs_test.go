@@ -34,13 +34,13 @@ var notifyLogKeys = logcheck.Lines{
 			ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError),
 		"day": logcheck.Day,
 		"apns": logcheck.StringList(logcheck.Pattern(regexp.MustCompile(
-			`^(sandbox|production|unknown):(held|error|[1-5][0-9]{2}(:[A-Za-z]{1,64})?)$`))),
+			`^(sandbox|production|unknown):(held|error|[1-5][0-9]{2}(:(` + strings.Join(decisionAPNsReasons, "|") + `))?)$`))),
 	},
 	"push token dropped": {
 		"category": logcheck.Enum(Refresh, model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR,
 			model.NotifySyncStale, model.NotifyActivityScored),
 		"env":    logcheck.Enum(apns.Sandbox, apns.Production, "unknown"),
-		"status": logcheck.IntBetween(100, 599), "reason": logcheck.Pattern(apnsReason),
+		"status": logcheck.IntBetween(100, 599), "reason": logcheck.Enum(decisionAPNsReasons...),
 	},
 	"push": {"category": categories, "day": logcheck.Day, "devices": logcheck.Count, "of": logcheck.Count},
 	"apns refused": {"category": categories, "status": logcheck.IntBetween(100, 599),
@@ -250,12 +250,14 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 	refusedOK := `"category":"REFRESH","status":403,"reason":"InvalidProviderToken","device_id":"` + device + `"`
 	decisionOK := `"trigger":"scored","category":"MORNING_SCORE","day":"2026-10-19","outcome":"failed",` +
 		`"reason":"apns_refused","apns":["sandbox:400:BadDeviceToken","production:held"]`
+	dropOK := `"category":"REFRESH","env":"sandbox","status":410,"reason":"Unregistered"`
 	forbid := logcheck.Forbidden{Texts: []string{"tok-secret"}, Numbers: []float64{82, 78}}
 
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push", pushOK))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("apns refused", refusedOK))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("refresh push", `"err":"connection refused"`))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push decision", decisionOK))
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push token dropped", dropOK))
 
 	key := logcheck.Key
 	for _, m := range []struct{ name, line, want string }{
@@ -273,6 +275,10 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 			strings.Replace(decisionOK, "sandbox:", device+":", 1)), key("apns")},
 		{"decision APNs rejects reason text", line("push decision",
 			strings.Replace(decisionOK, "BadDeviceToken", "untrusted text", 1)), key("apns")},
+		{"decision APNs rejects an unknown alphabetic reason", line("push decision",
+			strings.Replace(decisionOK, "BadDeviceToken", "Lunchrun", 1)), key("apns")},
+		{"token drop rejects an unknown alphabetic reason", line("push token dropped",
+			strings.Replace(dropOK, "Unregistered", "Lunchrun", 1)), key("reason")},
 		{"guardrail decision category", line("push decision",
 			strings.Replace(decisionOK, "MORNING_SCORE", "COACH_GUARDRAIL", 1)), key("category")},
 		{"float status", line("apns refused", strings.Replace(refusedOK, `403`, `82.5`, 1)), key("status")},

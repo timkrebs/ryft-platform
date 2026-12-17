@@ -2,9 +2,8 @@ package notify
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -75,12 +74,13 @@ const (
 type pushTraceKey struct{}
 
 type pushTrace struct {
-	reason   string // the caller's reason or the first gate in delivery
-	outcome  string // an explicit outcome when the tick itself defers
-	devices  []string
-	accepted bool
-	answered bool
-	sendErr  bool
+	reason     string // the caller's reason
+	gateReason string // the highest priority gate in delivery
+	outcome    string // an explicit outcome when the tick itself defers
+	devices    []string
+	accepted   bool
+	answered   bool
+	sendErr    bool
 }
 
 func withTrace(ctx context.Context) (context.Context, *pushTrace) {
@@ -93,9 +93,17 @@ func traceFrom(ctx context.Context) *pushTrace {
 	return tr
 }
 
+var pushGatePriority = map[string]int{
+	ReasonPushDisabled:   5,
+	ReasonFlagUnreadable: 4,
+	ReasonNoConsent:      3,
+	ReasonBindingBusy:    2,
+	ReasonBindingChanged: 1,
+}
+
 func (tr *pushTrace) gate(reason string) {
-	if tr != nil && tr.reason == "" {
-		tr.reason = reason
+	if tr != nil && (tr.gateReason == "" || pushGatePriority[reason] > pushGatePriority[tr.gateReason]) {
+		tr.gateReason = reason
 	}
 }
 
@@ -104,7 +112,8 @@ func (tr *pushTrace) device(env string, res apns.Result, err error, attempted bo
 		return
 	}
 	env = decisionAPNsEnv(env)
-	if noRequestSent(err) {
+	held := noRequestSent(err)
+	if held {
 		switch {
 		case errors.Is(err, errPushDisabled):
 			tr.gate(ReasonPushDisabled)
@@ -117,11 +126,10 @@ func (tr *pushTrace) device(env string, res apns.Result, err error, attempted bo
 		case errors.Is(err, store.ErrPushBindingBusy):
 			tr.gate(ReasonBindingBusy)
 		}
-		tr.devices = append(tr.devices, env+":held")
-		return
 	}
-	if err != nil || res.Status < 100 || res.Status > 599 {
-		if attempted {
+	// A resend guard can refuse after APNs has answered the initial request.
+	if (err != nil && !held) || res.Status < 100 || res.Status > 599 {
+		if attempted && !held {
 			tr.sendErr = true
 			tr.devices = append(tr.devices, env+":error")
 		} else {
@@ -130,7 +138,7 @@ func (tr *pushTrace) device(env string, res apns.Result, err error, attempted bo
 		return
 	}
 	tr.answered = true
-	tr.accepted = tr.accepted || res.OK()
+	tr.accepted = tr.accepted || (err == nil && res.OK())
 	entry := env + ":" + strconv.Itoa(res.Status)
 	if res.Reason != "" {
 		entry += ":" + decisionAPNsReason(res.Reason)
@@ -139,11 +147,15 @@ func (tr *pushTrace) device(env string, res apns.Result, err error, attempted bo
 }
 
 func (tr *pushTrace) result(err error) (outcome, reason string) {
+	if tr.accepted {
+		return OutcomeSent, ReasonAccepted
+	}
 	reason = tr.reason
 	if reason == "" {
+		reason = tr.gateReason
+	}
+	if reason == "" {
 		switch {
-		case tr.accepted:
-			reason = ReasonAccepted
 		case errors.Is(err, errPushFlagRead):
 			reason = ReasonFlagUnreadable
 		case errors.Is(err, errAPNsUnavailable) || (err != nil && tr.sendErr):
@@ -197,16 +209,48 @@ func decisionAPNsEnv(env string) string {
 	}
 }
 
-var decisionAPNsReasonPattern = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
+const unrecognisedAPNsReason = "unrecognised"
+
+// decisionAPNsReasons is the allowlist of APNs response reasons plus the log fallback.
+var decisionAPNsReasons = []string{
+	"BadCollapseId",
+	"BadDeviceToken",
+	"BadExpirationDate",
+	"BadMessageId",
+	"BadPriority",
+	"BadTopic",
+	"DeviceTokenNotForTopic",
+	"DuplicateHeaders",
+	"IdleTimeout",
+	"InvalidPushType",
+	"MissingDeviceToken",
+	"MissingTopic",
+	"PayloadEmpty",
+	"TopicDisallowed",
+	"BadCertificate",
+	"BadCertificateEnvironment",
+	"ExpiredProviderToken",
+	"Forbidden",
+	"InvalidProviderToken",
+	"MissingProviderToken",
+	"UnrelatedKeyIdInToken",
+	"BadEnvironmentKeyIdInToken",
+	"BadPath",
+	"MethodNotAllowed",
+	"ExpiredToken",
+	"Unregistered",
+	"PayloadTooLarge",
+	"TooManyProviderTokenUpdates",
+	"TooManyRequests",
+	"InternalServerError",
+	"ServiceUnavailable",
+	"Shutdown",
+	unrecognisedAPNsReason,
+}
 
 func decisionAPNsReason(reason string) string {
-	if !decisionAPNsReasonPattern.MatchString(reason) {
-		return "unrecognised"
+	if slices.Contains(decisionAPNsReasons, reason) {
+		return reason
 	}
-	if len(reason) == 64 {
-		if _, err := hex.DecodeString(reason); err == nil {
-			return "unrecognised"
-		}
-	}
-	return reason
+	return unrecognisedAPNsReason
 }

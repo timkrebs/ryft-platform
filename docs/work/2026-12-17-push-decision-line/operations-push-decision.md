@@ -15,9 +15,11 @@ After #425 and the decision logging change ship, look for two INFO messages in n
 Both lines omit account, request, trace and device identifiers, tokens and notification content. Device
 results take the form `sandbox:200`, `production:400:BadDeviceToken`, `sandbox:held` (a gate stopped the
 device) or `sandbox:error` (a send error). `[]` means the attempt reached no per-device checks. An
-unexpected environment is logged as `unknown`, an invalid APNs reason as `unrecognised` when present,
-and an invalid event day as `0001-01-01`. The first gate reason takes precedence when a delivery has
-mixed device results, so check the entire list for an acceptance.
+unexpected environment is logged as `unknown`, an APNs reason outside Apple's documented codes as
+`unrecognised`, and an invalid event day as `0001-01-01`. With several devices, any acceptance makes
+the line `sent/accepted`. Otherwise the strongest gate wins: `push_disabled`, then `flag_unreadable`,
+`no_consent`, `binding_busy`, `binding_changed`. A resend that a gate refused after APNs answered keeps
+that answer in `apns` (for example `sandbox:403:ExpiredProviderToken`).
 
 | Outcome | Meaning and what to check |
 | --- | --- |
