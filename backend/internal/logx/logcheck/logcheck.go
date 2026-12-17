@@ -97,6 +97,25 @@ func Pattern(re *regexp.Regexp) Kind {
 	}
 }
 
+// StringList is a JSON array with each string checked by item.
+func StringList(item Kind) Kind {
+	return func(v any) error {
+		list, ok := v.([]any)
+		if !ok {
+			return fmt.Errorf("want an array of strings, have %T", v)
+		}
+		for i, value := range list {
+			if _, ok := value.(string); !ok {
+				return fmt.Errorf("item %d: want a string, have %T", i, value)
+			}
+			if err := item(value); err != nil {
+				return fmt.Errorf("item %d: %w", i, err)
+			}
+		}
+		return nil
+	}
+}
+
 // Count is a non-negative integer.
 func Count(v any) error { return CountMax(math.MaxInt32)(v) }
 

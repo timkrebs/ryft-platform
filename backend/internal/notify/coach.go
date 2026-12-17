@@ -32,6 +32,9 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	}
 	all, err := s.Coach.St.Flags(ctx)
 	if err != nil {
+		if ev.Due != model.CoachDueEndOfDay {
+			s.decide(ctx, triggerScored, model.NotifyMorningScore, ev.Day, &pushTrace{reason: ReasonFlagUnreadable}, err)
+		}
 		return coach.SafeError(err)
 	}
 	if ev.Due == model.CoachDueEndOfDay {
