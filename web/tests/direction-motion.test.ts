@@ -79,7 +79,7 @@ describe('Direction motion', () => {
       expect(d.value).not.toContain('infinite');
       if (!atRulesAbove(d).some((r) => r.name === 'supports')) names.push(d.parent.selector);
     });
-    for (const target of ['.dl-intro', '.dl-stage', '.dl-device', '.dl-detail', '.dl-score-panel'])
+    for (const target of ['.dl-intro', '.dl-stage', '.dl-device', '.dl-track', '.dl-score-panel'])
       expect(names.join(' ')).toContain(target);
     motion().walkAtRules('keyframes', (r) => {
       if (!r.params.startsWith('dl-')) return;

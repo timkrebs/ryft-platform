@@ -34,15 +34,14 @@ for (const path of ['/preview', '/preview/de']) {
       expect(hero!.width).toBeCloseTo(width, 0);
       expect(hero!.y).toBeCloseTo(0, 0);
       if (width >= 760) {
-        const detail = await page.locator('.dl-detail').boundingBox();
-        expect(detail!.width).toBeGreaterThanOrEqual(150);
-        expect(detail!.x + detail!.width).toBeLessThan(box.x);
-        expect(detail!.x).toBeGreaterThan(width * 0.38);
-        expect(detail!.y + detail!.height).toBeLessThan(hero!.height);
-        expect(box.x).toBeGreaterThan(width * 0.57);
-        expect(box.x + box.width).toBeLessThan(width * 0.92);
-        expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
-      } else expect(box.y).toBeLessThan(760);
+        expect(box.x).toBeGreaterThan(width * 0.66);
+        expect(box.y + box.height).toBeLessThanOrEqual(hero!.height);
+      }
+      const track = page.locator('.dl-track');
+      await expect(track.locator('a')).toHaveCount(4);
+      const closing = await page.locator('#beta').boundingBox();
+      expect(closing!.width).toBeCloseTo(width, 0);
+      await expect(page.locator('.dl-detail')).toHaveCount(0);
       const caption = await page.locator('.dl-device figcaption').boundingBox();
       expect(caption!.y).toBeGreaterThanOrEqual(box.y + box.height - 1);
       await expect(page.locator('.dl-stage > picture img')).toHaveAttribute('fetchpriority', 'high');
@@ -50,7 +49,7 @@ for (const path of ['/preview', '/preview/de']) {
       await expect(page.locator('main img[fetchpriority="high"]')).toHaveCount(1);
       expect(
         await page.locator('.dl-stage > picture img').evaluate((img: HTMLImageElement) => img.currentSrc),
-      ).toContain(width < 760 ? '/studio/stride-portrait-' : '/studio/stride-');
+      ).toContain(width < 760 ? '/studio/dawn-portrait-' : '/studio/dawn-');
       await page.keyboard.press('Tab');
       await expect(page.locator('.dx-skip')).toBeFocused();
       await page.keyboard.press('Enter');
@@ -77,6 +76,11 @@ for (const path of ['/preview', '/preview/de']) {
           'solid',
         );
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      }
+      for (const id of ['how', 'journal', 'workout', 'night']) {
+        await track.locator('a[href="#' + id + '"]').click();
+        await expect(page).toHaveURL(new RegExp('#' + id + '$'));
+        await expect(page.locator('#' + id)).toBeInViewport();
       }
       const strength = await page.locator('.dl-training .dl-photo').boundingBox();
       expect(strength!.height).toBeGreaterThan(180);
@@ -124,7 +128,7 @@ test.describe('mobile LCP image', () => {
     );
     await expect(page.locator('.dl-stage > picture img')).toHaveJSProperty(
       'currentSrc',
-      new URL('/studio/stride-portrait-800.avif', page.url()).href,
+      new URL('/studio/dawn-portrait-800.avif', page.url()).href,
     );
   });
 });

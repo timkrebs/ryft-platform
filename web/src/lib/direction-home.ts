@@ -9,13 +9,13 @@ const details = {
     title: 'RYFT — Workout, sleep and recovery on iPhone',
     description:
       'RYFT uses Apple Health data to show how you slept, how well you recovered and how much effort to aim for in your next workout.',
-    alt: 'RYFT — Know when to push. A runner in motion.',
+    alt: 'RYFT — How hard today? A runner on a sunlit road at dawn.',
   },
   de: {
     title: 'RYFT — Workout, Schlaf und Erholung auf dem iPhone',
     description:
       'RYFT zeigt dir anhand deiner Daten aus Apple Health, wie du geschlafen hast, wie gut du erholt bist und wie intensiv dein nächstes Workout sein kann.',
-    alt: 'RYFT — Wann gibst du alles? Ein Läufer in Bewegung.',
+    alt: 'RYFT — Wie viel geht heute? Ein Läufer im Morgenlicht.',
   },
 };
 

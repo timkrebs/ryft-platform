@@ -33,6 +33,23 @@ export function directionDiscoveryTests() {
     const other = locale === 'en' ? 'de' : 'en';
     it(`keeps the ${locale} share card legible on the dark side of the photograph`, async () => {
       const file = 'public/og/direction-' + locale + '.png';
+      // Compare the unshaded side with the dawn source. Leave room for the
+      // small resampling differences between Chromium and sharp.
+      const region = { left: 668, width: 440, height: 630 };
+      const [photo, rendered] = await Promise.all([
+        sharp('public/studio/dawn-1440.webp')
+          .resize(1200, 800)
+          .extract({ ...region, top: 124 })
+          .raw()
+          .toBuffer(),
+        sharp(file)
+          .extract({ ...region, top: 0 })
+          .removeAlpha()
+          .raw()
+          .toBuffer(),
+      ]);
+      const error = photo.reduce((sum, value, i) => sum + Math.abs(value - rendered[i]), 0);
+      expect(error / photo.length).toBeLessThan(4);
       const card = sharp(file);
       const { data, info } = await card
         .extract({ left: 0, top: 0, width: 520, height: 630 })
@@ -95,14 +112,33 @@ export function directionDiscoveryTests() {
         expect(readFileSync('out/index.html', 'utf8')).not.toContain(href);
       });
       it('prioritizes the full-bleed runner while loading Today eagerly', () => {
+        const doc = read();
         const hero = DomUtils.findOne(
           (el) => el.attribs.class?.split(/\s+/).includes('dl-hero') ?? false,
-          read().children,
+          doc.children,
         );
         expect(hero).toBeDefined();
+        const title = DomUtils.getElementsByTagName('h1', hero!.children)[0];
+        expect(DomUtils.textContent(title).trim()).toBe(
+          locale === 'en' ? 'How hard today?' : 'Wie viel geht heute?',
+        );
         const images = DomUtils.getElementsByTagName('img', hero!.children);
         expect(images).toHaveLength(2);
-        const runner = images.find((img) => img.attribs.src.startsWith('/studio/stride-'));
+        const runner = images.find((img) => img.attribs.src.startsWith('/studio/dawn-'));
+        const portraits = DomUtils.getElementsByTagName('source', hero!.children).filter(
+          (source) => source.attribs.media === '(max-width: 759px)',
+        );
+        expect(portraits.map((source) => source.attribs.type)).toEqual(['image/avif', 'image/webp']);
+        for (const source of portraits) {
+          expect(source.attribs.sizes).toBe('100vw');
+          expect(source.attribs.srcset).toMatch(/dawn-portrait-800\.(avif|webp) 800w/);
+        }
+        // Lighthouse selects this file at mobile density. Keep the high-effort encode.
+        expect(readFileSync('out/studio/dawn-portrait-800.avif').length).toBeLessThanOrEqual(14000);
+        const closing = DomUtils.findOne((el) => el.attribs.id === 'beta', doc.children);
+        const stride = DomUtils.getElementsByTagName('img', closing!.children)[0];
+        expect(stride.attribs.src).toMatch(/^\/studio\/stride-\d+\.webp$/);
+        expect(stride.attribs.loading).toBe('lazy');
         const phone = images.find((img) => img.attribs.src.startsWith('/studio/today-pro-'));
         expect(runner?.attribs.fetchpriority).toBe('high');
         expect(phone?.attribs.fetchpriority).toBe('low');
@@ -144,7 +180,9 @@ export function directionDiscoveryTests() {
           expect(meta(prefix + ':image')).toBe(SITE_URL + image);
           expect(meta(prefix + ':title')).toBe(title);
           expect(meta(prefix + ':description')).toBe(meta('description'));
-          expect(meta(prefix + ':image:alt')).toContain('RYFT');
+          expect(meta(prefix + ':image:alt')).toContain(
+            locale === 'en' ? 'RYFT — How hard today?' : 'RYFT — Wie viel geht heute?',
+          );
         }
         expect(await sharp('out' + image).metadata()).toMatchObject({
           width: 1200,

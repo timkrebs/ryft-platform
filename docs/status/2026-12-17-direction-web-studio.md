@@ -3,10 +3,12 @@
 - **PR.** #433 uses branch `web/direction-studio` from `c6c354d1`.
 - **Done.** The preview includes the bilingual landing, keyboard score selector, photographic derivatives and
   localized links to beta and published documents. The sticky bar keeps all links visible on mobile.
-  CSS animates the hero and charts unless reduced motion is enabled. Both homes work without
-  JavaScript and have visible MobileApplication text, localized social cards, self canonicals and
-  reciprocal language links. The preview Science page keeps model 2026.12.4 and omits the former
-  Today placement claim. Public routes, legal sources, robots, sitemap and CSP stay unchanged.
+  The dawn photograph appears on the homes and social cards. Four time links take readers from
+  morning scores through the journal and workout to sleep. CSS respects reduced motion.
+  Both homes work without JavaScript and have visible MobileApplication text, localized social
+  cards, self canonicals and reciprocal language links. The preview Science page keeps model
+  2026.12.4 and omits the former Today placement claim. Public routes, legal sources, robots,
+  sitemap and CSP stay unchanged.
 - **Review** the static export with `cd web && npm run preview` at `/preview` and `/preview/de`.
   Run `make web-test web-build web-e2e` from the platform root for the export and Hosting checks.
   The hero uses the original Figma Today screen and Apple’s black iPhone 18 Pro portrait frame.

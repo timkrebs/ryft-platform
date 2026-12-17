@@ -28,7 +28,7 @@ for (const [path, alternate] of [
 }
 
 for (const path of ['/preview', '/preview/de']) {
-  for (const width of [320, 390, 759, 760, 768, 1024, 1440]) {
+  for (const width of [320, 390, 412, 759, 760, 768, 1024, 1440]) {
     test(`sticky photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
       test.skip(isMobile, 'Explicit sizes cover narrow and wide layouts.');
       await page.setViewportSize({ width, height: 844 });
@@ -66,6 +66,19 @@ for (const path of ['/preview', '/preview/de']) {
       expect(bar.y).toBe(width < 760 ? 12 : 20);
       expect(bar.height).toBe(width < 760 ? 100 : 68);
       const bottom = bar.y + bar.height;
+      // The Today heading sits about one fifth down the supplied device composite.
+      // Check the screen itself, since the top bezel alone can enter the viewport.
+      if (width <= 412) {
+        const phone = hero.locator('.dl-device img');
+        await phone.evaluate((img: HTMLImageElement) => img.decode());
+        await expect(phone).toBeInViewport({ ratio: 0.21 });
+        expect(
+          await phone.evaluate((img) => {
+            const box = img.getBoundingClientRect();
+            return document.elementFromPoint(box.x + box.width * 0.25, box.y + box.height * 0.2) === img;
+          }),
+        ).toBe(true);
+      }
       const logoBox = (await home.boundingBox())!;
       const betaBox = (await beta.boundingBox())!;
       const langBox = (await language.boundingBox())!;
@@ -105,10 +118,30 @@ for (const path of ['/preview', '/preview/de']) {
       // A solid outline alone can still disappear on Carbon if the shared
       // :is(..., [tabindex]) rule wins the cascade. Check the rendered colors.
       await page.keyboard.press('Tab');
-      const action = hero.locator('a[href="#scores"]');
+      const action = hero.locator('.dl-intro a[href="#scores"]');
       await expect(action).toBeFocused();
       await expect(action).toHaveCSS('outline-style', 'solid');
       await expect(action).toHaveCSS('outline-color', 'rgb(255, 255, 255)');
+      expect((await action.boundingBox())!.y).toBeGreaterThan(bottom);
+      const chapters = hero.locator('.dl-track a');
+      await expect(chapters).toHaveCount(4);
+      const stops = [
+        ['07:10', '#how'],
+        ['12:30', '#journal'],
+        ['18:00', '#workout'],
+        ['23:38', '#night'],
+      ];
+      for (const [index, [time, href]] of stops.entries()) {
+        await page.keyboard.press('Tab');
+        const chapter = chapters.nth(index);
+        await expect(chapter).toBeFocused();
+        await expect(chapter).toHaveAttribute('href', href);
+        await expect(chapter.locator('time')).toHaveText(time);
+        await expect(chapter).toHaveCSS('outline-style', 'solid');
+        await expect(chapter).toHaveCSS('outline-color', 'rgb(255, 255, 255)');
+        await expect(chapter).toBeInViewport({ ratio: 1 });
+        expect((await chapter.boundingBox())!.y).toBeGreaterThan(bottom);
+      }
       await page.keyboard.press('Tab');
       await expect(page.getByRole('radio').first()).toBeFocused();
       await page.keyboard.press('Tab');
@@ -117,7 +150,8 @@ for (const path of ['/preview', '/preview/de']) {
       const science = page.locator('.dl-science a');
       await expect(science).toBeFocused();
       await expect(science).toHaveCSS('outline-style', 'solid');
-      await expect(science).toHaveCSS('outline-color', 'rgb(209, 250, 56)');
+      // Science now sits on the light page, outside the two photographic sections.
+      await expect(science).toHaveCSS('outline-color', 'rgb(21, 21, 21)');
       expect((await science.boundingBox())!.y).toBeGreaterThan(bottom);
       // A fragment updates the URL before smooth scrolling reaches its target.
       const smooth = width === 390 || width === 1440;
@@ -143,12 +177,11 @@ for (const path of ['/preview', '/preview/de']) {
       expect(strength!.height).toBeGreaterThan(180);
       expect(strength!.width).toBeGreaterThan(180);
 
-      // Every score has different copy and reflows the next section. Check the
-      // actual image boxes, including the absolutely positioned workout card.
+      // Neither the journal nor the workout imagery may overlap a selected score.
       for (const label of await page.locator('.dl-options label').all()) {
         await label.click();
         const score = (await page.locator('#scores').boundingBox())!;
-        for (const image of [photo, bench]) {
+        for (const image of [page.locator('#journal .dl-photo'), photo, bench]) {
           const rect = (await image.boundingBox())!;
           expect(rect.y).toBeGreaterThanOrEqual(score.y + score.height);
         }
@@ -167,3 +200,41 @@ for (const path of ['/preview', '/preview/de']) {
     });
   }
 }
+
+test('German navigation stays inside the bar with larger text and custom spacing', async ({ page }) => {
+  await page.goto('/preview/de');
+  const nav = page.locator('.dx-nav');
+  await expect(nav.getByRole('link')).toHaveCount(6);
+  for (const width of [320, 360, 390, 760]) {
+    await page.setViewportSize({ width, height: 812 });
+    for (const rule of [
+      '.dx-nav * { letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important }',
+      '.dx-nav a { font-size: 125% !important }',
+    ]) {
+      const result = await nav.evaluate((bar, css) => {
+        const sheet = document.styleSheets[0];
+        const index = sheet.insertRule(css, sheet.cssRules.length);
+        try {
+          const bounds = bar.getBoundingClientRect();
+          const boxes = Array.from(bar.querySelectorAll('a'), (link) => link.getBoundingClientRect());
+          const inside = boxes.every(
+            (box) =>
+              box.left >= bounds.left &&
+              box.right <= bounds.right &&
+              box.top >= bounds.top &&
+              box.bottom <= bounds.bottom,
+          );
+          const overlap = boxes.some((a, i) =>
+            boxes
+              .slice(i + 1)
+              .some((b) => a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top),
+          );
+          return { inside, overlap, overflow: document.documentElement.scrollWidth - innerWidth };
+        } finally {
+          sheet.deleteRule(index);
+        }
+      }, rule);
+      expect(result, `${width}px, ${rule}`).toEqual({ inside: true, overlap: false, overflow: 0 });
+    }
+  }
+});

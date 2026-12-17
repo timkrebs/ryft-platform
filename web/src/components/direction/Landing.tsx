@@ -18,7 +18,7 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
   const srcSet = (ext: string) => widths.map((w) => `/studio/${id}-${w}.${ext} ${w}w`).join(', ');
   return (
     <picture>
-      {id === 'stride' &&
+      {id === 'dawn' &&
         (['avif', 'webp'] as const).map((ext) => (
           <source
             key={ext}
@@ -27,8 +27,8 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
             width={1200}
             height={1500}
             type={'image/' + ext}
-            srcSet={photos['stride-portrait'].widths
-              .map((w) => `/studio/stride-portrait-${w}.${ext} ${w}w`)
+            srcSet={photos['dawn-portrait'].widths
+              .map((w) => `/studio/dawn-portrait-${w}.${ext} ${w}w`)
               .join(', ')}
           />
         ))}
@@ -40,10 +40,10 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
         sizes={sizes}
         srcSet={srcSet('webp')}
         src={`/studio/${id}-${widths[Math.floor(widths.length / 2)]}.webp`}
-        {...(id === 'stride' || id === 'today-pro'
+        {...(id === 'dawn' || id === 'today-pro'
           ? {
               loading: 'eager' as const,
-              fetchPriority: id === 'stride' ? ('high' as const) : ('low' as const),
+              fetchPriority: id === 'dawn' ? ('high' as const) : ('low' as const),
             }
           : { loading: 'lazy' as const, decoding: 'async' as const })}
       />
@@ -144,11 +144,29 @@ function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }
   );
 }
 
+const chapters = [
+  ['how', '07:10'],
+  ['journal', '12:30'],
+  ['workout', '18:00'],
+  ['night', '23:38'],
+] as const;
+
+function Chapter({ copy, index }: { copy: LandingCopy; index: 0 | 1 | 2 | 3 }) {
+  const time = chapters[index][1];
+  return (
+    <div className="dl-time">
+      <time dateTime={time}>{time}</time>
+      <span>{copy.chapters[index]}</span>
+    </div>
+  );
+}
+
 function Scores({ copy: c }: Content) {
   const scores = Object.keys(c.scores) as (keyof typeof c.scores)[];
   return (
     <section id="how" className="dl-how">
-      <div>
+      <div className="dl-morning">
+        <Chapter index={0} copy={c} />
         <h2>{c.how}</h2>
         <p>{c.howBody}</p>
       </div>
@@ -185,30 +203,39 @@ function Scores({ copy: c }: Content) {
 function Day({ copy: c }: Content) {
   return (
     <>
-      <section className="dl-split dl-lift">
-        <div className="dl-training">
-          <div className="dl-photo">
-            <Photo
-              id="strength"
-              alt={c.hands}
-              sizes="(max-width: 759px) 100vw, (max-width: 1280px) 52vw, 624px"
-            />
-          </div>{' '}
-          <Picture
-            id="train-card"
-            sizes="(max-width: 759px) 76vw, 420px"
-            className="dl-bench"
-            alt={c.bench}
-          />
+      <section id="journal" className="dl-journal">
+        <div className="dl-photo">
+          <Photo id="walk" alt={c.walk} sizes="(max-width:759px) 100vw, 52vw" />
         </div>
         <div>
+          <Chapter copy={c} index={1} />
+          <h2>{c.journal}</h2>
+          <p>{c.patterns}</p>
+          <div className="dl-log">
+            <span>{c.log[1]}</span>
+            <b>{c.log[2]}</b>
+            <Icon name="check" />
+            {c.log[3]}
+          </div>
+        </div>
+      </section>
+      <section id="workout" className="dl-lift">
+        <div className="dl-training">
+          <div className="dl-photo">
+            <Photo id="strength" alt={c.hands} sizes="(max-width:759px) 100vw, 60vw" />
+          </div>
+          <Picture id="train-card" sizes="(max-width:759px) 74vw, 390px" className="dl-bench" alt={c.bench} />
+        </div>
+        <div>
+          <Chapter copy={c} index={2} />
           <h2>{c.strength}</h2>
           <p>{c.lift}</p>
         </div>
       </section>
-      <section className="dl-night">
-        <Photo id="sleep" alt={c.room} sizes="(max-width: 1280px) 100vw, 1200px" />
+      <section id="night" className="dl-night">
+        <Photo id="sleep" alt={c.room} sizes="100vw" />
         <div>
+          <Chapter copy={c} index={3} />
           <h2>{c.night}</h2>
           <p>{c.rest}</p>
         </div>
@@ -228,28 +255,6 @@ function Day({ copy: c }: Content) {
           <small>{c.sample}</small>
         </figure>
       </section>
-      <section className="dl-split dl-journal">
-        <div>
-          <h2>{c.journal}</h2>
-          <p>{c.patterns}</p>
-        </div>
-        <div className="dl-photo">
-          <div className="dl-log">
-            <div>
-              <b>{c.log[0]}</b>
-              {c.log[1]}
-            </div>
-            <div>
-              {c.log[2]}
-              <b>
-                <Icon name="check" />
-                {c.log[3]}
-              </b>
-            </div>
-          </div>
-          <Photo id="walk" alt={c.walk} sizes="(max-width: 759px) 100vw, (max-width: 1280px) 44vw, 528px" />
-        </div>
-      </section>
     </>
   );
 }
@@ -262,7 +267,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
       <section className="dl-hero">
         <div className="dl-intro">
           <h1>
-            {c.headline[0]} <span>{c.headline[1]}</span>
+            {c.headline[0]} <em>{c.headline[1]}</em>
           </h1>
           <p>{c.intro}</p>
           <Button href="#scores">
@@ -271,26 +276,24 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           </Button>
         </div>
         <div className="dl-stage">
-          <Photo id="stride" alt={c.runner} sizes="min(58vw, 835px)" />
+          <Photo id="dawn" alt={c.dawn} sizes="100vw" />
           <figure className="dl-device">
             <Photo
               id="today-pro"
               alt={c.todayAlt}
-              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(184px, min(22.5vw, 36svh), 330px)"
+              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(173px, min(21vw, 33svh), 312px)"
             />
             <figcaption>{c.previewCaption}</figcaption>
           </figure>
-          <div className="dl-detail" aria-hidden="true">
-            <div className="dl-snapshot">
-              <b>{c.scores.recovery[0]}</b>
-              <strong>
-                82<span>%</span>
-              </strong>
-              <PulseBars />
-              <div>HRV 68 ms · +9%</div>
-            </div>
-          </div>
         </div>
+        <nav className="dl-track" aria-label={c.track}>
+          {chapters.map(([id, time], i) => (
+            <a key={id} href={'#' + id}>
+              <time dateTime={time}>{time}</time>
+              <span>{c.chapters[i]}</span>
+            </a>
+          ))}
+        </nav>
       </section>
       <Scores copy={c} />
       <Day copy={c} />
@@ -353,11 +356,13 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           </details>
         </div>
       </section>
-      <section id="beta" className="dl-split dl-beta">
-        <h2>{beta.label}</h2>
+      <section id="beta" className="dl-beta">
+        <Photo id="stride" alt={c.runner} sizes="100vw" />
         <div>
+          <h2>{c.invitation}</h2>
+          <p>{beta.label}</p>
           <p>{beta.lead}</p>
-          <Button variant="dark" href={locale === 'en' ? '/preview/beta' : '/preview/de/beta'} arrow>
+          <Button href={locale === 'en' ? '/preview/beta' : '/preview/de/beta'} arrow>
             {beta.card}
           </Button>
         </div>

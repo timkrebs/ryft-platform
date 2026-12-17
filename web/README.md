@@ -42,11 +42,15 @@ and redirects. The preview is noindex and accessible by URL. It has no access co
 Check the sticky bar over the hero and the light sections. Below 760px, How it works, Science
 and FAQ share a second row. Follow the How it works and FAQ links in each language and check
 that the headings and keyboard focus clear the bar. With reduced motion enabled, anchor jumps
-are immediate and the hero and score charts stay still. Navigation works without JavaScript.
+are immediate and the hero and score charts stay still. Tab from the hero action through the
+four links for 07:10, 12:30, 18:00 and 23:38 to the score selector. Check that each link reaches
+the matching section below the bar. Navigation works without JavaScript.
 
 The [photo manifest](config/direction-landing.json) records the local originals. Regenerate the
 derivatives with `node scripts/direction-landing.mjs /path/to/ryft-web-bilder` and the share
 cards with `npm run og:direction` using Playwright Chromium. Keep originals outside the repo.
+Use the same dawn photograph for both social cards and the hero. The portrait crop keeps the
+runner’s feet in frame. The stride photograph belongs to the closing beta invitation.
 Both languages use the model and calculation anchors from `content/science/en.mdx`.
 
 ### Today artwork handoff

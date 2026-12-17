@@ -1159,13 +1159,18 @@ remains live.
 
 The owner-supplied photographs have responsive derivatives in `public/studio/`. Source filenames,
 Pexels IDs and widths live in `config/direction-landing.json`. Both 1200 × 630 social cards use
-the runner derivative from Pexels 33995259, the Direction wordmark and system type.
+the dawn runner from Pexels 10168171. A white sans-serif headline ends in an italic serif
+phrase, matching the hero. The full-width hero uses the original 3:2 frame on wide screens
+and a 4:5 crop below 760px. That crop keeps the runner two thirds across the image with
+the complete stride visible. The 800px portrait AVIF has its own encoder settings so
+we can meet the mobile LCP budget without reducing desktop quality. The closing beta
+invitation loads Pexels 33995259 lazily.
+
 On both preview homes, postbuild joins the exported tokens, type and accessibility sheets in
 source order under a shared content hash. It leaves them separate if a source contains an import
 or URL, or if the expected sequence changes. The export tests check the hash and original bytes.
 The larger sheets stay separate. Both hero images load eagerly. The full-bleed runner receives
-high fetch priority and the Today illustration receives low priority. The social cards use
-the same stride photograph, with a white wordmark and headline and a Volt caption.
+high fetch priority and the Today illustration receives low priority.
 
 On both homes a sticky navigation bar floats over the full-width photograph. White links
 and focus outlines sit on dark frosted glass with a solid Carbon fallback. Below 760px the
@@ -1173,7 +1178,9 @@ three links move to a visible second row. The page reserves the height of the ba
 inset and another 16px when scrolling to anchors or focused controls. Other preview pages
 keep their existing navigation.
 
-The hero, the enlarged desktop Recovery illustration and the score panels use CSS motion.
+After the hero action, four time links lead to the morning scores, journal, workout and
+sleep sections in reading order. Both languages use the same local targets. The Today
+screen is the only device in the hero. The hero, charts and score panels use CSS motion.
 Scroll effects require browser support for view timelines. Reduced motion keeps the page
 static and anchor jumps immediate. Native links, radio buttons and disclosure controls work
 without JavaScript. Inactive score links leave the tab order as soon as the selection changes.

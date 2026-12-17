@@ -68,9 +68,10 @@ describe('the app pictures', () => {
   it('ships only responsive derivatives with the source IDs and no EXIF', async () => {
     const photos = JSON.parse(read('config/direction-landing.json'));
     expect(photos.stride.widths.at(-1)).toBeGreaterThanOrEqual(1600);
-    expect(photos['stride-portrait'].height).toBeGreaterThan(photos['stride-portrait'].width);
-    expect(photos['stride-portrait'].widths).toContain(800);
-    expect(readFileSync('public/studio/stride-portrait-800.avif').length).toBeLessThanOrEqual(15000);
+    expect(photos['dawn-portrait'].height).toBeGreaterThan(photos['dawn-portrait'].width);
+    expect(photos['dawn-portrait'].widths).toContain(800);
+    expect(readFileSync('public/studio/dawn-portrait-800.avif').length).toBeLessThanOrEqual(50000);
+    expect(photos.dawn.source).toContain('10168171');
     expect(photos.stride.source).toContain('33995259');
     for (const [id, photo] of Object.entries(photos) as [string, { source: string; widths: number[] }][]) {
       expect(photo.source).toMatch(/pexels-.+-\d+\.jpg$/);
@@ -108,8 +109,17 @@ describe('Direction studio', () => {
     const text = html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
     it(locale + ' shows the complete Today export with an external sample caption', () => {
       expect(html).not.toMatch(/dl-(today|brief|target|recovery|sleep)\b/);
-      expect(html).toContain('class="dl-detail" aria-hidden="true"');
-      expect(html).toContain('/studio/stride-portrait-800.avif');
+      expect(html).not.toContain('dl-detail');
+      const chapters = ['how', 'journal', 'workout', 'night'];
+      const track = html.match(/<nav class="dl-track"[\s\S]*?<\/nav>/)?.[0] ?? '';
+      expect([...track.matchAll(/href="#(.*?)"/g)].map((m) => m[1])).toEqual(chapters);
+      expect(chapters.map((id) => html.indexOf('id="' + id + '"'))).toEqual(
+        chapters.map((id) => html.indexOf('id="' + id + '"')).sort((a, b) => a - b),
+      );
+      for (const time of ['07:10', '12:30', '18:00', '23:38']) expect(track).toContain(time);
+      expect(html).toContain(english ? '<em>today?</em>' : '<em>heute?</em>');
+      expect(html).toContain('/studio/dawn-1920.avif');
+      expect(html).toContain('/studio/dawn-portrait-800.avif');
       expect(html).toContain('/studio/stride-1920.avif');
       for (const chart of ['dl-hrv', 'dl-gauge', 'dl-timeline', 'dl-stages', 'dl-log'])
         expect(html).toContain(chart);
@@ -129,7 +139,7 @@ describe('Direction studio', () => {
       );
     });
     it(locale + ' makes the product, sample scales and score explanations readable without a script', () => {
-      expect(text).toContain(english ? 'Know when to push.' : 'Wann gibst du alles?');
+      expect(text).toContain(english ? 'How hard today?' : 'Wie viel geht heute?');
       for (const term of [
         'RYFT',
         'iPhone',
@@ -138,7 +148,7 @@ describe('Direction studio', () => {
         english ? 'sleep' : 'Schlaf',
         english ? 'recovery' : 'Erholung',
       ])
-        expect(text.slice(0, 320).toLowerCase()).toContain(term.toLowerCase());
+        expect(text.slice(0, 540).toLowerCase()).toContain(term.toLowerCase());
       for (const anchor of ['scores', 'how', 'beta']) expect(html).toContain('id="' + anchor + '"');
       for (const term of english
         ? [
@@ -146,7 +156,7 @@ describe('Direction studio', () => {
             '91% of your sleep need',
             '7 nights with HRV',
             '7 days with a measured resting heart rate',
-            'Does caffeine make a difference?',
+            'Coffee or no coffee?',
             'at least 5 days in each group',
           ]
         : [
@@ -155,8 +165,8 @@ describe('Direction studio', () => {
             '91 % deines Schlafbedarfs',
             '7 Nächte mit HRV',
             '7 Tage mit gemessenem Ruhepuls',
-            'Macht Koffein einen Unterschied?',
-            'mindestens 5 Tage pro Gruppe',
+            'Heute mit Koffein?',
+            'je fünf Tage mit und ohne Koffein',
           ])
         expect(text).toContain(term);
       expect(text).not.toMatch(/Readiness|Fuel|Strain\s*\d+%/);
@@ -219,8 +229,9 @@ describe.skipIf(!built)('the built /preview', () => {
       for (const [, url] of html.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/gi))
         expect(url).toMatch(/^https:\/\/ryftlab\.de\//);
       const imgs = html.match(/<img\b[^>]*>/g) ?? [];
-      expect(imgs).toHaveLength(6);
-      expect(imgs[0]).toContain('/studio/stride-');
+      expect(imgs).toHaveLength(7);
+      expect(imgs[6]).toContain('/studio/stride-');
+      expect(imgs[0]).toContain('/studio/dawn-');
       expect(imgs[1]).toContain('/studio/today-pro-640.webp');
       for (const [index, img] of imgs.entries()) {
         for (const attr of ['alt', 'width', 'height', 'sizes']) expect(img).toContain(attr + '="');

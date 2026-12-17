@@ -208,13 +208,10 @@
         }
       }
       @media (min-width: 760px) {
-        .dl-detail {
-          --dl-travel: -56px;
-        }
         .dl-device {
           --dl-travel: -20px;
         }
-        .dl-hero :is(.dl-device, .dl-detail):not(:focus-within) {
+        .dl-hero .dl-device:not(:focus-within) {
           animation: dl-drift 1s linear both;
           animation-timeline: --dl-hero-exit;
           animation-range: exit 0% exit 90%;
@@ -222,17 +219,17 @@
       }
       @keyframes dl-unfold {
         from {
-          clip-path: inset(5% 0 15% round var(--dx-radius-md));
+          clip-path: inset(5% 0 15%);
           transform: scale(1.055);
         }
         to {
-          clip-path: inset(0 round var(--dx-radius-md));
+          clip-path: inset(0);
           transform: scale(1);
         }
       }
       @keyframes dl-rise {
         from {
-          transform: translateY(50px) scale(0.96);
+          transform: translateY(20px) scale(0.98);
         }
       }
       .dl-main :is(.dl-photo, .dl-night) > picture:not(:focus-within) {
@@ -279,7 +276,7 @@
   /* Keep the LCP image and type painted from frame one. */
   @keyframes dl-stride {
     from {
-      transform: scale(1.085);
+      transform: scale(1.035);
     }
   }
   @keyframes dl-typeset {
@@ -289,7 +286,7 @@
   }
   @keyframes dl-arrive {
     from {
-      transform: translateY(48px) scale(0.97);
+      transform: translateY(18px) scale(0.985);
     }
   }
   @keyframes dl-sprout {
@@ -302,35 +299,28 @@
     animation: dl-stride 1350ms var(--dx-ease-move) both;
   }
   .dl-intro h1:not(:focus-within),
-  .dl-intro h1 span:not(:focus-within),
+  .dl-intro h1 em:not(:focus-within),
   .dl-intro p:not(:focus-within) {
     animation: dl-typeset 860ms var(--dx-ease-move) both;
   }
-  .dl-intro h1 span:not(:focus-within) {
+  .dl-intro h1 em:not(:focus-within) {
     animation-delay: 75ms;
   }
   .dl-intro p:not(:focus-within) {
     animation-delay: 120ms;
   }
+  .dl-device figcaption:not(:focus-within),
   .dl-device picture:not(:focus-within) {
     animation: dl-arrive 980ms var(--dx-ease-move) 150ms both;
   }
-  .dl-detail .dl-snapshot:not(:focus-within) {
-    animation: dl-arrive 880ms var(--dx-ease-move) 320ms both;
+  .dl-track:not(:focus-within)::before {
+    transform-origin: left;
+    animation: dl-thread 1050ms var(--dx-ease-move) 220ms both;
   }
-  .dl-detail rect:not(:focus-within) {
-    transform-origin: bottom;
-    transform-box: fill-box;
-    animation: dl-sprout 700ms var(--dx-ease-move) var(--dl-delay, 520ms) both;
-  }
-  .dl-detail rect:nth-child(n + 5) {
-    --dl-delay: 600ms;
-  }
-  .dl-detail rect:nth-child(n + 10) {
-    --dl-delay: 680ms;
-  }
-  .dl-detail rect:nth-child(n + 15) {
-    --dl-delay: 760ms;
+  @keyframes dl-thread {
+    from {
+      transform: scaleX(0.04);
+    }
   }
 
   @keyframes dl-score-reveal {
