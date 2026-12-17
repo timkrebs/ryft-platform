@@ -1017,6 +1017,18 @@ the next deploy. The usual range per driver (platform D437) is stated in "Baseli
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).
 
+**Settled in step 8 (2026-12-16, by the lead under the owner's rule D9).**
+The Direction documents are staged at `/preview/privacy` and `/preview/terms` with all their English version
+permalinks, plus `/preview/impressum`, `/preview/support` and `/preview/licenses`. German privacy, terms,
+Impressum and Support are served only at their version permalinks under `/preview/de/`, so the drafts follow
+the live publication rule. Licences are English only (web D27). The legal body renders the live MDX without
+a text transform, and a built-site test compares it with the live pages. The meta card uses the live strings,
+including the in-force line, without the reference's separate “Status” label. Every document has an “On this
+page” card, which the references show only on Support. In-text links to staged documents point into the preview
+after applying the live German link rules. The shared footer continues to link to the live documents until
+the shell is next touched (#420 changes the shell). The licences page keeps the Satoshi and photograph lines
+until the switch, when the owner decides whether to remove them.
+
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 
 The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 const ROOT = join(import.meta.dirname, '..');
 const STYLES = join(ROOT, 'src/styles');
 const MOTION = 'direction-motion.css';
+const DOCUMENTS = 'direction-documents.css';
 const readCss = (path: string) => parse(readFileSync(path, 'utf8'), { from: path });
 const motion = () => readCss(join(STYLES, MOTION));
 const animation = /^(?:-webkit-)?animation(?:-|$)/;
@@ -102,9 +103,25 @@ describe('Direction motion', () => {
     });
   });
 
+  it('guards document motion, holds focused cards still and only moves transform or opacity', () => {
+    const css = readCss(join(STYLES, DOCUMENTS));
+    css.walkAtRules(motionAtRule, (frames) => {
+      expectGuards(frames);
+      frames.walkDecls((decl) => expect(moving.has(decl.prop), decl.toString()).toBe(true));
+    });
+    css.walkDecls(animation, (decl) => {
+      expectGuards(decl);
+      if (decl.parent?.type !== 'rule') throw new Error(decl.toString());
+      for (const selector of decl.parent.selectors) expect(selector).toContain(':not(:focus-within)');
+    });
+  });
+
   it('keeps the other Direction stylesheets still', () => {
     const direction = readdirSync(STYLES)
-      .filter((name) => name.startsWith('direction') && name.endsWith('.css') && name !== MOTION)
+      .filter(
+        (name) =>
+          name.startsWith('direction') && name.endsWith('.css') && ![MOTION, DOCUMENTS].includes(name),
+      )
       .map((name) => join(STYLES, name));
     const modules = moduleStyles();
     for (const path of [...direction, ...modules]) {
