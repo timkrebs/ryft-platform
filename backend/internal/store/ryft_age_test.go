@@ -119,7 +119,7 @@ func TestRyftAgeSaveRechecksWithoutDueWeeksAndReturnsCommittedHistory(t *testing
 // not busy. A lock held through both waits stays ErrAgeBusy (TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks).
 func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 	st, pool := testStore(t)
-	st.agePause = func() time.Duration { return ageLockWait } // the test acts inside the pause, not against a clock
+	st.agePause = func() time.Duration { return 2 * ageLockWait } // the test acts inside the pause, not against a clock
 	ctx := context.Background()
 	user := uuid.New()
 	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {

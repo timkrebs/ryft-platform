@@ -466,11 +466,15 @@ func (s *Store) saveRyftAgeWeeks(ctx context.Context, in AgeWrite, retry bool) (
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, ageLockWait.Milliseconds())); err != nil {
 			return err
 		}
-		current, err := consentUnderLock(ctx, tx, in.User)
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		// consentUnderLock's two steps, so that only the wait for lockApply is busy (Codex round 2, #427).
+		_, err := tx.Exec(ctx, lockApply, in.User)
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 			return errAgeLockWait
 		}
+		if err != nil {
+			return err
+		}
+		current, err := currentConsent(ctx, tx, in.User)
 		if err != nil {
 			return err
 		}

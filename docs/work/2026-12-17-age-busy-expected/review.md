@@ -14,6 +14,20 @@
 7. Test flake, P3: the fixed 750 ms release can land after the second wait on a slow CI, when the waiter is first
    seen late and the jitter is near zero.
 
+## Codex round 2 (head 01897ec2, re-check of the round-1 fixes, static): no high finding
+
+1. Class 2: the guards close the overwrite, and ReadAt equals the rows' computed_at. The second try can still
+   re-insert a week that a newer read deleted (accepted below). `now` is taken before the snapshot, so two overlapping
+   reads can take their snapshots in the other order than their times. Then the retry skips a row whose data is
+   older, and the next read writes it. That is a skip, never a stale overwrite.
+2. Class 8: `consentUnderLock` also reads `consents` after the lock, so a table lock that blocks that read is still
+   busy. Fixed in round 2: the save runs `lockApply` itself, and only a 55P03 on that statement is busy.
+3. Cancel during the pause is fixed. It has no store test: it needs a server stop in the pause, and the mapping is
+   covered by `TestAgeWriteLogReasons` (canceled).
+4. The test still depends on timing in theory: a slow release plus the save inside the pause against a 500 ms pause.
+   Fixed in round 2: the pinned pause is two lock waits. The newer-upsert and newer-delete cases are the positive
+   controls of "both orders".
+
 ## Disposition
 
 - 2: fixed for the second try, which is the window this PR adds. Its week upserts and explicit deletes apply only
