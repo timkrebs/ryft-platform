@@ -13,6 +13,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
@@ -291,7 +292,14 @@ func (e *Engine) scoreDay(ctx context.Context, userID uuid.UUID, day string) (bo
 		case merr != nil:
 			e.log.WarnContext(ctx, "mark scored", "day", day, "err", merr)
 		case ok:
-			metrics.SyncToScore.Observe(time.Since(queued).Seconds())
+			elapsed := time.Since(queued)
+			metrics.SyncToScore.Observe(elapsed.Seconds())
+			// Keep the request link while omitting the account from this timing line.
+			fields := &logx.Fields{}
+			if f := logx.FieldsFrom(ctx); f != nil {
+				fields.RequestID = f.RequestID
+			}
+			e.log.InfoContext(logx.WithFields(ctx, fields), "sync scored", "sync_to_score_ms", elapsed.Milliseconds())
 		}
 	}
 	result := metrics.Result(err)
