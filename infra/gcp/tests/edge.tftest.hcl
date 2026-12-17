@@ -141,8 +141,8 @@ run "off_is_as_before_the_edge" {
   }
 
   assert {
-    condition     = output.edge_ip == null && output.monitoring.log_metrics == tolist(["ryft_connect_pushes", "ryft_errors", "ryft_notices", "ryft_ticks"])
-    error_message = "edge off: no address, and the log-based metrics of D236 and D244 only"
+    condition     = output.edge_ip == null && output.monitoring.log_metrics == tolist(["ryft_apns_refusals", "ryft_connect_pushes", "ryft_errors", "ryft_notices", "ryft_ticks"])
+    error_message = "edge off: no address, with the five service log-based metrics"
   }
 }
 
@@ -518,8 +518,8 @@ run "built_logs_keep_only_denials_and_preview_matches" {
   }
 
   assert {
-    condition     = output.monitoring.log_metrics == tolist(["ryft_connect_pushes", "ryft_edge_denials", "ryft_edge_preview_matches", "ryft_errors", "ryft_notices", "ryft_ticks"])
-    error_message = "the monitoring output lists the six log-based metrics"
+    condition     = output.monitoring.log_metrics == tolist(["ryft_apns_refusals", "ryft_connect_pushes", "ryft_edge_denials", "ryft_edge_preview_matches", "ryft_errors", "ryft_notices", "ryft_ticks"])
+    error_message = "the monitoring output lists five service log-based metrics and two edge metrics"
   }
 }
 
@@ -651,7 +651,7 @@ run "built_dashboard_has_the_edge_tiles" {
   }
 }
 
-run "built_with_alerting_still_has_six_conditions" {
+run "built_with_alerting_still_has_eight_conditions" {
   command = plan
 
   variables {
@@ -662,8 +662,8 @@ run "built_with_alerting_still_has_six_conditions" {
   assert {
     condition = length(flatten([
       for p in concat(google_monitoring_alert_policy.uptime, google_monitoring_alert_policy.notices, values(google_monitoring_alert_policy.promql)) : p.conditions
-    ])) == 6
-    error_message = "the edge adds no alert condition: six, the cap (D236, D244)"
+    ])) == 8
+    error_message = "the edge adds no alert condition, so the total stays at eight (D441)"
   }
 }
 
