@@ -332,11 +332,76 @@ func TestSessionWritesRecheckTheirGrant(t *testing.T) {
 		}
 		day = day.Add(24 * time.Hour)
 	}
+	// A newer grant given without a withdrawal in between does not lapse the grant that admitted a request: its row is
+	// not revoked, the consent never lapsed.
+	if err := root.GrantConsent(ctx, id, "2026-12-23", nil); err != nil {
+		t.Fatal(err)
+	}
+	newer := save(held, bodyweight, day, ptr(82.0))
+	if r := read(newer); r.bodyweight == nil || *r.bodyweight != 82 {
+		t.Errorf("a save admitted under a grant that a newer grant followed: %+v, want its body weight kept", r)
+	}
+	// Two sessions with the target the app showed: a share of an e1RM that uses the body weight for a bodyweight
+	// exercise (the erasure clears it) and for a weight exercise without a body weight (it stays).
+	saveShown := func(ex uuid.UUID, at time.Time, shown float64) uuid.UUID {
+		t.Helper()
+		s := newSession(ex, lift(0, 8, 60, at))
+		s.StartedAt = at
+		s.Exercises[0].ShownTargetKG = ptr(shown)
+		if _, err := root.SaveSessionUnder(ctx, id, held, s); err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	shownOf := func(session uuid.UUID) *float64 {
+		t.Helper()
+		var kg *float64
+		if err := pool.QueryRow(ctx, `SELECT shown_target_kg::float8 FROM session_exercises WHERE user_id=$1 AND session_id=$2`, id, session).Scan(&kg); err != nil {
+			t.Fatal(err)
+		}
+		return kg
+	}
+	shownBW, shownW := saveShown(bodyweight, day.Add(24*time.Hour), 50), saveShown(curl.ID, day.Add(36*time.Hour), 40)
+	if a, b := shownOf(shownBW), shownOf(shownW); a == nil || *a != 50 || b == nil || *b != 40 {
+		t.Fatalf("targets under the held grant: %v %v, want 50 and 40", a, b)
+	}
 
 	if err := root.RevokeConsent(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	// The request was admitted under `held`; the withdrawal came first.
+	if _, err := root.EraseHealthData(ctx, id, erasureRules, false); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := shownOf(shownBW), shownOf(shownW); a != nil || b == nil || *b != 40 {
+		t.Fatalf("targets after the erasure: %v %v, want the bodyweight one cleared and the weight one kept", a, b)
+	}
+	// The request was admitted under `held`; the withdrawal came first. The same documents again, with the targets the
+	// app still holds: the cleared one stays cleared (a nil target keeps the stored value), the other is stored.
+	for _, sid := range []uuid.UUID{shownBW, shownW} {
+		doc, err := root.Session(ctx, id, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range doc.Exercises {
+			doc.Exercises[i].ShownTargetKG = ptr(55.0)
+		}
+		if res, err := root.SaveSessionUnder(ctx, id, held, doc); err != nil || res.Conflict {
+			t.Fatalf("resave: %+v %v", res.Conflict, err)
+		}
+	}
+	if a, b := shownOf(shownBW), shownOf(shownW); a != nil || b == nil || *b != 55 {
+		t.Errorf("targets stored after the withdrawal: %v %v, want the bodyweight one still cleared and the weight one stored", a, b)
+	}
+	// A session with a body weight in the body is tainted whatever its exercise: its target is not stored either.
+	taint := newSession(curl.ID, lift(0, 8, 60, day.Add(60*time.Hour)))
+	taint.StartedAt, taint.BodyweightKG = day.Add(60*time.Hour), ptr(82.0)
+	taint.Exercises[0].ShownTargetKG = ptr(30.0)
+	if _, err := root.SaveSessionUnder(ctx, id, held, taint); err != nil {
+		t.Fatal(err)
+	}
+	if got := shownOf(taint.ID); got != nil {
+		t.Errorf("the target of a session with a body weight, stored after the withdrawal: %v, want none", *got)
+	}
 	saved := save(held, bodyweight, day.Add(48*time.Hour), ptr(82.0))
 	if r := read(saved); r.bodyweight != nil {
 		t.Errorf("a save admitted before the withdrawal: %+v, want the session stored with no body weight", r)

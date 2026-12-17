@@ -202,7 +202,7 @@ var (
 	}, []string{"reason", "service"})
 	Consents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_consents_total",
-		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded), erasure_pending (a grant answered 503 because the erasure after the last withdrawal could not finish; nothing recorded, D442).",
+		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded), erasure_pending (a grant or a withdrawal answered 503 because the erasure after the last withdrawal could not finish, or still held the account's locks for more than two seconds; nothing recorded, D442).",
 	}, []string{"action"})
 	// HealthErasures counts the runs of the automatic erasure after a withdrawal (D442), by what started it
 	// (trigger: withdrawal, grant, tick) and how it ended (result: ok = erased, nothing = no pending job left,

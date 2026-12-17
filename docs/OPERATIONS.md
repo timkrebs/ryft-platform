@@ -5346,7 +5346,10 @@ an account's health data), and marks the job done (`erased_at`) in the same tran
 api's tick, every 15 minutes, in the step `health data erasure`: up to five accounts, the ones that waited longest since
 their last try first, 25 seconds in all. The tick tries the first retry at once and then leaves a failed job alone for an
 hour. The withdrawal itself is never undone by a failing erasure. A user who consents again while the job is pending gets
-`503` with `Retry-After: 30` until it has run, and the server never gives erased data back. Withdrawals made without a
+`503` with `Retry-After: 30` until it has run, and the server never gives erased data back. While a job is pending, a
+repeated `DELETE /v1/me/consent` and a grant wait two seconds at most for the account's lock, which a running erasure
+holds, and then answer the same `503` (nothing recorded; the app sends them again), so they cannot take the instance's
+four database connections. A first withdrawal, with no pending job, waits for the lock as long as it takes. Withdrawals made without a
 job are never erased by themselves: they stay on **Erasure by email**. After a restore, **Backups** step 6 sets the jobs
 again. Nothing for you to do when it works.
 
@@ -5361,12 +5364,19 @@ has this change. Then check two things:
   everything and closes the old job. If the user cannot, the owner decides; closing the stale job by SQL is
   `UPDATE consents SET erased_at = now() WHERE id = <the pending row's id>`.
 - **Withdrawals without a job** (an older image recorded them after the text of `2026-12-22` was in force). Find them
-  and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor):
+  and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor). Two parts of
+  the query are not negotiable. Replace `<LIVE_AT>` with the moment the `2026-12-22` text really went live (the time
+  `deploy.yml` finished the merge that served it, as a timestamp with its zone, for example
+  `'2026-12-22 09:30:00+00'`), not with the date: users who withdrew before that moment were told that their data
+  stays until they ask, and must not be erased by a query. And the accounts with a current consent are left out
+  (`NOT EXISTS`): a current consent next to a job blocks the erasure, merges and every later grant, and a user who has
+  consented again has new data that a job would erase.
 
   ```sql
-  SELECT id, user_id, policy_version, revoked_at FROM consents
-   WHERE kind = 'health_processing' AND revoked_at >= '2026-12-22' AND erase_due_at IS NULL
-   ORDER BY revoked_at;
+  SELECT c.id, c.user_id, c.policy_version, c.revoked_at FROM consents c
+   WHERE c.kind = 'health_processing' AND c.revoked_at >= '<LIVE_AT>' AND c.erase_due_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM consents k WHERE k.user_id = c.user_id AND k.kind = 'health_processing' AND k.revoked_at IS NULL)
+   ORDER BY c.revoked_at;
   -- for each row you confirm:  UPDATE consents SET erase_due_at = now() WHERE id = <id> AND erase_due_at IS NULL;
   ```
 

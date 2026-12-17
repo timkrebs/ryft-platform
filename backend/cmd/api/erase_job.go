@@ -34,6 +34,9 @@ const (
 	// grantRetryBudget bounds the grant's second attempt, after its erasure: on a context of its own, since the
 	// request's 15 s may be spent by then.
 	grantRetryBudget = 10 * time.Second
+	// consentLockWait is the most a withdrawal or a grant waits for the account's locks while an erasure of the account
+	// is pending, so that repeated requests cannot hold the instance's database connections behind a running erasure.
+	consentLockWait = 2 * time.Second
 	// tickErasureBudget is the tick step's own deadline, like providerStepBudget, inside the tick's 45 s.
 	tickErasureBudget = 25 * time.Second
 	// tickErasureBatch bounds the accounts one tick tries, so a step that finds many does not take the tick's time.
@@ -87,6 +90,16 @@ func (h *handler) eraseInline(r *http.Request, user uuid.UUID, trigger string) e
 	work, cancel := httpx.Detach(r.Context(), inlineErasureBudget)
 	defer cancel()
 	return h.runHealthErasure(work, user, trigger)
+}
+
+// consentLockWait is how long a consent change of the account may wait for its locks: two seconds while the account has
+// a pending erasure (which may be running and holding them), no limit otherwise. A failed read of the job means no limit:
+// the read is only an optimisation of the wait.
+func (h *handler) consentLockWait(ctx context.Context, user uuid.UUID) time.Duration {
+	if pending, err := h.st.HasPendingHealthErasure(ctx, user); err == nil && pending {
+		return consentLockWait
+	}
+	return 0
 }
 
 // eraseAfterWithdrawal runs the erasure of a withdrawal on its request when the account has a pending job, found by a

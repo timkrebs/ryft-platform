@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -588,6 +589,89 @@ func TestTheGrantsSecondAttemptOutlivesTheRequestContext(t *testing.T) {
 	}
 	if c := g.user(t, user).Consent; c == nil || c.PolicyVersion != erasingPolicy {
 		t.Errorf("consent after the grant: %+v", c)
+	}
+	g.erased(t, user)
+}
+
+// holdApplyLock holds the account's apply lock the way a running erasure does, until the returned function runs.
+func holdApplyLock(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7419005, hashtext($1::text))`, user.String()); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	var mu sync.Mutex
+	release = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !released {
+			released = true
+			_ = tx.Rollback(ctx)
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// While an erasure of the account is pending (it may be running and holding the apply lock), a repeated withdrawal and a
+// grant wait two seconds at most for the lock and then answer 503 with Retry-After, recording nothing, so they cannot take
+// the instance's database connections. Once the lock is free the withdrawal is recorded and finishes the erasure.
+func TestConsentChangesDoNotWaitBehindARunningErasure(t *testing.T) {
+	g := newErasureRig(t, erasingPolicy)
+	user := g.account(t)
+	release := failAccountErasure(t, g.pool, user)
+	g.withdraw(t, user) // the inline erasure fails: the job is pending
+	release()
+	rev := g.count(t, `SELECT consent_rev FROM users WHERE id=$1`, user)
+	rows := g.count(t, `SELECT count(*) FROM consents WHERE user_id=$1`, user)
+	unlock := holdApplyLock(t, g.pool, user)
+
+	for name, do := range map[string]func() *httptest.ResponseRecorder{
+		"DELETE": func() *httptest.ResponseRecorder {
+			return call(t, g.h.deleteConsent, g.user(t, user), "DELETE", "/v1/me/consent", "")
+		},
+		"POST": func() *httptest.ResponseRecorder {
+			return call(t, g.h.postConsent, g.user(t, user), "POST", "/v1/me/consent", `{"policy_version": "`+erasingPolicy+`"}`)
+		},
+	} {
+		start := time.Now()
+		rec := do()
+		if took := time.Since(start); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "30" || took < time.Second || took > 8*time.Second {
+			t.Errorf("%s behind a held lock: %d %s after %v, want 503 with Retry-After after about two seconds", name, rec.Code, rec.Body, took)
+		}
+	}
+	if g.count(t, `SELECT consent_rev FROM users WHERE id=$1`, user) != rev || g.count(t, `SELECT count(*) FROM consents WHERE user_id=$1`, user) != rows {
+		t.Error("a request that gave up waiting recorded something")
+	}
+	g.everythingStays(t, user)
+
+	unlock()
+	g.withdraw(t, user) // 204: the revision moves, the pending erasure runs
+	g.erased(t, user)
+	if g.count(t, `SELECT consent_rev FROM users WHERE id=$1`, user) <= rev {
+		t.Error("the repeated withdrawal did not move the consent revision")
+	}
+}
+
+// A first withdrawal, with no pending job, keeps waiting for the lock as it always did: a busy account is no reason to
+// refuse it.
+func TestAFirstWithdrawalWaitsForTheLockAsBefore(t *testing.T) {
+	g := newErasureRig(t, erasingPolicy)
+	user := g.account(t)
+	unlock := holdApplyLock(t, g.pool, user)
+	time.AfterFunc(3*time.Second, unlock) // longer than the two seconds a pending account would wait
+	start := time.Now()
+	g.withdraw(t, user)
+	if took := time.Since(start); took < 2500*time.Millisecond {
+		t.Errorf("the first withdrawal answered after %v: it must wait for the lock, not give up after two seconds", took)
+	}
+	if g.user(t, user).Consent != nil {
+		t.Error("the withdrawal is not recorded")
 	}
 	g.erased(t, user)
 }

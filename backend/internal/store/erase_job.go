@@ -15,7 +15,7 @@ import (
 //
 // Why a mark on the row and not the erasure inside the withdrawal's transaction: the erasure of a large account takes
 // longer than a withdrawal may, and a failure in it must never undo the withdrawal. Why the consent row and not a
-// table or an outbox event: the row is written in the same statement as revoked_at, so a committed withdrawal always
+// table or an outbox event: the row is written in the same transaction as revoked_at, so a committed withdrawal always
 // has its job and a repeated withdrawal, which revokes nothing, has none. A restore brings the marks back with the
 // consent rows (docs/OPERATIONS.md, Backups, step 6).
 

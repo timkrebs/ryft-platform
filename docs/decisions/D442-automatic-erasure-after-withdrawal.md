@@ -37,13 +37,19 @@
   consent and had an automatic erasure (it would be refilled with data no consent covers). Accounts without a job keep
   the rule of D319.
 - **Session writes.** A session save and a session completion recheck the grant that admitted them under the apply lock
-  (`SaveSessionUnder`, `CompleteSessionUnder`; taken before the session lock, as the import does). Without it the session
-  is still saved, but no body weight, muscular load, strain or workout link is stored, nor the volume of a session with a
-  bodyweight exercise or a body weight. With consent not enforced the writes carry no grant and are unchanged. The
+  (`SaveSessionUnder`, `CompleteSessionUnder`; taken before the session lock, as the import does). The grant counts as
+  lost only when a withdrawal came after it (its row is revoked): a newer grant without a withdrawal does not lose it,
+  a withdrawal followed by a new grant does. Without it the session is still saved, but no body weight, muscular load,
+  strain or workout link is stored, nor the volume of a session with a bodyweight exercise or a body weight, nor the
+  shown target of such a session or exercise (the erasure's own rule, decided before the body weight is dropped; a nil
+  target keeps the cleared stored one). That is everything `writeSession` stores that the erasure clears. With consent
+  not enforced the writes carry no grant and are unchanged. The
   journal routes have no consent gate today; a gate changes the contract and is a follow-up.
 - **Failure.** An inline failure is logged and counted and the answer stays `204`. One inline erasure runs at a time per
-  api instance (a busy one leaves the job to the tick; a grant then answers `503`), so repeated requests cannot hold the
-  instance's database connections. The tick retries the accounts that waited longest, five at a time, inside 25 s, placed
+  api instance (a busy one leaves the job to the tick; a grant then answers `503`). While a job is pending, a repeated
+  withdrawal and a grant wait two seconds at most for the account's lock (`lock_timeout` in their transaction) and then
+  answer `503` with `Retry-After`; a first withdrawal, with no job, waits as before. Together they keep repeated requests
+  from holding the instance's four database connections behind a running erasure. The tick retries the accounts that waited longest, five at a time, inside 25 s, placed
   right after the database steps so provider steps cannot starve it. A job whose try failed less than an hour ago is left
   alone, except the first retry after the withdrawal's own inline try (a try within two minutes of the due time does not
   count). The step fails while any job is older than 24 hours, also on a tick that tried nothing, so the tick alert

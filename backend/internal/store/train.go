@@ -486,9 +486,12 @@ type SaveResult struct {
 	NewSets  int            // completed sets that were not stored before
 }
 
-// grantHeld takes the account's apply lock and says whether the grant that admitted a write is still the account's
-// current consent. A nil grant (consent not enforced) takes no lock and holds. The lock comes first in a write that
-// also takes lockSession, the order the import takes them in (lockNamedGrant, then lockSession).
+// grantHeld takes the account's apply lock and says whether the grant that admitted a write has not been withdrawn
+// since: its row is not revoked. A withdrawal revokes every unrevoked row of the account, the admitting one included,
+// also when a new grant follows it (that is a different row), so a withdrawal always counts. A newer grant given
+// without a withdrawal leaves the admitting row unrevoked: the consent never lapsed, the write holds. A nil grant (consent
+// not enforced) takes no lock and holds. The lock comes first in a write that also takes lockSession, the order the
+// import takes them in (lockNamedGrant, then lockSession).
 func grantHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grant *model.Consent) (bool, error) {
 	if grant == nil {
 		return true, nil
@@ -496,11 +499,10 @@ func grantHeld(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grant *model.Co
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return false, err
 	}
-	current, err := currentConsent(ctx, tx, userID)
-	if err != nil {
-		return false, err
-	}
-	return sameGrant(current, grant), nil
+	var held bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM consents WHERE id=$1 AND user_id=$2 AND kind='health_processing'
+		AND revoked_at IS NULL)`, grant.ID, userID).Scan(&held)
+	return held, err
 }
 
 // SaveSession is SaveSessionUnder without a grant: consent is not enforced.
@@ -543,6 +545,26 @@ func (s *Store) SaveSessionUnder(ctx context.Context, userID uuid.UUID, grant *m
 			return nil
 		}
 		if !held {
+			// What the erasure clears of a logged session (erase_health.go, training): the body weight, and the target shown
+			// for a bodyweight exercise or in a session with a body weight (a share of an e1RM that used it). The rule is
+			// decided before the body weight is dropped, from the stored session's and the body's. A nil target keeps the
+			// stored one, which the erasure has cleared. writeSession stores nothing else of the kind: the load, the strain,
+			// the volume and the workout link are scoring's and the completion's.
+			bodyweight := merged.BodyweightKG != nil || body.BodyweightKG != nil || (stored != nil && stored.BodyweightKG != nil)
+			ids := make([]uuid.UUID, 0, len(merged.Exercises))
+			for _, e := range merged.Exercises {
+				ids = append(ids, e.ExerciseID)
+			}
+			visible, err := visibleExercises(ctx, tx, userID, ids)
+			if err != nil {
+				return err
+			}
+			merged.Exercises = slices.Clone(merged.Exercises) // not the caller's, nor the stored copy's
+			for i, e := range merged.Exercises {
+				if bodyweight || visible[e.ExerciseID].LoadType == model.LoadBodyweight {
+					merged.Exercises[i].ShownTargetKG = nil
+				}
+			}
 			merged.BodyweightKG = nil
 		}
 		res.NewSets = newCompletedSets(stored, merged)

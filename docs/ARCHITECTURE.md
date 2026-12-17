@@ -143,7 +143,7 @@ flight finish before the delete and later ones fail. Tokens of a deleted account
 Supabase deletions and erases accounts that reappeared, e.g. after a restore.
 
 **Erasure after a withdrawal (D442).** From the privacy version `2026-12-22`, `DELETE /v1/me/consent` (api) sets
-`erase_due_at` on the consent rows it revokes, in the same statement, and the erasure of the account's health data
+`erase_due_at` on the consent rows it revokes, in the same transaction, and the erasure of the account's health data
 (`store.EraseHealthData`'s list) runs after the withdrawal committed: on the request, before the `204`, and from api's
 tick step `health data erasure` for what failed. The job is the consent row (`erase_due_at`, `erase_attempted_at`,
 `erased_at`, migration 0117): the erasure transaction takes the user and apply locks, finds the pending job under them,
