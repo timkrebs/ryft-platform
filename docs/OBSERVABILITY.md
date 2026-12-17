@@ -3,8 +3,8 @@
 RYFT on Cloud Run has one observability: **Cloud Monitoring** (D236, which supersedes D224's
 Grafana half). Nothing scrapes the services and nothing is pushed: what Google measures itself
 (Cloud Run, Pub/Sub), log-based metrics counted from lines the services write, uptime
-checks from outside, the dashboards "RYFT · Overview" and "RYFT · Connections" (D257) and six alert
-policies (D244), all in `infra/gcp`
+checks from outside, the dashboards "RYFT · Overview" and "RYFT · Connections" (D257) and eight alert
+policies (D441), all in `infra/gcp`
 (**Cloud Monitoring** below). Logs are JSON (`slog`) on stdout, in Cloud Logging's bucket
 `ryft-logs` for 14 days (**Logs** below). Without Cloud Run (compose) each service serves
 `GET /metrics` on its own port, **9090** (`METRICS_PORT`, no auth), apart from the API and
@@ -15,7 +15,7 @@ them their sections here.
 ## Cloud Monitoring (Cloud Run, D236)
 
 Everything here is `infra/gcp`: `monitoring.tf` (the log-based metrics, the uptime checks, the
-dashboard; free at RYFT's volume, so always there) and `alerts.tf` (the six policies; only once
+dashboard; free at RYFT's volume, so always there) and `alerts.tf` (the eight policies; only once
 the workspace variable `alert_app_channel` is set, the app channel's resource name, runbook GCP step
 11.1, D237). The user applies it (OPERATIONS → GCP → 11).
 
@@ -23,22 +23,23 @@ the workspace variable `alert_app_channel` is set, the app channel's resource na
 
 | Source | Series (PromQL name) | Labels used | Read by |
 | --- | --- | --- | --- |
-| Cloud Run | `run_googleapis_com:request_count` | `service_name`, `response_code_class`, `response_code` | policy 2, the dashboard |
-| Cloud Run | `run_googleapis_com:request_latencies_bucket`, `run_googleapis_com:container_instance_count` | `service_name`, `le`, `state` | the dashboard |
+| Cloud Run | `run_googleapis_com:request_count` | `service_name`, `response_code_class`, `response_code` | policies 2 and 7, the dashboard |
+| Cloud Run | `run_googleapis_com:request_latencies_bucket`, `run_googleapis_com:container_instance_count` | `service_name`, `le`, `state` | policy 8 (instance counts), the dashboard |
 | Pub/Sub | `pubsub_googleapis_com:subscription_num_undelivered_messages`, `…_oldest_unacked_message_age` | `subscription_id` | policies 4 and 5, the dashboard |
 | Uptime checks | `monitoring.googleapis.com/uptime_check/check_passed`, `…/time_until_ssl_cert_expires` | `check_id`, `checker_location` | policy 1, the dashboard |
 | Log-based | `logging_googleapis_com:user_ryft_ticks` | `result` (ours), `service_name` (the resource's) | policy 3, the dashboard |
 | Log-based | `logging_googleapis_com:user_ryft_errors` | `service_name` (the resource's) | the dashboard |
 | Log-based (D244, D257, D413) | `logging.googleapis.com/user/ryft_notices` (a classic filter, not PromQL) | `kind` (ours) | policy 6 |
 | Log-based (D257) | `logging_googleapis_com:user_ryft_connect_pushes` | `provider`, `kind`, `outcome` (ours), `service_name` (the resource's) | the dashboard RYFT · Connections |
+| Log-based (D441) | `logging_googleapis_com:user_ryft_apns_refusals` | `status` (ours) | policy 7 |
 | Load balancer (from `edge = "built"`, D242) | `loadbalancing_googleapis_com:https_request_count` (`https_lb_rule`) | `backend_target_name`, `response_code_class` (a number: `500`), `response_code` | the dashboard |
 | Cloud Armor (the same) | `networksecurity_googleapis_com:https_request_count` (`network_security_policy`) | `backend_target_name`, `blocked` | the dashboard |
 | Log-based (the same) | `logging_googleapis_com:user_ryft_edge_denials`, `…_preview_matches` | `priority` (ours) | the dashboard |
 
 ### The log-based metrics
 
-Four counters (`DELTA`, `INT64`) of lines the services write, nothing pushed. D236's two needed no
-Go change; D244's counts one new api line too, and D257 adds the connections' lines. All four read
+Five counters (`DELTA`, `INT64`) of lines the services write, nothing pushed. D236's two needed no
+Go change; D244's counts one new api line too, and D257 adds the connections' lines. The first four read
 only the services' own stream on Cloud Run (`resource.type="cloud_run_revision"`, the
 `run.googleapis.com/stdout` log, and for errors `stderr` too), never Cloud Run's request log. **No
 label may carry an IP, a user id, an email or a message id**: `ryft_ticks` has one label of its own,
@@ -93,6 +94,8 @@ the D257 messages, and the hook's seven outcomes, to the Go that writes them); t
   policy (the cap): a provider secret that no longer verifies shows there at once as `rejected`, and as
   the notice `connect no data` within 36 hours. Flat until phase 2: `CONNECT_PROVIDERS` is empty on
   Cloud Run and the fake is compose only.
+- **`ryft_apns_refusals`** (D441) counts notify's `apns refused` lines by APNs HTTP `status`, its only
+  extracted label. Policy 7 uses statuses 403, 429 and 5xx to detect provider failures and throttling.
 
 A counter writes no point for a minute without a matching line, so "no tick" is an absent series:
 policy 3 names every service and asks for each. A log-based metric counts from its creation on,
@@ -164,11 +167,11 @@ here, and nothing at `off`:
 
 ### The alert policies
 
-Six conditions, one policy each. The first five send to the email `ryft-timkrebs` and the Google Cloud
+Eight conditions, one policy each. Seven send to the email `ryft-timkrebs` and the Google Cloud
 app channel. Notices sends to the email only (D281). Both channels were made by hand. The app channel's
-resource name comes from the workspace variable `alert_app_channel` (D237). Six is the cap
+resource name comes from the workspace variable `alert_app_channel` (D237). Eight is the cap
 (`tests/monitoring.tftest.hcl`): each condition has a price, and the sixth was the user's decision
-(2026-11-19, D244); a seventh is a decision too. Each policy's documentation is its first look; the
+(2026-11-19, D244). D441 added conditions 7 and 8. Each policy's documentation is its first look; the
 table with the commands is OPERATIONS → GCP → When an alert fires.
 
 | # | Policy | Query and threshold | Evaluated, held | Severity |
@@ -177,8 +180,10 @@ table with the commands is OPERATIONS → GCP → When an alert fires.
 | 2 | RYFT · 5xx over 2 % (api, ingest) | `sum by (service_name)` of `rate(request_count{5xx}[10m]) / rate(request_count[10m]) > 0.02`, and at least 3 5xx in the 10 minutes (one failed request among a night's uptime checks is no outage) | every 60 s, 600 s | critical |
 | 3 | RYFT · Tick missing | each of api, ingest, scoring, notify (`label_replace(vector(1), …)`) `unless` it has `increase(user_ryft_ticks{result="ok"}[45m]) > 0`: no ok tick in three ticks, an absent series included. Only while the tick runs (not under `serve = false` or the stop line) | every 300 s, 300 s | critical |
 | 4 | RYFT · Dead letters held | `max by (subscription_id) (num_undelivered_messages{the hold subscriptions}) > 0` | every 300 s, 300 s | warning |
-| 5 | RYFT · Event backlog over 15 minutes | `max by (subscription_id) (oldest_unacked_message_age{the event subscriptions}) > 900`: a consumer that is down or fails every push, before its 20 attempts run out and policy 4 fires | every 300 s, 300 s | warning |
+| 5 | RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others) | `max by (subscription_id) (oldest_unacked_message_age{the scoring subscriptions}) > 300` or `max by (subscription_id) (oldest_unacked_message_age{the other event subscriptions}) > 900`: a consumer that is down or fails every push, before its 20 attempts run out and policy 4 fires | every 300 s, 300 s | warning |
 | 6 | RYFT · Notices: feedback, admin access, connections (D244; renamed and widened by D257) | `user/ryft_notices`, `ALIGN_SUM` over 300 s, `REDUCE_SUM` by `metric.label.kind`, `> 0`: a feedback, an admin session begun, a refused admin bearer, one of the four connection notices (at most once a day each), a rejected App Store notification or high meal-photo spend in the last 5 minutes, one series per kind. A classic threshold, not PromQL: one feedback is one point of a sparse `DELTA` counter, and `increase()` over one was never verified (D236). `evaluation_missing_data` `INACTIVE`: once 5 minutes pass without a line the incident closes, so the next line is a new incident and a new notification; only the opening is notified (`notification_prompts` `OPENED`) | 60 s | warning |
+| 7 | RYFT · Notify failing | At least 3 APNs refusals with status 403, 429 or 5xx in 30 minutes, or at least 3 Cloud Run 5xx responses from notify in 10 minutes. APNs 400 and 410 are excluded. | every 300 s, 0 s | critical |
+| 8 | RYFT · Instances at the limit | Sum of active Cloud Run instances by service at or above that service's `autoscaling.knative.dev/maxScale` pinned from its `deploy/run` template. | every 300 s, 900 s | warning |
 
 The subscriptions are named from the topology (`pubsub.auto.tfvars.json`), so a new consumer is in
 4 and 5 without an edit. Incidents close when the query returns nothing, or 30 minutes after their
@@ -203,7 +208,8 @@ Grafana's five Cloud Monitoring rules went with Grafana Cloud:
 | SiteCertificateExpiring | the certificate panel; a certificate that lapses fails TLS, which every check validates (policy 1) |
 | NewFeedback, AdminWebUsed (the lost-phone detection) | policy 6 since D244, from the lines `feedback received` and `admin signed in` instead of the app metrics: every report and every operator session begun (per instance) |
 | AdminUnauthorized (over 20 bad bearers in 10 minutes) | policy 6 since D244, stricter: any `admin auth rejected` but for `reason` `missing` and `expired`, one incident while they keep coming |
-| **Lost**: TextRefusedByDatabase, NoSync, APNsFailing, PushFailing, APNsRejectsOurKey, SiteProbeFlapping, SiteWwwRedirectBroken, SyntheticsMissing (nothing to miss), OutboxStuck (the outbox queries in OPERATIONS) | nothing; each was an app metric that nothing reads on Cloud Run now |
+| APNsFailing, PushFailing, APNsRejectsOurKey | policy 7 since D441 |
+| **Lost**: TextRefusedByDatabase, NoSync, SiteProbeFlapping, SiteWwwRedirectBroken, SyntheticsMissing (nothing to miss), OutboxStuck (the outbox queries in OPERATIONS) | nothing; each was an app metric that nothing reads on Cloud Run now |
 
 ### Error Reporting
 
@@ -221,9 +227,12 @@ HTTP traces use registered route patterns, with 10% sampling in production and 1
 Transactions require successful authentication or provider verification. Health probes, 4xx
 responses and expected 503s send no transactions. Events exclude request and user data, and
 diagnostic text is scrubbed before delivery. The services queue events asynchronously and flush
-at shutdown. Cloud Run ships with `SENTRY_ENABLED=off`. When enabled, each service pins a numbered
-version of the dedicated `sentry-dsn-server` secret. See [OPERATIONS → Sentry](OPERATIONS.md#sentry)
-for activation and rotation.
+at shutdown. On Cloud Run, `SENTRY_ENABLED=on` supplies each service with a numbered version
+of the dedicated `sentry-dsn-server` secret. With Sentry enabled, `SENTRY_TEST_EVENT=on`
+attempts to send one scrubbed `sentry test event` per process start. The event has a
+`service` tag and its release is the deployed git SHA. Unset and empty values
+leave the switch off. See
+[OPERATIONS → Sentry](OPERATIONS.md#sentry) for activation and rotation.
 
 ### Cost (a month)
 
@@ -433,6 +442,7 @@ taken as the difference of the buckets before and after each run and read like `
 are coarse: a value under 1 s is interpolated inside the first bucket (read it as "under a second"), and the 2.4, 4.0,
 4.4 and 4.6 s values below are linear interpolation inside the (2, 5] s bucket: read them as "in the 2 to 5 s bucket".
 Each run observes 102 days (about two queued days per user).
+On Cloud Run, where `/metrics` is unavailable, measure sync-to-score latency with the `sync_to_score_ms` field on the `sync scored` log line.
 
 | | |
 | --- | --- |
@@ -555,7 +565,7 @@ pod logs has the `gcloud logging read` queries.
 | `app attest key attested` | none | api: a key was attested and stored (`201`) |
 | `app attest purged` | `challenges`, `keys` | the tick's step `app attest purge` removed expired challenges or keys unused for 90 days (D245); only when it removed any |
 | `app attest purge failed` | `err` | warn: that step's query failed; the step reports it as `tick: step failed` too |
-| `ryft age weeks not saved` | `reason` | The save (which every answer with a value runs, also with no week due, D336) did not commit, so the request sends no value: `consent_changed` answers `403 consent_required`, `not_adult` (the birth year now fails the rule) `200 unavailable`, every other reason `503` with `Retry-After: 5` (no second line). `reason` is a closed set: `busy` (the account's apply lock was held: the save waits 500 ms), `consent_changed`, `not_adult`, `birth_year_changed`, `profile_changed` (sex, weight or the manual weight's time changed between the read and the save), `canceled` (the server stopped: the save no longer follows a client that hangs up) log at WARN; `timeout` (the save's own 3 s ran out: a slow database, and the response waited for it) and `error` log at ERROR and are the two in `ryft_errors`. |
+| `ryft age weeks not saved` | `reason` | The save (which every answer with a value runs, also with no week due, D336) did not commit, so the request sends no value: `consent_changed` answers `403 consent_required`, `not_adult` (the birth year now fails the rule) `200 unavailable`, every other reason `503` with `Retry-After: 5` (no second line). `reason` is a closed set: `busy` (the account's apply lock was held, as a history sync holds it page by page: the save waits 500 ms, pauses under 500 ms and waits 500 ms once more, when its budget leaves room; the second try never overwrites or deletes a week a newer read saved meanwhile; a lock timeout after the apply lock, such as a table lock on the week writes, is `error`), `consent_changed`, `not_adult`, `birth_year_changed`, `profile_changed` (sex, weight or the manual weight's time changed between the read and the save), `canceled` (the server stopped: the save no longer follows a client that hangs up) log at WARN; `timeout` (the save's own 3 s ran out: a slow database, and the response waited for it) and `error` log at ERROR and are the two in `ryft_errors`. The 503s of `busy`, `birth_year_changed` and `profile_changed` are marked expected (a writer won a race by design; the next read answers), so Sentry files no event for them; `timeout`, `error` and `canceled` still send one. |
 | `ryft age unavailable` | `reason` | `GET /v1/age` answered `503` (fixed text, `Retry-After: 5`). `reason` is a closed set: `flag`, `location`, `snapshot`, `compute` (ERROR, one line per failed request, never the error: it can hold a value) and `canceled` (WARN: the client's request context ended it). |
 
 **Direct connections** (D257; api and ingest). The lines the signals above count, and the ones the

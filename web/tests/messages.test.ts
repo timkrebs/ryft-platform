@@ -29,7 +29,6 @@ describe('UI strings', () => {
       'legal.archived',
       'legal.toCurrent',
       'legal.steps.alt',
-      'direction.onThisPage',
     ]);
     const expected = new Map(
       [...enKeys].filter(

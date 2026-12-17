@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import matter from 'gray-matter';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
 import fonts from '../config/fonts.json';
@@ -8,6 +10,7 @@ import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
 import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
 import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import { brand } from '../src/components/direction/copy';
 import { isBetaOpen } from '../src/lib/site';
 import de from '../messages/de.json';
 import en from '../messages/en.json';
@@ -42,6 +45,128 @@ const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
+
+  describe('the Direction Science preview', () => {
+    const path = '/preview/science';
+    const ids = [
+      'sources',
+      'baselines',
+      'recovery',
+      'readiness',
+      'strain',
+      'sleep',
+      'journal',
+      'versions',
+      'limitations',
+    ];
+    const source = () => matter(readFileSync('content/science/en.mdx', 'utf8'));
+    const page = () => parseDocument(readFileSync(join(OUT, `${path.slice(1)}.html`), 'utf8'));
+
+    it('exports English, script-free HTML with branded metadata and stays out of discovery files', () => {
+      const doc = page();
+      const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
+      const { data } = source();
+      expect(tags('html')[0].attribs.lang).toBe('en');
+      expect(DomUtils.textContent(tags('title')[0])).toBe(brand(data.title));
+      expect(tags('meta').find((tag) => tag.attribs.name === 'description')?.attribs.content).toBe(
+        brand(data.description),
+      );
+      expect(tags('meta').find((tag) => tag.attribs.name === 'robots')?.attribs.content).toContain('noindex');
+      expect(
+        tags('meta').some((tag) => /^(og:|twitter:)/.test(tag.attribs.property ?? tag.attribs.name ?? '')),
+      ).toBe(false);
+      expect(tags('link').some((tag) => /^(alternate|canonical)$/.test(tag.attribs.rel))).toBe(false);
+      expect([...tags('script'), ...tags('img'), ...tags('picture')]).toEqual([]);
+      const body = tags('body')[0];
+      expect(DomUtils.textContent(body)).not.toMatch(/\bryft\b/);
+      for (const tag of DomUtils.findAll(
+        (tag) => 'href' in tag.attribs || 'src' in tag.attribs,
+        doc.children,
+      )) {
+        const url = tag.attribs.href ?? tag.attribs.src;
+        if (/^(https?:)?\/\//.test(url)) expect(url).toBe('https://docs.ryftlab.de/overview');
+      }
+      expect(tags('a').some((tag) => tag.attribs.href === 'https://docs.ryftlab.de/overview')).toBe(
+        process.env.RYFT_SCIENCE_DOCS_LIVE === 'on',
+      );
+      for (const file of ['sitemap.xml', 'robots.txt']) {
+        expect(readFileSync(join(OUT, file), 'utf8')).not.toContain(path);
+      }
+      for (const file of html.filter((file) => !relative(OUT, file).startsWith('preview'))) {
+        // Any link into the preview, with or without a fragment or query, would publish it.
+        expect(readFileSync(file, 'utf8'), file).not.toMatch(/href="\/preview(?:[/#?"])/);
+      }
+      for (const file of [
+        'preview.html',
+        'preview/parts.html',
+        'preview/beta.html',
+        'preview/de/beta.html',
+      ]) {
+        expect(readFileSync(join(OUT, file), 'utf8').match(/href="\/preview\/science"/g), file).toHaveLength(
+          file === 'preview.html' ? 3 : 2,
+        );
+      }
+    });
+
+    it('uses the front matter and MDX in the header, contents and article', () => {
+      const doc = page();
+      const main = DomUtils.getElementsByTagName('main', doc.children)[0];
+      const { data, content } = source();
+      const model = readFileSync('../docs/SCORING.md', 'utf8').match(/ModelVersion = "([^"]+)"/)?.[1];
+      const article = DomUtils.getElementsByTagName('article', main.children)[0];
+      const headers = DomUtils.getElementsByTagName('h2', main.children);
+      expect(headers.map((tag) => tag.attribs.id)).toEqual(ids);
+      const toc = DomUtils.getElementsByTagName('nav', main.children);
+      expect(toc).toHaveLength(2);
+      for (const nav of toc) {
+        expect(DomUtils.getElementsByTagName('a', nav.children).map((tag) => tag.attribs.href)).toEqual(
+          ids.map((id) => `#${id}`),
+        );
+      }
+      const header = DomUtils.getElementsByTagName('header', main.children)[0];
+      const checked = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(
+        new Date(`${data.checked}T00:00:00Z`),
+      );
+      expect(DomUtils.textContent(header)).toContain(`Scoring model ${model} · checked ${checked}`);
+      expect(DomUtils.textContent(header)).toContain(`This page describes scoring model ${model}`);
+      expect(DomUtils.textContent(article)).not.toContain('This page describes scoring model');
+      expect(DomUtils.getElementsByTagName('math', article.children)).toHaveLength(
+        content.match(/<Formula\b/g)!.length,
+      );
+      const usualRange = content.match(/^\*\*(Usual range\.)\*\* ([\s\S]+?)\n\n/m);
+      expect(usualRange).not.toBeNull();
+      const usualRangeText = usualRange!.slice(1).join(' ').replace(/\s+/g, ' ');
+      expect(DomUtils.textContent(article).replace(/\s+/g, ' ')).toContain(brand(usualRangeText));
+      const live = parseDocument(readFileSync(join(OUT, 'science.html'), 'utf8'));
+      expect(DomUtils.textContent(live).replace(/\s+/g, ' ')).toContain(usualRangeText);
+      expect(
+        DomUtils.findAll((tag) => /\b(direction|ds-page)\b/.test(tag.attribs.class ?? ''), live.children),
+      ).toEqual([]);
+    });
+
+    it('sets each decorative bar to the Recovery weight from MDX relative to the largest one', () => {
+      const { content } = source();
+      const [, rows] = content.match(/\| Input \| Weight \| Direction \|\n[^\n]+\n((?:\|[^\n]+\|\n)+)/)!;
+      const weights = rows
+        .trim()
+        .split('\n')
+        .map((line) => line.split('|')[2].trim());
+      expect(weights).toEqual(['0.45', '0.25', '0.25', '0.05']);
+      const doc = page();
+      const tracks = DomUtils.findAll((tag) => tag.attribs.class === 'ds-weight-track', doc.children);
+      expect(tracks).toHaveLength(weights.length);
+      const bars = tracks.flatMap((track) => {
+        expect(track.attribs['aria-hidden']).toBe('true');
+        return DomUtils.getElementsByTagName('progress', track.children);
+      });
+      expect(bars.map((bar) => bar.attribs.value)).toEqual(weights);
+      for (const bar of bars) {
+        expect(Number(bar.attribs.max)).toBe(Math.max(...weights.map(Number)));
+      }
+      const values = DomUtils.findAll((tag) => tag.attribs.class === 'ds-weight-value', doc.children);
+      expect(values.map(DomUtils.textContent)).toEqual(weights);
+    });
+  });
 
   // No page but /admin runs a script (web D20; the admin page is checked on its own below), so
   // nothing can read an auth callback's URL, and no JavaScript file ships.

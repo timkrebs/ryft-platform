@@ -1,6 +1,7 @@
-/* Direction motion, web D33 steps 5–6. Scroll durations below are film seconds. */
+/* Direction motion. Scroll durations below are film seconds. */
 .dl-page,
-.db-page {
+.db-page,
+.ds-page {
   --dx-ease-move: cubic-bezier(0.16, 1, 0.3, 1);
   --dx-ease-fade: ease-out;
   --dx-ease-back: cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -128,7 +129,7 @@
       }
     }
 
-    .db-hero .dx-page-title {
+    :is(.db-hero, .ds-hero) .dx-page-title {
       --dx-load-rise: var(--dx-headline-rise);
       --dx-load-time: var(--dx-headline-time);
     }
@@ -141,13 +142,19 @@
       --dx-hero-order: 3;
     }
 
-    .db-hero :is(.dx-pill, .dx-lead, .db-actions) {
+    .ds-hero .ds-meta {
+      --dx-hero-order: 2;
+    }
+
+    .db-hero :is(.dx-pill, .dx-lead, .db-actions),
+    .ds-hero :is(.dx-pill, .ds-meta) {
       --dx-load-rise: var(--dx-copy-rise);
       --dx-load-time: calc(var(--dx-copy-s) * 1s);
       --dx-load-delay: calc(var(--dx-hero-lag) * var(--dx-hero-order, 1));
     }
 
-    .db-hero :is(.dx-pill, .dx-page-title, .dx-lead, .db-actions):not(:focus-within) {
+    .db-hero :is(.dx-pill, .dx-page-title, .dx-lead, .db-actions):not(:focus-within),
+    .ds-hero :is(.dx-pill, .dx-page-title, .ds-meta):not(:focus-within) {
       transition:
         transform var(--dx-load-time) var(--dx-ease-move),
         opacity calc(var(--dx-load-time) * 0.66) var(--dx-ease-fade);
@@ -157,6 +164,10 @@
     @starting-style {
       .db-hero
         :is(.dx-pill, .dx-page-title, .dx-lead, .db-actions):not(:focus-within):not(:focus-visible):not(
+          :has(:focus-visible)
+        ),
+      .ds-hero
+        :is(.dx-pill, .dx-page-title, .ds-meta):not(:focus-within):not(:focus-visible):not(
           :has(:focus-visible)
         ) {
         opacity: 0;
@@ -185,6 +196,18 @@
       animation: dx-pop 1s var(--dx-ease-back) both;
       animation-timeline: --db-card;
       animation-range: cover var(--db-entry) cover var(--db-end);
+    }
+
+    /* The contents card sits in the first screen on desktop, so it does not move (a view() entrance would load it
+       part-way, faded). */
+    .ds-rise:not(:focus-within):not(:focus-visible):not(:has(:focus-visible)) {
+      --dx-y: var(--dx-tile-rise);
+      animation:
+        dx-arrive 1s var(--dx-ease-move) both,
+        dx-reveal 1s linear both;
+      animation-timeline: view();
+      animation-range: cover var(--dx-entry) cover
+        calc(var(--dx-entry) + var(--dx-tile-s) * var(--dx-scroll-per-s));
     }
 
     @media (min-width: 640px) {
@@ -419,7 +442,8 @@
       --dx-duration: var(--dx-feature-s);
     }
 
-    .dl-bar-fill:not(:focus-visible):not(:has(:focus-visible)) {
+    .dl-bar-fill:not(:focus-visible):not(:has(:focus-visible)),
+    .ds-weights:not(:focus-within) .ds-weight-fill:not(:focus-visible):not(:has(:focus-visible)) {
       transform-origin: left;
       animation: dx-reveal-from-left 1s var(--dx-ease-move) both;
       animation-timeline: view();
@@ -428,15 +452,18 @@
     }
 
     .dl-bars > .dl-bar:nth-of-type(2) .dl-bar-fill,
-    .dl-weights > :nth-child(2) {
+    .dl-weights > :nth-child(2),
+    .ds-weights tbody tr:nth-child(2) {
       --dx-bar-lag: var(--dx-lag-120);
     }
 
-    .dl-weights > :nth-child(3) {
+    .dl-weights > :nth-child(3),
+    .ds-weights tbody tr:nth-child(3) {
       --dx-bar-lag: calc(2 * var(--dx-lag-120));
     }
 
-    .dl-weights > :nth-child(4) {
+    .dl-weights > :nth-child(4),
+    .ds-weights tbody tr:nth-child(4) {
       --dx-bar-lag: calc(3 * var(--dx-lag-120));
     }
 

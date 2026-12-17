@@ -1,8 +1,6 @@
-# Cloud Monitoring's alert policies (D236, D244): six conditions, one policy each.
-# The first five use both channels. The notices policy uses email only (D281).
-# The cap is six (tests/monitoring.tftest.hcl): every condition has a monthly price (D236 -> Cost, D244
-# -> The price), and a seventh needs a decision, not a line here. The sixth was the user's (2026-11-19);
-# the direct connections' notices joined it rather than adding a seventh (D257).
+# Cloud Monitoring's alert policies (D236, D244, D441): eight conditions, one policy each.
+# Seven use both channels. The notices policy uses email only (D281).
+# tests/monitoring.tftest.hcl pins the cap. See D236 and D244 for the cost per condition.
 #
 # Gated: nothing in this file exists until alert_app_channel is set (local.alerting, runbook step
 # 11.1). Then the email channel is read by its display name: none, or two with that name, fails the
@@ -35,7 +33,7 @@ data "google_monitoring_notification_channel" "email" {
 }
 
 locals {
-  # Email first, then the app, in the five operational policies.
+  # Email first, then the app, in the seven operational policies.
   alert_channels = concat(
     data.google_monitoring_notification_channel.email[*].name,
     local.alerting ? [var.alert_app_channel] : [],
@@ -43,7 +41,14 @@ locals {
 
   alert_look = "docs/OPERATIONS.md -> GCP -> When an alert fires"
 
-  # Condition 2 to 5. Name => display name, severity, the PromQL, how often it is evaluated and how long
+  # The event consumers and their push subscriptions come from the topology. Ticks have no DLQ.
+  scoring_event_subscriptions = join("|", [for k, s in local.dead_lettered : k if s.service == "scoring"])
+  other_event_subscriptions   = join("|", [for k, s in local.dead_lettered : k if s.service != "scoring"])
+
+  # deploy/run/<service>.yaml owns maxScale. tests/monitoring.tftest.hcl fails if the values differ.
+  service_max_scale = { api = 3, ingest = 2, notify = 1, scoring = 1 }
+
+  # Conditions 2–5 and 7–8. Name => display name, severity, the PromQL, how often it is evaluated and how long
   # it must hold, and the first look. Evaluated every 5 minutes but for the 5xx ratio (every minute): each
   # evaluation's series count towards the query price (D236 -> Cost), and none of the others moves faster.
   promql_policies = merge(
@@ -80,18 +85,44 @@ locals {
         look     = "scripts/dlq.sh --project ${var.project_id} list; the last error is in the consumer's log, keyed by messageId. Replay or purge (docs/OPERATIONS.md -> GCP -> Dead letters)."
       }
 
-      # An event subscription's oldest unacked event is over 15 minutes old: a consumer that is down, or
-      # fails every push, while its dead-letter attempts are still running out (scoring and notify are
-      # the consumers today; condition 4 fires only after).
+      # Scoring's oldest unacked event gets a tighter age threshold (D441). This can fire
+      # while a failing consumer still has delivery attempts before the DLQ.
       "push-backlog" = {
-        name     = "RYFT · Event backlog over 15 minutes"
+        name     = "RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others)"
         severity = "WARNING"
         query    = <<-EOT
-          max by (subscription_id) (pubsub_googleapis_com:subscription_oldest_unacked_message_age{${local.pubsub}, subscription_id=~"${local.event_subscriptions}"}) > 900
+          max by (subscription_id) (pubsub_googleapis_com:subscription_oldest_unacked_message_age{${local.pubsub}, subscription_id=~"${local.scoring_event_subscriptions}"}) > 300
+          or max by (subscription_id) (pubsub_googleapis_com:subscription_oldest_unacked_message_age{${local.pubsub}, subscription_id=~"${local.other_event_subscriptions}"}) > 900
         EOT
         every    = "300s"
         hold     = "300s"
         look     = "the consumer's request log (429, 5xx), its max instances, then Dead letters held."
+      }
+
+      # D441: APNs can refuse delivery while notify's push endpoint still returns success.
+      # Both beta policies stay active under the stop line while internal work drains.
+      "notify-failing" = {
+        name     = "RYFT · Notify failing"
+        severity = "CRITICAL"
+        query    = <<-EOT
+          sum(increase(logging_googleapis_com:user_${google_logging_metric.apns_refusals.name}{${local.run}, status=~"403|429|5.."}[30m])) >= 3
+          or sum(increase(run_googleapis_com:request_count{${local.run}, service_name="notify", response_code_class="5xx"}[10m])) >= 3
+        EOT
+        every    = "300s"
+        hold     = "0s"
+        look     = "check the APNs status counts for notify. For 403s check the deployed provider credential configuration. For 429s or 5xx check APNs availability and the notify request errors."
+      }
+
+      "instances-at-limit" = {
+        name     = "RYFT · Instances at the limit"
+        severity = "WARNING"
+        query = join("\nor ", [
+          for service, max_scale in local.service_max_scale :
+          "sum by (service_name) (run_googleapis_com:container_instance_count{${local.run}, service_name=\"${service}\", state=\"active\"}) >= ${max_scale}"
+        ])
+        every = "300s"
+        hold  = "900s"
+        look  = "check the named service on the RYFT · Overview instances tile, then its request errors, latency and any event backlog."
       }
     },
     # A service has had no tick with result ok for 45 minutes (three ticks, every 15 minutes): the tick
@@ -160,7 +191,7 @@ resource "google_monitoring_alert_policy" "uptime" {
   }
 }
 
-# Condition 2 to 5.
+# Conditions 2–5 and 7–8.
 resource "google_monitoring_alert_policy" "promql" {
   for_each = local.alerting ? local.promql_policies : {}
 
@@ -177,9 +208,8 @@ resource "google_monitoring_alert_policy" "promql" {
       query               = trimspace(each.value.query)
       evaluation_interval = each.value.every
       duration            = each.value.hold
-      # The tick's metric is new with this root (monitoring.tf) and has no point until the first tick
-      # line after the apply.
-      disable_metric_validation = each.key == "tick-missing"
+      # The log-based metrics can have no points until matching lines arrive after their creation.
+      disable_metric_validation = contains(["tick-missing", "notify-failing"], each.key)
     }
   }
 
@@ -202,8 +232,8 @@ resource "google_monitoring_alert_policy" "promql" {
 # the next line opens a new one and notifies again (with the default, an open incident would swallow it
 # until auto_close). Only the opening is notified: no closing mail for every feedback. The connection
 # notices come at most once a day each (the tick of 06:00-06:14 UTC), so each notifies once a day while
-# its condition holds. One policy for all nine kinds, no seventh policy (D244's cap, D257). Gated by
-# alerting alone, like 1, 2, 4 and 5: under the stop line or with serve = false no line comes, so it
+# its condition holds. One policy for all nine kinds (D244, D257). Gated by
+# alerting alone, like 1, 2, 4, 5, 7 and 8: under the stop line or with serve = false no line comes, so it
 # stays quiet, and the flips don't destroy and recreate it. Renaming it is an update in place.
 # Documentation variables: Google renders ${metric.label.kind}, a label group_by keeps; written $${...}
 # here so Terraform leaves it alone. No ${log.*} variable: the line's fields stay out of the notification.

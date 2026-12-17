@@ -106,7 +106,12 @@ func TestNoCoachValueInLogs(t *testing.T) {
 			}
 			coachLines, found := 0, tc.wantLine == ""
 			for i, line := range lines {
-				text := strings.ToLower(raw[i])
+				// Timestamp fractions can contain the same digits as a brief value.
+				stamp, content, ok := strings.Cut(raw[i], ",")
+				if !ok || !strings.HasPrefix(stamp, `{"time":`) {
+					t.Fatalf("expected the leading log timestamp: %s", raw[i])
+				}
+				text := strings.ToLower(content)
 				if _, hasUser := line["user_id"]; hasUser && (strings.Contains(text, "coach") || strings.Contains(text, "guardrail")) {
 					t.Errorf("a line with user_id names the coach: %s", raw[i])
 				}
@@ -122,7 +127,7 @@ func TestNoCoachValueInLogs(t *testing.T) {
 					found = found || line["msg"] == tc.wantLine
 				}
 				for _, sensitive := range []string{model.NotifyCoachGuardrail, "availability_red", "recover", "6.0", "10.0", "private"} {
-					if strings.Contains(raw[i], sensitive) {
+					if strings.Contains(content, sensitive) {
 						t.Errorf("a line contains %q: %s", sensitive, raw[i])
 					}
 				}
@@ -199,17 +204,23 @@ func TestGuardrailBindingDeferralReleasesClaimAndPeriod(t *testing.T) {
 	ev := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: day}}
 	release := takeFakeBindingSlot(t, f.claims)
 	requireBindingDeferred(t, s.Handle(ctx, ev))
-	if guardrailClaims(f.claims) != 0 || f.period != nil || len(ap.sent) != 0 || logs.Len() != 0 {
-		t.Fatal("deferred guardrail left a claim or period, submitted a push, or logged a line")
+	if guardrailClaims(f.claims) != 0 || f.period != nil || len(ap.sent) != 0 {
+		t.Fatal("deferred guardrail left a claim or period or submitted a push")
 	}
+	requireOnlyDecisionLogs(t, logs.String(), 2)
 	release()
 	for range 2 {
 		if err := s.Handle(ctx, ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if guardrailClaims(f.claims) != 1 || f.period == nil || len(guardrailAlerts(ap)) != 1 || logs.Len() != 0 {
-		t.Fatal("guardrail retry must send once and record the claim and period without logging")
+	if guardrailClaims(f.claims) != 1 || f.period == nil || len(guardrailAlerts(ap)) != 1 {
+		t.Fatal("guardrail retry must send once and record the claim and period")
+	}
+	for _, line := range requireOnlyDecisionLogs(t, logs.String(), 6) {
+		if line["category"] != Refresh && line["category"] != model.NotifyMorningScore {
+			t.Errorf("unexpected decision on the scored event: %v", line)
+		}
 	}
 }
 

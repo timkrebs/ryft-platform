@@ -5,14 +5,20 @@
         "http://localhost:8080/",
         "http://localhost:8080/science",
         "http://localhost:8080/beta",
+        "http://localhost:8080/preview/faq",
+        "http://localhost:8080/preview/open",
+        "http://localhost:8080/preview/not-found",
         "http://localhost:8080/privacy",
         "http://localhost:8080/de/beta",
         "http://localhost:8080/de/privacy/2026-12-08",
         "http://localhost:8080/privacy/2026-12-17",
         "http://localhost:8080/de/privacy/2026-12-17",
         "http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33",
+        "http://localhost:8080/preview/privacy",
+        "http://localhost:8080/preview/support",
         "http://localhost:8080/preview",
-        "http://localhost:8080/preview/parts"
+        "http://localhost:8080/preview/parts",
+        "http://localhost:8080/preview/science"
       ],
       "numberOfRuns": 3,
       "settings": {

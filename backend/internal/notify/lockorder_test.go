@@ -143,7 +143,7 @@ func guardedSend(t *testing.T, mayGo func(int) bool, setup func(*coachPushData, 
 	}}
 	r := base.claims.recipient
 	day := now.Format(time.DateOnly)
-	accepted, lastErr, held = s.sendAll(t.Context(), &r, model.NotifyCoachGuardrail, apns.PushAlert, false, gate,
+	accepted, lastErr, held = s.sendAll(t.Context(), &r, model.NotifyCoachGuardrail, apns.PushAlert, false, time.Time{}, gate,
 		func(string) ([]byte, string, time.Time) {
 			m := Guardrail(day)
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
