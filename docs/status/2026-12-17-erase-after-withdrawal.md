@@ -1,7 +1,7 @@
 ## Erasure of an account's health data on request (2026-12-17, migration 0116)
 
-- **PR.** privacy/erase-after-withdrawal (the number follows when the draft is open). The decision file and its D
-  number come from the head architect; none is taken here.
+- **PR.** #432 (`privacy/erase-after-withdrawal`, a draft). The decision file and its D number come from the head
+  architect; none is taken here.
 - **Done.** `DELETE /v1/admin/users/{id}/health-data` (admin key only, audited) erases what the privacy policy §8
   promises after a withdrawal and a mail to support, without deleting the account. One transaction under the user and
   apply locks, refused with `409 consent_active` while a consent is current, `404` for an unknown account or a short id,
