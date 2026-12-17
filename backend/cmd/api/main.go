@@ -341,8 +341,10 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("DELETE /v1/sessions/{id}", h.deleteSession)
 	api.HandleFunc("POST /v1/sessions/{id}/complete", h.writeConsent(h.completeSession))
 	api.HandleFunc("GET /v1/behaviors", h.behaviors)
-	api.HandleFunc("PATCH /v1/behaviors", h.patchBehaviors)
-	api.HandleFunc("POST /v1/behaviors", h.createBehavior)
+	// Which behaviors are tracked and a custom behavior's name are health data: both writes need the consent gate, before the
+	// body (D442); the GETs and the DELETE stay open (the owner's access and erasure).
+	api.HandleFunc("PATCH /v1/behaviors", h.writeConsent(h.patchBehaviors))
+	api.HandleFunc("POST /v1/behaviors", h.writeConsent(h.createBehavior))
 	api.HandleFunc("DELETE /v1/behaviors/{id}", h.deleteBehavior)
 	api.HandleFunc("GET /v1/behaviors/impact", h.behaviorImpact)
 	api.HandleFunc("GET /v1/journal/{day}", h.journalDay)

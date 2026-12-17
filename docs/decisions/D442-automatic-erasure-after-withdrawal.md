@@ -49,9 +49,15 @@
   `PutJournalDayUnder` rechecks the admitting grant under the apply lock as the check-ins do (`requireGrant`: the grant
   must still be the current one), so a save admitted before a withdrawal stores nothing; a new grant admits it again.
   Unlike a session, a journal save is all health data, so it is refused, not stored in part. Like the check-ins it has
-  no lock timeout: behind a running erasure it waits for the lock. `GET` stays open. Still ungated, an open item for
-  the owner: `POST` and `PATCH /v1/behaviors` (a custom behavior's name and which behaviors are tracked, both erased as
-  health data); gating them is a contract change of its own.
+  no lock timeout: behind a running erasure it waits for the lock. `GET` stays open.
+- **Behavior writes (the follow-up of #435's review).** `POST` and `PATCH /v1/behaviors` store health data too (a custom
+  behavior's name and which behaviors are tracked, both erased by the erasure), so they get the same gate and the same
+  recheck (`SaveCustomBehaviorUnder`, `SetBehaviorsEnabledUnder`: `lockGrant` first in the transaction; refused, nothing
+  stored). `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Checked against
+  the app first (app `main` d8620e79): both writes are one-attempt settings writes (`SettingsWrite`, no outbox), a
+  `403` is `SettingsWriteFailure.refused` (the switch goes back, no retry, no reread) and `APIClient` reports the
+  `consent_required` gate app-wide as for the journal and Train writes, so a refusal neither stalls a queue nor is
+  retried and shows the consent step.
 - **Failure.** An inline failure is logged and counted and the answer stays `204`. One inline erasure runs at a time per
   api instance (a busy one leaves the job to the tick; a grant then answers `503`). While a job is pending, a repeated
   withdrawal and a grant wait two seconds at most for the account's lock (`lock_timeout` in their transaction) and then

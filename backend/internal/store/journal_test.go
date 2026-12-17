@@ -222,3 +222,95 @@ func TestPutJournalDayUnderRechecksItsGrant(t *testing.T) {
 		t.Fatalf("a nil grant: %d days, %d entries, want 1 and 1", d, e)
 	}
 }
+
+// The behaviors writes check the grant that admitted them under the apply lock, in the transaction that writes (D442),
+// as the journal save does: after the withdrawal they store nothing, a regrant is another grant and the old one stays
+// refused, a fresh read stores, and a nil grant (consent not enforced) stores as before.
+func TestBehaviorWritesUnderRecheckTheirGrant(t *testing.T) {
+	st, pool, _, _ := trainStore(t)
+	ctx := context.Background()
+	id := newAccount(t, st) // consent given
+	alcohol, sauna := behavior.BuiltinID("alcohol"), behavior.BuiltinID("sauna")
+	custom := func(name string) model.Behavior {
+		return model.Behavior{ID: uuid.New(), NameEN: name, NameDE: name, Kind: model.BehaviorYesNo, Category: "custom"}
+	}
+	rows := func() (own, choices int) {
+		t.Helper()
+		return count(t, pool, `SELECT count(*) FROM behaviors WHERE user_id=$1`, id),
+			count(t, pool, `SELECT count(*) FROM user_behaviors WHERE user_id=$1`, id)
+	}
+
+	held := currentGrant(t, st, id)
+	if held == nil {
+		t.Fatal("the account has no grant")
+	}
+	mine := custom("Late meeting")
+	if err := st.SetBehaviorsEnabledUnder(ctx, id, held, map[uuid.UUID]bool{alcohol: false}); err != nil {
+		t.Fatalf("the choice under the current grant: %v", err)
+	}
+	if _, created, err := st.SaveCustomBehaviorUnder(ctx, id, held, mine); err != nil || !created {
+		t.Fatalf("the save under the current grant: %v (created %v)", err, created)
+	}
+	if own, choices := rows(); own != 1 || choices != 2 {
+		t.Fatalf("under the current grant: %d own behaviors and %d choices, want 1 and 2", own, choices)
+	}
+
+	// Withdrawn: what the old grant admitted is refused and leaves nothing, a rename of a stored behavior included.
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	renamed := mine
+	renamed.NameEN, renamed.NameDE = "Renamed", "Umbenannt"
+	choice := st.SetBehaviorsEnabledUnder(ctx, id, held, map[uuid.UUID]bool{alcohol: true, sauna: true})
+	_, _, save := st.SaveCustomBehaviorUnder(ctx, id, held, custom("Another"))
+	_, _, rename := st.SaveCustomBehaviorUnder(ctx, id, held, renamed)
+	for name, err := range map[string]error{"the choice": choice, "a new save": save, "a rename": rename} {
+		if !errors.Is(err, ErrHealthKitConsentChanged) {
+			t.Fatalf("%s after the withdrawal: %v, want ErrHealthKitConsentChanged", name, err)
+		}
+	}
+	if own, choices := rows(); own != 1 || choices != 2 {
+		t.Fatalf("refused writes changed the rows: %d own behaviors and %d choices, want 1 and 2", own, choices)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM behaviors WHERE id=$1 AND name_en='Late meeting'`, mine.ID); n != 1 {
+		t.Fatalf("a refused rename changed the stored name")
+	}
+	if n := count(t, pool, `SELECT count(*) FROM user_behaviors WHERE user_id=$1 AND behavior_id=$2 AND NOT enabled`, id, alcohol); n != 1 {
+		t.Fatalf("a refused choice changed the stored one: %d", n)
+	}
+
+	// Granted again: the grant that admitted the earlier request is another grant and stays refused; the new one stores.
+	if err := st.GrantConsent(ctx, id, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetBehaviorsEnabledUnder(ctx, id, held, map[uuid.UUID]bool{alcohol: true}); !errors.Is(err, ErrHealthKitConsentChanged) {
+		t.Fatalf("the old grant after a regrant, the choice: %v, want ErrHealthKitConsentChanged", err)
+	}
+	if _, _, err := st.SaveCustomBehaviorUnder(ctx, id, held, custom("Another")); !errors.Is(err, ErrHealthKitConsentChanged) {
+		t.Fatalf("the old grant after a regrant, the save: %v, want ErrHealthKitConsentChanged", err)
+	}
+	current := currentGrant(t, st, id)
+	if err := st.SetBehaviorsEnabledUnder(ctx, id, current, map[uuid.UUID]bool{alcohol: true}); err != nil {
+		t.Fatalf("the choice under the new grant: %v", err)
+	}
+	if _, _, err := st.SaveCustomBehaviorUnder(ctx, id, current, renamed); err != nil {
+		t.Fatalf("the save under the new grant: %v", err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM behaviors WHERE id=$1 AND name_en='Renamed'`, mine.ID); n != 1 {
+		t.Fatalf("the save under the new grant did not rename")
+	}
+
+	// Consent not enforced: no grant, nothing checked, as SetBehaviorsEnabled and SaveCustomBehavior.
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetBehaviorsEnabledUnder(ctx, id, nil, map[uuid.UUID]bool{alcohol: false}); err != nil {
+		t.Fatalf("a nil grant, the choice: %v", err)
+	}
+	if _, created, err := st.SaveCustomBehaviorUnder(ctx, id, nil, custom("Third")); err != nil || !created {
+		t.Fatalf("a nil grant, the save: %v (created %v)", err, created)
+	}
+	if own, _ := rows(); own != 2 {
+		t.Fatalf("a nil grant: %d own behaviors, want 2", own)
+	}
+}
