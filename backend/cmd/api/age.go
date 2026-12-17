@@ -243,6 +243,7 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 	save := store.AgeWrite{
 		User: user.ID, Grant: user.Consent, BirthYear: snapshot.Profile.BirthYear, Basis: snapshot.Basis,
 		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly), Through: last.Format(time.DateOnly),
+		ReadAt: now.UTC().Truncate(time.Microsecond), // each row's computed_at (ryftage.Week)
 	}
 	// The marker a check-in delete left (users.age_rebuild_from) is cleared by this save only when it rebuilt what the
 	// delete erased. An unstored week whose window holds a day row an older model scored was evaluated on inputs that

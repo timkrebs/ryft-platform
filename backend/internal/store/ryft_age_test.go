@@ -112,12 +112,14 @@ func TestRyftAgeSaveRechecksWithoutDueWeeksAndReturnsCommittedHistory(t *testing
 }
 
 // 2026-12-17: a read during a history sync lost the lock wait to the sync's apply and answered 503. The save now
-// tries once more after a pause under one lock wait: a lock released between the two waits is saved; a withdrawal
-// that commits in that time refuses the second try (it rechecks the grant under the lock); a deadline with no room
-// for a second wait answers busy at once, never a timeout. A lock held through both waits stays ErrAgeBusy
-// (TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks' held apply lock).
+// tries once more after a pause: a lock released in the pause is saved; a withdrawal that commits in the pause refuses
+// the second try (it rechecks the grant under the lock, class 1); a newer read saved in the pause is never overwritten
+// or deleted by the older second try, and an older one is (both orders, class 2); a deadline with no room for a second
+// wait answers busy at once, never a timeout; and a lock timeout after the apply lock (a table lock) is a store error,
+// not busy. A lock held through both waits stays ErrAgeBusy (TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks).
 func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 	st, pool := testStore(t)
+	st.agePause = func() time.Duration { return ageLockWait } // the test acts inside the pause, not against a clock
 	ctx := context.Background()
 	user := uuid.New()
 	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
@@ -134,7 +136,9 @@ func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 		}
 	}
 	grant()
-	write := func() AgeWrite {
+	const week = "2026-11-29"
+	at := func(minute int) time.Time { return time.Date(2026, 11, 30, 12, minute, 0, 0, time.UTC) }
+	write := func(readAt time.Time, digest byte) AgeWrite {
 		t.Helper()
 		current, _, err := st.GetUser(ctx, user)
 		if err != nil {
@@ -145,20 +149,30 @@ func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		return AgeWrite{User: user, Grant: current.Consent, BirthYear: birth, Basis: basis, NamesAge: model.NamesProfileBody,
-			KeepFrom: "2025-12-07", Through: "2026-11-29", End: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
+			KeepFrom: "2025-12-07", Through: week, End: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC), ReadAt: readAt,
 			Weeks: []AgeWeekRow{{RyftAgeWeek: model.RyftAgeWeek{
-				WeekEnd: "2026-11-29", WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29.04, Delta: -0.96,
+				WeekEnd: week, WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29.04, Delta: -0.96,
 				Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3",
-				ComputedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
-			}, Digest: []byte{1}}}}
+				ComputedAt: readAt,
+			}, Digest: []byte{digest}}}}
 	}
-	weeks := func() int {
+	// deletion is a read that found no age for the week any more: it deletes it.
+	deletion := func(readAt time.Time) AgeWrite {
+		in := write(readAt, 0)
+		in.Weeks, in.Delete = nil, []string{week}
+		return in
+	}
+	stored := func() []byte {
 		t.Helper()
-		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&n); err != nil {
+		var digest []byte
+		err := pool.QueryRow(ctx, `SELECT inputs_digest FROM ryft_age_weeks WHERE user_id=$1 AND week_end=$2::date`, user, week).Scan(&digest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return digest
 	}
 	hold := func() pgx.Tx {
 		t.Helper()
@@ -172,66 +186,116 @@ func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 		}
 		return tx
 	}
-	// save starts the save against a held lock and returns once its first lock wait has begun.
-	save := func(sctx context.Context) <-chan error {
+	waiting := func() bool {
 		t.Helper()
-		in, done := write(), make(chan error, 1)
+		var w bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+			AND classid=7419005 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&w); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	type result struct {
+		err     error
+		history []AgeWeekRow
+	}
+	// save starts the save against a held lock. It returns once the first lock wait has begun and, with pause, once
+	// it has ended again: the save is then in its pause (or returned without one).
+	save := func(sctx context.Context, in AgeWrite, pause bool) <-chan result {
+		t.Helper()
+		done := make(chan result, 1)
 		go func() {
-			_, err := st.SaveRyftAgeWeeks(sctx, in)
-			done <- err
+			history, err := st.SaveRyftAgeWeeks(sctx, in)
+			done <- result{err, history}
 		}()
-		for deadline := time.Now().Add(5 * time.Second); ; {
-			var waiting bool
-			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
-				AND classid=7419005 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&waiting); err != nil {
-				t.Fatal(err)
+		for _, want := range []bool{true, false} {
+			if !want && !pause {
+				break
 			}
-			if waiting {
-				return done
+			for deadline := time.Now().Add(5 * time.Second); waiting() != want; time.Sleep(2 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("the save's lock wait never reached %t", want)
+				}
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("the save never waited for the apply lock")
-			}
-			time.Sleep(5 * time.Millisecond)
+		}
+		return done
+	}
+	release := func(held pgx.Tx) {
+		t.Helper()
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatal(err)
 		}
 	}
-	// Half a lock wait after the first wait ended and half a wait before the second one can end, whatever the pause.
-	between := ageLockWait + ageLockWait/2
 
+	// A lock released in the pause: the second try saves.
 	held := hold()
-	done := save(ctx)
-	time.Sleep(between)
-	if err := held.Rollback(ctx); err != nil {
-		t.Fatal(err)
+	done := save(ctx, write(at(0), 1), true)
+	release(held)
+	if r := <-done; r.err != nil || len(r.history) != 1 || !bytes.Equal(stored(), []byte{1}) {
+		t.Fatalf("a lock released in the pause: %v, %d weeks answered, stored %v", r.err, len(r.history), stored())
 	}
-	if err := <-done; err != nil || weeks() != 1 {
-		t.Fatalf("a lock released between the two waits: %v, %d weeks stored", err, weeks())
+
+	// Class 2, both orders. An older read whose second try follows a newer read's save keeps the newer row, and
+	// answers it; a newer read's second try replaces an older read's save.
+	for _, tc := range []struct {
+		name          string
+		retry, inside AgeWrite
+		want          []byte
+	}{
+		{"older retry after a newer save", write(at(1), 2), write(at(2), 3), []byte{3}},
+		{"newer retry after an older save", write(at(4), 4), write(at(3), 5), []byte{4}},
+		{"older delete after a newer save", deletion(at(5)), write(at(6), 6), []byte{6}},
+		{"newer delete after an older save", deletion(at(8)), write(at(7), 7), nil},
+	} {
+		held := hold()
+		done := save(ctx, tc.retry, true)
+		release(held)
+		if _, err := st.SaveRyftAgeWeeks(ctx, tc.inside); err != nil {
+			t.Fatalf("%s: the save inside the pause: %v", tc.name, err)
+		}
+		r := <-done
+		if r.err != nil || !bytes.Equal(stored(), tc.want) {
+			t.Fatalf("%s: %v, stored %v, want %v", tc.name, r.err, stored(), tc.want)
+		}
+		if tc.want != nil && (len(r.history) != 1 || !bytes.Equal(r.history[0].Digest, tc.want)) {
+			t.Fatalf("%s: the answer must be the committed row: %+v", tc.name, r.history)
+		}
 	}
 
 	// Class 1: the second try rechecks the grant under the lock.
 	held = hold()
-	done = save(ctx)
-	time.Sleep(between)
+	done = save(ctx, write(at(9), 8), true)
 	if err := revokeConsent(ctx, held, user); err != nil {
 		t.Fatal(err)
 	}
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; !errors.Is(err, ErrAgeConsentChanged) || weeks() != 0 {
-		t.Fatalf("a withdrawal during the pause: %v, %d weeks stored", err, weeks())
+	if r := <-done; !errors.Is(r.err, ErrAgeConsentChanged) || stored() != nil {
+		t.Fatalf("a withdrawal in the pause: %v, stored %v", r.err, stored())
 	}
 	grant()
 
-	// No room in the deadline for a second wait: busy at once, not a timeout.
+	// No room in the deadline for the pause and a second wait: busy at once, not a timeout.
 	held = hold()
-	sctx, cancel := context.WithTimeout(ctx, between)
+	sctx, cancel := context.WithTimeout(ctx, ageLockWait+ageLockWait/2)
 	defer cancel()
-	if err := <-save(sctx); !errors.Is(err, ErrAgeBusy) || weeks() != 0 {
-		t.Fatalf("a deadline with no room for a second wait: %v, %d weeks stored", err, weeks())
+	if r := <-save(sctx, write(at(10), 9), false); !errors.Is(r.err, ErrAgeBusy) || stored() != nil {
+		t.Fatalf("a deadline with no room for a second wait: %v, stored %v", r.err, stored())
 	}
-	if err := held.Rollback(ctx); err != nil {
+	release(held)
+
+	// A lock timeout after the apply lock is not busy: a table lock that blocks the week's insert is a store error.
+	table, err := pool.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() { _ = table.Rollback(ctx) }()
+	if _, err := table.Exec(ctx, `LOCK TABLE ryft_age_weeks IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveRyftAgeWeeks(ctx, write(at(11), 10)); err == nil || errors.Is(err, ErrAgeBusy) {
+		t.Fatalf("a lock timeout on the week's insert: %v, want a store error", err)
 	}
 }
 
