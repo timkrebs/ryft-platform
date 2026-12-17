@@ -21,6 +21,25 @@ App evidence is at app commit `8e10a9fe`.
 it: an import not yet sent is in the export in full (§9, DE), and "what became of them" refers to the plans and
 workouts (§3 logs, EN). It also found no erasure runbook: gap 9 in `api-check.md`.
 
+## security-privacy-reviewer: the text after the owner's answers, at `141b888b`
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | blocker | §7 says no drink times are sent, but every event carries the time of the action | fixed |
+| 2 | blocker | §9 still has the `[OWNER: …]` marker | open on purpose, the owner's answer; the publishing PR's tests fail until it is gone |
+| 3 | blocker | §8's erasure is not in the code | the erasure PR, before the text is in force |
+| 4 | should fix | §5 gives no purpose for drinks | fixed |
+| 5 | should fix | §3: after a sign-out the app may not find its Apple Health entries | fixed; the app change must confirm it |
+| 6 | should fix | §3 drops the 2026-12-17 text's notes and links of earlier imports | fixed |
+| 7 | nit | §6: a sampled trace can hold a tag ID; §3: version numbers are stored with a drink | fixed |
+
+**For the lawyer.** Do the analytics events about drinks need Art. 9 consent next to Art. 6(1)(a)? Imported training
+rests on Art. 9 consent and training logged in RYFT on the contract, though both can hold a body weight. After a
+withdrawal, imports and drinks stay until the user asks (Art. 17(1)(b)), and the app still reads other apps' water and
+can use the weight on the phone.
+
+**Not checked.** The app's code: whether "the app's last 20 requests" in a problem report can contain a tag ID.
+
 ## code-reviewer: the diff and the API check
 
 | # | Severity | Finding | Evidence | Outcome |
