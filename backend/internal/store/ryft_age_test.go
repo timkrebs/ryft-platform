@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -107,6 +108,130 @@ func TestRyftAgeSaveRechecksWithoutDueWeeksAndReturnsCommittedHistory(t *testing
 	}
 	if _, err := st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeBirthYearChanged) {
 		t.Fatalf("a birth year corrected after the read: %v", err)
+	}
+}
+
+// 2026-12-17: a read during a history sync lost the lock wait to the sync's apply and answered 503. The save now
+// tries once more after a pause under one lock wait: a lock released between the two waits is saved; a withdrawal
+// that commits in that time refuses the second try (it rechecks the grant under the lock); a deadline with no room
+// for a second wait answers busy at once, never a timeout. A lock held through both waits stays ErrAgeBusy
+// (TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks' held apply lock).
+func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	birth, maxHR := 1996, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &birth}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	grant := func() {
+		t.Helper()
+		if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant()
+	write := func() AgeWrite {
+		t.Helper()
+		current, _, err := st.GetUser(ctx, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		basis, err := ageProfileOf(ctx, pool, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return AgeWrite{User: user, Grant: current.Consent, BirthYear: birth, Basis: basis, NamesAge: model.NamesProfileBody,
+			KeepFrom: "2025-12-07", Through: "2026-11-29", End: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
+			Weeks: []AgeWeekRow{{RyftAgeWeek: model.RyftAgeWeek{
+				WeekEnd: "2026-11-29", WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29.04, Delta: -0.96,
+				Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3",
+				ComputedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+			}, Digest: []byte{1}}}}
+	}
+	weeks := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	hold := func() pgx.Tx {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	// save starts the save against a held lock and returns once its first lock wait has begun.
+	save := func(sctx context.Context) <-chan error {
+		t.Helper()
+		in, done := write(), make(chan error, 1)
+		go func() {
+			_, err := st.SaveRyftAgeWeeks(sctx, in)
+			done <- err
+		}()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			var waiting bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+				AND classid=7419005 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				return done
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the save never waited for the apply lock")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	// Half a lock wait after the first wait ended and half a wait before the second one can end, whatever the pause.
+	between := ageLockWait + ageLockWait/2
+
+	held := hold()
+	done := save(ctx)
+	time.Sleep(between)
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || weeks() != 1 {
+		t.Fatalf("a lock released between the two waits: %v, %d weeks stored", err, weeks())
+	}
+
+	// Class 1: the second try rechecks the grant under the lock.
+	held = hold()
+	done = save(ctx)
+	time.Sleep(between)
+	if err := revokeConsent(ctx, held, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrAgeConsentChanged) || weeks() != 0 {
+		t.Fatalf("a withdrawal during the pause: %v, %d weeks stored", err, weeks())
+	}
+	grant()
+
+	// No room in the deadline for a second wait: busy at once, not a timeout.
+	held = hold()
+	sctx, cancel := context.WithTimeout(ctx, between)
+	defer cancel()
+	if err := <-save(sctx); !errors.Is(err, ErrAgeBusy) || weeks() != 0 {
+		t.Fatalf("a deadline with no room for a second wait: %v, %d weeks stored", err, weeks())
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

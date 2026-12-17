@@ -6365,7 +6365,8 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
   stack, `service`, `route`, `status`, release and count. For the cause, find the `request failed` or
   `panic` line in Cloud Logging by service, route and time (Sentry has no request id). Sentry reports
   panics and 5xx answers, excluding probes and expected 503s from startup, signing-key warm-up,
-  key refresh throttling and load shedding. 4xx responses send no events. Traces require successful
+  key refresh throttling, load shedding and a RYFT Age save that lost a race (`busy`, `birth_year_changed`,
+  `profile_changed`; OBSERVABILITY → `ryft age weeks not saved`). 4xx responses send no events. Traces require successful
   authentication or provider verification. Expected 503s send no traces. The async transport queues
   events during requests and flushes at shutdown.
   See [D388](DECISIONS.md#d388--sentry-for-the-go-services-shipped-off-what-it-may-carry-2026-12-07).

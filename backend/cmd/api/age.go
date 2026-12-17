@@ -78,8 +78,8 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 	// the grant, the adult rule and the profile (a withdrawal or a correction may have committed during the read) and
 	// returns the committed history (Codex round 1, #293). The save outlives a client that hangs up and ends after
 	// the budget, so a disconnect is not a failed write. It holds the response: a slow database delays it by up to the
-	// budget (the lock wait is 500 ms inside it), and a save that runs out of budget is an ERROR line (reason
-	// timeout), not a cancel.
+	// budget (inside it: a 500 ms lock wait, and when that is lost a pause under 500 ms and one more lock wait), and
+	// a save that runs out of budget is an ERROR line (reason timeout), not a cancel.
 	sctx, cancel := httpx.Detach(ctx, h.ageBudget())
 	committed, err := h.st.SaveRyftAgeWeeks(sctx, save)
 	cancel()
@@ -118,6 +118,11 @@ func ageWithCommittedHistory(headline model.RyftAge, committed []store.AgeWeekRo
 // grant, `unavailable` for a birth year that now fails the adult rule, else 503 with a fixed text (busy, a birth
 // year or profile that changed during the read, a timeout: the next read computes it again). One line with a closed
 // reason, never the error.
+//
+// The 503s of a race the save lost by design are marked expected, so Sentry files no event for them: busy (another
+// writer kept the account's apply lock through both lock waits, as a history sync does; 2026-12-17) and a birth
+// year or profile that a PATCH changed between the read and the save. Each is a WARN line, and the next read answers.
+// A timeout (the save's own budget ran out: a slow database), an error and a cancel stay unexpected.
 func (h *handler) ageSaveFailed(ctx context.Context, w http.ResponseWriter, r *http.Request, err error) {
 	reason, level := ageWriteFailure(err)
 	h.log.Log(ctx, level, "ryft age weeks not saved", "reason", reason)
@@ -127,9 +132,18 @@ func (h *handler) ageSaveFailed(ctx context.Context, w http.ResponseWriter, r *h
 	case errors.Is(err, store.ErrAgeNotAdult):
 		ageUnavailable(w)
 	default:
+		if ageRaceLost(err) {
+			httpx.MarkExpectedUnavailable(r)
+		}
 		w.Header().Set("Retry-After", "5")
 		httpx.WriteError(w, http.StatusServiceUnavailable, "RYFT Age is temporarily unavailable")
 	}
+}
+
+// ageRaceLost reports the save failures that are a concurrent writer winning, not a fault in the route.
+func ageRaceLost(err error) bool {
+	return errors.Is(err, store.ErrAgeBusy) || errors.Is(err, store.ErrAgeBirthYearChanged) ||
+		errors.Is(err, store.ErrAgeProfileChanged)
 }
 
 func ageUnavailable(w http.ResponseWriter) {

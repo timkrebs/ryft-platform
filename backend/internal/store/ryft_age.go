@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -385,13 +386,41 @@ type AgeWrite struct {
 	ClearRebuild bool
 }
 
+// ageLockWait is how long one save transaction waits for lockApply (its lock_timeout) before it gives up as busy.
+const ageLockWait = 500 * time.Millisecond
+
 // SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). The route runs it before every answer that holds
 // a health value, also when no week is due. Under lockApply it rechecks the grant, the adult rule with the current
 // birth year and the profile the weeks were computed from; then it sends every upsert and the delete in one round
 // trip (only when there is something to write), so the lock is not held across one trip per week, and reads the
 // history back in the same transaction: the route answers with committed weeks only. On any error the route sends
 // no health value: a withdrawal or a birth-year correction may have committed during its read (Codex round 1, #293).
+//
+// A save that loses its lock wait (a sync's apply holds the lock for one page, 2026-12-17) tries once more after a
+// pause drawn from [0, ageLockWait), when ctx leaves room for the pause and a second full lock wait; else it is
+// ErrAgeBusy at once, never a timeout. The second try is a new transaction that runs every recheck again under the
+// lock, so a withdrawal, a birth-year correction or a PATCH that commits during the pause refuses it as it would the
+// first; the upserts are idempotent (D100).
 func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow, error) {
+	history, err := s.saveRyftAgeWeeks(ctx, in)
+	if !errors.Is(err, ErrAgeBusy) {
+		return history, err
+	}
+	pause := rand.N(ageLockWait) //nolint:gosec // spread, not secrecy
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < pause+ageLockWait {
+		return nil, ErrAgeBusy
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ErrAgeBusy
+	case <-timer.C:
+	}
+	return s.saveRyftAgeWeeks(ctx, in)
+}
+
+func (s *Store) saveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow, error) {
 	batch := &pgx.Batch{}
 	for _, row := range in.Weeks {
 		// The rule holds for every stored week (the CHECK at 18 is only the legal floor under it).
@@ -411,7 +440,7 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow
 	}
 	var history []AgeWeekRow
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, ageLockWait.Milliseconds())); err != nil {
 			return err
 		}
 		current, err := consentUnderLock(ctx, tx, in.User)
