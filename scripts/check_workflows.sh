@@ -61,6 +61,9 @@
 #      'true' (no top-level ||), and no other job of deploy.yml names `firebase ... deploy`;
 #   8. only ci.yml defines a job with the id or name `ci-ok`: deploy.yml reads the ci-ok job of
 #      ci.yml's own run, and another job of that name would read as that check.
+#   9. ci.yml's secrets job has at least one Docker run, create or pull command, each using a
+#      digest-pinned Gitleaks image from ghcr.io. The job has no containers, services, Docker
+#      action steps or Docker Hub references.
 # Comments are gone after parsing. Without yq it fails (exit 2): a check that cannot read the
 # files must not pass them. Usage: scripts/check_workflows.sh [workflow-dir]  (default .github/workflows)
 set -euo pipefail
@@ -77,7 +80,7 @@ files=("$dir"/*.yml "$dir"/*.yaml)
 [ "${#files[@]}" -gt 0 ] || { echo "check_workflows: no workflows in $dir" >&2; exit 2; }
 
 read -r -d '' PY <<'PYEOF' || true
-import json, re, sys
+import json, re, shlex, sys
 
 fname, base = sys.argv[1], sys.argv[2]
 is_ci = base == "ci.yml"
@@ -351,6 +354,49 @@ def job_steps(job):
 
 def step_label(n, s):
     return f"step {n}" + (f" ({s['name']})" if isinstance(s, dict) and isinstance(s.get("name"), str) else "")
+
+# 9. ci.yml's Gitleaks image
+def docker_image_operand(command, args):
+    try:
+        tokens = iter(shlex.split(args))
+    except ValueError:
+        return None
+    no_value = {"--rm", "-i", "-t", "-it", "-d", "--init", "--read-only", "--privileged"}
+    for token in tokens:
+        if token == "--":
+            return next(tokens, None)
+        if not token.startswith("-"):
+            return token
+        if command == "pull" or token in no_value or (token.startswith("--") and "=" in token):
+            continue
+        next(tokens, None)
+    return None
+
+if is_ci:
+    tag = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+    pinned = re.compile(rf"ghcr\.io/gitleaks/gitleaks:{tag}@sha256:[0-9a-fA-F]{{64}}")
+    # Keep quoted and escaped shell separators inside arguments. A command with malformed
+    # arguments still matches, with an empty argument capture that fails the image check.
+    shell_word = r"""(?:[^ \t\n'"\\;&|<>()]|'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\\.)+"""
+    docker_commands = re.compile(
+        r"\bdocker[ \t]+(?:(?:container|image)[ \t]+)?(run|create|pull)(?=[ \t\n;&|<>()]|$)"
+        rf"((?:[ \t]+(?!#){shell_word})*(?=[ \t]*(?:[\n;&|<>()]|$)|[ \t]+#))?"
+    )
+    secrets_job = jobs.get("secrets") or {}
+    steps = job_steps(secrets_job) or []
+    runs = "\n".join(
+        step["run"].replace("\\\n", "") for step in steps if isinstance(step.get("run"), str)
+    )
+    commands = docker_commands.findall(runs)
+    docker_hub = re.compile(r"docker\.io|zricethezav", re.I)
+    if (
+        not commands
+        or "container" in secrets_job or "services" in secrets_job
+        or any(isinstance(step.get("uses"), str) and step["uses"].startswith("docker://") for step in steps)
+        or docker_hub.search(runs) or docker_hub.search(json.dumps(secrets_job))
+        or not all(pinned.fullmatch(docker_image_operand(command, args) or "") for command, args in commands)
+    ):
+        fail("ci.yml's secrets job must name only a digest-pinned ghcr.io/gitleaks/gitleaks image in its scan step")
 
 if is_deploy:
     on = wf.get("on")

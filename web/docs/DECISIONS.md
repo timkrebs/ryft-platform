@@ -1015,8 +1015,33 @@ review. A second Direction root layout serves `/preview/de/beta` with `lang="de"
 link. The Direction shell uses the existing locale link rules and translates the shell labels the German
 page needs. Both previews follow D33's staging rules.
 
+**Settled in step 7 (2026-12-16, by the lead under the owner's rule D9).**
+`/preview/science` renders the live page's own `content/science/en.mdx`, so the two templates cannot drift; the
+Direction route alone maps its tables, formulas and prose onto the Direction parts and writes the name as "RYFT".
+The model version comes from that file's front matter (`content/science/meta.json`, named in the owner's text and
+in `web/CLAUDE.md`, does not exist; `tests/science.test.ts` pins the front matter to `docs/SCORING.md`). The
+Recovery weights table gets the drawn bars, sized from the table's own numbers. A check of every number against
+`docs/SCORING.md` found seven sentences out of date or loose (the calibrating rule, sex for Strain now that
+privacy 2026-12-17 names it, late data rescoring later days, "an early sign of illness", "curves" that are
+partly published, the re-written workout copy); they were corrected in `en.mdx`, so live `/science` changes with
+the next deploy. The usual range per driver (platform D437) is stated in "Baselines and calibration" as
+`docs/SCORING.md` words it. The page is English only (web D27). The preview navigation, footer and landing link to
+`/preview/science`; live pages do not.
+
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).
+
+**Settled in step 8 (2026-12-16, by the lead under the owner's rule D9).**
+The Direction documents are staged at `/preview/privacy` and `/preview/terms` with all their English version
+permalinks, plus `/preview/impressum`, `/preview/support` and `/preview/licenses`. German privacy, terms,
+Impressum and Support are served only at their version permalinks under `/preview/de/`, so the drafts follow
+the live publication rule. Licences are English only (web D27). The legal body renders the live MDX without
+a text transform, and a built-site test compares it with the live pages. The meta card uses the live strings,
+including the in-force line, without the reference's separate “Status” label. Every document has an “On this
+page” card, which the references show only on Support. In-text links to staged documents point into the preview
+after applying the live German link rules. The shared footer continues to link to the live documents until
+the shell is next touched (#420 changes the shell). The licences page keeps the Satoshi and photograph lines
+until the switch, when the owner decides whether to remove them.
 
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 

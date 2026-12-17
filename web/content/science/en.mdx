@@ -20,7 +20,7 @@ A watch, a ring and the iPhone can all write the same kind of data to Apple Heal
 
 Hours rather than days, because a watch charges for an hour and the phone's samples are all there is for that hour. Within an hour where both recorded, the denser source is the one that was worn. A phone that only logs time in bed always loses to a tracker that measured sleep. A heart rate of 0 is a missing reading, never a measured one, and two readings at the same moment count once, the higher.
 
-When a watch and a second tracker record the same workout, it is shown once, and a copy that a tracker re-wrote is merged into one.
+When a watch and a second tracker record the same workout, it is shown once, and when a tracker re-writes a workout, only the newest copy is kept.
 
 HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
 
@@ -38,8 +38,10 @@ In words: the distance from your 30-day average, measured in your usual spread.
 
 - HRV is compared in log space, because it is log-normally distributed: the baseline is a geometric mean.
 - For resting heart rate and respiratory rate, higher is worse, so their z-score is flipped.
-- With fewer than 7 days of history the day is marked **calibrating**, and typical population spreads stand in for yours: 0.18 for ln HRV, 3.5 bpm for resting heart rate, 1.0 breaths per minute for respiratory rate.
+- While your last 30 days hold fewer than 7 nights with an HRV, or fewer than 7 days with a resting heart rate of their own, the day is marked **calibrating**, and typical population spreads stand in for yours: 0.18 for ln HRV, 3.5 bpm for resting heart rate, 1.0 breaths per minute for respiratory rate.
 - The HRV and resting-heart-rate baselines a day was scored against are stored with that day, so trends and insights compare against exactly what Recovery used.
+
+**Usual range.** For each driver of a day (HRV, resting heart rate, sleep performance, respiratory rate and the previous day's strain), the platform also works out your usual range, so the app can say whether a value is below, within or above it. The range runs from the 20th to the 80th percentile of your own values over the 30 calendar days before that day (for strain, the 30 days before the previous day), so a single unusual night or a long-haul flight barely moves it. It needs at least 14 usable days; with fewer there is no range and no comparison. A resting heart rate carried over from the previous day counts neither as the day's value nor in the range. Nights with time in bed only are left out of the sleep-performance range, though such a night is still compared with it. The value and its bounds are compared as displayed (whole numbers, one decimal for strain and respiratory rate), and a value equal to a bound is within. The range is worked out when the day is read: it changes no stored score and no model version.
 
 <h2 id="recovery">Recovery (1–100)</h2>
 
@@ -56,7 +58,7 @@ Last night's sleep performance (0–100, see [Sleep](#sleep)) enters when sleep 
 | Heart rate variability (ln) | 0.45 | higher is better |
 | Resting heart rate | 0.25 | lower is better |
 | Sleep performance | 0.25 | higher is better |
-| Respiratory rate | 0.05 | higher is worse, an early sign of illness |
+| Respiratory rate | 0.05 | higher is worse |
 
 A missing signal drops out and the remaining weights are renormalised. Bands: **67–100** green, **34–66** yellow, **1–33** red.
 
@@ -83,7 +85,7 @@ Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute 
 
 <Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, ryft uses the midpoint of the two for everyone, 0.75 and 1.795: ryft's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
+The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only when both the privacy policy in force and the version you agreed to name it for strain; 2026-12-17 is the first that does. Otherwise, and whenever sex is unspecified, ryft uses the midpoint of the two for everyone, 0.75 and 1.795: ryft's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex, or a change to the consent that lets it count, does not rescore past days by itself. Each sample credits up to 5 minutes.
 
 | Day | Male | Female | Midpoint |
 | --- | --- | --- | --- |
@@ -157,8 +159,8 @@ The model has a version, year.month.n, currently **2026.12.4**. Scoring writes i
 
 - ryft is a wellness app, not a medical device. Its scores are estimates from consumer sensors, not a diagnosis, and they make no decisions about you.
 - They are only as good as what your watch or ring writes to Apple Health. Devices measure HRV and sleep stages differently, so switching devices can shift your numbers until your baseline catches up.
-- The first 7 nights use population spreads and are marked calibrating.
+- Until your last 30 days hold 7 nights with an HRV and 7 days with a resting heart rate of their own, the scores use population spreads and are marked calibrating. Without an HRV source, that state does not end.
 - Until you enter your birth year or a measured maximum, Strain assumes a maximum heart rate of 190, which can over- or understate your load.
-- Data that reaches Apple Health late, for example from a watch that syncs later, is scored with the next sync, so a day's numbers can still change that day.
+- Data that reaches Apple Health late, for example from a watch that syncs later, is scored with the next sync, so a day's numbers, and those of the days after it, can still change.
 - Habit effects are associations in your own data, with an interval, not causes.
-- The weights, curves and bands are ryft's own starting points, not published reference values.
+- The weights, the logistic curve, the scales and the bands are ryft's own starting points, not published reference values.
