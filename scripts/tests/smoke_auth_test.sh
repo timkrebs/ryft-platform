@@ -1030,7 +1030,8 @@ case "$method $host $path" in
   "GET api.fake.test /v1/me")   # without a token (no -f): 401; the contract check's read: the K1 fields
     if [ -n "$fail" ]; then body=${FAKE_K1:-'{"goal_detail": null, "focus_metrics": []}'}; else status=401; fi ;;
   "GET api.fake.test /v1/me/sync")
-    status=${FAKE_K3_STATUS:-200}
+    status=${FAKE_K3_STATUS:-200}   # FAKE_K3_RESETS=n: the first n requests die like a reset connection (curl's 56)
+    if [ "$(grep -c '/v1/me/sync$' "$CURL_LOG")" -le "${FAKE_K3_RESETS:-0}" ]; then exit 56; fi
     body=${FAKE_K3:-'{"import_coverage": {"from": null, "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true}}'} ;;
   "GET ingest.fake.test /v1/sync") status=404 ;;
   "GET api.fake.test /v1/config") body="{\"privacy_policy_version\": \"$FAKE_POLICY\"}" ;;
@@ -1107,6 +1108,11 @@ smoke_fake FAKE_K1='{"goal_detail": "S3CRET", "focus_metrics": ["S3CRET", "rhr"]
 grep -qxF '→ contract fields: goal_detail, focus_metrics; score.drivers with usual; import_coverage' "$tmp/run.out"
 # The optional drivers read: absent twice, then served, passes (poll + two reads); absent for good fails below.
 smoke_fake FAKE_K2_LATE=3 || { echo 'a late score.drivers failed the smoke' >&2; cat "$tmp/run.out" >&2; exit 1; }
+# A reset connection, twice, then an answer: passes, and the line names only the fields. Three times fails.
+smoke_fake FAKE_K3_RESETS=2 || { echo 'two reset connections failed the smoke' >&2; cat "$tmp/run.out" >&2; exit 1; }
+grep -qxF '→ contract fields: goal_detail, focus_metrics; score.drivers (empty, so no usual to read); import_coverage' "$tmp/run.out"
+smoke_fake FAKE_K3_RESETS=3 && { echo 'smoke-prod passed with three reset connections' >&2; exit 1; }
+grep -qF '✗ smoke-prod: contract, GET /v1/me/sync: the request failed' "$tmp/run.out"
 # A field that is missing or has another type fails the smoke (so the deploy rolls back) and is named, without a value.
 coverage='"from": null, "to": null, "sleep_nights": 0, "workouts": 0'
 contract_fails() {  # the expected text after "contract, ", then NAME=value...
