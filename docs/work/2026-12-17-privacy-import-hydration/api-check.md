@@ -75,6 +75,8 @@ per feature. The policy in force (`PRIVACY_POLICY_VERSION`) **and** the account'
    newer German draft exists, the alias keeps redirecting to English.
 8. **Stale docs.** `docs/API.md` calls hydration "not served yet"; `docs/OPERATIONS.md` says `train.import` is on for
    everyone since 2026-11-22.
+9. **No runbook for erasure by email.** §8 promises to erase health data within one month after a withdrawal, without
+   deleting the account. The draft adds drinks and stickers to it. A search of `docs/OPERATIONS.md` found no procedure.
 
 ## Live check for the owner, after the new version is in force
 

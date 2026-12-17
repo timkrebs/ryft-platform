@@ -17,6 +17,10 @@ App evidence is at app commit `8e10a9fe`.
 | 9 | nit | §8: the sync row also holds the time of the last save | `0104_hydration.sql:12` | fixed |
 | 10 | nit | §3 logs: EN and DE differ on the days an import logs | `train_import.go:572` | fixed |
 
+**Re-check at `5167fd99`.** All ten are resolved and no blocker is open. Two wording nits came up and were fixed after
+it: an import not yet sent is in the export in full (§9, DE), and "what became of them" refers to the plans and
+workouts (§3 logs, EN). It also found no erasure runbook: gap 9 in `api-check.md`.
+
 ## code-reviewer: the diff and the API check
 
 | # | Severity | Finding | Evidence | Outcome |
