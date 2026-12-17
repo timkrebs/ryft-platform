@@ -466,7 +466,7 @@ func (r *service) start(ctx context.Context) (err error) {
 		r.logSetup(ctx, "otlp config", err)
 		return err
 	}
-	if r.sentry, r.flushSentry, err = sentryx.Init(r.s.Name); err != nil {
+	if r.sentry, r.flushSentry, err = sentryx.Init(ctx, r.s.Name, r.log); err != nil {
 		r.logSetup(ctx, "sentry config", err)
 		return err
 	}
