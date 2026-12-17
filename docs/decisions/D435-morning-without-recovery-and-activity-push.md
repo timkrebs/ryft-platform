@@ -64,19 +64,33 @@ day data: steps, heart-rate minutes, active energy or a workout.
   undelivered claim over (of two takers one wins); a held or settled claim is never taken over, so a send in flight
   is never repeated. `NoNightCandidates` lists an undelivered day again even after its night arrived, so a scored
   event that met the morning check's claim and gave way still gets its alert: the next tick (or the day's next scored
-  event) sends the scored morning, once. A gate's hold (push flag off) still deletes the claim, as before.
+  event) sends the scored morning, once, worded as the event would (the brief prompt where the brief is served).
+  APNs answering 429 or 5xx on every device, and every device's binding changed before the send, count as no
+  delivery too (undelivered), not as a settled send. A gate's hold (push flag off) still deletes the claim, as
+  before. A grant made after the claim (a withdrawal and a new grant) does not list it again.
 - *The day is re-read under the claim* (S4). `MorningScore` reports `NoNight` (no night, with day data); a day emptied
   between the check's read and its claim sends nothing (`stale`) and stays undelivered for a later tick.
 - *Consent at the send for sessions* (class 1). `SESSION_SCORED` and `PR` take `HoldHealthPushBinding` too: a
   withdrawal after the event was read stops the push before the next device; the event is not failed (no retry
-  storm) and the claim stays, so a later grant does not replay it.
+  storm) and the claim stays, so a later grant does not replay it. Every health delivery now keeps the grant its
+  first device saw and requires it for the later devices and resends, so a withdrawal and a new grant between two
+  devices stop the rest.
 - *A failed give-back is retried* (S2). A release or undelivered mark that fails is logged as `release claim` with
-  the category alone (no account, request or day: class 8) and tried again at the start of the next morning check.
-  Notify runs one instance at `minScale` 0, so a restart before that tick loses the retry; the line remains.
+  the category and the error's class or SQLSTATE alone (no account, request, day or error text: class 8) and tried
+  again at the start of the next morning check (`store.RetryGiveback`), which touches the claim only while it is
+  still the held, unsettled one from before the failure (`devices = 0`, `sent_at` not after it). A first attempt
+  that did land, a takeover and a settlement since are left alone, so a retry never reopens an alert. A guardrail's
+  release is not retried (D361, security review R2). Notify runs one instance at `minScale` 0, so a restart before
+  that tick loses the retry; the line remains.
 
 Left as residuals: the duplicate-then-folded workout (S1) needs the fold to keep `duplicate_of` (ingest, another code
 path); quiet hours that end in the last tick period before 21:00 (C9) need the tick period as a number in notify,
-which is the head architect's to give (and an in-memory "previous tick" does not survive `minScale` 0).
+which is the head architect's to give (and an in-memory "previous tick" does not survive `minScale` 0). From the
+hardening's reviews: a lost APNs response (the request may have arrived) counts as no delivery, so the alert can come
+twice (C5, as on `main`: closing it would lose more mornings than it saves, the owner's call); the day can still
+empty in the milliseconds between the read under the claim and the first device's hold (closing it means reading the
+day under scoring's write lock); an absent `push.enabled` sends and a flag hold deletes the claim (D416, as on `main`);
+push log lines other than `release claim` carry the account from the context (C3, an account-wide logging decision).
 
 **Index.** None at today's size: the check runs once per 15-minute tick over three days of `daily_scores` (a seq scan
 of a beta-sized table) and filters by the primary keys of `push_tokens`, `consents` and `notifications_sent`. A

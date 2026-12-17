@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
@@ -168,7 +169,7 @@ func TestFailedGiveBackIsLoggedWithoutTheAccountAndRetriedByTheNextTick(t *testi
 		}
 	}
 	if line == "" || !strings.Contains(line, `"category":"MORNING_SCORE"`) || strings.Contains(line, st.recipient.ID.String()) ||
-		strings.Contains(line, day) || strings.Contains(line, "request_id") {
+		strings.Contains(line, day) || strings.Contains(line, "request_id") || strings.Contains(line, "db down") {
 		t.Fatalf("the failed give-back's line names the category alone: %q", line)
 	}
 
@@ -183,5 +184,125 @@ func TestFailedGiveBackIsLoggedWithoutTheAccountAndRetriedByTheNextTick(t *testi
 	_ = s.CheckMorning(ctx)
 	if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
 		t.Fatalf("the next tick recovers the claim and sends once: %+v", a)
+	}
+}
+
+// Fix round (code review R1, Codex X1; class 4): the give-back did land, only its answer was lost. A scored event
+// then takes the undelivered claim over and sends it. The next tick's retry must not reopen the settled claim.
+func TestRetriedGiveBackNeverReopensANewerClaim(t *testing.T) {
+	day := "2026-12-15"
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
+	rec, ready := 71, 69
+	s, st, ap := service(at(11, 0), model.NotificationPrefs{})
+	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+	st.morning = store.Morning{NoNight: true}
+	st.releaseErr, st.releaseLands = errors.New("reply lost"), true
+	ap.down = true
+	_ = s.CheckMorning(t.Context())
+	if !st.undelivered[key(day, model.NotifyMorningScore)] || len(s.givebacks) != 1 {
+		t.Fatalf("the mark landed and its retry is queued: %v %v", st.undelivered, s.givebacks)
+	}
+
+	st.mu.Lock()
+	st.releaseErr, st.releaseLands = nil, false
+	st.morning, st.nightArrived = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}, true
+	st.mu.Unlock()
+	ap.mu.Lock()
+	ap.down = false
+	ap.mu.Unlock()
+	s.Now = func() time.Time { return at(11, 5) }
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return at(11, 15) }
+	_ = s.CheckMorning(t.Context())
+	_ = s.CheckMorning(t.Context())
+	if a := alertsOf(t, ap); len(a) != 2 {
+		t.Fatalf("one morning per device, not a second after the retry: %d", len(a))
+	}
+	if st.held()[key(day, model.NotifyMorningScore)] != 2 || len(s.givebacks) != 0 {
+		t.Fatalf("the settled claim stays, the retry is done: %v %v", st.claims, s.givebacks)
+	}
+}
+
+// Fix round (Codex X2; class 1): a withdrawal and a new grant between the first and the second device stop the
+// rest of the delivery: the new grant never sends what was queued under the withdrawn one. No retry storm.
+func TestNewGrantBetweenDevicesStopsTheDelivery(t *testing.T) {
+	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
+	ended, strain := now.Add(-20*time.Minute), 11.2
+	paths := map[string]func(*Service, *fakeStore) error{
+		"session": func(s *Service, st *fakeStore) error {
+			st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain}
+			return s.Handle(t.Context(), events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: st.recipient.ID,
+				SessionID: uuid.New(), Day: "2026-10-19"}})
+		},
+		"scored morning": func(s *Service, st *fakeStore) error {
+			s.Now = func() time.Time { return time.Date(2026, 10, 19, 8, 0, 0, 0, berlin) }
+			return s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: "2026-10-19"}})
+		},
+	}
+	for name, send := range paths {
+		s, st, ap := service(now, model.NotificationPrefs{})
+		st.regrantAt = 2
+		if err := send(s, st); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := len(alertsOf(t, ap)); got != 1 {
+			t.Fatalf("%s: %d alerts, want the first device's only", name, got)
+		}
+	}
+}
+
+// Fix round (Codex X4; classes 3 and 6): APNs answers 503 on every device, or every device's binding changed since
+// the read: nobody was alerted, so the morning alert stays undelivered and the next tick sends it once.
+func TestMorningAlertSurvivesAPNsBusyAndChangedBindings(t *testing.T) {
+	day := "2026-12-15"
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
+	for _, failure := range []string{"503 on every device", "every binding changed"} {
+		s, st, ap := service(at(11, 0), model.NotificationPrefs{})
+		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+		st.morning = store.Morning{NoNight: true}
+		if failure == "503 on every device" {
+			ap.refuse, ap.status = true, 503
+		} else {
+			for _, tok := range st.recipient.Tokens {
+				st.move(tok.Token)
+			}
+		}
+		_ = s.CheckMorning(t.Context())
+		if !st.undelivered[key(day, model.NotifyMorningScore)] {
+			t.Fatalf("%s: the claim stays undelivered: %v %v", failure, st.claims, st.undelivered)
+		}
+		before := len(alertsOf(t, ap))
+		ap.mu.Lock()
+		ap.refuse = false
+		ap.mu.Unlock()
+		st.mu.Lock()
+		st.moved = nil // the renewed registrations
+		st.mu.Unlock()
+		s.Now = func() time.Time { return at(11, 15) }
+		_ = s.CheckMorning(t.Context())
+		_ = s.CheckMorning(t.Context())
+		if got := len(alertsOf(t, ap)) - before; got != 2 {
+			t.Fatalf("%s: the next tick sends it once per device: %d", failure, got)
+		}
+	}
+}
+
+// Fix round (code review R3; class 10): the scored morning a tick sends in place of the event that gave way is
+// worded as the event would word it, the brief prompt for an account the brief is served to.
+func TestTickSendsTheScoredMorningWithTheBriefWording(t *testing.T) {
+	day := "2026-12-15"
+	rec, ready := 71, 69
+	s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
+	s.Coach = &coach.Coach{Policy: pushPolicy()}
+	st.flags = []model.FeatureFlag{{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{st.recipient.ID}}}
+	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+	st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+	if err := s.CheckMorning(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Your brief for today is ready." {
+		t.Fatalf("%+v", a)
 	}
 }

@@ -226,6 +226,101 @@ func TestUndeliveredMorningClaimAsNotify(t *testing.T) {
 	}
 }
 
+// Fix round of the hardening (code review R1, Codex X1 and X2), as ryft_notify: a retried give-back touches only
+// the held, unsettled claim from before its failure; and an undelivered morning claim is not listed again under a
+// grant made after it (a withdrawal and a new grant).
+func TestRetryGivebackAndRegrantAsNotify(t *testing.T) {
+	st, pool, a, _ := pushAccounts(t)
+	ctx := context.Background()
+	ns := asNotify(t, pool)
+	day := "2026-12-15"
+	now := time.Date(2026, 12, 15, 10, 30, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RegisterPushToken(ctx, a, uuid.New(), model.PushRegistration{Token: hexToken(a), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details, steps) VALUES ($1, $2, NULL, '{"no_night": true}', 4200)`, a, day); err != nil {
+		t.Fatal(err)
+	}
+	dbNow := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	claim := func() bool {
+		t.Helper()
+		ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	listed := func() int {
+		t.Helper()
+		got, err := ns.NoNightCandidates(ctx, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+
+	// The held claim from before the failure goes back.
+	if !claim() {
+		t.Fatal("first claim")
+	}
+	failedAt := dbNow()
+	if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, false, failedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !claim() {
+		t.Fatal("the retried release gave the held claim back")
+	}
+	// A claim made after the failure (a takeover) is left alone, as release and as undelivered mark.
+	for _, undelivered := range []bool{false, true} {
+		if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, undelivered, failedAt); err != nil {
+			t.Fatal(err)
+		}
+		if claim() || listed() != 0 {
+			t.Fatalf("undelivered=%v: a newer claim was reopened", undelivered)
+		}
+	}
+	// A settled claim is left alone, whenever the failure was.
+	if err := ns.NotificationSent(ctx, a, day, model.NotifyMorningScore, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := ns.RetryGiveback(ctx, a, day, model.NotifyMorningScore, true, dbNow()); err != nil {
+		t.Fatal(err)
+	}
+	if claim() || listed() != 0 {
+		t.Fatal("a settled claim was reopened")
+	}
+	if err := ns.RetryGiveback(ctx, a, day, model.NotifyCoachGuardrail, false, dbNow()); err == nil {
+		t.Fatal("a guardrail release is not retried")
+	}
+
+	// Undelivered, then a withdrawal and a new grant: not listed under the new grant.
+	if _, err := pool.Exec(ctx, `UPDATE notifications_sent SET devices = -1 WHERE user_id=$1 AND day=$2`, a, day); err != nil {
+		t.Fatal(err)
+	}
+	if listed() != 1 {
+		t.Fatal("undelivered under the grant it was claimed under: listed")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at = now() WHERE user_id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, a); err != nil {
+		t.Fatal(err)
+	}
+	if listed() != 0 {
+		t.Fatal("a new grant does not send what was queued before the withdrawal")
+	}
+}
+
 // D435, review of #386: the claim, not the list, decides. A fold or a duplicate marking that commits between
 // ScoredActivities and the claim makes two ids one activity; whichever id is claimed first, the other is refused.
 func TestClaimActivityFollowsTheChainAsNotify(t *testing.T) {
@@ -350,9 +445,9 @@ func TestHoldHealthPushBindingAsNotify(t *testing.T) {
 	if err != nil || len(r.Tokens) != 1 {
 		t.Fatal(r, err)
 	}
-	release, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0])
-	if err != nil {
-		t.Fatal(err)
+	release, grant, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil)
+	if err != nil || grant == nil {
+		t.Fatal(grant, err)
 	}
 	revoked := make(chan error, 1)
 	go func() { revoked <- st.RevokeConsent(ctx, a) }()
@@ -365,9 +460,21 @@ func TestHoldHealthPushBindingAsNotify(t *testing.T) {
 	if err := <-revoked; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0]); !errors.Is(err, ErrConsentRequired) {
+	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil); !errors.Is(err, ErrConsentRequired) {
 		t.Fatalf("after the withdrawal: %v", err)
 	}
+	// A new grant: a delivery that began under the withdrawn one does not go on under it (class 1); a new one does.
+	if err := st.GrantConsent(ctx, a, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], grant); !errors.Is(err, ErrConsentRequired) {
+		t.Fatalf("the earlier grant's delivery after a new grant: %v", err)
+	}
+	release, again, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil)
+	if err != nil || again == nil || again.ID == grant.ID {
+		t.Fatal(again, err)
+	}
+	release()
 	// The plain hold (no health data) is unaffected.
 	release, err = ns.HoldPushBinding(ctx, a, r.Tokens[0])
 	if err != nil {

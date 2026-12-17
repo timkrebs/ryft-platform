@@ -6196,9 +6196,9 @@ registration a signed-out account sent before the next account signed in on that
 (D416).
 A morning alert no device took stays in `notifications_sent` with `devices = -1` (undelivered): the next
 morning check (every tick, 10:00–21:00 local) or the day's next scored event takes it over and sends it once,
-the scored text if the night arrived meanwhile (D435 → Hardening). `release claim` (warning, `category` only, no
-account or day) is a give-back that failed; notify tries it again on the next tick. Several in a row mean the
-database is failing, not APNs.
+the scored text if the night arrived meanwhile (D435 → Hardening). `release claim` (warning, `category` and the
+error's `class` or `sqlstate` only, no account or day) is a give-back that failed; notify tries it again on the next
+tick. Several in a row mean the database is failing, not APNs.
 
 ## Apex site and apple-app-site-association
 

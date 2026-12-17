@@ -28,13 +28,16 @@ var notifyLogKeys = logcheck.Lines{
 	"apns refused": {"category": categories, "status": logcheck.IntBetween(100, 599),
 		"reason": logcheck.Pattern(apnsReason), "device_id": logcheck.UUID},
 	"sync stale":            {"err": logcheck.Text(256)},
-	"release claim":         {"category": categories, "err": logcheck.Text(256)}, // no account: see accountFree
 	"record send":           {"err": logcheck.Text(256)},
 	"record push delivered": {"err": logcheck.Text(256)},
 	"drop push token":       {"err": logcheck.Text(256)},
 	"refresh push":          {"err": logcheck.Text(256)},
 	"push binding changed":  {"category": categories, "device_id": logcheck.UUID},
 	"check push binding":    {"err": logcheck.Text(256)},
+
+	// No account and no error text: see accountFree; the error's class or SQLSTATE only (coach.ErrorAttribute).
+	"release claim": {"category": categories, "class": logcheck.Enum("timeout", "canceled", "other"),
+		"sqlstate": logcheck.Pattern(regexp.MustCompile(`^[0-9A-Z]{5}$`))},
 }
 
 // accountFree are the lines that carry no user, request or day: a failed give-back is retried by the

@@ -64,35 +64,54 @@ func (f *fakeStore) ClaimActivity(ctx context.Context, user uuid.UUID, day strin
 }
 
 // HoldHealthPushBinding is HoldPushBinding plus the consent at the write: from the f.withdrawAt-th health
-// hold on the consent is withdrawn (store.TestHoldHealthPushBindingAsNotify pins the lock).
-func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+// hold on the consent is withdrawn, and from the f.regrantAt-th it is a new grant (withdrawn and given
+// again); a hold given the delivery's earlier grant then refuses (store.TestHoldHealthPushBindingAsNotify
+// pins the lock and the grant).
+func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	release, err := f.HoldPushBinding(ctx, user, token)
+	return release, current, err
 }
 
-// withdrawn counts one health hold and reports whether the consent is gone by now.
-func (f *fakeStore) withdrawn() bool {
+// healthGrant counts one health hold and returns the grant in force, or ErrConsentRequired when there is
+// none or it is not the delivery's grant.
+func (f *fakeStore) healthGrant(grant *model.Consent) (*model.Consent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.healthHolds++
-	return f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt
+	if f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt {
+		return nil, store.ErrConsentRequired
+	}
+	current := &model.Consent{ID: 1}
+	if f.regrantAt > 0 && f.healthHolds >= f.regrantAt {
+		current = &model.Consent{ID: 2}
+	}
+	if grant != nil && grant.ID != current.ID {
+		return nil, store.ErrConsentRequired
+	}
+	return current, nil
 }
 
 // The wrapping fakes take their own binding hold after the same consent check.
-func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	release, err := f.HoldPushBinding(ctx, user, token)
+	return release, current, err
 }
 
-func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if f.withdrawn() {
-		return nil, store.ErrConsentRequired
+func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken, grant *model.Consent) (func(), *model.Consent, error) {
+	current, err := f.healthGrant(grant)
+	if err != nil {
+		return nil, nil, err
 	}
-	return f.HoldPushBinding(ctx, user, token)
+	release, err := f.HoldPushBinding(ctx, user, token)
+	return release, current, err
 }
 
 type alert struct {

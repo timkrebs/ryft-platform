@@ -186,8 +186,12 @@ type fakeStore struct {
 	healthHolds int // HoldHealthPushBinding calls
 	withdrawAt  int // > 0: the consent is withdrawn from this health hold on
 
-	undelivered map[string]bool // claims a failed send gave back undelivered (store.NotificationUndelivered)
-	releaseErr  error           // ReleaseNotification and NotificationUndelivered fail
+	undelivered  map[string]bool      // claims a failed send gave back undelivered (store.NotificationUndelivered)
+	releaseErr   error                // ReleaseNotification, NotificationUndelivered and RetryGiveback fail
+	releaseLands bool                 // with releaseErr: the write lands and only its answer is lost
+	claimedAt    map[string]time.Time // each claim's sent_at, from clock
+	clock        func() time.Time     // the service's clock
+	regrantAt    int                  // > 0: from this health hold on, the consent is a new grant (withdrawn and given again)
 
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
@@ -239,6 +243,8 @@ func (f *fakeStore) StaleCandidates(context.Context, time.Time) ([]store.Recipie
 }
 
 // ClaimNotification claims, or takes over a claim a failed send left undelivered (store.ClaimNotification).
+// In the fake, -1 is a claim held and not yet settled (the store writes 0 and keeps -1 for undelivered,
+// which the fake tracks in f.undelivered instead).
 func (f *fakeStore) ClaimNotification(_ context.Context, _ uuid.UUID, day, category string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -247,31 +253,64 @@ func (f *fakeStore) ClaimNotification(_ context.Context, _ uuid.UUID, day, categ
 	}
 	delete(f.undelivered, key(day, category))
 	f.claims[key(day, category)] = -1
+	f.stamp(key(day, category))
 	return true, nil
+}
+
+// stamp is the claim's sent_at: set by a claim, a takeover and a settlement.
+func (f *fakeStore) stamp(k string) {
+	if f.claimedAt == nil {
+		f.claimedAt = map[string]time.Time{}
+	}
+	if f.clock != nil {
+		f.claimedAt[k] = f.clock()
+	}
 }
 func (f *fakeStore) ReleaseNotification(_ context.Context, _ uuid.UUID, day, category string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.releaseErr != nil {
+	if f.releaseErr != nil && !f.releaseLands {
 		return f.releaseErr
 	}
 	delete(f.claims, key(day, category))
 	if f.onRelease != nil {
 		f.onRelease(day, category)
 	}
-	return nil
+	return f.releaseErr
 }
 func (f *fakeStore) NotificationUndelivered(_ context.Context, _ uuid.UUID, day, category string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.releaseErr != nil && !f.releaseLands {
+		return f.releaseErr
+	}
+	f.markUndelivered(key(day, category))
+	return f.releaseErr
+}
+func (f *fakeStore) markUndelivered(k string) {
+	if _, ok := f.claims[k]; ok {
+		if f.undelivered == nil {
+			f.undelivered = map[string]bool{}
+		}
+		f.undelivered[k] = true
+	}
+}
+
+// RetryGiveback touches only the claim still held unsettled since before failedAt (store.RetryGiveback).
+func (f *fakeStore) RetryGiveback(_ context.Context, _ uuid.UUID, day, category string, undelivered bool, failedAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.releaseErr != nil {
 		return f.releaseErr
 	}
-	if _, ok := f.claims[key(day, category)]; ok {
-		if f.undelivered == nil {
-			f.undelivered = map[string]bool{}
-		}
-		f.undelivered[key(day, category)] = true
+	k := key(day, category)
+	if v, ok := f.claims[k]; !ok || v != -1 || f.undelivered[k] || f.claimedAt[k].After(failedAt) {
+		return nil
+	}
+	if undelivered {
+		f.markUndelivered(k)
+	} else {
+		delete(f.claims, k)
 	}
 	return nil
 }
@@ -292,6 +331,7 @@ func (f *fakeStore) NotificationSent(_ context.Context, _ uuid.UUID, day, catego
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claims[key(day, category)] = devices
+	f.stamp(key(day, category))
 	return nil
 }
 func (f *fakeStore) PushDelivered(_ context.Context, token string) error {
@@ -441,7 +481,9 @@ func service(now time.Time, prefs model.NotificationPrefs) (*Service, *fakeStore
 		recipient: store.Recipient{ID: uuid.New(), Loc: berlin, Prefs: prefs, Tokens: tokens},
 		morning:   store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}}
 	ap := &fakeAPNs{}
-	return &Service{St: st, apns: ap, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}, st, ap
+	s := &Service{St: st, apns: ap, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
+	st.clock = func() time.Time { return s.Now() }
+	return s, st, ap
 }
 
 func morningEvent(day string) events.NotifyMessage {
