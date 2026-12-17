@@ -22,4 +22,10 @@ describe('science page', () => {
     expect(line, 'SCORING.md has no ModelVersion line').not.toBeNull();
     expect(front().model, 'update content/science/en.mdx for the new model').toBe(line![1]);
   });
+
+  it('explains the usual range after the baseline list', () => {
+    const text = readFileSync('content/science/en.mdx', 'utf8');
+    const baselines = text.split('<h2 id="baselines">')[1]?.split('<h2 id="recovery">')[0];
+    expect(baselines?.trim()).toMatch(/^- .+\n\n\*\*Usual range\.\*\* [\s\S]+$/m);
+  });
 });

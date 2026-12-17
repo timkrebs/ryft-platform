@@ -13,18 +13,30 @@ export const CONTENT_DIR = path.join(process.cwd(), 'content');
 export type MdxDocument<T> = {
   data: T;
   Content: (props: { components?: MDXComponents }) => React.ReactElement;
+  Intro?: MdxDocument<T>['Content'];
+};
+
+type MdxOptions = {
+  text?: (value: string) => string;
+  splitBeforeH2?: boolean;
 };
 
 /** Reads `content/<rel>`, splits the front matter and compiles the body. */
-export async function loadMdx<T>(rel: string): Promise<MdxDocument<T>> {
+export async function loadMdx<T>(rel: string, options: MdxOptions = {}): Promise<MdxDocument<T>> {
   const raw = await readFile(path.join(CONTENT_DIR, rel), 'utf8');
   const { data, content } = matter(raw);
-  const { default: Content } = await evaluate(content, {
-    ...runtime,
-    remarkPlugins: rel.startsWith('legal/') ? [remarkGfm] : [remarkGfm, publicWordmark],
-    development: false,
-  });
-  return { data: data as T, Content: Content as MdxDocument<T>['Content'] };
+  const text = options.text ?? (rel.startsWith('legal/') ? undefined : brandText);
+  async function compile(part?: 'intro' | 'body') {
+    const { default: Content } = await evaluate(content, {
+      ...runtime,
+      remarkPlugins: [remarkGfm, ...(text ? [mapText(text)] : []), ...(part ? [selectPart(part)] : [])],
+      development: false,
+    });
+    return Content as MdxDocument<T>['Content'];
+  }
+  if (!options.splitBeforeH2) return { data: data as T, Content: await compile() };
+  const [Intro, Content] = await Promise.all([compile('intro'), compile('body')]);
+  return { data: data as T, Intro, Content };
 }
 
 /** File names (without .mdx) in a content folder, newest version first for dated names. */
@@ -37,12 +49,26 @@ export async function listMdx(dir: string): Promise<string[]> {
     .reverse();
 }
 
-/** Apply brand typography only to Markdown prose, preserving versioned originals, links and code. */
-function publicWordmark() {
-  type Node = { type: string; value?: string; children?: Node[] };
+type Node = { type: string; value?: string; name?: string; depth?: number; children?: Node[] };
+
+/** Change prose only. Link destinations, JSX attributes and code have their own AST fields or node types. */
+function mapText(transform: (value: string) => string) {
   function visit(node: Node) {
-    if (node.type === 'text' && node.value) node.value = brandText(node.value);
+    if (node.name === 'code' || node.name === 'pre') return;
+    if (node.type === 'text' && node.value) node.value = transform(node.value);
     node.children?.forEach(visit);
   }
-  return visit;
+  return () => visit;
+}
+
+function selectPart(part: 'intro' | 'body') {
+  return () => (root: { children: Node[] }) => {
+    const index = root.children.findIndex(
+      (node) =>
+        (node.type === 'heading' && node.depth === 2) ||
+        (node.type === 'mdxJsxFlowElement' && node.name === 'h2'),
+    );
+    const split = Math.max(0, index);
+    root.children = part === 'intro' ? root.children.slice(0, split) : root.children.slice(split);
+  };
 }

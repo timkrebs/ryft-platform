@@ -6,13 +6,12 @@ export const locales = ['en', 'de'] as const;
 export type Locale = (typeof locales)[number];
 
 export type Messages = typeof en;
-type GermanMessages = Pick<Messages, 'beta' | 'sticker'> & {
+type GermanMessages = Pick<Messages, 'beta' | 'direction' | 'sticker'> & {
   licenses: Pick<Messages['licenses'], 'photos'>;
   site: Pick<Messages['site'], 'tagline' | 'description'>;
   a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
   nav: Pick<Messages['nav'], 'how' | 'science' | 'beta'>;
   landing: Pick<Messages['landing'], 'betaOpens'>;
-  direction: Omit<Messages['direction'], 'onThisPage'>;
   footer: Omit<Messages['footer'], 'science' | 'beta'>;
   legal: Omit<
     Messages['legal'],

@@ -24,18 +24,42 @@ import (
 // (docs/OPERATIONS.md → Data protection (logs)): which push went where, never
 // the score in it, the readiness, a device token or an APNs error's free text.
 var notifyLogKeys = logcheck.Lines{
+	"push decision": {
+		"trigger":  logcheck.Enum(triggerScored, triggerMorningCheck, triggerStaleCheck),
+		"category": logcheck.Enum(Refresh, model.NotifyMorningScore, model.NotifySyncStale),
+		"outcome":  logcheck.Enum(OutcomeSent, OutcomeSkipped, OutcomeDeferred, OutcomeFailed),
+		"reason": logcheck.Enum(ReasonAccepted, ReasonAPNsUnconfigured, ReasonNoAccount, ReasonNoDevice,
+			ReasonNotToday, ReasonMuted, ReasonQuietHours, ReasonOutsideHours, ReasonNoScore, ReasonNoRecovery,
+			ReasonAlreadyClaimed, ReasonPushDisabled, ReasonFlagUnreadable, ReasonNoConsent, ReasonBindingChanged,
+			ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError),
+		"day": logcheck.Day,
+		"apns": logcheck.StringList(logcheck.Pattern(regexp.MustCompile(
+			`^(sandbox|production|unknown):(held|error|[1-5][0-9]{2}(:(` + strings.Join(decisionAPNsReasons, "|") + `))?)$`))),
+	},
+	"push token dropped": {
+		"category": logcheck.Enum(Refresh, model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR,
+			model.NotifySyncStale, model.NotifyActivityScored),
+		"env":    logcheck.Enum(apns.Sandbox, apns.Production, "unknown"),
+		"status": logcheck.IntBetween(100, 599), "reason": logcheck.Enum(decisionAPNsReasons...),
+	},
 	"push": {"category": categories, "day": logcheck.Day, "devices": logcheck.Count, "of": logcheck.Count},
 	"apns refused": {"category": categories, "status": logcheck.IntBetween(100, 599),
 		"reason": logcheck.Pattern(apnsReason), "device_id": logcheck.UUID},
 	"sync stale":            {"err": logcheck.Text(256)},
-	"release claim":         {"err": logcheck.Text(256)},
 	"record send":           {"err": logcheck.Text(256)},
 	"record push delivered": {"err": logcheck.Text(256)},
 	"drop push token":       {"err": logcheck.Text(256)},
 	"refresh push":          {"err": logcheck.Text(256)},
 	"push binding changed":  {"category": categories, "device_id": logcheck.UUID},
 	"check push binding":    {"err": logcheck.Text(256)},
+
+	// No account and no error text: see accountFree; the error's class or SQLSTATE only (coach.ErrorAttribute).
+	"release claim": {"category": categories, "class": logcheck.Enum("timeout", "canceled", "other"),
+		"sqlstate": logcheck.Pattern(regexp.MustCompile(`^[0-9A-Z]{5}$`))},
 }
+
+// accountFree are the lines that carry no user, request, device or trace.
+var accountFree = map[string]bool{"release claim": true, "push decision": true, "push token dropped": true}
 
 var (
 	notifyStandardKeys = logcheck.Standard("notify")
@@ -82,6 +106,12 @@ func (s *logStore) ReleaseNotification(ctx context.Context, u uuid.UUID, day, ca
 		return errDB
 	}
 	return s.fakeStore.ReleaseNotification(ctx, u, day, category)
+}
+func (s *logStore) NotificationUndelivered(ctx context.Context, u uuid.UUID, day, category string) error {
+	if s.failRelease {
+		return errDB
+	}
+	return s.fakeStore.NotificationUndelivered(ctx, u, day, category)
 }
 
 // logAPNs refuses the tokens in refuse with a non-final 403.
@@ -176,10 +206,18 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	for _, p := range problems {
 		t.Error(p)
 	}
-	// whose it is stays on every line, from the context
+	// whose it is stays on every line, from the context, except on the lines that name no account (class 8)
 	for msg, recs := range lines {
 		for _, r := range recs {
-			if _, ok := r["user_id"].(string); !ok {
+			_, ok := r["user_id"].(string)
+			if accountFree[msg] {
+				if ok || r["request_id"] != nil || r["client_request_id"] != nil || r["device_id"] != nil ||
+					r["route"] != nil || r[logx.TraceKey] != nil || (msg != "push decision" && r["day"] != nil) {
+					t.Errorf("%q carries private fields: %v", msg, r)
+				}
+				continue
+			}
+			if !ok {
 				t.Errorf("%q has no user_id: %v", msg, r)
 			}
 		}
@@ -210,11 +248,16 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 	}
 	pushOK := `"category":"MORNING_SCORE","day":"2026-10-19","devices":2,"of":3`
 	refusedOK := `"category":"REFRESH","status":403,"reason":"InvalidProviderToken","device_id":"` + device + `"`
+	decisionOK := `"trigger":"scored","category":"MORNING_SCORE","day":"2026-10-19","outcome":"failed",` +
+		`"reason":"apns_refused","apns":["sandbox:400:BadDeviceToken","production:held"]`
+	dropOK := `"category":"REFRESH","env":"sandbox","status":410,"reason":"Unregistered"`
 	forbid := logcheck.Forbidden{Texts: []string{"tok-secret"}, Numbers: []float64{82, 78}}
 
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push", pushOK))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("apns refused", refusedOK))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("refresh push", `"err":"connection refused"`))
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push decision", decisionOK))
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push token dropped", dropOK))
 
 	key := logcheck.Key
 	for _, m := range []struct{ name, line, want string }{
@@ -226,6 +269,18 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 		{"day that is not a day", line("push", strings.Replace(pushOK, `"2026-10-19"`, `"82"`, 1)), key("day")},
 		{"free text as the reason", line("apns refused", strings.Replace(refusedOK, `InvalidProviderToken`, `bad token tok-secret`, 1)), key("reason")},
 		{"a token as the device", line("apns refused", strings.Replace(refusedOK, device, "tok-secret", 1)), key("device_id")},
+		{"decision APNs must be a list", line("push decision", strings.Replace(decisionOK,
+			`["sandbox:400:BadDeviceToken","production:held"]`, `"sandbox:400:BadDeviceToken"`, 1)), key("apns")},
+		{"decision APNs rejects an arbitrary environment", line("push decision",
+			strings.Replace(decisionOK, "sandbox:", device+":", 1)), key("apns")},
+		{"decision APNs rejects reason text", line("push decision",
+			strings.Replace(decisionOK, "BadDeviceToken", "untrusted text", 1)), key("apns")},
+		{"decision APNs rejects an unknown alphabetic reason", line("push decision",
+			strings.Replace(decisionOK, "BadDeviceToken", "Lunchrun", 1)), key("apns")},
+		{"token drop rejects an unknown alphabetic reason", line("push token dropped",
+			strings.Replace(dropOK, "Unregistered", "Lunchrun", 1)), key("reason")},
+		{"guardrail decision category", line("push decision",
+			strings.Replace(decisionOK, "MORNING_SCORE", "COACH_GUARDRAIL", 1)), key("category")},
 		{"float status", line("apns refused", strings.Replace(refusedOK, `403`, `82.5`, 1)), key("status")},
 		{"a token in an error", line("refresh push", `"err":"send to tok-secret failed"`), `holds "tok-secret"`},
 		{"user_id twice, a score first", line("push", `"user_id":82.5,`+pushOK), `key "user_id" twice`},

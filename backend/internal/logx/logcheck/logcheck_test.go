@@ -36,6 +36,9 @@ func TestKinds(t *testing.T) {
 		{"Bool", Bool, []any{true, false}, []any{1.0, "true", nil}},
 		{"Enum", Enum("a", "b"), []any{"a"}, []any{"c", "a,b", "", 1.0}},
 		{"EnumList", EnumList("a", "b"), []any{"a", "a,b"}, []any{"a,c", "", 1.0}},
+		{"StringList", StringList(Enum("a", "b")),
+			[]any{[]any{}, []any{"a", "b"}},
+			[]any{nil, "a,b", []any{"a", "c"}, []any{"a", 1.0}, []any{[]any{"a"}}}},
 		{"Text", Text(10), []any{"", "ok"}, []any{long, 1.0, true}},
 	} {
 		for _, v := range tc.ok {

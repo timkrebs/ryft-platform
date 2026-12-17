@@ -658,6 +658,51 @@ func TestAgeWriteLogReasons(t *testing.T) {
 	}
 }
 
+// 2026-12-17: a read during a history sync lost the apply lock and Sentry filed its designed 503 as an error. The
+// Sentry middleware sends no event for a 503 marked expected and one for every other 5xx
+// (internal/observability/sentry: TestUnexpectedUnavailableIsCaptured); the mark is what this pins per reason.
+func TestAgeSaveFailedMarksLostRacesExpected(t *testing.T) {
+	for _, tt := range []struct {
+		err    error
+		reason string
+		status int
+		marked bool
+	}{
+		{store.ErrAgeBusy, "busy", http.StatusServiceUnavailable, true},
+		{store.ErrAgeBirthYearChanged, "birth_year_changed", http.StatusServiceUnavailable, true},
+		{store.ErrAgeProfileChanged, "profile_changed", http.StatusServiceUnavailable, true},
+		// The save's own budget ran out: a slow database stays an ERROR line and a Sentry event.
+		{fmt.Errorf("RYFT Age store operation failed: %w", context.DeadlineExceeded), "timeout", http.StatusServiceUnavailable, false},
+		{errors.New("private row data"), "error", http.StatusServiceUnavailable, false},
+		{context.Canceled, "canceled", http.StatusServiceUnavailable, false},
+		{store.ErrAgeConsentChanged, "consent_changed", http.StatusForbidden, false},
+		{store.ErrAgeNotAdult, "not_adult", http.StatusOK, false},
+	} {
+		var logs strings.Builder
+		h := &handler{log: slog.New(slog.NewJSONHandler(&logs, nil))}
+		r := httptest.NewRequest(http.MethodGet, agePath, nil)
+		marked := false
+		r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+		w := httptest.NewRecorder()
+		h.ageSaveFailed(r.Context(), w, r, tt.err)
+		if w.Code != tt.status || marked != tt.marked {
+			t.Errorf("%s: status %d marked expected %t, want %d %t", tt.reason, w.Code, marked, tt.status, tt.marked)
+		}
+		if tt.status == http.StatusServiceUnavailable && (w.Header().Get("Retry-After") != "5" ||
+			!strings.Contains(w.Body.String(), "RYFT Age is temporarily unavailable")) {
+			t.Errorf("%s: the 503 keeps Retry-After and its fixed text: %v %q", tt.reason, w.Header(), w.Body)
+		}
+		level := `"level":"WARN"`
+		if tt.reason == "timeout" || tt.reason == "error" {
+			level = `"level":"ERROR"`
+		}
+		if !strings.Contains(logs.String(), `"reason":"`+tt.reason+`"`) || !strings.Contains(logs.String(), level) ||
+			strings.Contains(logs.String(), "private row data") {
+			t.Errorf("%s: log %s", tt.reason, logs.String())
+		}
+	}
+}
+
 func TestAgeHeldLatestWeekSuppliesHeadline(t *testing.T) {
 	end := ageTestSunday.AddDate(0, 0, 2)
 	week := store.AgeWeekRow{RyftAgeWeek: model.RyftAgeWeek{
