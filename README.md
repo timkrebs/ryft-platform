@@ -38,6 +38,23 @@ day          recovery  strain  sleep%  need  actual    hrv   rhr  resp  calibrat
 2026-10-15         33    15.0     84   550     463   47.1  51.2  14.6  False
 ```
 
+**Tests that need Postgres.** Many backend tests skip unless `RYFT_TEST_POSTGRES_URL` names a throwaway
+Postgres server. CI starts one per run; do the same locally with CI's image (the digest from
+`.github/workflows/ci.yml`) on port 5433, so it does not clash with `make up`. Run the tests against it,
+then remove it:
+
+```bash
+docker run -d --name ryft-testdb -p 5433:5432 -e POSTGRES_PASSWORD=pw \
+  postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+for _ in $(seq 1 30); do docker exec ryft-testdb pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+export RYFT_TEST_POSTGRES_URL='postgres://postgres:pw@localhost:5433/postgres'
+(cd backend && go test ./...)
+docker rm -f ryft-testdb
+```
+
+The compose database is not used for these tests: it has its own role (`ryft`) on a persistent volume, and a server
+with trust auth or a different role makes the password tests fail, which CI's server does not.
+
 Config is env-only: `DATABASE_URL` (the service's own role; for `migrate` the schema owner,
 plus `DB_PASSWORD_INGEST|SCORING|API|NOTIFY`), `GCP_PROJECT` with `PUBSUB_EMULATOR_HOST` and `ALLOW_INSECURE_PUSH=true` (compose) or `PUBSUB_ENDPOINT`, `PUSH_AUDIENCE`, `PUSH_SA_EMAIL` and `PUSH_SA_ID` (Cloud Run), `PORT`, `DB_MAX_CONNS`, `LOG_LEVEL`, and for ingest/api
 `AUTH_MODE` with `SUPABASE_PROJECT_REF` (production, Supabase tokens) or `API_KEY` +
