@@ -18,6 +18,10 @@ force, because #432 (D442) erases health data at the withdrawal from that versio
 | DE, athlete status | „Widerrufst du deine Einwilligung in die Gesundheitsdatenverarbeitung, verwendet RYFT sie nicht mehr für das Strain-Ziel. Du kannst uns dann um ihre Löschung bitten (siehe unten).“ | „Widerrufst du deine Einwilligung in die Gesundheitsdatenverarbeitung, werden sie gelöscht (siehe unten).“ |
 | EN, weight | "After you withdraw your consent, or while RYFT does not receive weight from Apple Health, a stored weight from Apple Health stays until you consent again and the app syncs, you ask us to erase it (below), or you delete the account." | "While RYFT does not receive weight from Apple Health, a stored weight from Apple Health stays until the app syncs again, you withdraw your consent (below), or you delete the account." |
 | DE, weight | „Nach dem Widerruf deiner Einwilligung oder solange RYFT kein Gewicht aus Apple Health erhält, bleibt ein gespeichertes Gewicht aus Apple Health erhalten, bis du erneut einwilligst und die App synchronisiert, du uns um die Löschung bittest (siehe unten) oder du das Konto löschst.“ | „Solange RYFT kein Gewicht aus Apple Health erhält, bleibt ein gespeichertes Gewicht aus Apple Health erhalten, bis die App wieder synchronisiert, du deine Einwilligung widerrufst (siehe unten) oder du das Konto löschst.“ |
+| EN, sex and weight, start of the same bullet | "Your goal, sex and weight: until you change or remove them in your profile, or delete the account. A weight from Apple Health is kept like your other health data: until you delete it in Apple Health and the app syncs, or delete the account" | "Your goal: until you change or remove it in your profile, or delete the account. Your sex and weight: until you change or remove them in your profile, withdraw your health-data consent (below), or delete the account. A weight from Apple Health is kept like your other health data: until you delete it in Apple Health and the app syncs, withdraw your consent, or delete the account" |
+| DE, sex and weight, start of the same bullet | „Dein Ziel, Geschlecht und Gewicht: bis du sie im Profil änderst oder entfernst oder das Konto löschst. Ein Gewicht aus Apple Health bleibt wie deine übrigen Gesundheitsdaten gespeichert, bis du es in Apple Health löschst und die App synchronisiert oder bis du das Konto löschst.“ | „Dein Ziel: bis du es im Profil änderst oder entfernst oder das Konto löschst. Dein Geschlecht und Gewicht: bis du sie im Profil änderst oder entfernst, deine Einwilligung in die Gesundheitsdatenverarbeitung widerrufst (siehe unten) oder das Konto löschst. Ein Gewicht aus Apple Health bleibt wie deine übrigen Gesundheitsdaten gespeichert, bis du es in Apple Health löschst und die App synchronisiert, deine Einwilligung widerrufst oder das Konto löschst.“ |
+| EN, RYFT Age | "They are deleted at once when you withdraw your consent, change your birth year, or change your sex or weight in your profile, and are worked out again from your stored data when you next open RYFT Age" | "They are deleted at once when you withdraw your consent, change your birth year, or change your sex or weight in your profile. After a change in your profile they are worked out again from your stored data when you next open RYFT Age" |
+| DE, RYFT Age | „Beim nächsten Öffnen von RYFT Age werden sie aus deinen gespeicherten Daten neu berechnet.“ | „Nach einer Änderung im Profil werden sie beim nächsten Öffnen von RYFT Age aus deinen gespeicherten Daten neu berechnet.“ |
 | EN, confirmed meals | "Confirmed meals stay until you delete them or your account, or ask us to erase them after withdrawing your consent (below)." | "Confirmed meals stay until you delete them or your account, or withdraw your consent (below)." |
 | DE, confirmed meals | „Bestätigte Mahlzeiten bleiben gespeichert, bis du sie oder dein Konto löschst oder uns nach dem Widerruf deiner Einwilligung um die Löschung bittest (siehe unten).“ | „Bestätigte Mahlzeiten bleiben gespeichert, bis du sie oder dein Konto löschst oder deine Einwilligung widerrufst (siehe unten).“ |
 | EN, last bullet, start | "If you withdraw your consent, uploads and the computation of scores stop at once; stored data stays until you delete the account, subject to the earlier deletions listed above. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health … within one month (Art. 17(1)(b) GDPR)" | "If you withdraw your consent to health-data processing, uploads and the computation of scores stop at once, and RYFT erases your health data without a request: the data from Apple Health … (Art. 17(1)(b) GDPR). This usually happens right away. If it fails, RYFT tries again until it is done, within one month at the latest. If you withdrew before this version and want your health data erased, write to support@ryftlab.de" |
@@ -39,6 +43,16 @@ withdraw your consent, RYFT now erases your health data without a request, inclu
 - EN: "…the journal, morning check-ins or your drinks and NFC tags, on request" → "…the journal or morning check-ins, on request"
 - DE: „…das Tagebuch, Morgen-Check-ins oder deine Getränke und NFC-Tags, auf Anfrage“ → „…das Tagebuch oder Morgen-Check-ins, auf Anfrage“
 
+The right to withdraw needs its consequence next to it, because the erasure can't be undone:
+
+- EN: "You can withdraw your consent at any time in the app (Art. 7(3)); this does not affect processing before." stays,
+  followed by "Withdrawing your health-data consent erases your health data (Section 8). If you want a copy, export it
+  first, and ask us for anything that is available on request before you withdraw."
+- DE: „Deine Einwilligung kannst du jederzeit in der App widerrufen (Art. 7 Abs. 3). Die bis dahin erfolgte Verarbeitung
+  bleibt davon unberührt.“ bleibt, gefolgt von „Widerrufst du deine Einwilligung in die Gesundheitsdatenverarbeitung,
+  werden deine Gesundheitsdaten gelöscht (Abschnitt 8). Möchtest du eine Kopie, exportiere sie vorher und frag uns vor
+  dem Widerruf nach allem, was es nur auf Anfrage gibt.“
+
 ## 3. Site copy (#431)
 
 - `messages/en.json`, "What happens if I withdraw my consent?": "What is stored stays until you delete the account, except…"
@@ -52,3 +66,9 @@ withdraw your consent, RYFT now erases your health data without a request, inclu
 heart-zone minutes. Your other scores stay readable…". From `2026-12-22` on that is wrong, and the erasure can't be
 undone. The release that knows `2026-12-22` has to say that the withdrawal erases the health data, with the imported
 training and the drinks, and offer the export first.
+
+## 5. One question with these sentences
+
+Once `2026-12-22` is in force, #432 also erases the data of an account that had agreed only to `2026-12-17`, whose text
+says that stored data stays until the user asks. Is that right, or should those accounts keep the old rule until they
+agree to `2026-12-22`? The server does the first today; the second is a small change in `revokeConsent`.
