@@ -67,9 +67,10 @@ day data: steps, heart-rate minutes, active energy or a workout.
   event) sends the scored morning, once, worded as the event would (the brief prompt where the brief is served).
   APNs answering 429 or 5xx on every device, and every device's binding changed before the send, count as no
   delivery too (undelivered), not as a settled send. A gate's hold (push flag off) still deletes the claim, as
-  before. A grant made after the claim (a withdrawal and a new grant) neither lists it again nor lets a scored
-  event take it over (`ClaimNotificationAt`'s takeover requires no newer grant). When the brief wording's rollout
-  cannot be read, the tick sends nothing and leaves the claim undelivered.
+  before. A withdrawal after the claim (and a new grant since) neither lists it again nor lets a scored event take
+  it over (`ClaimNotificationAt`'s takeover requires no withdrawal after the claim); a new policy version's grant
+  without a withdrawal does not count. When the brief wording's rollout cannot be read, the tick sends nothing and
+  leaves the claim undelivered.
 - *The day is re-read under the claim* (S4). `MorningScore` reports `NoNight` (no night, with day data); a day emptied
   between the check's read and its claim sends nothing (`stale`) and stays undelivered for a later tick.
 - *Consent at the send for sessions* (class 1). `SESSION_SCORED` and `PR` take `HoldHealthPushBinding` too: a
@@ -77,7 +78,7 @@ day data: steps, heart-rate minutes, active energy or a workout.
   storm) and the claim stays, so a later grant does not replay it. Every health delivery now keeps the grant its
   first device saw (a refused hold leaves it as it was) and requires it for the later devices and resends, so a
   withdrawal and a new grant between two devices stop the rest; with the claim's generation the first device also
-  requires a grant no newer than the claim.
+  requires that nothing was withdrawn after the claim.
 - *A failed give-back is retried* (S2). A release or undelivered mark that fails is logged as `release claim` with
   the category and the error's class or SQLSTATE alone (no account, request, day or error text: class 8). A morning
   claim's is tried again at the start of the next morning check (`store.RetryGiveback`) against the claim's

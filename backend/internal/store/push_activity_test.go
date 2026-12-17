@@ -319,7 +319,21 @@ func TestRetryGivebackAndRegrantAsNotify(t *testing.T) {
 	if listed() != 1 {
 		t.Fatal("undelivered under the grant it was claimed under: listed")
 	}
-	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at = now() WHERE user_id=$1`, a); err != nil {
+	// A new policy version's grant without a withdrawal (grantConsent keeps the old row): still listed and taken
+	// over (re-verify of round 2).
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-08')`, a); err != nil {
+		t.Fatal(err)
+	}
+	if listed() != 1 {
+		t.Fatal("a re-consent without a withdrawal keeps the undelivered morning listed")
+	}
+	if _, ok := claim(); !ok {
+		t.Fatal("a re-consent without a withdrawal keeps the takeover")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE notifications_sent SET devices = -1 WHERE user_id=$1 AND day=$2`, a, day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at = now() WHERE user_id=$1 AND revoked_at IS NULL`, a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, a); err != nil {
@@ -490,6 +504,16 @@ func TestHoldHealthPushBindingAsNotify(t *testing.T) {
 	release, again, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, time.Time{})
 	if err != nil || again == nil || again.ID == grant.ID {
 		t.Fatal(again, err)
+	}
+	release()
+	// A new policy version's grant without a withdrawal does not stop a claim made before it (re-verify of round 2).
+	claimedAt = again.GrantedAt
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-08')`, a); err != nil {
+		t.Fatal(err)
+	}
+	release, _, err = ns.HoldHealthPushBinding(ctx, a, r.Tokens[0], nil, claimedAt)
+	if err != nil {
+		t.Fatalf("a re-consent is no withdrawal: %v", err)
 	}
 	release()
 	// The plain hold (no health data) is unaffected.

@@ -206,8 +206,8 @@ const dayWithoutNight = `(d.recovery IS NULL AND (d.details->>'no_night')::boole
 // without a night (dayWithoutNight) with no MORNING_SCORE claim, or a day whose MORNING_SCORE claim
 // a failed send left undelivered (NotificationUndelivered) and that has a night or is still a day
 // without one. The second kind is the alert a scored event gave way to while the morning check held
-// the claim: the night may have arrived since, and the check then sends the scored morning. A grant
-// made after that claim (a withdrawal and a new grant) does not list it: what was queued before the
+// the claim: the night may have arrived since, and the check then sends the scored morning. A
+// withdrawal after that claim (and a new grant since) does not list it: what was queued before the
 // withdrawal is not sent under the new grant. The caller keeps the row whose day is the account's
 // local today.
 func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNightCandidate, error) {
@@ -223,7 +223,7 @@ func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNight
 		      AND EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2
 		        AND n.devices = $3
 		        AND NOT EXISTS (SELECT 1 FROM consents g WHERE g.user_id = u.id AND g.kind = 'health_processing'
-		          AND g.granted_at > n.sent_at))))
+		          AND g.revoked_at > n.sent_at))))
 		ORDER BY u.id, d.day`, now, model.NotifyMorningScore, undeliveredDevices)
 	if err != nil {
 		return nil, err
@@ -348,8 +348,8 @@ func (s *Store) ClaimActivity(ctx context.Context, user uuid.UUID, day string, w
 // grant nil accepts the current grant and returns it; the caller passes it back for the delivery's later
 // devices and resends, which then require that same grant: a withdrawal and a new grant between two devices
 // stop the rest, so a grant never sends what was queued before the withdrawal (class 1). With claimedAt (the
-// claim's generation, ClaimNotificationAt) the first device also requires a grant made no later than the
-// claim, so a withdrawal and a new grant between the claim and the first device stop it too.
+// claim's generation, ClaimNotificationAt) the first device also requires that no grant was withdrawn after
+// the claim, so a withdrawal and a new grant between the claim and the first device stop it too.
 func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken,
 	grant *model.Consent, claimedAt time.Time) (release func(), current *model.Consent, err error) {
 	release, err = s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
@@ -366,9 +366,18 @@ func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, tok
 		if current, err = currentConsent(ctx, tx, userID); err != nil {
 			return err
 		}
-		if current == nil || (grant != nil && !sameGrant(current, grant)) ||
-			(grant == nil && !claimedAt.IsZero() && current.GrantedAt.After(claimedAt)) {
+		if current == nil || (grant != nil && !sameGrant(current, grant)) {
 			return ErrConsentRequired
+		}
+		if grant == nil && !claimedAt.IsZero() {
+			var withdrawn bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing'
+				AND revoked_at > $2)`, userID, claimedAt).Scan(&withdrawn); err != nil {
+				return err
+			}
+			if withdrawn {
+				return ErrConsentRequired
+			}
 		}
 		return lockPushBinding(ctx, tx, userID, token)
 	})
@@ -419,14 +428,15 @@ func (s *Store) ClaimNotification(ctx context.Context, userID uuid.UUID, day, ca
 // later give-back (RetryGiveback) and the first device's consent check (HoldHealthPushBinding) are
 // bound to it. A claim a failed send left undelivered (NotificationUndelivered) is taken over, which
 // moves sent_at: nobody is sending it, and nothing reached a device. Of two takers one wins. It is not
-// taken over once a health grant newer than the claim exists (a withdrawal and a new grant): what was
-// queued before the withdrawal is not sent under the new grant.
+// taken over once a health grant was withdrawn after the claim (and given again since): what was queued
+// before the withdrawal is not sent under the new grant. A new policy version's grant without a
+// withdrawal (grantConsent keeps the old row) does not count.
 func (s *Store) ClaimNotificationAt(ctx context.Context, userID uuid.UUID, day, category string) (claimedAt time.Time, ok bool, err error) {
 	err = s.pool.QueryRow(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
 		ON CONFLICT (user_id, day, category) DO UPDATE SET devices = 0, sent_at = now()
 		WHERE notifications_sent.devices = $4
 		  AND NOT EXISTS (SELECT 1 FROM consents g WHERE g.user_id = $1 AND g.kind = 'health_processing'
-		    AND g.granted_at > notifications_sent.sent_at)
+		    AND g.revoked_at > notifications_sent.sent_at)
 		RETURNING sent_at`, userID, day, category, undeliveredDevices).Scan(&claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil

@@ -38,3 +38,12 @@ Verdict: needs-attention. Log: `codex-review-r2.log` (untracked).
 | Y4 | med | 7/10 | A failed flag read for the brief wording sends the readiness number to a brief account. | Fixed: nothing sent, the claim undelivered, `flag_error`. Test: `TestTickWaitsWhenTheBriefWordingCannotBeRead`. |
 
 No third Codex round (as on #386); the round-2 fix is re-verified by a narrow read-only code review below.
+
+## code-reviewer re-verify of round 2 (read-only, on 4529b89a)
+
+Verdict: Y1–Y4 closed; no blocker; one major.
+
+| # | Sev | Class | Finding | Outcome |
+| --- | --- | --- | --- | --- |
+| V1 | major | 6 | Y2's "a grant newer than the claim" also fires on a policy re-consent, which adds a grant row without a withdrawal (`grantConsent`): the day's morning would be lost. | Fixed: the takeover, `NoNightCandidates` and the first hold test for a withdrawal after the claim (`revoked_at > sent_at`; D319 orders consent events strictly). Tests: `store.TestRetryGivebackAndRegrantAsNotify`, `store.TestHoldHealthPushBindingAsNotify` (re-consent still sends). |
+| V2 | minor | 6 | Activity give-backs are no longer retried, only logged. | Accepted: as on `main` (S2); only the morning has a generation to retry against. Documented in D435. |

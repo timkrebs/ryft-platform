@@ -326,7 +326,7 @@ func TestUndeliveredMorningIsNotSentUnderANewGrant(t *testing.T) {
 	ap.down = false
 	ap.mu.Unlock()
 	st.mu.Lock()
-	st.grantedAt = at(11, 10) // withdrawn and granted again
+	st.withdrawnAt = at(11, 10) // withdrawn, and granted again since
 	st.morning, st.nightArrived = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}, true
 	st.mu.Unlock()
 	s.Now = func() time.Time { return at(11, 15) }

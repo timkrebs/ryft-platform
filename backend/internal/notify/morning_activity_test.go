@@ -25,9 +25,9 @@ func (f *fakeStore) NoNightCandidates(context.Context, time.Time) ([]store.NoNig
 	var out []store.NoNightCandidate
 	for _, c := range f.noNight {
 		k := key(c.Day, model.NotifyMorningScore)
-		// As the store: a day without a claim while it has no night, or a claim given back undelivered under
-		// the grant in force.
-		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || (f.undelivered[k] && !f.grantedAt.After(f.claimedAt[k])) {
+		// As the store: a day without a claim while it has no night, or a claim given back undelivered and
+		// not withdrawn since.
+		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || (f.undelivered[k] && !f.withdrawnAt.After(f.claimedAt[k])) {
 			out = append(out, c)
 		}
 	}
@@ -88,7 +88,7 @@ func heldWith(current *model.Consent) func(func(), error) (func(), *model.Consen
 }
 
 // healthGrant counts one health hold and returns the grant in force, or ErrConsentRequired when there is
-// none, it is not the delivery's grant, or (first device) it is newer than the claim.
+// none, it is not the delivery's grant, or (first device) a withdrawal came after the claim.
 func (f *fakeStore) healthGrant(grant *model.Consent, claimedAt time.Time) (*model.Consent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -96,11 +96,11 @@ func (f *fakeStore) healthGrant(grant *model.Consent, claimedAt time.Time) (*mod
 	if f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt {
 		return nil, store.ErrConsentRequired
 	}
-	current := &model.Consent{ID: 1, GrantedAt: f.grantedAt}
+	current := &model.Consent{ID: 1}
 	if f.regrantAt > 0 && f.healthHolds >= f.regrantAt {
-		current = &model.Consent{ID: 2, GrantedAt: f.grantedAt}
+		current = &model.Consent{ID: 2}
 	}
-	if (grant != nil && grant.ID != current.ID) || (grant == nil && !claimedAt.IsZero() && current.GrantedAt.After(claimedAt)) {
+	if (grant != nil && grant.ID != current.ID) || (grant == nil && !claimedAt.IsZero() && f.withdrawnAt.After(claimedAt)) {
 		return nil, store.ErrConsentRequired
 	}
 	return current, nil

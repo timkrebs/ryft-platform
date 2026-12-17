@@ -193,7 +193,7 @@ type fakeStore struct {
 	stamps       int                  // writes that set a sent_at, so each is unique
 	clock        func() time.Time     // the service's clock
 	regrantAt    int                  // > 0: from this health hold on, the consent is a new grant (withdrawn and given again)
-	grantedAt    time.Time            // when the grant in force was made (zero: long before any claim)
+	withdrawnAt  time.Time            // the account's last withdrawal (zero: none), given again since
 
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
@@ -252,13 +252,13 @@ func (f *fakeStore) ClaimNotification(ctx context.Context, user uuid.UUID, day, 
 	return ok, err
 }
 
-// ClaimNotificationAt also returns the claim's generation. An undelivered claim older than the grant in force
-// (f.grantedAt) is not taken over.
+// ClaimNotificationAt also returns the claim's generation. An undelivered claim older than the last withdrawal
+// (f.withdrawnAt) is not taken over.
 func (f *fakeStore) ClaimNotificationAt(_ context.Context, _ uuid.UUID, day, category string) (time.Time, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(day, category)
-	if _, ok := f.claims[k]; ok && (!f.undelivered[k] || f.grantedAt.After(f.claimedAt[k])) {
+	if _, ok := f.claims[k]; ok && (!f.undelivered[k] || f.withdrawnAt.After(f.claimedAt[k])) {
 		return time.Time{}, false, nil
 	}
 	delete(f.undelivered, k)
