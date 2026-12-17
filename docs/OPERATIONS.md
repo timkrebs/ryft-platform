@@ -5367,7 +5367,7 @@ has this change. Then check two things:
   and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor). Two parts of
   the query are not negotiable. Replace `<LIVE_AT>` with the moment the `2026-12-22` text really went live (the time
   `deploy.yml` finished the merge that served it, as a timestamp with its zone, for example
-  `'2026-12-22 09:30:00+00'`), not with the date: users who withdrew before that moment were told that their data
+  `2026-12-22 09:30:00+00`; the quotes are in the query), not with the date: users who withdrew before that moment were told that their data
   stays until they ask, and must not be erased by a query. And the accounts with a current consent are left out
   (`NOT EXISTS`): a current consent next to a job blocks the erasure, merges and every later grant, and a user who has
   consented again has new data that a job would erase.
@@ -5377,7 +5377,10 @@ has this change. Then check two things:
    WHERE c.kind = 'health_processing' AND c.revoked_at >= '<LIVE_AT>' AND c.erase_due_at IS NULL
      AND NOT EXISTS (SELECT 1 FROM consents k WHERE k.user_id = c.user_id AND k.kind = 'health_processing' AND k.revoked_at IS NULL)
    ORDER BY c.revoked_at;
-  -- for each row you confirm:  UPDATE consents SET erase_due_at = now() WHERE id = <id> AND erase_due_at IS NULL;
+  -- for each row you confirm (it changes nothing when the user has consented again since the SELECT):
+  UPDATE consents c SET erase_due_at = now()
+   WHERE c.id = <id> AND c.kind = 'health_processing' AND c.revoked_at IS NOT NULL AND c.erase_due_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM consents k WHERE k.user_id = c.user_id AND k.kind = 'health_processing' AND k.revoked_at IS NULL);
   ```
 
 **See what is pending** (SQL editor, read only; normally no row, or rows younger than 15 minutes):
