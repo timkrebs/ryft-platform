@@ -273,8 +273,9 @@ func (e HealthErasure) Total() int64 {
 // requires is committed. A session save and a session completion of the app (SaveSessionUnder, CompleteSessionUnder)
 // recheck the grant that admitted them under the apply lock too: they are always stored, but without that grant they
 // store no body weight, no load, no workout link and no volume computed with a body weight (D442); with consent not
-// enforced they carry no grant and are not stopped. What the user themselves writes without a consent gate (a profile
-// PATCH of the maximum heart rate or the sleep need, a journal save, a delete) is theirs and not stopped.
+// enforced they carry no grant and are not stopped. A journal save (PutJournalDayUnder) rechecks its grant under the
+// apply lock as well and stores nothing without it. What the user themselves writes without a consent gate (a profile
+// PATCH of the maximum heart rate or the sleep need, a delete) is theirs and not stopped.
 //
 // ErrNotFound for an unknown account, ErrConsentActive while a consent is current, ErrNoWithdrawal for an account with
 // no revoked health-data consent. Repeating it erases nothing and answers zeros. With dryRun the same checks run and

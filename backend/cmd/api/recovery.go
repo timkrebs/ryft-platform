@@ -74,9 +74,10 @@ func (h *handler) recoveryFlag(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// writeConsent is the consent gate of the writes that store health or training data (the recovery writes, D300, and the
-// Train writes, D338): a user without a current consent gets 403 consent_required before the body is read.
-// CONSENT_ENFORCE=warn acts as on (writeConsentBeta); off serves the write.
+// writeConsent is the consent gate of the writes that store health or training data (the recovery writes, D300, the
+// Train writes, D338, and the journal save, D442): a user without a current
+// consent gets 403 consent_required before the body is read. CONSENT_ENFORCE=warn acts as on (writeConsentBeta);
+// off serves the write.
 func (h *handler) writeConsent(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if gate.Consent(w, r, h.writeConsentBeta(), userOf(r), "api") {

@@ -151,3 +151,74 @@ func TestJournalDayRoundTrip(t *testing.T) {
 
 func sp(v string) *string { return &v }
 func ip(v int) *int       { return &v }
+
+// A journal save checks the grant that admitted it under the apply lock, in the transaction that writes (D442): after
+// the withdrawal it stores nothing (no day, no entry), a regrant is another grant and a request admitted before the
+// withdrawal stays refused, a fresh read of the user stores, and a nil grant (consent not enforced) stores as before.
+func TestPutJournalDayUnderRechecksItsGrant(t *testing.T) {
+	st, pool, _, _ := trainStore(t)
+	ctx := context.Background()
+	id := newAccount(t, st) // consent given
+	alcohol := behavior.BuiltinID("alcohol")
+	kinds := map[uuid.UUID]string{alcohol: model.BehaviorYesNo}
+	entries := []model.JournalEntry{{BehaviorID: alcohol, ValueBool: true}}
+	stored := func(day string) (days, answers int) {
+		t.Helper()
+		return count(t, pool, `SELECT count(*) FROM journal_days WHERE user_id=$1 AND day=$2::date`, id, day),
+			count(t, pool, `SELECT count(*) FROM journal_entries WHERE user_id=$1 AND day=$2::date`, id, day)
+	}
+
+	held := currentGrant(t, st, id)
+	if held == nil {
+		t.Fatal("the account has no grant")
+	}
+	if err := st.PutJournalDayUnder(ctx, id, held, "2026-12-10", entries, kinds); err != nil {
+		t.Fatalf("under the current grant: %v", err)
+	}
+	if d, e := stored("2026-12-10"); d != 1 || e != 1 {
+		t.Fatalf("under the current grant: %d days, %d entries, want 1 and 1", d, e)
+	}
+
+	// Withdrawn: the write that the old grant admitted is refused and leaves nothing, and a replacement of a stored day
+	// leaves its entries as they were.
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range []string{"2026-12-11", "2026-12-10"} {
+		err := st.PutJournalDayUnder(ctx, id, held, day, []model.JournalEntry{{BehaviorID: alcohol, ValueBool: false}}, kinds)
+		if !errors.Is(err, ErrHealthKitConsentChanged) {
+			t.Fatalf("%s after the withdrawal: %v, want ErrHealthKitConsentChanged", day, err)
+		}
+	}
+	if d, e := stored("2026-12-11"); d != 0 || e != 0 {
+		t.Fatalf("a refused save stored %d days, %d entries", d, e)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM journal_entries WHERE user_id=$1 AND day='2026-12-10' AND value_bool`, id); n != 1 {
+		t.Fatalf("a refused save replaced the stored day: %d yes entries, want 1", n)
+	}
+
+	// Granted again: the grant that admitted the earlier request is another grant and stays refused; the new one stores.
+	if err := st.GrantConsent(ctx, id, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutJournalDayUnder(ctx, id, held, "2026-12-11", entries, kinds); !errors.Is(err, ErrHealthKitConsentChanged) {
+		t.Fatalf("the old grant after a regrant: %v, want ErrHealthKitConsentChanged", err)
+	}
+	if err := st.PutJournalDayUnder(ctx, id, currentGrant(t, st, id), "2026-12-11", entries, kinds); err != nil {
+		t.Fatalf("under the new grant: %v", err)
+	}
+	if d, e := stored("2026-12-11"); d != 1 || e != 1 {
+		t.Fatalf("under the new grant: %d days, %d entries, want 1 and 1", d, e)
+	}
+
+	// Consent not enforced: no grant, nothing checked, as PutJournalDay.
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutJournalDayUnder(ctx, id, nil, "2026-12-12", entries, kinds); err != nil {
+		t.Fatalf("a nil grant: %v", err)
+	}
+	if d, e := stored("2026-12-12"); d != 1 || e != 1 {
+		t.Fatalf("a nil grant: %d days, %d entries, want 1 and 1", d, e)
+	}
+}
