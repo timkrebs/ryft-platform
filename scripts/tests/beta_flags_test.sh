@@ -131,21 +131,40 @@ class TestDate(datetime.date):
 
 today = TestDate.fromisoformat(sys.argv.pop(1))
 datetime.date = TestDate
-client = Path(__file__).with_name("client.py")
+work = Path(__file__).parent
+client = work / "client.py"
 if client.exists():
     runpy.run_path(str(client))
-runpy.run_path("scripts/beta_flags.py", run_name="__main__")
+runpy.run_path(str(work / "tree/scripts/beta_flags.py"), run_name="__main__")
 PY
 python3 -I - "$work" <<'PY'
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 
 work = Path(sys.argv[1])
+tree = work / "tree"
+privacy = tree / "web/content/legal/en/privacy"
+privacy.mkdir(parents=True)
+(tree / "scripts").mkdir()
+shutil.copyfile("scripts/beta_flags.py", tree / "scripts/beta_flags.py")
+
+def write_privacy(version, effective, status="published"):
+    (privacy / f"{version}.mdx").write_text(
+        f'---\ntitle: "Privacy policy"\nversion: "{version}"\n'
+        f"effective: {effective}\nstatus: {status}\n---\n"
+    )
+
+write_privacy("2026-12-16", "2026-12-16")
+write_privacy("2026-12-17", "'2026-12-16'")
+write_privacy("2026-12-18", '"2026-12-18"', '"published"')
+
 uid = "00000000-0000-4000-8000-000000000001"
 def row(key, pct=0, users=None):
     return dict(key=key, enabled=True, rollout_pct=pct, allow_user_ids=users or [])
@@ -307,27 +326,73 @@ def test_readback_drift():
 test_readback_drift()
 
 def test_checkin_calendar_veto():
-    # Without a published policy fixture the config route returns 401.
+    checkin = ["PUT", "/v1/admin/flags/recovery.checkin"]
+    veto = "recovery.checkin: calendar vetoed release"
     reset()
     out, reqs = run(0, *args, today="2026-12-16")
-    checkin = ["PUT", "/v1/admin/flags/recovery.checkin"]
-    assert all(r[:2] != checkin for r in reqs)
-    assert out.splitlines().count("recovery.checkin: calendar vetoed release") == 1
-    out, reqs = run(0, *args, today="2026-12-17")
-    assert [r[:2] for r in reqs if r[0] == "PUT"] == [checkin]
+    assert any(r[:2] == checkin for r in reqs), out
     assert "calendar vetoed" not in out
+
+    write_privacy("2026-12-17", "'2026-12-17'", "'published'")
+    try:
+        reset()
+        out, reqs = run(0, *args, today="2026-12-16")
+        assert all(r[:2] != checkin for r in reqs)
+        assert out.splitlines().count(veto) == 1
+        out, reqs = run(0, *args, today="2026-12-17")
+        assert [r[:2] for r in reqs if r[0] == "PUT"] == [checkin]
+        assert "calendar vetoed" not in out
+    finally:
+        write_privacy("2026-12-17", "'2026-12-16'")
 
 test_checkin_calendar_veto()
 
+def test_checkin_privacy_front_matter_invalid():
+    file = privacy / "2026-12-17.mdx"
+    valid = file.read_text()
+    invalid_files = {
+        "missing file": None,
+        "mismatched version": valid.replace('version: "2026-12-17"', 'version: "2026-12-18"'),
+        "effective date outside front matter": valid.replace("effective: '2026-12-16'\n", "") + "effective: '2026-12-16'\n",
+        "invalid calendar date": valid.replace("2026-12-16", "2026-02-30"),
+        "draft policy": valid.replace("status: published", "status: draft"),
+        "missing status": valid.replace("status: published\n", ""),
+        "duplicate status": valid.replace("status: published\n", "status: published\nstatus: published\n"),
+    }
+    reset()
+    _, without_checkin = run(0, "--apply", "--push", "--design-direction")
+    writes = [r for r in without_checkin if r[0] == "PUT"]
+    assert any(r[1].endswith("/today.strain_target") for r in writes)
+    try:
+        file.unlink()
+        for case, content in invalid_files.items():
+            if content is not None:
+                file.write_text(content)
+            reset()
+            out, reqs = run(0, *args)
+            assert "recovery.checkin: effective date of privacy 2026-12-17 unreadable, held" in out.splitlines(), (case, out)
+            assert "calendar vetoed" not in out
+            assert [r for r in reqs if r[0] == "PUT"] == writes
+    finally:
+        write_privacy("2026-12-17", "'2026-12-16'")
+
+test_checkin_privacy_front_matter_invalid()
+
 def test_checkin_confirmation():
+    skipped = "recovery.checkin: deployed-policy check skipped"
     for status in (401, 403, 503):
         reset()
         (work / "config-status").write_text(str(status))
-        _, reqs = run(int(status == 503), *args)
+        out, reqs = run(int(status == 503), *args)
         if status == 503:
             assert all(method == "GET" for method, _, _ in reqs)
+            assert skipped not in out
         else:
             assert any(p.endswith("/recovery.checkin") for method, p, _ in reqs if method == "PUT")
+            line = (f"{skipped} (GET /v1/config answered {status}; "
+                    "the owner's --policy-in-force is the only confirmation)")
+            assert out.splitlines().count(line) == 1, out
+            assert "user required" not in out
     (work / "config-status").unlink()
     reset()
     (work / "policy").write_text("invalid")
@@ -338,6 +403,7 @@ def test_checkin_confirmation():
     out, reqs = run(0, *args)
     assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
     assert "held: privacy 2026-12-17 not in force" in out and "deployed policy vetoed" in out
+    assert skipped not in out
     (work / "policy").write_text("2026-12-18")
     out, reqs = run(0, "--apply", "--push", "--design-direction", today="2026-12-18")
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
@@ -354,8 +420,12 @@ def test_checkin_confirmation():
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     out, reqs = run(0, *later, today="2026-12-18")
     assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
+    assert skipped not in out
 
 test_checkin_confirmation()
+
+effective_date = runpy.run_path("scripts/beta_flags.py")["effective_date"]
+assert effective_date("2026-12-17") == "2026-12-16"
 
 # Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
 off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled

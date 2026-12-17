@@ -367,13 +367,13 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     }
   });
 
-  it('links only to live public pages or to itself', () => {
-    const live = ['/', '/science', '/beta', '/support', '/faq'];
-    live.push('/privacy', '/terms', '/licenses', '/impressum');
+  it('links to public pages, the Science preview and its own sections', () => {
+    const destinations = ['/', '/science', '/preview/science', '/beta', '/support', '/faq'];
+    destinations.push('/privacy', '/terms', '/licenses', '/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/preview/parts';
       if (href!.startsWith('#') || path === '/preview/parts') continue;
-      expect(live, href).toContain(path);
+      expect(destinations, href).toContain(path);
     }
   });
 
@@ -387,5 +387,65 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     expect(matching.map((r) => r.regex)).toEqual([`^/${allExcept('admin')}$`]);
     // The meta tag carries noindex: no header rule for the preview, so the one-CSP-per-path proof is untouched.
     expect(headerRules.some((r) => /preview/.test(r.regex))).toBe(false);
+  });
+});
+
+describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', () => {
+  const page = (path: string) => readFileSync(join(OUT, `${path}.html`), 'utf8');
+  const previews = ['faq', 'open', 'sticker', 'not-found'].map((name) => `preview/${name}`);
+
+  it('ports every live FAQ question, answer and link exactly, including consent withdrawal', async () => {
+    const { DomUtils, parseDocument } = await import('htmlparser2');
+    const { brand } = await import('../src/components/direction/copy');
+    const { default: en } = await import('../messages/en.json');
+    const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
+    const textOf = (node: Parameters<typeof DomUtils.textContent>[0]) =>
+      normalize(DomUtils.textContent(node));
+    const faq = (path: string) => {
+      const doc = parseDocument(page(path));
+      return DomUtils.getElementsByTagName('details', doc.children).flatMap(({ children }) => {
+        const [answer] = DomUtils.getElementsByTagName('p', children);
+        if (!answer) return []; // The mobile contents disclosure is not a FAQ item.
+        const [question] = DomUtils.getElementsByTagName('summary', children);
+        const [link] = DomUtils.getElementsByTagName('a', children);
+        return [
+          {
+            question: textOf(question),
+            answer: textOf(answer),
+            link: link ? { label: textOf(link), href: link.attribs.href } : undefined,
+          },
+        ];
+      });
+    };
+    const live = faq('faq');
+    const preview = faq('preview/faq');
+    expect(live).toHaveLength(10);
+    expect(preview).toHaveLength(live.length);
+    expect(preview).toEqual(
+      expect.arrayContaining(
+        live.map(({ question, answer, link }) => ({
+          question: brand(question),
+          answer: brand(answer),
+          link: link && { ...link, label: brand(link.label) },
+        })),
+      ),
+    );
+    const withdrawal = en.home.faq.items.find(({ q }) => q === 'What happens if I withdraw my consent?')!;
+    expect(preview.find(({ question }) => question === brand(withdrawal.q))?.answer).toBe(
+      brand(withdrawal.a),
+    );
+  });
+
+  it('keeps the four static previews out of search, with no scripts', () => {
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    for (const path of previews) {
+      expect(page(path)).toMatch(/<meta name="robots" content="noindex/);
+      expect(page(path)).not.toMatch(/<script\b/i);
+      expect(sitemap).not.toContain(`/${path}`);
+    }
+  });
+
+  it.each(['preview/open', 'preview/sticker'])('sets no-referrer on /%s', (path) => {
+    expect(page(path)).toContain('<meta name="referrer" content="no-referrer"');
   });
 });
