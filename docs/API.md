@@ -6497,8 +6497,9 @@ save: without one they answer `403` with `code` `consent_required` (the example 
 before the body is read**, so every `400`, `409` and `422` of the routes comes after it, and nothing is stored.
 `CONSENT_ENFORCE=warn` acts as `on`; with `off` the routes serve without the check. The store also checks the grant
 that admitted the request while it holds the account's lock: a write admitted before a withdrawal that commits after
-it answers the same `403` and stores nothing. A write after a new grant works. **The app:** on this `403`, show the
-consent step, `POST /v1/me/consent`, then send again; the switch or the new habit is not stored meanwhile.
+it answers the same `403` and stores nothing. A write after a new grant works. **The app:** this `403` is a refusal:
+nothing changed (the switch goes back, the habit is not added), no automatic resend; show the consent step
+(`POST /v1/me/consent`), after which the user makes the change again.
 `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` need no consent and are unchanged.
 No new `code`, no field changes.
 

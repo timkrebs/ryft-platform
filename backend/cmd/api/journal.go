@@ -38,7 +38,7 @@ func (h *handler) behaviorsFor(r *http.Request) ([]model.Behavior, error) {
 func (h *handler) behaviors(w http.ResponseWriter, r *http.Request) {
 	list, err := h.behaviorsFor(r)
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, list)
@@ -290,7 +290,7 @@ func (h *handler) behaviorImpact(w http.ResponseWriter, r *http.Request) {
 	today := todayIn(now, loc)
 	list, err := h.behaviorsFor(r)
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	out, err := h.impacts(r, today, list, "impact")

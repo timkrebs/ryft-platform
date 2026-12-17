@@ -95,10 +95,29 @@ func (s *Store) SaveCustomBehavior(ctx context.Context, userID uuid.UUID, b mode
 // after it. A nil grant (consent not enforced) takes no lock.
 func (s *Store) SaveCustomBehaviorUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, b model.Behavior) (model.Behavior, bool, error) {
 	var created bool
+	var out model.Behavior
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockGrant(ctx, tx, userID, grant); err != nil {
 			return err
 		}
+		var err error
+		if created, err = saveCustomBehaviorTx(ctx, tx, userID, b); err != nil {
+			return err
+		}
+		// Read back under the same lock: an erasure that commits right after cannot leave the answer without its row.
+		out, err = scanBehavior(tx.QueryRow(ctx, `SELECT `+behaviorColumns+` FROM behaviors b
+			LEFT JOIN user_behaviors ub ON ub.behavior_id = b.id AND ub.user_id = $1 WHERE b.id = $2`, userID, b.ID))
+		return err
+	})
+	if err != nil {
+		return model.Behavior{}, false, err
+	}
+	return out, created, nil
+}
+
+// saveCustomBehaviorTx is SaveCustomBehaviorUnder's write in its transaction: created true for a new behavior.
+func saveCustomBehaviorTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, b model.Behavior) (created bool, err error) {
+	err = func() error {
 		own, exists, err := owner(ctx, tx, "behaviors", b.ID)
 		if err != nil {
 			return err
@@ -130,13 +149,8 @@ func (s *Store) SaveCustomBehaviorUnder(ctx context.Context, userID uuid.UUID, g
 		_, err = tx.Exec(ctx, `INSERT INTO user_behaviors (user_id, behavior_id, enabled) VALUES ($1,$2,true)
 			ON CONFLICT (user_id, behavior_id) DO UPDATE SET enabled = true, updated_at = now()`, userID, b.ID)
 		return err
-	})
-	if err != nil {
-		return model.Behavior{}, false, err
-	}
-	out, err := scanBehavior(s.pool.QueryRow(ctx, `SELECT `+behaviorColumns+` FROM behaviors b
-		LEFT JOIN user_behaviors ub ON ub.behavior_id = b.id AND ub.user_id = $1 WHERE b.id = $2`, userID, b.ID))
-	return out, created, err
+	}()
+	return created, err
 }
 
 func freeBehaviorSlug(ctx context.Context, tx pgx.Tx, userID uuid.UUID, base string) (string, error) {
