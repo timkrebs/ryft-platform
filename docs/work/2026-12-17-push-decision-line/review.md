@@ -11,6 +11,9 @@ Verdict: needs-attention. Four medium findings.
 | R3 | A resend refused by its guard after a 403 records `env:held` and drops the 403. | Fix: keep the sanitized status entry next to the gate reason. |
 | R4 | `CheckStale`/`CheckMorning` exit without a line when APNs is unconfigured or the candidate query fails. | Declined. Neither case has a candidate. An unconfigured APNs logs a WARN at startup, and every scored event logs `apns_unconfigured`. A failed candidate query is the tick's own error result. A line per tick would add 192 lines a day and say nothing more. |
 
+R1–R3 fixed in fc36481c (Codex r2). Re-verify (Codex adversarial review, base 04f4b045): **approve, no material
+findings**.
+
 Codex also noted that D416 lets the server send while the `push.enabled` row is absent, which runs against class 7's "an
 absent flag is off". That behaviour predates this PR, and the brief says not to touch flags. The PR changes no flag
 semantics. It is the owner's call (D416).
