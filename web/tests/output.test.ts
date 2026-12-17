@@ -316,7 +316,7 @@ describe.skipIf(!built)('built site', () => {
     'privacy',
     'privacy/2026-12-08',
     'privacy/2026-12-17',
-    'privacy/2027-01-02',
+    'privacy/2026-12-22',
     'terms',
     'terms/2026-11-26',
     'impressum',
@@ -424,7 +424,7 @@ describe.skipIf(!built)('built site', () => {
   });
 
   it('serves the next English privacy draft at its permalink only, and nothing links it', () => {
-    const draft = '/privacy/2027-01-02';
+    const draft = '/privacy/2026-12-22';
     const own = [join(OUT, `${draft}.html`), join(OUT, `de${draft}.html`)];
     const page = readFileSync(own[0], 'utf8');
     expect(page).toMatch(/<meta name="robots" content="noindex/);

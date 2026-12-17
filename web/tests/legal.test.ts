@@ -105,21 +105,24 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
   });
 
-  // The next version, for the training import and the hydration sticker: the owner approves the wording and
-  // puts it in force. The PR that does so replaces this test.
-  describe('the privacy draft for the training import and the hydration sticker', () => {
-    const draft = 'privacy/2027-01-02.mdx';
+  // The next version, for the training import and drinks by NFC tag: the owner approves the wording and
+  // puts it in force. The step that does so replaces this test.
+  describe('the privacy draft for the training import and drinks by NFC tag', () => {
+    const draft = 'privacy/2026-12-22.mdx';
     const questions = (locale: string) => read(locale, draft).content.match(/<Todo>\[OWNER: /g) ?? [];
 
     it.each(locales)('is a draft without an effective date in %s', (locale) => {
-      const front = { version: '2027-01-02', status: 'draft', effective: null };
+      const front = { version: '2026-12-22', status: 'draft', effective: null };
       expect(read(locale, draft).data).toMatchObject(front);
     });
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
       const body = read(locale, draft).content.split(/^(?:Changed|Geändert) /m)[0];
       expect(body).toMatch(/\*\*(?:Training import|Trainingsimport)\.\*\*/);
-      expect(body).toMatch(/\*\*(?:Drinks and stickers|Getränke und Sticker)\.\*\*/);
+      expect(body).toMatch(/\*\*(?:Drinks and NFC tags|Getränke und NFC-Tags)\.\*\*/);
+      // The owner's answers of 2026-12-17: the source app stays unnamed, and the erasure covers imports.
+      expect(body).not.toMatch(/Alpha Progression/);
+      expect(body).toMatch(/imported training and the body weight|Trainingsdaten und das Körpergewicht/);
       expect(body).not.toMatch(/you imported training data earlier|früher Trainingsdaten importiert/);
       expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
     });

@@ -67,16 +67,20 @@ per feature. The policy in force (`PRIVACY_POLICY_VERSION`) **and** the account'
    - `CrashReporting.swift:30`: without it crash reports stop for everyone who consents to the new version.
    - `ConsentState.swift:163` (sex and weight) ends at `2026-12-01`: it already lacks the version in force. Until it is
      added, the app holds an entered sex and weight back, and the guide value can fall back to 2.5 l.
-5. **App export.** It does not call `GET /v1/me/hydration-export`, so drinks and stickers are missing from it.
-   Policy `2026-12-17` §9 says they "have a separate account export".
+5. **App export.** `GET /v1/me/hydration-export` returns both drinks and tags, but the app's export does not call it
+   (checked again on 17 Dec at app `8e10a9fe`), so they are missing from the file. Policy `2026-12-17` §9 says they "have
+   a separate account export".
 6. **App clean-up.** `HydrationHealth/<hash>.json` (the identifiers of the Apple Health entries RYFT wrote) is not
-   deleted at sign-out or account deletion.
+   deleted at sign-out or account deletion. The owner decided on 17 Dec that the app deletes it; the draft says so, so
+   the app change has to ship before the text is in force.
 7. **German alias.** `/de/privacy` follows the newest German file. If the owner publishes German `2026-12-17` while a
    newer German draft exists, the alias keeps redirecting to English.
 8. **Stale docs.** `docs/API.md` calls hydration "not served yet"; `docs/OPERATIONS.md` says `train.import` is on for
    everyone since 2026-11-22.
-9. **No runbook for erasure by email.** §8 promises to erase health data within one month after a withdrawal, without
-   deleting the account. The draft adds drinks and stickers to it. A search of `docs/OPERATIONS.md` found no procedure.
+9. **No erasure on request.** §8 promises to erase health data within one month after a withdrawal, without deleting the
+   account. Neither the code nor `docs/OPERATIONS.md` has a way to do that, for any data: a withdrawal deletes only RYFT
+   Age, the heart-zone values and the coach's state (`revokeConsent`, `backend/internal/store/beta.go`). A separate PR adds
+   the operator's erasure and its runbook.
 
 ## Live check for the owner, after the new version is in force
 
