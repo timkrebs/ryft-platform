@@ -1142,7 +1142,6 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 	}
 	state := func(a account) string {
 		return strings.Join([]string{
-			fmt.Sprint(count(t, pool, `SELECT count(*) FROM consents WHERE user_id=$1 AND revoked_at IS NOT NULL`, a.id)),
 			fmt.Sprint(count(t, pool, `SELECT consent_rev FROM users WHERE id=$1`, a.id)),
 			fmt.Sprint(count(t, pool, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, a.id)),
 			fmt.Sprint(count(t, pool, `SELECT count(*) FROM coach_decisions WHERE user_id=$1`, a.id)),
@@ -1178,8 +1177,15 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := state(reapplied), fmt.Sprintf("1 %d 0 0 0 0 0 0", rev+1); got != want {
-		t.Errorf("the reapplied account: %q, want %q (withdrawn, revision moved, everything a withdrawal deletes gone)", got, want)
+	// Both old consent rows are withdrawn again (the CSV said so); only the account with no current consent after it has
+	// its revision moved and loses what a withdrawal deletes.
+	for _, a := range []account{reapplied, again} {
+		if n := count(t, pool, `SELECT count(*) FROM consents WHERE id=$1 AND revoked_at IS NOT NULL`, a.consent); n != 1 {
+			t.Errorf("the consent row %d was not withdrawn again", a.consent)
+		}
+	}
+	if got, want := state(reapplied), fmt.Sprintf("%d 0 0 0 0 0 0", rev+1); got != want {
+		t.Errorf("the reapplied account: %q, want %q (revision moved, everything a withdrawal deletes gone)", got, want)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details->>'keep' = '1'`, reapplied.id); n != 1 {
 		t.Error("the day row lost more than the heart-zone keys")
