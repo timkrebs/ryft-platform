@@ -207,9 +207,23 @@ func (s *Store) JournalDay(ctx context.Context, userID uuid.UUID, day string) (*
 }
 
 // PutJournalDay replaces a day's entries (kinds by behavior id, checked by the
-// caller) and marks it answered now.
+// caller) and marks it answered now. It checks no consent: PutJournalDayUnder with a nil grant.
 func (s *Store) PutJournalDay(ctx context.Context, userID uuid.UUID, day string, entries []model.JournalEntry, kinds map[uuid.UUID]string) error {
+	return s.PutJournalDayUnder(ctx, userID, nil, day, entries, kinds)
+}
+
+// PutJournalDayUnder is PutJournalDay under the consent that admitted the request: with a grant, the transaction
+// takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), so a withdrawal either committed before the write (it is refused) or
+// waits for it and the erasure then erases what it stored (D442). Journal answers are health data (alcohol, caffeine,
+// illness). The lock is the one the erasure and RevokeConsent take, and nothing else is locked before it, so the
+// order is that of every writer (the erasure takes lockUser, then lockApply, then the rows). A nil grant (consent not
+// enforced) takes no lock.
+func (s *Store) PutJournalDayUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, day string, entries []model.JournalEntry, kinds map[uuid.UUID]string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO journal_days (user_id, day, answered_at) VALUES ($1, $2::date, now())
 			ON CONFLICT (user_id, day) DO UPDATE SET answered_at = now()`, userID, day); err != nil {
 			return err

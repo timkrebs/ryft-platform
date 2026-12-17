@@ -346,7 +346,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("DELETE /v1/behaviors/{id}", h.deleteBehavior)
 	api.HandleFunc("GET /v1/behaviors/impact", h.behaviorImpact)
 	api.HandleFunc("GET /v1/journal/{day}", h.journalDay)
-	api.HandleFunc("PUT /v1/journal/{day}", h.putJournal)
+	api.HandleFunc("PUT /v1/journal/{day}", h.writeConsent(h.putJournal)) // journal answers are health data: the consent gate, before the body (D442); the GET stays open
 	api.HandleFunc("POST /v1/app-attest/challenge", h.attest.challenge)
 	api.HandleFunc("POST /v1/app-attest/keys", h.attest.keys)
 	api.HandleFunc("POST /v1/app-attest/token", h.attest.token)

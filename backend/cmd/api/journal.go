@@ -213,7 +213,13 @@ func (h *handler) putJournal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.st.PutJournalDay(r.Context(), userOf(r).ID, day, p.Entries, kinds); err != nil {
+	// The grant that admitted the request is checked again in the write's transaction: a withdrawal in between
+	// stores nothing and answers consent_required, as the gate does (D442).
+	err = h.st.PutJournalDayUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), day, p.Entries, kinds)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
