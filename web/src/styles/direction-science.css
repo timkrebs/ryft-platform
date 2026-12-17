@@ -1,0 +1,274 @@
+.ds-hero .dx-page-header {
+  gap: 16px;
+  padding-block: 32px;
+}
+
+.ds-hero .dx-page-title {
+  max-width: 12em;
+  text-wrap: wrap;
+}
+
+.ds-meta,
+.ds-wellness {
+  margin: 0;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+}
+
+.ds-intro,
+.ds-article {
+  font-size: var(--dx-body-size);
+  line-height: var(--dx-body-line);
+  overflow-wrap: anywhere;
+}
+
+.ds-intro,
+.ds-article > :is(p, ul, ol) {
+  max-width: 43em;
+}
+
+.ds-intro {
+  margin-top: 4px;
+}
+
+.ds-intro > p {
+  margin: 0;
+}
+
+.ds-intro > p + p {
+  margin-top: 0.75em;
+}
+
+.ds-doc {
+  row-gap: 32px;
+}
+
+.ds-toc .dx-toc-list a:has(.dx-dot) {
+  color: var(--direction-carbon);
+  font-weight: var(--direction-type-section-title-weight);
+}
+
+.ds-article {
+  min-width: 0;
+}
+
+.ds-article > * {
+  margin-block: 0 18px;
+}
+
+.ds-article h2 {
+  font-size: var(--dx-section-title-size);
+  line-height: var(--dx-section-title-line);
+  font-weight: var(--direction-type-section-title-weight);
+  letter-spacing: var(--direction-type-section-title-tracking);
+}
+
+.ds-article h2:not(:first-child) {
+  margin-top: 40px;
+}
+
+.ds-article :is(ul, ol) {
+  padding-inline-start: 1.25em;
+}
+
+.ds-article li + li {
+  margin-top: 8px;
+}
+
+:is(.ds-intro, .ds-article) strong {
+  font-weight: var(--direction-type-card-title-weight);
+}
+
+.ds-article .ds-wellness {
+  margin: 32px 0 0;
+}
+
+.ds-table-card,
+.ds-formula-card {
+  padding: 20px;
+}
+
+.ds-table-card .dx-table {
+  min-width: 0;
+}
+
+.ds-table-card .dx-table thead th {
+  padding-top: 0;
+}
+
+.ds-cell-label {
+  display: none;
+}
+
+.ds-weights .dx-table {
+  table-layout: fixed;
+}
+
+.ds-weights tbody td:last-child {
+  color: var(--direction-muted);
+}
+
+.ds-weight {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-inline-end: 12px;
+}
+
+.ds-weight-track,
+.ds-weight-fill {
+  display: block;
+  height: 6px;
+  border-radius: 6px;
+}
+
+.ds-weight-track {
+  flex: 1;
+  background: var(--direction-cloud);
+}
+
+.ds-weight-fill progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: none;
+}
+
+.ds-weight-fill progress::-webkit-progress-bar {
+  background: none;
+}
+
+.ds-weight-fill progress::-webkit-progress-value {
+  border-radius: 6px;
+  background: var(--direction-carbon);
+}
+
+.ds-weight-fill progress::-moz-progress-bar {
+  border-radius: 6px;
+  background: var(--direction-carbon);
+}
+
+.ds-weight-value {
+  font-weight: var(--direction-type-card-title-weight);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-formula-card {
+  min-width: 0;
+}
+
+/* A flex scroller: the auto margins centre a narrow formula, and a wide one starts at the left edge and scrolls
+   inside the card (auto margins never go negative in flex). A plain block let WebKit centre it past both edges and
+   widen the page at 390. */
+.ds-formula-scroll {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-block: 4px;
+}
+
+.ds-formula-scroll math {
+  flex: none;
+  width: max-content;
+  margin-inline: auto;
+  font-size: var(--direction-type-card-title-size);
+}
+
+@media (width < 960px) {
+  .ds-table-card {
+    position: relative;
+    padding-block: 6px;
+  }
+
+  /* The column heads remain available to assistive technology while the visible labels repeat per row. */
+  .ds-table-card thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .ds-table-card :is(table, tbody, tr, th, td) {
+    display: block;
+  }
+
+  .ds-table-card tbody tr {
+    position: relative;
+    padding-block: 14px;
+  }
+
+  .ds-table-card tbody tr + tr {
+    border-top: 1px solid var(--direction-hairline);
+  }
+
+  .ds-table-card .dx-table tbody tr > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .ds-table-card tbody td {
+    margin-top: 6px;
+  }
+
+  .ds-cell-label {
+    display: block;
+    color: var(--direction-muted);
+    font-size: var(--direction-type-caption-size);
+    line-height: var(--direction-type-caption-line);
+  }
+
+  .ds-weights .ds-cell-label {
+    display: none;
+  }
+
+  .ds-weights .dx-table tbody th {
+    padding-inline-end: 3.5em;
+  }
+
+  .ds-weight {
+    padding: 0;
+  }
+
+  .ds-weight-value {
+    position: absolute;
+    inset-block-start: 14px;
+    inset-inline-end: 0;
+  }
+
+  .ds-weights .dx-table tbody td:last-child {
+    margin-top: 10px;
+    font-size: var(--direction-type-caption-size);
+    line-height: var(--direction-type-caption-line);
+  }
+}
+
+@media (min-width: 960px) {
+  .ds-hero .dx-page-header {
+    gap: 24px;
+    padding-block: 80px 64px;
+  }
+
+  .ds-intro,
+  .ds-article {
+    font-size: var(--direction-type-body-large-size);
+    line-height: var(--direction-type-body-large-line);
+  }
+
+  .ds-article > * {
+    margin-bottom: 24px;
+  }
+
+  .ds-article h2:not(:first-child) {
+    margin-top: 64px;
+  }
+
+  .ds-table-card,
+  .ds-formula-card {
+    padding: 28px;
+  }
+}

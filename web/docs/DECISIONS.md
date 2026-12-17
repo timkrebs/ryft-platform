@@ -1001,6 +1001,19 @@ review. A second Direction root layout serves `/preview/de/beta` with `lang="de"
 link. The Direction shell uses the existing locale link rules and translates the shell labels the German
 page needs. Both previews follow D33's staging rules.
 
+**Settled in step 7 (2026-12-16, by the lead under the owner's rule D9).**
+`/preview/science` renders the live page's own `content/science/en.mdx`, so the two templates cannot drift; the
+Direction route alone maps its tables, formulas and prose onto the Direction parts and writes the name as "RYFT".
+The model version comes from that file's front matter (`content/science/meta.json`, named in the owner's text and
+in `web/CLAUDE.md`, does not exist; `tests/science.test.ts` pins the front matter to `docs/SCORING.md`). The
+Recovery weights table gets the drawn bars, sized from the table's own numbers. A check of every number against
+`docs/SCORING.md` found seven sentences out of date or loose (the calibrating rule, sex for Strain now that
+privacy 2026-12-17 names it, late data rescoring later days, "an early sign of illness", "curves" that are
+partly published, the re-written workout copy); they were corrected in `en.mdx`, so live `/science` changes with
+the next deploy. The usual range per driver (platform D437) is stated in "Baselines and calibration" as
+`docs/SCORING.md` words it. The page is English only (web D27). The preview navigation, footer and landing link to
+`/preview/science`; live pages do not.
+
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).
 

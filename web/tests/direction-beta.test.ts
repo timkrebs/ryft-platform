@@ -156,19 +156,11 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
       expect(page).toContain(publicCopy(copy));
 
     const hrefs = links(doc);
-    for (const path of [
-      '/beta',
-      '/support',
-      '/privacy',
-      '/terms',
-      '/impressum',
-      '/science',
-      '/faq',
-      '/licenses',
-    ]) {
+    for (const path of ['/beta', '/support', '/privacy', '/terms', '/impressum', '/faq', '/licenses']) {
       expect(hrefs).toContain(localePath(locale, path));
     }
     expect(hrefs).toContain('/preview');
+    expect(hrefs).toContain('/preview/science');
     expect(hrefs.some((href) => href.startsWith('mailto:') && !href.includes('?'))).toBe(true);
     if (locale === 'de') {
       for (const copy of [
