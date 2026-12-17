@@ -188,30 +188,43 @@ func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushT
 }
 
 // NoNightCandidate is an account whose day has no Recovery because it had no night (D434), and
-// no MORNING_SCORE claim for that day yet (D435).
+// no MORNING_SCORE claim for that day yet (D435), or whose morning alert a failed send left undelivered.
 type NoNightCandidate struct {
 	Recipient
 	Day string
 }
 
+// dayWithoutNight is a daily_scores row d whose recovery is null with details.no_night and some day
+// data (steps, heart-rate minutes, active energy or a workout): a range rescore also stores an empty
+// day, and "Your day is in" would be false for it.
+const dayWithoutNight = `(d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
+	AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
+	  OR COALESCE((d.details->>'workouts')::int, 0) > 0))`
+
 // NoNightCandidates are the accounts with a push token, a current health consent and a stored
-// day from now's UTC date minus one to plus one (every zone's local today) whose recovery is
-// null with details.no_night, some day data (steps, heart-rate minutes, active energy or a workout: a
-// range rescore also stores an empty day, and "Your day is in" would be false for it), and no
-// MORNING_SCORE claim for it. The caller keeps the row
-// whose day is the account's local today.
+// day from now's UTC date minus one to plus one (every zone's local today) that is either a day
+// without a night (dayWithoutNight) with no MORNING_SCORE claim, or a day whose MORNING_SCORE claim
+// a failed send left undelivered (NotificationUndelivered) and that has a night or is still a day
+// without one. The second kind is the alert a scored event gave way to while the morning check held
+// the claim: the night may have arrived since, and the check then sends the scored morning. A
+// withdrawal after that claim (and a new grant since) does not list it: what was queued before the
+// withdrawal is not sent under the new grant. The caller keeps the row whose day is the account's
+// local today.
 func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNightCandidate, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id, u.tz, u.notify_categories,
 		to_char(u.quiet_from, 'HH24:MI'), to_char(u.quiet_to, 'HH24:MI'), NULL::timestamptz, to_char(d.day, 'YYYY-MM-DD')
 		FROM users u JOIN daily_scores d ON d.user_id = u.id
 		WHERE d.day BETWEEN ($1::timestamptz AT TIME ZONE 'UTC')::date - 1 AND ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
-		  AND d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
-		  AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
-		    OR COALESCE((d.details->>'workouts')::int, 0) > 0)
 		  AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id)
 		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
-		  AND NOT EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2)
-		ORDER BY u.id, d.day`, now, model.NotifyMorningScore)
+		  AND ((`+dayWithoutNight+`
+		      AND NOT EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2))
+		    OR ((d.recovery IS NOT NULL OR `+dayWithoutNight+`)
+		      AND EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2
+		        AND n.devices = $3
+		        AND NOT EXISTS (SELECT 1 FROM consents g WHERE g.user_id = u.id AND g.kind = 'health_processing'
+		          AND g.revoked_at > n.sent_at))))
+		ORDER BY u.id, d.day`, now, model.NotifyMorningScore, undeliveredDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -332,8 +345,14 @@ func (s *Store) ClaimActivity(ctx context.Context, user uuid.UUID, day string, w
 // and requires a current health_processing consent under it: a withdrawal committed before the check
 // stops the send (ErrConsentRequired), one that comes later waits until APNs answered. The caller asks
 // again for each device and each resend. A busy lock is ErrPushBindingBusy, as for the binding row.
-func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error) {
-	return s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
+// grant nil accepts the current grant and returns it; the caller passes it back for the delivery's later
+// devices and resends, which then require that same grant: a withdrawal and a new grant between two devices
+// stop the rest, so a grant never sends what was queued before the withdrawal (class 1). With claimedAt (the
+// claim's generation, ClaimNotificationAt) the first device also requires that no grant was withdrawn after
+// the claim, so a withdrawal and a new grant between the claim and the first device stop it too.
+func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken,
+	grant *model.Consent, claimedAt time.Time) (release func(), current *model.Consent, err error) {
+	release, err = s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`); err != nil {
 			return err
 		}
@@ -343,15 +362,29 @@ func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, tok
 			}
 			return err
 		}
-		current, err := currentConsent(ctx, tx, userID)
-		if err != nil {
+		var err error
+		if current, err = currentConsent(ctx, tx, userID); err != nil {
 			return err
 		}
-		if current == nil {
+		if current == nil || (grant != nil && !sameGrant(current, grant)) {
 			return ErrConsentRequired
+		}
+		if grant == nil && !claimedAt.IsZero() {
+			var withdrawn bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing'
+				AND revoked_at > $2)`, userID, claimedAt).Scan(&withdrawn); err != nil {
+				return err
+			}
+			if withdrawn {
+				return ErrConsentRequired
+			}
 		}
 		return lockPushBinding(ctx, tx, userID, token)
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return release, current, nil
 }
 
 // StaleCandidates are the users with a push token and their newest heart-rate
@@ -378,12 +411,71 @@ func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient
 	return out, nil
 }
 
+// undeliveredDevices is notifications_sent.devices of a claim whose send reached no device
+// (NotificationUndelivered). A claim is written with 0 and settled with the count APNs accepted, so
+// no other row has it.
+const undeliveredDevices = -1
+
 // ClaimNotification reserves the user's one notification of category for day;
-// false when it was claimed before (sent, or being sent by another delivery).
+// false when it was claimed before (sent, or being sent by another delivery). See
+// ClaimNotificationAt.
 func (s *Store) ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
-		ON CONFLICT DO NOTHING`, userID, day, category)
-	return err == nil && tag.RowsAffected() == 1, err
+	_, ok, err := s.ClaimNotificationAt(ctx, userID, day, category)
+	return ok, err
+}
+
+// ClaimNotificationAt is ClaimNotification that also returns the claim's sent_at, its generation: a
+// later give-back (RetryGiveback) and the first device's consent check (HoldHealthPushBinding) are
+// bound to it. A claim a failed send left undelivered (NotificationUndelivered) is taken over, which
+// moves sent_at: nobody is sending it, and nothing reached a device. Of two takers one wins. It is not
+// taken over once a health grant was withdrawn after the claim (and given again since): what was queued
+// before the withdrawal is not sent under the new grant. A new policy version's grant without a
+// withdrawal (grantConsent keeps the old row) does not count.
+func (s *Store) ClaimNotificationAt(ctx context.Context, userID uuid.UUID, day, category string) (claimedAt time.Time, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
+		ON CONFLICT (user_id, day, category) DO UPDATE SET devices = 0, sent_at = now()
+		WHERE notifications_sent.devices = $4
+		  AND NOT EXISTS (SELECT 1 FROM consents g WHERE g.user_id = $1 AND g.kind = 'health_processing'
+		    AND g.revoked_at > notifications_sent.sent_at)
+		RETURNING sent_at`, userID, day, category, undeliveredDevices).Scan(&claimedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return claimedAt, true, nil
+}
+
+// NotificationUndelivered gives a MORNING_SCORE claim back without deleting it: the send reached no
+// device. The next ClaimNotification takes it over, and the morning check lists the day again
+// (NoNightCandidates) even when its night arrived meanwhile, so a scored event that met the claim
+// while it was held, and gave way, still gets its alert once.
+func (s *Store) NotificationUndelivered(ctx context.Context, userID uuid.UUID, day, category string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE notifications_sent SET devices = $4
+		WHERE user_id=$1 AND day=$2::date AND category=$3`, userID, day, category, undeliveredDevices)
+	return err
+}
+
+// RetryGiveback is a give-back (NotificationUndelivered if undelivered, else a release) that failed, tried
+// again later for the claim of generation claimedAt (ClaimNotificationAt). It touches the claim only while it
+// is still that held, unsettled claim (devices 0, the same sent_at): a first attempt that did land, a claim
+// taken over since (the takeover moves sent_at) and a settled one (so does the settlement) are left alone, so a
+// late retry never reopens an alert another sender holds or sent. Not for COACH_GUARDRAIL, whose release takes
+// its period.
+func (s *Store) RetryGiveback(ctx context.Context, userID uuid.UUID, day, category string, undelivered bool, claimedAt time.Time) error {
+	if category == model.NotifyCoachGuardrail || claimedAt.IsZero() {
+		return errors.New("store: only a claim with its generation is given back later, never a guardrail's")
+	}
+	if undelivered {
+		_, err := s.pool.Exec(ctx, `UPDATE notifications_sent SET devices = $5
+			WHERE user_id=$1 AND day=$2::date AND category=$3 AND devices = 0 AND sent_at = $4`,
+			userID, day, category, claimedAt, undeliveredDevices)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM notifications_sent
+		WHERE user_id=$1 AND day=$2::date AND category=$3 AND devices = 0 AND sent_at = $4`, userID, day, category, claimedAt)
+	return err
 }
 
 // ReleaseNotification gives a claim back when nothing reached a device, so a
@@ -637,14 +729,18 @@ type Morning struct {
 	Recovery  *int
 	Readiness *int
 	State     string
+	// NoNight: the day has no night and some day data (dayWithoutNight), what "Your day is in" says (D435).
+	// False for a day a range rescore emptied after the morning check read it.
+	NoNight bool
 }
 
 // MorningScore reads day's score at send time (not the event's copy, which a
 // deferral may have outdated); ErrNotFound when the day has no score.
 func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) (Morning, error) {
 	var m Morning
-	err := s.pool.QueryRow(ctx, `SELECT recovery, readiness, state FROM daily_scores WHERE user_id=$1 AND day=$2::date`,
-		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State)
+	err := s.pool.QueryRow(ctx, `SELECT d.recovery, d.readiness, d.state, `+dayWithoutNight+` FROM daily_scores d
+		WHERE d.user_id=$1 AND d.day=$2::date`,
+		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State, &m.NoNight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}

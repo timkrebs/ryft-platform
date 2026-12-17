@@ -80,24 +80,43 @@ test('each score block lifts independently and settles when the pointer leaves',
 }) => {
   test.skip(isMobile, 'Hover requires a fine pointer.');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto('/#scores');
+  // No fragment: '/#scores' starts the page's smooth scroll, which is still running when goto
+  // returns and moves the art after the instant scroll below.
+  await page.goto('/');
   const layer = page.locator('.score-solids').first();
+  const blocks = layer.locator('.hover-block');
   const corners = () =>
-    layer.locator('.carton').evaluateAll((blocks) =>
-      blocks.map((block) => {
+    layer.locator('.carton').evaluateAll((cartons) =>
+      cartons.map((block) => {
         const wall = block.querySelectorAll<SVGGraphicsElement>('.wall')[1]!;
         const p = new DOMPoint(8, -2).matrixTransform(wall.getScreenCTM()!);
         return { x: p.x, y: p.y };
       }),
     );
+  const twoFrames = () =>
+    page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // Each corner must stay put for two frames and hit its own block. Content under the sticky
+  // opening band at the top of the viewport is covered, and the pointer would hover the band.
+  const resting = async () => {
+    const before = await corners();
+    await twoFrames();
+    const after = await corners();
+    const hits = await blocks.evaluateAll(
+      (groups, at) => groups.map((g, i) => g.contains(document.elementFromPoint(at[i]!.x, at[i]!.y))),
+      after,
+    );
+    return after.map((p, i) => p.x === before[i]!.x && p.y === before[i]!.y && hits[i]);
+  };
   await page
     .locator('.feature-art')
     .evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await page.mouse.move(0, 0);
+  await expect.poll(resting, { message: 'each corner rests on its own block' }).toEqual([true, true, true]);
   const rest = await corners();
-  expect(rest).toHaveLength(3);
   for (const [index, corner] of rest.entries()) {
     await page.mouse.move(corner.x, corner.y);
+    const hovered = () => blocks.nth(index).evaluate((g) => g.matches(':hover'));
+    await expect.poll(hovered, { message: `block ${index} is hovered` }).toBe(true);
     await expect.poll(async () => corner.y - (await corners())[index].y).toBeGreaterThan(5);
     for (const [i, p] of (await corners()).entries())
       if (i !== index) expect(Math.abs(p.y - rest[i].y)).toBeLessThan(0.5);

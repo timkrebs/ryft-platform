@@ -32,6 +32,9 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	}
 	all, err := s.Coach.St.Flags(ctx)
 	if err != nil {
+		if ev.Due != model.CoachDueEndOfDay {
+			s.decide(ctx, triggerScored, model.NotifyMorningScore, ev.Day, &pushTrace{reason: ReasonFlagUnreadable}, err)
+		}
 		return coach.SafeError(err)
 	}
 	if ev.Due == model.CoachDueEndOfDay {
@@ -161,7 +164,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		grant: result.NutritionGrant,
 		mayGo: func() bool { return s.guardrailMayGo(&r, ev.Day) },
 	}
-	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
+	return s.deliverClaimed(ctx, &r, category, ev.Day, time.Time{}, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})

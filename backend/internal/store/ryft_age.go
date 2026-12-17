@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -383,7 +384,17 @@ type AgeWrite struct {
 	// revision check. Every writer of the date advances age_rev, so a save that passes the check clears the date its
 	// read saw. A save of a read that saw none writes nothing here.
 	ClearRebuild bool
+	// ReadAt is when the read computed its weeks (each row's computed_at). A second try deletes a week in Delete only
+	// when the stored row is not newer; zero leaves the delete unguarded.
+	ReadAt time.Time
 }
+
+// ageLockWait is how long one save transaction waits for lockApply (its lock_timeout) before it gives up as busy.
+const ageLockWait = 500 * time.Millisecond
+
+// errAgeLockWait marks a save that lost its wait for lockApply. Only that wait is busy: a lock timeout later in the
+// transaction (a table lock on the week writes) is a store error that reaches ryft_errors and Sentry.
+var errAgeLockWait = fmt.Errorf("%w: apply lock wait", ErrAgeBusy)
 
 // SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). The route runs it before every answer that holds
 // a health value, also when no week is due. Under lockApply it rechecks the grant, the adult rule with the current
@@ -391,30 +402,79 @@ type AgeWrite struct {
 // trip (only when there is something to write), so the lock is not held across one trip per week, and reads the
 // history back in the same transaction: the route answers with committed weeks only. On any error the route sends
 // no health value: a withdrawal or a birth-year correction may have committed during its read (Codex round 1, #293).
+//
+// A save that loses its lock wait (a sync's apply holds the lock for one page, 2026-12-17) tries once more after a
+// pause drawn from [0, ageLockWait), when ctx leaves room for the pause and a second full lock wait; else it is
+// ErrAgeBusy at once, never a timeout. The second try is a new transaction that runs every recheck again under the
+// lock, so a withdrawal, a birth-year correction or a PATCH that commits during the pause refuses it as it would the
+// first; the upserts are idempotent (D100). It also never overwrites a newer read: during the pause another read can
+// save the same weeks from inputs a sync committed meanwhile, so the second try rewrites or deletes a stored week only
+// when that row's computed_at is not after this read's (Codex round 1, #427).
 func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow, error) {
+	history, err := s.saveRyftAgeWeeks(ctx, in, false)
+	if !errors.Is(err, errAgeLockWait) {
+		return history, err
+	}
+	pause := s.ageRetryPause()
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < pause+ageLockWait {
+		return nil, ErrAgeBusy
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ageStoreError{ctx.Err()} // the server stopped: "canceled", not busy
+	case <-timer.C:
+	}
+	return s.saveRyftAgeWeeks(ctx, in, true)
+}
+
+func (s *Store) ageRetryPause() time.Duration {
+	if s.agePause != nil {
+		return s.agePause()
+	}
+	return rand.N(ageLockWait) //nolint:gosec // spread, not secrecy
+}
+
+// saveRyftAgeWeeks is one try of SaveRyftAgeWeeks; retry guards every rewrite and delete of a week by its computed_at.
+func (s *Store) saveRyftAgeWeeks(ctx context.Context, in AgeWrite, retry bool) ([]AgeWeekRow, error) {
 	batch := &pgx.Batch{}
 	for _, row := range in.Weeks {
 		// The rule holds for every stored week (the CHECK at 18 is only the legal floor under it).
 		if end, err := time.Parse(time.DateOnly, row.WeekEnd); err != nil || !model.RyftAgeAdult(end.Year(), in.BirthYear) {
 			continue
 		}
-		if err := queueAgeWeek(batch, in.User, row); err != nil {
+		if err := queueAgeWeek(batch, in.User, row, retry); err != nil {
 			return nil, ageStoreError{err}
 		}
 	}
 	if in.Prune || len(in.Weeks) > 0 || len(in.Delete) > 0 {
-		batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
-			in.User, in.KeepFrom, in.Delete)
+		if retry && !in.ReadAt.IsZero() {
+			batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date
+				OR (week_end = ANY($3::text[]::date[]) AND computed_at <= $4::timestamptz))`,
+				in.User, in.KeepFrom, in.Delete, in.ReadAt)
+		} else {
+			batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
+				in.User, in.KeepFrom, in.Delete)
+		}
 	}
 	if in.ClearRebuild {
 		batch.Queue(`UPDATE users SET age_rebuild_from = NULL WHERE id=$1`, in.User)
 	}
 	var history []AgeWeekRow
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, ageLockWait.Milliseconds())); err != nil {
 			return err
 		}
-		current, err := consentUnderLock(ctx, tx, in.User)
+		// consentUnderLock's two steps, so that only the wait for lockApply is busy (Codex round 2, #427).
+		_, err := tx.Exec(ctx, lockApply, in.User)
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return errAgeLockWait
+		}
+		if err != nil {
+			return err
+		}
+		current, err := currentConsent(ctx, tx, in.User)
 		if err != nil {
 			return err
 		}
@@ -454,15 +514,12 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow
 		})
 		return nil
 	})
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return history, nil
 	case errors.Is(err, ErrAgeConsentChanged), errors.Is(err, ErrAgeNotAdult), errors.Is(err, ErrAgeBirthYearChanged),
-		errors.Is(err, ErrAgeProfileChanged):
+		errors.Is(err, ErrAgeProfileChanged), errors.Is(err, errAgeLockWait):
 		return nil, err
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
-		return nil, ErrAgeBusy
 	default:
 		return nil, ageStoreError{err}
 	}
@@ -470,8 +527,9 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow
 
 // queueAgeWeek queues the idempotent upsert of one week. A conflicting row is rewritten only when the model, the
 // day inputs (the digest) or the components differ: the components hold the fitness part, which derives from the
-// profile and which the digest does not cover (D336).
-func queueAgeWeek(b *pgx.Batch, user uuid.UUID, row AgeWeekRow) error {
+// profile and which the digest does not cover (D336). newerWins (a second try) also leaves a row computed after this
+// one alone.
+func queueAgeWeek(b *pgx.Batch, user uuid.UUID, row AgeWeekRow, newerWins bool) error {
 	if len(row.Components) != 6 {
 		return errors.New("invalid RYFT Age components")
 	}
@@ -483,6 +541,11 @@ func queueAgeWeek(b *pgx.Batch, user uuid.UUID, row AgeWeekRow) error {
 	if row.Interval != nil {
 		low, high = &row.Interval.Low, &row.Interval.High
 	}
+	changed := `(w.inputs_digest IS DISTINCT FROM EXCLUDED.inputs_digest OR w.model_version IS DISTINCT FROM EXCLUDED.model_version
+		   OR w.components IS DISTINCT FROM EXCLUDED.components)`
+	if newerWins {
+		changed += ` AND w.computed_at <= EXCLUDED.computed_at`
+	}
 	b.Queue(`INSERT INTO ryft_age_weeks AS w
 		(user_id, week_end, window_from, status, chronological_age, age, delta, interval_low, interval_high,
 		confidence, valid_weeks, components, model_version, inputs_digest, computed_at)
@@ -492,8 +555,7 @@ func queueAgeWeek(b *pgx.Batch, user uuid.UUID, row AgeWeekRow) error {
 		age=EXCLUDED.age, delta=EXCLUDED.delta, interval_low=EXCLUDED.interval_low, interval_high=EXCLUDED.interval_high,
 		confidence=EXCLUDED.confidence, valid_weeks=EXCLUDED.valid_weeks, components=EXCLUDED.components,
 		model_version=EXCLUDED.model_version, inputs_digest=EXCLUDED.inputs_digest, computed_at=EXCLUDED.computed_at
-		WHERE w.inputs_digest IS DISTINCT FROM EXCLUDED.inputs_digest OR w.model_version IS DISTINCT FROM EXCLUDED.model_version
-		   OR w.components IS DISTINCT FROM EXCLUDED.components`,
+		WHERE `+changed,
 		user, row.WeekEnd, row.WindowFrom, row.Status, row.ChronologicalAge, row.Age, row.Delta, low, high,
 		row.Confidence, row.ValidWeeks, string(parts), row.ModelVersion, row.Digest, row.ComputedAt)
 	return nil
