@@ -5,6 +5,7 @@ from datetime import date
 from http.client import HTTPException
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import tempfile
@@ -60,6 +61,38 @@ def policy_date(value):
     except (TypeError, ValueError):
         pass
     raise ValueError("policy version must be a calendar date in YYYY-MM-DD format")
+
+
+def effective_date(version):
+    version = policy_date(version)
+    privacy_dir = Path(__file__).resolve().parents[1] / "web/content/legal/en/privacy"
+    fields = {}
+    try:
+        with (privacy_dir / f"{version}.mdx").open(encoding="utf-8") as source:
+            if source.readline().rstrip("\n") != "---":
+                raise ValueError("missing privacy front matter")
+            for line in source:
+                line = line.rstrip("\n")
+                if line == "---":
+                    break
+                key, sep, value = line.partition(":")
+                key = key.rstrip()
+                if not sep or key not in ("version", "effective", "status"):
+                    continue
+                pattern = "published" if key == "status" else r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+                scalar = re.fullmatch(rf"""[ \t]*(['"]?)({pattern})\1(?:[ \t]+#.*)?[ \t]*""", value)
+                if scalar is None or key in fields:
+                    raise ValueError(f"invalid privacy {key}")
+                fields[key] = scalar[2]
+            else:
+                raise ValueError("unclosed privacy front matter")
+    except OSError as err:
+        raise ValueError("cannot read privacy page") from err
+    if fields.get("version") != version or "effective" not in fields:
+        raise ValueError("privacy front matter needs a matching version and an effective date")
+    if "status" not in fields:
+        raise ValueError("privacy front matter needs a published status")
+    return policy_date(fields["effective"])
 
 
 class Change(NamedTuple):
@@ -234,9 +267,16 @@ def run(options):
     before = request(FLAGS)
     today = date.today().isoformat()
     policy = options.policy_in_force
-    confirmed = policy is not None and CHECKIN_POLICY <= policy <= today
-    if today < CHECKIN_POLICY:
-        print("recovery.checkin: calendar vetoed release")
+    version = policy if policy is not None else CHECKIN_POLICY
+    try:
+        effective = effective_date(version)
+    except ValueError:
+        print(f"recovery.checkin: effective date of privacy {version} unreadable, held")
+        confirmed = False
+    else:
+        confirmed = policy is not None and CHECKIN_POLICY <= policy and effective <= today
+        if today < effective:
+            print("recovery.checkin: calendar vetoed release")
     try:
         deployed = policy_date(request("/v1/config")["privacy_policy_version"])
         if policy is not None and deployed != policy:
@@ -245,6 +285,8 @@ def run(options):
     except RequestFailed as err:
         if err.status not in (401, 403):
             raise
+        print(f"recovery.checkin: deployed-policy check skipped (GET /v1/config answered {err.status}; "
+              "the owner's --policy-in-force is the only confirmation)")
     changes = plan(before, confirmed, options)
     print("Plan (before -> target)")
     for c in changes:

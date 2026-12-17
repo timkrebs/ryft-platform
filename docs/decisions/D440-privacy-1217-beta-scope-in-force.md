@@ -18,7 +18,8 @@ stays a draft (counsel, RFT-156). Scope row 4 (the morning check-in) and the lau
   while the version ID stays 2026-12-17 (an ID, not a date the text takes effect). The Sentry policy gate
   (`web/scripts/check-hosting.mjs`, run by `deploy.yml` before the rollout) reads the live page's "In force
   since" date and requires it to be no later than the UTC date; it never compares it with the version. So the
-  merge may happen any time on 16 December, and on the 17th unchanged. Nothing else reads `effective`.
+  merge may happen any time on 16 December, and on the 17th unchanged. The beta flag script reads the
+  same `effective` field from the English privacy page in the checkout for the check-in calendar veto.
 - **Naming lists unchanged.** D433 already cut the lists to text A. Named, so a 2026-12-17 grant opens them:
   profile body, athlete status, RYFT Age with the heart-zone minutes, sex in Strain. The check-in and RPE need
   a current grant only (`recovery.checkin` stays a flag; `beta_flags.py --policy-in-force 2026-12-17`). Not
