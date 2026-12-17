@@ -74,18 +74,14 @@ it('German support gives the deletion periods in the matching German §8', () =>
 
 it('the withdrawal answer names the immediate losses in privacy §8 and advises exporting first', () => {
   const policy = section8('en');
-  expect(policy).toContain(
-    'stored data stays until you delete the account, subject to the earlier deletions listed above',
-  );
   expect(policy).toContain('They are deleted at once when you withdraw your consent');
   expect(policy).toMatch(
     /heart-rate minutes outside sleep of each day are kept[^.]+deleted at once when you withdraw your consent/,
   );
   expect(withdrawal.a).toContain(
-    "except what the privacy policy deletes earlier: ryft Age's weekly values and the heart-zone minutes per day are deleted at once",
+    "ryft Age's weekly values and the heart-zone minutes per day are deleted at once",
   );
   expect(withdrawal.a).toMatch(/uploads and the computation of scores stop at once/i);
-  expect(withdrawal.a).toMatch(/what is stored stays until you delete the account/i);
   expect(withdrawal.a).toMatch(/export[^.]+before withdraw/i);
 });
 
@@ -156,18 +152,60 @@ it('the withdrawal answer carries the consent withdrawal details of privacy §8'
   const carrying = sentences(withdrawal.a).filter((sentence) => sentence.includes(minutes));
   expect(carrying.length).toBeGreaterThan(0);
   expect(carrying.some((sentence) => sentence.includes('deleted at once'))).toBe(true);
+});
 
-  const period = capture(
-    policy,
-    /If you want your health data erased after withdrawing without deleting the account[\s\S]+?within (one month)/,
-  );
-  expect(withdrawal.a).toContain('without deleting the account');
-  expect(withdrawal.a).toContain('support@ryftlab.de');
-  expect(withdrawal.a).toContain(`within ${period}`);
-  // What the erasure covers, word for word: drinks, NFC tags and imported training since 2026-12-22.
-  const erased = capture(policy, /: (we erase it, [^.]+ within one month)/);
+// The owner approved §8's and §9's sentences on 2026-12-17: from 2026-12-22 on, a withdrawal erases the health
+// data without a request (D442). The FAQ and both support pages say it in §8's own words.
+const support = (locale: 'en' | 'de') => readFileSync(`content/legal/${locale}/support.mdx`, 'utf8');
+
+it.each([
+  ['FAQ', withdrawal.a],
+  ['support', support('en')],
+])('%s says in the words of privacy §8 that a withdrawal erases the health data', (_, text) => {
+  const policy = section8('en');
+  const copy = text.replaceAll('ryft ', 'RYFT ');
+  const erased = capture(policy, /(RYFT erases your health data without a request: [^.()]+) \(Art\. 17/);
   expect(erased).toMatch(/your drinks and NFC tags, your imported training and the body weight in it/);
-  expect(withdrawal.a).toContain(erased);
+  expect(copy).toContain(`stop at once, and ${erased}.`);
+  const when = capture(policy, /(This usually happens right away\. [^.]+ within one month at the latest\.)/);
+  expect(copy).toContain(when);
+  expect(policy).toContain('If you withdrew before this version and want your health data erased, write to');
+  expect(copy).toContain(
+    'If you withdrew before version 2026-12-22 of the privacy policy and want your health data erased, write to',
+  );
+  expect(`${policy}${copy}`).not.toMatch(
+    /ask us to erase|stored data stays|stored stays until you delete the account|erased after withdrawing/i,
+  );
+});
+
+it('German support says in the words of privacy §8 that a withdrawal erases the health data', () => {
+  const policy = section8('de');
+  const copy = support('de');
+  const erased = capture(
+    policy,
+    /(und RYFT löscht deine Gesundheitsdaten, ohne dass du darum bitten musst: .+? \(Art\. 17 Abs\. 1 lit\. b DSGVO\))/,
+  );
+  expect(erased).toContain('deine Getränke und NFC-Tags, deine importierten Trainingsdaten');
+  expect(copy).toContain(erased);
+  expect(copy).toContain(
+    capture(policy, /(Das geschieht in der Regel sofort\. [^.]+ spätestens innerhalb eines Monats\.)/),
+  );
+  expect(policy).toContain('Hast du vor dieser Fassung widerrufen und möchtest deine Gesundheitsdaten');
+  expect(copy).toContain(
+    'Hast du vor der Fassung 2026-12-22 der Datenschutzerklärung widerrufen und möchtest deine Gesundheitsdaten',
+  );
+  expect(`${policy}${copy}`).not.toMatch(
+    /um (?:die|ihre) Löschung bitte|alles andere bleibt|Gespeichertes bleibt|Löschung auf Anfrage/,
+  );
+});
+
+it('privacy §9 says what a withdrawal does and to take a copy first', () => {
+  expect(section9('en')).toContain(
+    'Withdrawing your health-data consent erases your health data (Section 8). If you want a copy, export it first, and ask us for anything that is available on request before you withdraw.',
+  );
+  expect(section9('de')).toContain(
+    'Widerrufst du deine Einwilligung in die Gesundheitsdatenverarbeitung, werden deine Gesundheitsdaten gelöscht (Abschnitt 8). Möchtest du eine Kopie, exportiere sie vorher und frag uns vor dem Widerruf nach allem, was es nur auf Anfrage gibt.',
+  );
 });
 
 it.each([
@@ -182,9 +220,9 @@ it.each([
     policy,
     /a JSON file of (your account, days, workouts and training sessions and what you added by hand)/,
   );
-  // §9 (2026-12-22) also names exercises, sets and plans and the drinks; the copy names examples.
+  // §9 (2026-12-22) also names exercises, sets and plans; the copy names examples.
   expect(policy).toContain(
-    'anything else, such as exercises, sets and plans, the journal, morning check-ins or your drinks and NFC tags, on request',
+    'anything else, such as exercises, sets and plans, the journal or morning check-ins, on request',
   );
   expect(copy).toContain(held);
   expect(copy).toContain('such as the journal, morning check-ins');
@@ -201,7 +239,7 @@ it('German support names what the export holds and what is on request, as privac
     /eine JSON-Datei mit (deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben)/,
   );
   expect(policy).toContain(
-    'alles Weitere, etwa Übungen, Sätze und Pläne, das Tagebuch, Morgen-Check-ins oder deine Getränke und NFC-Tags, auf Anfrage',
+    'alles Weitere, etwa Übungen, Sätze und Pläne, das Tagebuch oder Morgen-Check-ins, auf Anfrage',
   );
   const copy = [...de.legal.steps.export.items, ...de.legal.steps.delete.items].join(' ');
   expect(copy).toContain(held);

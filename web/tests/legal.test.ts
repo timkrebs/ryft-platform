@@ -213,19 +213,23 @@ describe('legal content', () => {
 
     // #312 r1: support's deletion and withdrawal paragraphs say what privacy §8 says (the German
     // privacy text is the reviewed port of the English one): the exceptions after deletion, what
-    // withdrawal deletes at once, and erasure on request.
+    // withdrawal deletes at once, and the erasure after it (privacy-copy.test.ts pins its sentences).
     it('de/support agrees with privacy §8 on deletion and withdrawal', () => {
       const support = mdxText(read('de', 'support.mdx').content);
-      const privacy = files('de').find((f) => f.startsWith('privacy/'));
+      const privacy = files('de')
+        .filter((f) => f.startsWith('privacy/'))
+        .sort()
+        .at(-1);
       expect(privacy).toBeDefined();
       const section8 = mdxText(read('de', privacy!).content.split('## 8.')[1].split('## 9.')[0]);
       expect(support).not.toContain('entfernt sofort alles');
       expect(support).not.toMatch(/die Daten bleiben, bis du das Konto löschst/);
+      expect(support).toContain('RYFT-Age-Wochenwerte');
       for (const phrase of [
-        'RYFT-Age-Wochenwerte',
+        'Wochenwerte',
         'Herzfrequenzzonen-Minuten',
         'werden sofort gelöscht',
-        'ohne dein Konto zu löschen',
+        'ohne dass du darum bitten musst',
         'innerhalb eines Monats',
         'Art. 17 Abs. 1 lit. b DSGVO',
         'höchstens 30 Tage',

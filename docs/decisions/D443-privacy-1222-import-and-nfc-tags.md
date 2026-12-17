@@ -16,8 +16,9 @@ beta scope of D433 and follows D440.
 - **Export (the owner, 2026-12-17).** Drinks and NFC tags are in the app's "Export my data", which calls
   `GET /v1/me/hydration-export`. The app release that does so ships before the merge.
 - **Erasure after a withdrawal** is automatic from this version on (D442, #432). #432 is deployed before the merge.
-- **Open before the merge.** §8, one list in §9, the homepage, the support pages and the app's confirmation still say
-  that data stays until the user asks, or that a copy is on request. The owner approves the replacement sentences in
-  `docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`.
+- **The erasure in words.** §8, §9, the homepage and the support pages say it in the sentences the owner approved on
+  2026-12-17 at 22:45 (`docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`).
+- **Open before the merge.** The app's confirmation of a withdrawal still says that the scores stay. The owner also
+  decides whether accounts that agreed only to `2026-12-17` keep the old rule (section 5 of that file).
 - **Rollback.** A version in force is not reverted; a wrong text is fixed by a newer one. Either feature is switched
   off by its flag. Pause grants before rolling the services back to 2026-12-17.

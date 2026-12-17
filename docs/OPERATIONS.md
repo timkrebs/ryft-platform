@@ -5165,8 +5165,8 @@ Data stored under 2026-12-08 stays; reads, exports and every `DELETE` keep worki
 all of these are done:
 
 - §8 and §9, the homepage, the support pages and the app say what the server does: a withdrawal erases the health data
-  by itself (D442), and drinks and NFC tags are in the app's export. The sentences still to change are in
-  `docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`; the owner approves them.
+  by itself (D442), and drinks and NFC tags are in the app's export. The text and the site do, in the sentences of
+  `docs/work/2026-12-17-privacy-import-hydration/erasure-copy-for-approval.md`; the app's confirmation is still to change.
 - The lawyer has reviewed the text. A change to it after the merge is a new version.
 - The erasure of health data (#432, D442) is deployed. It starts to run by itself with this version.
 - The app release is out that deletes its list of Apple Health entries at sign-out and account deletion (§8), exports
