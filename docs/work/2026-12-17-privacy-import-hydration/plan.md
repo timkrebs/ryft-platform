@@ -26,7 +26,7 @@ is a draft, because the site would otherwise show it as in force. The publishing
 | The app's list of Apple Health entries | the app deletes it at sign-out and account deletion | §8; needs the app change first |
 | Erasure after a withdrawal | covers imported training and its body weight | §8; needs ticket D first |
 | Copies of drinks and tags | in the app's export, which will call `GET /v1/me/hydration-export` (app fleet, U3) | §9 says so; the app release has to ship before the text is in force |
-| How the erasure starts | by itself at the withdrawal, without a request (later on 17 Dec) | not yet: §8 still says "on request". `erasure-copy-for-approval.md` has the sentences |
+| How the erasure starts | by itself at the withdrawal, without a request (later on 17 Dec) | §8, §9 and the change note, in the sentences the owner approved on 17 Dec, 22:45 (`erasure-copy-for-approval.md`) |
 
 **NFC tag.** The full phrase "a sticker or, later, a bottle with a tag" stands at the first mention in each section, then
 "tag". German always says "NFC-Tag", because "Tag" alone means "day".

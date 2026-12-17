@@ -1,8 +1,19 @@
 # For the owner's approval: sentences that the two answers of 17 December contradict
 
-**None of these changes is made.** The brief allows one change to the privacy text: §9's open question. With it
-made, the sentences below say the opposite of what the owner decided. They have to change before `2026-12-22` is in
-force, because #432 (D442) erases health data at the withdrawal from that version on.
+**Approved by the owner, 2026-12-17 22:45, applied in `3d516ea3`** ("Texte freigegeben"): sections 1 and 2 and the
+change note, on #430. Section 3 is applied on #431, which puts the version in force. Section 4 is the app fleet's.
+Section 5 is still open: #432 stays as it is until the owner answers.
+
+Two places had no exact wording here, so the owner has not read these words yet:
+
+- **The German change note.** Section 1 gives the correction in English only. German now says: „Widerrufst du deine
+  Einwilligung, löscht RYFT deine Gesundheitsdaten jetzt, ohne dass du darum bitten musst. Die Löschung umfasst auch
+  deine Getränke und NFC-Tags, …“
+- **The site copy (section 3).** It names the statements to change, not their replacements. #431 uses §8's approved
+  sentences there. "Before this version" became "before version 2026-12-22 of the privacy policy", because those pages
+  are not the policy.
+
+The tables below are as the owner approved them; "Today" is the text before `3d516ea3`.
 
 ## 1. Privacy text, §8: erasure after a withdrawal (#430)
 
