@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/train"
 )
 
 // The operator's erasure of an account's health data after a withdrawal (erase_health.go). The Postgres-backed tests
@@ -37,7 +41,33 @@ func erasureRecords(sets []LoggedSet, ex model.Exercise) []model.PR {
 		SessionID: best.SessionID, AchievedAt: *best.CompletedAt}}
 }
 
+// erasureRules is what the tests hand in for scoring.PersonalRecords and scoring.EstimatedMaxHR (the store cannot
+// import scoring; cmd/api's test runs the real ones).
+var erasureRules = ErasureRules{Records: erasureRecords, MaxHR: func(birthYear, year int) int { return (2080 - 7*(year-birthYear) + 5) / 10 }}
+
 func TestHealthErasureTableIsWellFormed(t *testing.T) {
+	cleared := 0
+	for table, rule := range HealthErasureClasses {
+		if rule.Class != ErasureCleared {
+			continue
+		}
+		cleared++
+		if cols, ok := ErasureColumns[table]; !ok || len(cols.Cleared) == 0 || len(cols.Kept) == 0 {
+			t.Errorf("%s is cleared and needs a line in erasureColumns with its cleared and its kept columns", table)
+		}
+	}
+	if cleared != len(ErasureColumns) {
+		t.Errorf("%d cleared tables but %d lines in erasureColumns", cleared, len(ErasureColumns))
+	}
+	for table, cols := range ErasureColumns {
+		seen := map[string]bool{}
+		for _, c := range append(slices.Clone(cols.Cleared), cols.Kept...) {
+			if seen[c] {
+				t.Errorf("%s: column %s is in the lists twice", table, c)
+			}
+			seen[c] = true
+		}
+	}
 	lines := 0
 	for _, line := range strings.Split(erasureTable, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -139,11 +169,44 @@ func TestHealthErasureClassifiesEveryUserTable(t *testing.T) {
 	}
 }
 
+// A column that a migration adds to a table the erasure clears (the account row, sessions, devices, personal records,
+// the hydration tables) fails here until erasureColumns says whether the erasure clears it or keeps it.
+func TestHealthErasurePinsTheColumnsOfClearedTables(t *testing.T) {
+	_, pool := testStore(t)
+	for table, pinned := range ErasureColumns {
+		schema, name, _ := strings.Cut(table, ".")
+		rows, err := pool.Query(context.Background(), `SELECT column_name FROM information_schema.columns
+			WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position`, schema, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(live) == 0 {
+			t.Errorf("%s has no columns: no such table", table)
+		}
+		for _, c := range live {
+			if !slices.Contains(pinned.Cleared, c) && !slices.Contains(pinned.Kept, c) {
+				t.Errorf("%s.%s is new: decide in erasureColumns whether the erasure of health data clears it or keeps it, and make EraseHealthData do it", table, c)
+			}
+		}
+		for _, c := range append(slices.Clone(pinned.Cleared), pinned.Kept...) {
+			if !slices.Contains(live, c) {
+				t.Errorf("%s.%s is listed in erasureColumns but the table has no such column", table, c)
+			}
+		}
+	}
+}
+
 // erasable is what seedErasable adds to seedUser: the pieces the erasure must tell apart.
 type erasable struct {
-	shared     uuid.UUID // a custom exercise an import and a session logged in the app both use: it stays
-	importOnly uuid.UUID // a custom exercise only an import used: it goes
-	logged     uuid.UUID // the session logged in the app
+	shared         uuid.UUID // a custom bodyweight exercise an import and a session logged in the app both use: it stays
+	importOnly     uuid.UUID // a custom exercise only an import used: it goes
+	logged         uuid.UUID // the session logged in the app on the shared (bodyweight) exercise
+	loggedWeighted uuid.UUID // the session logged in the app on a weight exercise
+	plan           uuid.UUID // the imported plan
 }
 
 // seedErasable is seedUser plus: a logged session with a body weight and computed load next to the imports, a second
@@ -177,6 +240,29 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 	out.logged = app.ID
 	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='completed', ended_at=started_at + interval '1 hour', bodyweight_kg=82,
 		muscular_trimp=11, strain=6.5, volume_kg=480, workout_id=$3 WHERE user_id=$1 AND id=$2`, id, app.ID, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	// And one on a weight exercise: its volume is the sets' alone and stays, its body weight and load go.
+	curl, err := train.NewExercise(model.ExerciseInput{ID: uuid.New(), Name: "Curl", Kind: model.KindBarbell,
+		PrimaryMuscles: []string{"biceps"}, LoadType: model.LoadWeight})
+	if err != nil {
+		t.Fatal(err)
+	}
+	curl.LoadFactor = 1
+	if _, _, err := st.SaveCustomExercise(ctx, id, curl); err != nil {
+		t.Fatal(err)
+	}
+	weighted := newSession(curl.ID, lift(0, 10, 20, t0.Add(24*time.Hour)))
+	weighted.StartedAt = t0.Add(24 * time.Hour)
+	if _, err := st.SaveSession(ctx, id, weighted); err != nil {
+		t.Fatal(err)
+	}
+	out.loggedWeighted = weighted.ID
+	if _, err := pool.Exec(ctx, `UPDATE sessions SET status='completed', ended_at=started_at + interval '1 hour', bodyweight_kg=82,
+		muscular_trimp=4, strain=3, volume_kg=200, workout_id=$3 WHERE user_id=$1 AND id=$2`, id, weighted.ID, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM plans WHERE user_id=$1 AND imported_at IS NOT NULL`, id).Scan(&out.plan); err != nil {
 		t.Fatal(err)
 	}
 
@@ -217,6 +303,25 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 		`INSERT INTO nutrition.glucose_samples (user_id, measured_at, glucose_mg_dl) VALUES ($1, now(), 95)`,
 		`INSERT INTO nutrition.user_goal_profiles (user_id, settings, goal, active_from) VALUES ($1, '{}', 'HYPERTROPHY', current_date)`,
 		`INSERT INTO nutrition.wearable_weights (user_id, provider, at_time, mass_kg) VALUES ($1, 'garmin', now(), 80)`,
+		`INSERT INTO nutrition.wearable_nights (user_id, provider, wake_at) VALUES ($1, 'garmin', now())`,
+		`INSERT INTO nutrition.wearable_activity (user_id, provider, slot, active_kcal) VALUES ($1, 'garmin', now(), 10)`,
+		`INSERT INTO nutrition.wearable_links (provider, provider_user, user_id) VALUES ('garmin', 'gu-' || $1::uuid::text, $1)`,
+		`INSERT INTO nutrition.coaching_feedback (user_id, day, data) VALUES ($1, current_date, '{}')`,
+		`INSERT INTO nutrition.daily_energy_states (user_id, day, goal, model_version, workout_source, sport, tdee_kcal, projected_kcal,
+			gme, tissue_density, plan, captured_at) VALUES ($1, current_date, 'HYPERTROPHY', 'v', 'none', 'run', 2500, 2500, .239, 7700, '{}', now())`,
+		`INSERT INTO nutrition.model_evaluation_logs (user_id, day, goal, model_version, workout_source, sport, intake_confidence,
+			cycling_power_kcal, confounder_attributed, adherence) VALUES ($1, current_date, 'HYPERTROPHY', 'v', 'none', 'run', 1, 0, false, '{}')`,
+		`INSERT INTO nutrition.canonical_workouts (user_id, source_provider, source_priority, external_id, start_at, end_at, tz_offset_sec,
+			was_user_entered, sport_type, duration_sec, active_kcal_raw, mechanical_work_kj, distance_m, avg_hr, max_hr, normalized_power_w,
+			ftp_w, rr_intervals_available) VALUES ($1, 'MANUAL', 1, 'x', now() - interval '1 hour', now(), 0, true, 'run', 3600, 1, 0, 0, 0, 0, 0, 0, false)`,
+		`INSERT INTO nutrition.wearable_sync_cursors (user_id, device_id, stream, sequence, cursor) VALUES ($1, gen_random_uuid(), 'steps', 1, 'c')`,
+		`INSERT INTO nutrition.n2r_profiles (user_id, body_mass_kg, sex) VALUES ($1, 70, 'female')`,
+		`INSERT INTO nutrition.daily_biometric_baselines (user_id, wake_date, change, alcohol_g_kg, late_meal_penalty,
+			effective_caffeine_half_life_h, n2r_score_breakdown) VALUES ($1, current_date, 'stable', 0, 0, 5, '{}')`,
+		`INSERT INTO nutrition.goal_revisions (user_id, revision, targets) VALUES ($1, 1, '{}')`,
+		`INSERT INTO workout_folds (user_id, id, kept_id) VALUES ($1, gen_random_uuid(), gen_random_uuid())`,
+		`INSERT INTO workout_deletions (user_id, id) VALUES ($1, gen_random_uuid())`,
+		`UPDATE devices SET last_sync_summary='{"samples": 3}' WHERE user_id=$1`,
 		// A push for a PR and one for a stale sync say nothing about health: their claims stay.
 		`INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, current_date, 'PR')`,
 		`INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, current_date, 'SYNC_STALE')`,
@@ -224,12 +329,118 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 		// The profile: what is cleared and what stays.
 		`UPDATE users SET sex='female', weight_manual_kg=70, weight_manual_at=now(), sleep_base_learned_min=420, sleep_base_learned_at=now(),
 			sleep_base_min=420, sleep_base_source='learned', sleep_base_reconciled_model='m', sleep_base_reconciled_outcome='applied',
-			age_rebuild_from=current_date, birth_year=1990, goal='health', tz='Europe/Berlin' WHERE id=$1`,
+			age_rebuild_from=current_date, birth_year=1990, goal='health', tz='Europe/Berlin', max_hr=170, max_hr_source='manual' WHERE id=$1`,
 		`INSERT INTO athlete_status_periods (user_id, status, from_date, until_date) VALUES ($1, 'sick', '2026-11-29', '2026-12-03')`,
 	} {
 		if _, err := pool.Exec(ctx, q, id); err != nil {
 			t.Fatalf("%.60s: %v", q, err)
 		}
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO nutrition.submissions (id, user_id, food_id) VALUES (gen_random_uuid(), $1, $2)`, []any{id, food.ID}},
+		{`INSERT INTO plan_enrollments (id, user_id, plan_id, status) VALUES (gen_random_uuid(), $1, $2, 'active')`, []any{id, out.plan}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("%.60s: %v", q.sql, err)
+		}
+	}
+	if err := st.PutFoodFavorite(ctx, id, food.ID, diaryGrant(t, st, id)); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// seedLeftovers adds, after a withdrawal, what the withdrawal itself erases and an earlier version or a writer that
+// raced it can still have left: RYFT Age weeks, the coach's rows, meal-photo drafts and memory, the journal.
+func seedLeftovers(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	seedAgeWeek(t, pool, id, "2026-11-22")
+	behavior, admission := uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO coach_decisions(user_id,day,brief,model_version,coaching_version,grant_id)
+			SELECT $1,current_date,'{}','test','test',id FROM consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, []any{id}},
+		{`INSERT INTO coach_decision_pending(user_id,day,kind,grant_id)
+			SELECT $1,current_date,'row',id FROM consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, []any{id}},
+		{`INSERT INTO coach_guardrail_periods(user_id,claimed_on,seen_on) VALUES ($1,current_date,current_date)`, []any{id}},
+		{`INSERT INTO behaviors (id, user_id, slug, name_en, name_de, category, kind) VALUES ($2, $1, 'mine', 'Mine', 'Meins', 'custom', 'yes_no')`, []any{id, behavior}},
+		{`INSERT INTO user_behaviors (user_id, behavior_id, enabled) VALUES ($1, $2, true)`, []any{id, behavior}},
+		{`INSERT INTO journal_days (user_id, day) VALUES ($1, '2026-11-29')`, []any{id}},
+		{`INSERT INTO journal_entries (user_id, day, behavior_id, value_bool) VALUES ($1, '2026-11-29', $2, true)`, []any{id, behavior}},
+		{`INSERT INTO nutrition_recognition_admissions (id, attempt_id, user_id, client_request_id, admitted_at, quota_day, ai_revision, ai_decided_at, consent_rev)
+			VALUES ($2, gen_random_uuid(), $1, gen_random_uuid(), now(), current_date, 'x', now(), 0)`, []any{id, admission}},
+		{`INSERT INTO nutrition_recognition_drafts (id, user_id, state, created_at, expires_at) VALUES ($2, $1, 'ready', now(), now() + interval '1 day')`, []any{id, admission}},
+		{`INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit) VALUES ($1,'apple','en',gen_random_uuid(),50,'g')`, []any{id}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("%.60s: %v", q.sql, err)
+		}
+	}
+	recognitionOK(t, st.withApplyLock(ctx, id, func(tx pgx.Tx) error {
+		return recordRecognitionRateCells(ctx, tx, id, recognitionWeek(time.Now()), "en", []string{""}, []string{"kept"})
+	}))
+}
+
+// pred is the rows of one table that the erasure removes, for an account: a WHERE clause and its arguments.
+type pred struct {
+	where string
+	args  []any
+}
+
+// erasedTables is every table classified as erased with the rows of the account the erasure removes. A table that the
+// erasure removes only in part (an exercise, a session's sets, the claims of some pushes) has its own clause.
+func erasedTables(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, ids erasable) map[string]pred {
+	t.Helper()
+	column := map[string]string{}
+	for _, c := range userKeyedColumns(t, pool) {
+		table := c.schema + "." + c.table
+		if c.array {
+			continue
+		}
+		// user_id names the account of a row; owner_user_id the owner of a food.
+		if cur, ok := column[table]; !ok || c.column == "user_id" || (c.column == "owner_user_id" && cur != "user_id") {
+			column[table] = c.column
+		}
+	}
+	own := map[string]pred{
+		"public.outbox":             {`user_id=$1 AND routing_key <> 'plus.changed'`, []any{user}},
+		"public.notifications_sent": {`user_id=$1 AND category NOT IN ('PR', 'SYNC_STALE')`, []any{user}},
+		"public.plans":              {`user_id=$1 AND imported_at IS NOT NULL`, []any{user}},
+		"public.exercises":          {`user_id=$1 AND id=$2`, []any{user, ids.importOnly}},
+		"public.session_exercises":  {`user_id=$1 AND session_id NOT IN ($2, $3)`, []any{user, ids.logged, ids.loggedWeighted}},
+		"public.session_sets": {`user_id=$1 AND session_exercise_id NOT IN (SELECT id FROM session_exercises WHERE user_id=$1 AND session_id IN ($2, $3))`,
+			[]any{user, ids.logged, ids.loggedWeighted}},
+	}
+	out := map[string]pred{}
+	for table, rule := range HealthErasureClasses {
+		if rule.Class != ErasureErased {
+			continue
+		}
+		if p, ok := own[table]; ok {
+			out[table] = p
+			continue
+		}
+		col, ok := column[table]
+		if !ok {
+			t.Fatalf("%s is erased but has no user column in the live schema", table)
+		}
+		out[table] = pred{col + `=$1`, []any{user}}
+	}
+	return out
+}
+
+// erasedCounts counts, per table classified as erased, the rows the erasure removes.
+func erasedCounts(t *testing.T, pool *pgxpool.Pool, preds map[string]pred) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for table, p := range preds {
+		out[table] = count(t, pool, `SELECT count(*) FROM `+table+` WHERE `+p.where, p.args...)
 	}
 	return out
 }
@@ -238,7 +449,7 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 func kept(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
 	t.Helper()
 	var profile string
-	if err := pool.QueryRow(context.Background(), `SELECT concat_ws('|', name, email, provider, tz, birth_year, goal, max_hr, max_hr_source,
+	if err := pool.QueryRow(context.Background(), `SELECT concat_ws('|', name, email, provider, tz, birth_year, goal,
 		sleep_base_manual, import_lease_until IS NOT NULL) FROM users WHERE id=$1`, id).Scan(&profile); err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +467,8 @@ func kept(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
 		`SELECT count(*) FROM connection_pending WHERE user_id=$1`,
 		`SELECT count(*) FROM connection_states WHERE user_id=$1`,
 		`SELECT count(*) FROM sessions WHERE user_id=$1 AND origin='app'`,
-		`SELECT count(*) FROM nutrition.foods WHERE owner_user_id=$1`,
 		`SELECT count(*) FROM nutrition.meal_requests WHERE user_id=$1`,
+		`SELECT count(*) FROM devices WHERE user_id=$1 AND last_sync_at IS NOT NULL`,
 		`SELECT count(*) FROM notifications_sent WHERE user_id=$1 AND category IN ('PR', 'SYNC_STALE')`,
 		`SELECT count(*) FROM hydration_sync_state WHERE user_id=$1`,
 	} {
@@ -315,13 +526,7 @@ func TestEraseHealthData(t *testing.T) {
 	ctx := context.Background()
 	a, b := uuid.New(), uuid.New()
 	ids := seedErasable(t, root, pool, a)
-	seedErasable(t, root, pool, b)
-	if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id,id,kept_id) VALUES ($1,$2,$3)`, a, uuid.New(), uuid.New()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO workout_deletions (user_id,id) VALUES ($1,$2)`, a, uuid.New()); err != nil {
-		t.Fatal(err)
-	}
+	idsB := seedErasable(t, root, pool, b)
 	// The change feed a device has read before the erasure.
 	feed, err := api.HydrationChanges(ctx, a, "", 100)
 	if err != nil || len(feed.Tags) != 1 || len(feed.Logs) != 3 {
@@ -337,44 +542,95 @@ func TestEraseHealthData(t *testing.T) {
 
 	// An active consent: the erasure refuses and touches nothing.
 	beforeRows := healthRows(t, pool, a)
-	if _, err := api.EraseHealthData(ctx, a, erasureRecords); !errors.Is(err, ErrConsentActive) {
+	if _, err := api.EraseHealthData(ctx, a, erasureRules, false); !errors.Is(err, ErrConsentActive) {
 		t.Fatalf("with a current consent: %v, want ErrConsentActive", err)
+	}
+	if _, err := api.EraseHealthData(ctx, a, erasureRules, true); !errors.Is(err, ErrConsentActive) {
+		t.Fatalf("a dry run with a current consent: %v, want ErrConsentActive", err)
 	}
 	if got := healthRows(t, pool, a); got != beforeRows {
 		t.Fatalf("a refused erasure changed rows:\n%s\nwas\n%s", got, beforeRows)
 	}
-	// An unknown account.
-	if _, err := api.EraseHealthData(ctx, uuid.New(), erasureRecords); !errors.Is(err, ErrNotFound) {
+	// An unknown account, an account that never withdrew, and a call without the scoring rules.
+	if _, err := api.EraseHealthData(ctx, uuid.New(), erasureRules, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown account: %v, want ErrNotFound", err)
 	}
-	if _, err := api.EraseHealthData(ctx, a, nil); !errors.Is(err, ErrRecordsRule) {
-		t.Fatalf("without a records computation: %v", err)
+	never := uuid.New()
+	if _, err := root.EnsureUser(ctx, Identity{ID: never}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.EraseHealthData(ctx, never, erasureRules, false); !errors.Is(err, ErrNoWithdrawal) {
+		t.Fatalf("an account that never consented: %v, want ErrNoWithdrawal", err)
+	}
+	if _, err := api.EraseHealthData(ctx, a, ErasureRules{}, false); !errors.Is(err, ErrRecordsRule) {
+		t.Fatalf("without the scoring rules: %v", err)
 	}
 
 	if err := root.RevokeConsent(ctx, a); err != nil {
 		t.Fatal(err)
 	}
+	// An account that withdrew and consented again is refused too, the dry run as well.
+	again := uuid.New()
+	if _, err := root.EnsureUser(ctx, Identity{ID: again}); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.GrantConsent(ctx, again, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.RevokeConsent(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.GrantConsent(ctx, again, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.EraseHealthData(ctx, again, erasureRules, true); !errors.Is(err, ErrConsentActive) {
+		t.Fatalf("withdrawn and granted again: %v, want ErrConsentActive", err)
+	}
 	// The withdrawal already erased the RYFT Age weeks and the coach's decisions. What an earlier version left, or a
 	// writer that raced the withdrawal, is what the erasure still has to remove.
-	seedAgeWeek(t, pool, a, "2026-11-22")
-	for _, q := range []string{
-		`INSERT INTO coach_decisions(user_id,day,brief,model_version,coaching_version,grant_id)
-			SELECT $1,current_date,'{}','test','test',id FROM consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`,
-		`INSERT INTO coach_decision_pending(user_id,day,kind,grant_id)
-			SELECT $1,current_date,'row',id FROM consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`,
-		`INSERT INTO coach_guardrail_periods(user_id,claimed_on,seen_on) VALUES ($1,current_date,current_date)`,
-	} {
-		if _, err := pool.Exec(ctx, q, a); err != nil {
-			t.Fatal(err)
-		}
-	}
+	seedLeftovers(t, root, pool, a)
 	beforeKept := kept(t, pool, a) // the withdrawal's own effects are not the erasure's
 	otherRows, otherKept := healthRows(t, pool, b), kept(t, pool, b)
+	preds, predsB := erasedTables(t, pool, a, ids), erasedTables(t, pool, b, idsB)
+	beforeCounts, otherCounts := erasedCounts(t, pool, preds), erasedCounts(t, pool, predsB)
+	for table, n := range beforeCounts {
+		if n == 0 {
+			t.Errorf("%s is classified erased but the fixture holds no row of the account to erase: seed one", table)
+		}
+	}
 	ageRev := count(t, pool, `SELECT age_rev FROM users WHERE id=$1`, a)
+	rowsBefore := healthRows(t, pool, a)
 
-	got, err := api.EraseHealthData(ctx, a, erasureRecords)
+	// A dry run: the same checks and counts, nothing written.
+	dry, err := api.EraseHealthData(ctx, a, erasureRules, true)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if rows := healthRows(t, pool, a); rows != rowsBefore {
+		t.Fatalf("a dry run changed rows:\n%s\nwas\n%s", rows, rowsBefore)
+	}
+	if now := erasedCounts(t, pool, preds); !maps.Equal(now, beforeCounts) {
+		t.Fatalf("a dry run changed rows: %v, was %v", now, beforeCounts)
+	}
+	if after := kept(t, pool, a); after != beforeKept {
+		t.Fatalf("a dry run changed what stays")
+	}
+	if n := count(t, pool, `SELECT age_rev FROM users WHERE id=$1`, a); n != ageRev {
+		t.Fatalf("a dry run moved age_rev: %d → %d", ageRev, n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM users WHERE id=$1 AND max_hr_source='manual' AND sex IS NOT NULL`, a); n != 1 {
+		t.Fatal("a dry run cleared the profile")
+	}
+	if feedNow, err := api.HydrationChanges(ctx, a, feed.NextCursor, 100); err != nil || len(feedNow.Tags)+len(feedNow.Logs) != 0 {
+		t.Fatalf("a dry run wrote hydration changes: %+v %v", feedNow, err)
+	}
+
+	got, err := api.EraseHealthData(ctx, a, erasureRules, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !maps.Equal(dry, got) {
+		t.Errorf("the dry run counted %v, the erasure %v", dry, got)
 	}
 	for _, g := range HealthErasureGroups {
 		if _, ok := got[g]; !ok {
@@ -385,8 +641,10 @@ func TestEraseHealthData(t *testing.T) {
 	for group, want := range map[string]int64{
 		"workout_folds": 1, "workout_deletions": 1,
 		"imported_sessions": 2, "imported_plans": 1, "imported_exercises": 1, "records": 2, // shared recomputed, importOnly removed
-		"sessions_cleared": 1, "meals": 1, "glucose_samples": 1, "hydration_tags": 1, "hydration_logs": 2, "profile": 1,
-		"coaching": 1, "checkins": 1, "status_periods": 1, "ryft_age_weeks": 1, "coach": 4,
+		"sessions_cleared": 2, "meals": 1, "glucose_samples": 1, "nutrition_goals": 1, "foods": 1, "food_favorites": 1,
+		"hydration_tags": 1, "hydration_logs": 2, "profile": 1, "device_summaries": 1,
+		"coaching": 4, "checkins": 1, "status_periods": 1, "ryft_age_weeks": 1, "coach": 4,
+		"journal_entries": 1, "journal_days": 1, "behaviors": 2,
 	} {
 		if got[group] != want {
 			t.Errorf("group %s: %d, want %d (%v)", group, got[group], want, got)
@@ -408,6 +666,27 @@ func TestEraseHealthData(t *testing.T) {
 	}
 	if rows, k := healthRows(t, pool, b), kept(t, pool, b); rows != otherRows || k != otherKept {
 		t.Errorf("the other account changed:\n%s | %s\nwas\n%s | %s", rows, k, otherRows, otherKept)
+	}
+	// Every table classified as erased is empty of the account's rows, and the other account's are all still there.
+	for table, n := range erasedCounts(t, pool, preds) {
+		if n != 0 {
+			t.Errorf("%s: %d rows of the erased account are left", table, n)
+		}
+	}
+	if now := erasedCounts(t, pool, predsB); !maps.Equal(now, otherCounts) {
+		t.Errorf("the other account's rows changed: %v, was %v", now, otherCounts)
+	}
+	// The profile: the maximum heart rate the user entered is back to the estimate for the birth year.
+	var maxHR int
+	var maxSource string
+	if err := pool.QueryRow(ctx, `SELECT max_hr, max_hr_source FROM users WHERE id=$1`, a).Scan(&maxHR, &maxSource); err != nil {
+		t.Fatal(err)
+	}
+	if want := erasureRules.MaxHR(1990, time.Now().UTC().Year()); maxHR != want || maxSource != "estimated" {
+		t.Errorf("max_hr %d %s, want the estimate %d for the birth year", maxHR, maxSource, want)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM devices WHERE user_id=$1 AND last_sync_summary IS NOT NULL`, a); n != 0 {
+		t.Errorf("devices that kept their last sync summary: %d", n)
 	}
 	if beforeKept == "" || beforeRows == "" {
 		t.Fatal("the snapshots are empty")
@@ -447,12 +726,21 @@ func TestEraseHealthData(t *testing.T) {
 		a, ids.shared).Scan(&recSession, &recValue); err != nil || recSession != ids.logged || recValue != 8 {
 		t.Errorf("the record of the shared exercise: session %s value %v (%v), want the logged session's 8 reps", recSession, recValue, err)
 	}
-	var volume *float64
-	if err := pool.QueryRow(ctx, `SELECT volume_kg::float8 FROM sessions WHERE user_id=$1 AND id=$2`, a, ids.logged).Scan(&volume); err != nil || volume == nil || *volume != 480 {
-		t.Errorf("the logged session's volume: %v (%v)", volume, err)
+	// The body weight can be computed back from a bodyweight session's volume (scoring.EffectiveWeight), so that volume
+	// goes; the volume of a session on a weight exercise is the sets' alone and stays.
+	var volume, loggedWeighted *float64
+	if err := pool.QueryRow(ctx, `SELECT volume_kg::float8 FROM sessions WHERE user_id=$1 AND id=$2`, a, ids.logged).Scan(&volume); err != nil || volume != nil {
+		t.Errorf("the bodyweight session's volume: %v (%v), want NULL", volume, err)
 	}
-	if n := count(t, pool, `SELECT count(*) FROM session_sets WHERE user_id=$1`, a); n != 1 {
-		t.Errorf("sets left: %d, want the logged session's one", n)
+	if err := pool.QueryRow(ctx, `SELECT volume_kg::float8 FROM sessions WHERE user_id=$1 AND id=$2`, a, ids.loggedWeighted).Scan(&loggedWeighted); err != nil || loggedWeighted == nil || *loggedWeighted != 200 {
+		t.Errorf("the weight session's volume: %v (%v), want 200", loggedWeighted, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM sessions WHERE user_id=$1 AND (bodyweight_kg IS NOT NULL OR muscular_trimp IS NOT NULL
+		OR strain IS NOT NULL OR workout_id IS NOT NULL)`, a); n != 0 {
+		t.Errorf("logged sessions that kept a body weight or a load: %d", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM session_sets WHERE user_id=$1`, a); n != 2 {
+		t.Errorf("sets left: %d, want the two logged sessions' one each", n)
 	}
 
 	// Drinks and stickers: tombstones the change feed hands to the devices, one revision higher, in sequence order.
@@ -484,12 +772,12 @@ func TestEraseHealthData(t *testing.T) {
 	}
 
 	// Repeating it is safe: 200 with zeros, nothing else moves.
-	again, err := api.EraseHealthData(ctx, a, erasureRecords)
+	second, err := api.EraseHealthData(ctx, a, erasureRules, false)
 	if err != nil {
 		t.Fatalf("a second erasure: %v", err)
 	}
-	if again.Total() != 0 {
-		t.Errorf("a second erasure counted rows: %v", again)
+	if second.Total() != 0 {
+		t.Errorf("a second erasure counted rows: %v", second)
 	}
 	if after := kept(t, pool, a); after != beforeKept {
 		t.Errorf("the second erasure changed what stays")
@@ -521,7 +809,13 @@ func TestEraseHealthDataKeepsAManualSleepNeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []uuid.UUID{manual, learned} {
-		got, err := st.EraseHealthData(ctx, id, erasureRecords) // no consent was ever granted: nothing holds the erasure back
+		if err := st.GrantConsent(ctx, id, "2026-12-01", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RevokeConsent(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.EraseHealthData(ctx, id, erasureRules, false)
 		if err != nil || got["profile"] != 1 {
 			t.Fatalf("erase %s: %v %v", id, got, err)
 		}
@@ -562,11 +856,26 @@ func TestEraseHealthDataBlocksWritesAdmittedBeforeTheWithdrawal(t *testing.T) {
 	ex := train2Bodyweight(t, root, u)
 	sess := imported(ex, time.Now().UTC().Add(-24*time.Hour).Truncate(time.Second), 0)
 
+	// The weekly sleep-need estimate under the grant it was computed for works until the withdrawal.
+	if changed, err := root.SetLearnedBaseUnder(ctx, u, 450, old); err != nil || !changed {
+		t.Fatalf("the estimate under the current grant: %v %v", changed, err)
+	}
 	if err := root.RevokeConsent(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.EraseHealthData(ctx, u, erasureRecords); err != nil {
+	if _, err := api.EraseHealthData(ctx, u, erasureRules, false); err != nil {
 		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM users WHERE id=$1 AND sleep_base_learned_min IS NULL AND sleep_base_source='default'`, u); n != 1 {
+		t.Error("the erasure left the learned sleep need")
+	}
+	// A pass that computed the estimate before the erasure cannot write it back after: it takes the apply lock and
+	// rechecks its grant.
+	if _, err := root.SetLearnedBaseUnder(ctx, u, 450, old); !errors.Is(err, ErrConsentChanged) {
+		t.Errorf("the weekly estimate admitted before the withdrawal wrote after the erasure: %v", err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM users WHERE id=$1 AND sleep_base_learned_min IS NULL`, u); n != 1 {
+		t.Error("the learned sleep need is back")
 	}
 
 	// Ingest: the upload of a device that read the old grant.
@@ -632,7 +941,7 @@ func TestEraseHealthDataWaitsForAWriteInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := st.EraseHealthData(ctx, a, erasureRecords); done <- err }()
+	go func() { _, err := st.EraseHealthData(ctx, a, erasureRules, false); done <- err }()
 	select {
 	case err := <-done:
 		t.Fatalf("the erasure must wait for the write in flight, returned %v", err)
@@ -672,7 +981,7 @@ func TestEraseHealthDataRefusesAGrantThatWonTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := st.EraseHealthData(ctx, a, erasureRecords); done <- err }()
+	go func() { _, err := st.EraseHealthData(ctx, a, erasureRules, false); done <- err }()
 	select {
 	case err := <-done:
 		t.Fatalf("the erasure must wait for the grant's lock, returned %v", err)

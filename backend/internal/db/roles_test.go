@@ -205,7 +205,8 @@ func TestServiceRoleGrants(t *testing.T) {
 	}
 	// api may move a merged account's raw data: the owner column only (0024, D90).
 	for _, table := range []string{"samples", "sleep_segments", "workouts", "devices"} {
-		for col, want := range map[string]bool{"user_id": true, "start_at": false, "value": false, "last_sync_at": false} {
+		// 0116: and, of devices, the summary of the last sync, which the erasure of health data on request clears.
+		for col, want := range map[string]bool{"user_id": true, "start_at": false, "value": false, "last_sync_at": false, "last_sync_summary": true} {
 			var exists, has bool
 			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND column_name = $2)`,
 				table, col).Scan(&exists); err != nil || !exists {

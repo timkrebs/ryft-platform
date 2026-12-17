@@ -24,8 +24,24 @@ import (
 // withdraws it in the app first.
 var ErrConsentActive = errors.New("store: the account holds a current health-data consent")
 
-// ErrRecordsRule is EraseHealthData's wiring error: the caller passed no records computation.
-var ErrRecordsRule = errors.New("store: records computation not set")
+// ErrNoWithdrawal is EraseHealthData's refusal for an account that never withdrew a health-data consent (no revoked
+// health_processing row, whether it never consented or consents still): the erasure is the second step after a
+// withdrawal, so a wrong account id cannot erase an account that did not ask.
+var ErrNoWithdrawal = errors.New("store: the account has not withdrawn a health-data consent")
+
+// ErrRecordsRule is EraseHealthData's wiring error: the caller passed no records computation or maximum-heart-rate estimate.
+var ErrRecordsRule = errors.New("store: erasure rules not set")
+
+// errDryRun ends a dry run's transaction: everything was done and counted, nothing is kept.
+var errDryRun = errors.New("store: dry run")
+
+// ErasureRules are the two pure computations of the scoring package that the store cannot import: the personal
+// records of an exercise from its remaining sets (scoring.PersonalRecords) and the maximum heart rate estimated from
+// a birth year in a year (scoring.EstimatedMaxHR), which replaces a manually entered one.
+type ErasureRules struct {
+	Records func([]LoggedSet, model.Exercise) []model.PR
+	MaxHR   func(birthYear, year int) int
+}
 
 // ErasureClass is what the erasure does to a table's rows of the account.
 type ErasureClass string
@@ -55,8 +71,8 @@ var HealthErasureClasses = parseErasureTable(erasureTable)
 // erasureTable is one table per line: schema.table | erased, cleared or kept | the reason. A raw string, so that the
 // reasons read as prose.
 const erasureTable = `
-public.users | cleared | Sex, manual weight with its time, the learned sleep need and its reconciliation, and the RYFT Age rebuild marker are cleared. The account, name, email, sign-in, time zone, birth year, goal, maximum heart rate, notification and import settings stay.
-public.devices | kept | Devices stay (decided): the install, its name and last sync time; no health values.
+public.users | cleared | Sex, manual weight with its time, the learned sleep need and its reconciliation, a manually entered maximum heart rate (back to the estimate for the birth year, or the default) and the RYFT Age rebuild marker are cleared. The account, name, email, sign-in, time zone, birth year, goal, a sleep need the user set, notification and import settings stay.
+public.devices | cleared | Devices stay (decided): the install, its name, versions and last sync time. What the last sync carried (last_sync_summary: counts per kind) is cleared.
 public.push_tokens | kept | Push tokens stay (decided).
 public.apple_tokens | kept | Sign-in: the encrypted Sign in with Apple token.
 public.app_attest_keys | kept | Sign-in and device check: the account's keys.
@@ -123,18 +139,18 @@ nutrition.wearable_sync_cursors | erased | Cursors of the coaching enrolment's H
 nutrition.n2r_profiles | erased | The nutrition-to-recovery profile (body mass, sweat rate, sex).
 nutrition.daily_biometric_baselines | erased | Cascade of the nutrition-to-recovery profile.
 nutrition.meal_requests | kept | Opaque retry keys of meal saves: no content, and the api cannot delete them (the app's own meal delete keeps them too).
-nutrition.goal_revisions | kept | Nutrition targets the user set: a setting, not a measurement; the api has no DELETE grant. Doubtful: they can follow from body data the user typed.
-nutrition.foods | kept | The account's own food definitions: user content, no health data.
-nutrition.submissions | kept | Moderation of the account's own foods.
-nutrition.food_favorites | kept | Favorite foods: preferences.
-public.sessions | cleared | Sessions with origin 'import' are deleted (exercises and sets cascade). Sessions logged in the app stay (contract basis); their body weight, muscular load, strain and workout link are cleared. The session volume stays: it is computed from the sets that stay.
+nutrition.goal_revisions | erased | Nutrition targets: accepted only under the health consent, like the meals (the owner's rule). Needs migration 0116, the api's DELETE and its row policy.
+nutrition.foods | erased | The account's own foods and recipes (written under the same consent); their sources, names, nutrients, portions and classifications cascade. Needs migration 0116, the api's DELETE and its row policy.
+nutrition.submissions | erased | Moderation of the account's own foods (cascade of the foods).
+nutrition.food_favorites | erased | Favorite foods (written under the same consent).
+public.sessions | cleared | Sessions with origin 'import' are deleted (exercises and sets cascade). Sessions logged in the app stay (contract basis); their body weight, muscular load, strain and workout link are cleared. The volume of a logged session with a bodyweight exercise is cleared too: it was computed with the body weight, which it would give back. The volume of the others stays: it is computed from the sets that stay.
 public.session_exercises | erased | Of imported sessions only (cascade). Logged sessions keep theirs.
 public.session_sets | erased | Of imported sessions only (cascade). Logged sessions keep theirs.
 public.plans | erased | Plans with imported_at. The user's own plans and the built-ins stay.
 public.plan_days | erased | Of imported plans (cascade).
 public.plan_exercises | erased | Of imported plans (cascade).
 public.plan_enrollments | erased | Enrolments in an imported plan (cascade). Others stay.
-public.exercises | erased | Custom exercises that only the erased imports used. An exercise a remaining session or plan uses stays.
+public.exercises | erased | Custom exercises that only the erased imports used, also one the user made by hand: nothing marks an exercise as imported. An exercise a remaining session or plan uses stays.
 public.personal_records | cleared | Recomputed from the remaining sets with the live recompute (scoring.PersonalRecords) for every exercise an imported session used. The records of an erased exercise are deleted.
 public.connections | kept | The link to the provider (status, permissions, policy version, times): not health data, and the user ends it in the app. Doubtful: last_data_at says when a record last arrived.
 public.connection_pending | kept | A grant waiting for its confirm: sign-in material.
@@ -162,15 +178,55 @@ var HealthErasureGroups = []string{
 	"sources", "scoring_queue", "events", "provider_inbox", "checkins", "status_periods", "ryft_age_weeks",
 	"journal_entries", "journal_days", "behaviors", "coach", "notification_claims",
 	"hydration_logs", "hydration_tags",
-	"meal_photos", "meals", "glucose_samples", "coaching",
+	"meal_photos", "meals", "glucose_samples", "nutrition_goals", "foods", "food_favorites", "coaching",
 	"imported_sessions", "imported_plans", "imported_exercises", "records",
-	"profile", "sessions_cleared",
+	"profile", "sessions_cleared", "device_summaries",
+}
+
+// erasureColumns pins, for each table the erasure clears, every column and what happens to it: "cleared" is set to NULL
+// (or, for a computed value, recomputed from what stays), "kept" is left as it is. A test compares it with the live
+// schema, so a column that a migration adds to one of these tables fails until someone decides here. One table per
+// line: schema.table | cleared columns | kept columns.
+const erasureColumns = `
+public.users | sex, weight_manual_kg, weight_manual_at, sleep_base_learned_min, sleep_base_learned_at, sleep_base_min, sleep_base_source, sleep_base_reconciled_model, sleep_base_reconciled_outcome, age_rebuild_from, max_hr, max_hr_source | id, name, email, provider, tz, created_at, last_seen_at, recompute_requested_at, resync_requested_at, sleep_base_manual, beta_access_at, beta_invite_code, notify_categories, quiet_from, quiet_to, birth_year, import_lease_until, consent_rev, age_rev, recognition_memory_enabled, recognition_memory_revision, goal, goal_detail
+public.sessions | bodyweight_kg, muscular_trimp, strain, workout_id, volume_kg | user_id, id, title, started_at, ended_at, status, plan_day_id, notes, device_id, created_at, updated_at, origin, import_source, imported_at
+public.devices | last_sync_summary | id, user_id, name, last_sync_at, created_at, app_version, os_version
+public.personal_records | value, set_id, session_id, achieved_at, created_at, updated_at | user_id, exercise_id, kind
+public.hydration_tags | name, volume_ml, drink_type, default_mode, caffeine_mg, created_at, updated_at, deleted_at, revision, change_seq, erased_at, erased_revision | user_id, tag_id
+public.hydration_logs | tag_id, volume_ml, drink_type, caffeine_mg, effective_hydration_ml, factor_version, logged_at, logged_at_offset_minutes, timezone, local_date, source, healthkit_sample_uuid, create_fingerprint, created_at, updated_at, deleted_at, revision, change_seq | user_id, client_log_id, unknown_delete
+`
+
+// ErasureColumn is what the erasure does with the columns of one cleared table.
+type ErasureColumn struct{ Cleared, Kept []string }
+
+// ErasureColumns is erasureColumns, by "schema.table".
+var ErasureColumns = parseErasureColumns(erasureColumns)
+
+func parseErasureColumns(table string) map[string]ErasureColumn {
+	list := func(s string) []string {
+		var out []string
+		for _, c := range strings.Split(s, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	out := map[string]ErasureColumn{}
+	for _, line := range strings.Split(table, "\n") {
+		parts := strings.Split(line, " | ")
+		if len(parts) != 3 {
+			continue
+		}
+		out[parts[0]] = ErasureColumn{Cleared: list(parts[1]), Kept: list(parts[2])}
+	}
+	return out
 }
 
 // HealthErasure is what one erasure did: rows deleted, emptied or cleared per group of HealthErasureGroups, every
 // group present, zero when there was nothing. "records" counts the exercises whose personal records were recomputed
-// or removed, "profile" the account row (0 or 1), "sessions_cleared" the logged sessions whose body weight or load
-// was cleared.
+// or removed, "profile" the account row (0 or 1), "sessions_cleared" the logged sessions whose body weight, load or
+// volume was cleared, "device_summaries" the devices whose last sync summary was cleared.
 type HealthErasure map[string]int64
 
 func newHealthErasure() HealthErasure {
@@ -195,26 +251,28 @@ func (e HealthErasure) Total() int64 {
 //
 // Locks, in the merge's and DeleteUser's order (D302): lockUser, then lockApply, then the account row, then the rows.
 // The consent is read under lockApply: a grant waits for it, so a grant either committed before (ErrConsentActive,
-// nothing erased) or waits for the erasure. Every writer of health data holds lockApply and rechecks its grant in the
-// transaction that writes (sync, import, a provider record, scoring's day upsert, check-ins, the hydration and
-// nutrition writers), so what was in flight either committed before the erasure took the lock (and is erased) or fails
-// its recheck afterwards: the withdrawal that this erasure requires is committed.
+// nothing erased) or waits for the erasure. The writers of health data that the services run hold lockApply and
+// recheck their grant in the transaction that writes (sync, import, a provider record, scoring's day upsert and its
+// weekly sleep-need estimate, check-ins, the hydration and nutrition writers), so what was in flight either committed
+// before the erasure took the lock (and is erased) or fails its recheck afterwards: the withdrawal that this erasure
+// requires is committed. What the user themselves writes without a consent gate (a profile PATCH of the maximum heart
+// rate or the sleep need, a session save, a delete) is theirs and not stopped.
 //
-// ErrNotFound for an unknown account, ErrConsentActive while a consent is current. Repeating it erases nothing and
-// answers zeros. records recomputes an exercise's personal records from its remaining sets (scoring.PersonalRecords;
-// the store cannot import scoring).
-func (s *Store) EraseHealthData(ctx context.Context, user uuid.UUID, records func([]LoggedSet, model.Exercise) []model.PR) (HealthErasure, error) {
-	if records == nil {
+// ErrNotFound for an unknown account, ErrConsentActive while a consent is current, ErrNoWithdrawal for an account with
+// no revoked health-data consent. Repeating it erases nothing and answers zeros. With dryRun the same checks run and
+// the same counts are returned, in a transaction that is rolled back: nothing is written.
+func (s *Store) EraseHealthData(ctx context.Context, user uuid.UUID, rules ErasureRules, dryRun bool) (HealthErasure, error) {
+	if rules.Records == nil || rules.MaxHR == nil {
 		return nil, ErrRecordsRule
 	}
-	out, err := s.eraseHealthData(ctx, user, records)
+	out, err := s.eraseHealthData(ctx, user, rules, dryRun)
 	if isDeadlock(err) {
-		out, err = s.eraseHealthData(ctx, user, records)
+		out, err = s.eraseHealthData(ctx, user, rules, dryRun)
 	}
 	return out, err
 }
 
-func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, records func([]LoggedSet, model.Exercise) []model.PR) (HealthErasure, error) {
+func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, rules ErasureRules, dryRun bool) (HealthErasure, error) {
 	out := newHealthErasure()
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		for _, lock := range []string{lockUser, lockApply} {
@@ -237,12 +295,29 @@ func (s *Store) eraseHealthData(ctx context.Context, user uuid.UUID, records fun
 		if current != nil {
 			return ErrConsentActive
 		}
+		var withdrawn bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing'
+			AND revoked_at IS NOT NULL)`, user).Scan(&withdrawn); err != nil {
+			return err
+		}
+		if !withdrawn {
+			return ErrNoWithdrawal
+		}
 		if err := setNutritionScope(ctx, tx, user); err != nil {
 			return err
 		}
 		e := eraser{ctx: ctx, tx: tx, user: user, out: out}
-		return e.all(records)
+		if err := e.all(rules); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
 	})
+	if dryRun && errors.Is(err, errDryRun) {
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +371,7 @@ func (e eraser) steps(list []step) error {
 // all runs the erasure in DeleteUser's relative order of the tables the services share (D302): queues and events,
 // journal and check-ins, ratings, the nutrition schema, training, the raw tables, workouts, scores; then the
 // hydration tombstones and the account row.
-func (e eraser) all(records func([]LoggedSet, model.Exercise) []model.PR) error {
+func (e eraser) all(rules ErasureRules) error {
 	if err := e.steps([]step{
 		{"provider_inbox", `DELETE FROM provider_inbox WHERE user_id=$1`},
 		{"sources", `DELETE FROM user_sources WHERE user_id=$1`},
@@ -326,7 +401,7 @@ func (e eraser) all(records func([]LoggedSet, model.Exercise) []model.PR) error 
 	if err := e.nutrition(); err != nil {
 		return err
 	}
-	if err := e.training(records); err != nil {
+	if err := e.training(rules.Records); err != nil {
 		return err
 	}
 	if err := e.steps([]step{
@@ -342,7 +417,10 @@ func (e eraser) all(records func([]LoggedSet, model.Exercise) []model.PR) error 
 	if err := e.hydration(); err != nil {
 		return err
 	}
-	return e.profile()
+	if err := e.devices(); err != nil {
+		return err
+	}
+	return e.profile(rules)
 }
 
 // nutrition erases the nutrition schema's health data and the meal-photo drafts of earlier versions. The meal-photo
@@ -360,6 +438,11 @@ func (e eraser) nutrition() error {
 	return e.steps([]step{
 		{"meals", `DELETE FROM nutrition.meals WHERE user_id=$1`},
 		{"glucose_samples", `DELETE FROM nutrition.glucose_samples WHERE user_id=$1`},
+		// Targets, favorites and own foods are accepted only under the same consent as the meals. The foods go after the
+		// meals that name them; their sources, names, nutrients, portions and submissions cascade.
+		{"nutrition_goals", `DELETE FROM nutrition.goal_revisions WHERE user_id=$1`},
+		{"food_favorites", `DELETE FROM nutrition.food_favorites WHERE user_id=$1`},
+		{"foods", `DELETE FROM nutrition.foods WHERE owner_user_id=$1`},
 		// The coaching enrolment, as DeleteCoachingGoal removes it (the opt-out): the canonical workouts first, then the
 		// profile, whose cascade takes the feedback, energy states, evaluation logs, wearable rows and the partner link.
 		{"coaching", `DELETE FROM nutrition.canonical_workouts WHERE user_id=$1`},
@@ -429,8 +512,22 @@ func (e eraser) training(records func([]LoggedSet, model.Exercise) []model.PR) e
 		e.out["records"]++
 	}
 	e.out["records"] += int64(len(gone))
-	return e.run("sessions_cleared", `UPDATE sessions SET bodyweight_kg=NULL, muscular_trimp=NULL, strain=NULL, workout_id=NULL
-		WHERE user_id=$1 AND (bodyweight_kg IS NOT NULL OR muscular_trimp IS NOT NULL OR strain IS NOT NULL OR workout_id IS NOT NULL)`)
+	// The sessions logged in the app: the body weight and what was computed with it. A session's volume counts a
+	// bodyweight exercise as body weight × factor (scoring.EffectiveWeight), so it would give the weight back: it is
+	// cleared for a session with such an exercise and stays for the others, which only the kept sets decide. Records,
+	// e1RM and the per-set load use the weight the user entered on the set, not the body weight; LastBodyweight reads
+	// the column cleared here.
+	const bodyweightExercise = `EXISTS (SELECT 1 FROM session_exercises x JOIN exercises e ON e.id = x.exercise_id
+		WHERE x.user_id = s.user_id AND x.session_id = s.id AND e.load_type = 'bodyweight')`
+	return e.run("sessions_cleared", `UPDATE sessions s SET bodyweight_kg=NULL, muscular_trimp=NULL, strain=NULL, workout_id=NULL,
+		volume_kg = CASE WHEN `+bodyweightExercise+` THEN NULL ELSE volume_kg END
+		WHERE s.user_id=$1 AND (bodyweight_kg IS NOT NULL OR muscular_trimp IS NOT NULL OR strain IS NOT NULL OR workout_id IS NOT NULL
+		  OR (volume_kg IS NOT NULL AND `+bodyweightExercise+`))`)
+}
+
+// devices clears what each device's last sync carried (counts per kind).
+func (e eraser) devices() error {
+	return e.run("device_summaries", `UPDATE devices SET last_sync_summary=NULL WHERE user_id=$1 AND last_sync_summary IS NOT NULL`)
 }
 
 // hydration empties the account's live drinks and stickers into the tombstone form of the app's own delete
@@ -472,16 +569,29 @@ func (e eraser) hydration() error {
 // profile clears the health columns of the account row and advances the RYFT Age revision when the weeks or the
 // profile changed, so a read from before the erasure cannot save (D348). A learned sleep need goes back to the default
 // unless the user set one (ResetLearnedBase's rule).
-func (e eraser) profile() error {
+func (e eraser) profile(rules ErasureRules) error {
+	// A maximum heart rate the user entered goes back to what the birth year gives (the estimate, as a PATCH of
+	// max_hr_manual false does), or to the default without one. Its source decides; an estimated or default one stays.
+	var birth *int
+	if err := e.tx.QueryRow(e.ctx, `SELECT birth_year FROM users WHERE id=$1`, e.user).Scan(&birth); err != nil {
+		return fmt.Errorf("erase profile: %w", err)
+	}
+	maxHR, source := defaultMaxHR, "default"
+	if birth != nil {
+		maxHR, source = rules.MaxHR(*birth, time.Now().UTC().Year()), "estimated"
+	}
 	if err := e.run("profile", `UPDATE users SET sex=NULL, weight_manual_kg=NULL, weight_manual_at=NULL,
 		sleep_base_learned_min=NULL, sleep_base_learned_at=NULL,
 		sleep_base_min = CASE WHEN sleep_base_manual THEN sleep_base_min ELSE $2 END,
 		sleep_base_source = CASE WHEN sleep_base_manual THEN 'manual' ELSE 'default' END,
-		sleep_base_reconciled_model=NULL, sleep_base_reconciled_outcome=NULL, age_rebuild_from=NULL
+		sleep_base_reconciled_model=NULL, sleep_base_reconciled_outcome=NULL, age_rebuild_from=NULL,
+		max_hr = CASE WHEN max_hr_source = 'manual' THEN $3::smallint ELSE max_hr END,
+		max_hr_source = CASE WHEN max_hr_source = 'manual' THEN $4::text ELSE max_hr_source END
 		WHERE id=$1 AND (sex IS NOT NULL OR weight_manual_kg IS NOT NULL OR weight_manual_at IS NOT NULL
 		  OR sleep_base_learned_min IS NOT NULL OR sleep_base_learned_at IS NOT NULL
-		  OR sleep_base_reconciled_model IS NOT NULL OR sleep_base_reconciled_outcome IS NOT NULL OR age_rebuild_from IS NOT NULL)`,
-		defaultSleepBase); err != nil {
+		  OR sleep_base_reconciled_model IS NOT NULL OR sleep_base_reconciled_outcome IS NOT NULL OR age_rebuild_from IS NOT NULL
+		  OR max_hr_source = 'manual')`,
+		defaultSleepBase, maxHR, source); err != nil {
 		return err
 	}
 	if e.out["profile"] > 0 || e.out["ryft_age_weeks"] > 0 {

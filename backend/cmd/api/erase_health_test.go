@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,9 +108,30 @@ func TestAdminEraseHealthData(t *testing.T) {
 		t.Fatalf("a refused erasure removed the sample: %d left", n)
 	}
 
-	// The user withdraws; the erasure answers with the counts.
+	// An account that never withdrew a consent (a wrong id, say) is refused with a plain 409 and nothing is erased.
+	never, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := do(d.srv, http.MethodDelete, "/v1/admin/users/"+never.ID.String()+"/health-data", testAdminKey, ""); a.status != http.StatusConflict || a.code() != "" ||
+		!strings.Contains(a.body, "has not withdrawn") {
+		t.Errorf("an account that never consented: %d %s, want a plain 409", a.status, a.body)
+	}
+
+	// The user withdraws. A dry run answers with the counts and writes nothing; the erasure answers with the same.
 	if err := st.RevokeConsent(ctx, user); err != nil {
 		t.Fatal(err)
+	}
+	var dry HealthErased
+	if a := do(d.srv, http.MethodDelete, path+"?dry_run=1", testAdminKey, ""); a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &dry) != nil ||
+		!dry.DryRun || dry.Erased["samples"] != 1 || dry.Erased["imported_sessions"] != 1 {
+		t.Fatalf("dry run: %d %s", a.status, a.body)
+	}
+	if n := countOf(t, d, `SELECT count(*) FROM samples WHERE user_id=$1`, user); n != 1 {
+		t.Fatalf("a dry run erased the sample: %d left", n)
+	}
+	if n := countOf(t, d, `SELECT count(*) FROM users WHERE id=$1 AND sex IS NOT NULL`, user); n != 1 {
+		t.Fatal("a dry run cleared the profile")
 	}
 	ok := adminReq("ok")
 	a := do(d.srv, http.MethodDelete, path, testAdminKey, "")
@@ -120,8 +142,8 @@ func TestAdminEraseHealthData(t *testing.T) {
 		t.Errorf("ok admin requests rose by %v, want 1", got)
 	}
 	var body HealthErased
-	if err := json.Unmarshal([]byte(a.body), &body); err != nil || body.ID != user {
-		t.Fatalf("answer: %s (%v)", a.body, err)
+	if err := json.Unmarshal([]byte(a.body), &body); err != nil || body.ID != user || body.DryRun || !maps.Equal(body.Erased, dry.Erased) {
+		t.Fatalf("answer: %s (%v), want the dry run's counts %v", a.body, err, dry.Erased)
 	}
 	for _, g := range store.HealthErasureGroups {
 		if _, present := body.Erased[g]; !present {
@@ -170,8 +192,8 @@ func TestAdminEraseHealthData(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	// Newest first: the repeat, the 200, the 409, the operator's 403, the two 404s.
-	wantStatus := []int{200, 200, 409, 403, 404, 404}
+	// Newest first: the repeat, the 200, the dry run, the plain 409, the 409 consent_active, the operator's 403, the two 404s.
+	wantStatus := []int{200, 200, 200, 409, 409, 403, 404, 404}
 	if len(rows) != len(wantStatus) {
 		t.Fatalf("audit rows of the route: %d, want %d: %+v", len(rows), len(wantStatus), rows)
 	}
@@ -179,13 +201,16 @@ func TestAdminEraseHealthData(t *testing.T) {
 		if r.Status != wantStatus[i] {
 			t.Errorf("audit row %d: status %d, want %d", i, r.Status, wantStatus[i])
 		}
-		if (r.Status == 200 || r.Status == 409) && (r.TargetUser == nil || *r.TargetUser != user) {
+		if (r.Status == 200 || r.Status == 409) && r.TargetUser == nil {
 			t.Errorf("audit row %d does not name the account: %+v", i, r)
+		}
+		if r.Status == 200 && *r.TargetUser != user {
+			t.Errorf("audit row %d names another account: %+v", i, r)
 		}
 	}
 	var details map[string]any
-	if err := json.Unmarshal(rows[1].Details, &details); err != nil || len(details) != 1 || details["rows"] != float64(body.Erased.Total()) {
-		t.Errorf("audit details of the erasure: %s, want the row count only", rows[1].Details)
+	if err := json.Unmarshal(rows[1].Details, &details); err != nil || len(details) != 2 || details["rows"] != float64(body.Erased.Total()) || details["dry_run"] != false {
+		t.Errorf("audit details of the erasure: %s, want the row count and dry_run only", rows[1].Details)
 	}
 
 	// No health value, no email and no token in the logs; the erasure line holds the short id and a count.
@@ -193,6 +218,7 @@ func TestAdminEraseHealthData(t *testing.T) {
 	lines["http"] = logcheck.HTTP(model.CodeConsentActive, "key_only")
 	lines["health data erased"] = logcheck.Keys{"target_user": logcheck.Pattern(shortHex), "rows": logcheck.Count,
 		"admin_actor": logcheck.Pattern(actorLabel), "admin_key": logcheck.Pattern(shortHex)}
+	lines["health data erasure checked"] = lines["health data erased"]
 	forbid := logcheck.Forbidden{Texts: []string{mail, heartRate, weight, "female", testAdminKey}}
 	out, problems := logcheck.Check(buf.String(), logcheck.Standard("api"), lines, forbid)
 	for _, p := range problems {
@@ -200,5 +226,8 @@ func TestAdminEraseHealthData(t *testing.T) {
 	}
 	if n := len(out["health data erased"]); n != 2 {
 		t.Errorf("erasure log lines: %d, want one per successful call", n)
+	}
+	if n := len(out["health data erasure checked"]); n != 1 {
+		t.Errorf("dry run log lines: %d, want 1", n)
 	}
 }
