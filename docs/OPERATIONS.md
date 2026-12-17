@@ -47,6 +47,20 @@ on Pub/Sub and Cloud Run.
 Each step ends with its stop rule. A stop means: do nothing further, find the cause, then start
 that step again.
 
+### Every plan and apply: the HCP provider stays enabled, and no apply after an error
+
+- **The provider `hcp-terraform/app-terraform-io` stays enabled.** It was disabled on 14 December 2026; on 17 December
+  the owner decided it stays enabled. A plan that fails with `invalid_target` means someone disabled it again. Enable it
+  and plan again:
+
+  ```bash
+  gcloud iam workload-identity-pools providers update-oidc app-terraform-io \
+    --workload-identity-pool=hcp-terraform --location=global --project=ryftlab-prod --no-disabled
+  ```
+
+- **Never apply a plan file after an error.** With HCP's remote execution, `plan -out=…` prints "Saved the plan" even
+  when the plan failed. If the plan printed any error, don't run `terraform apply <file>`: fix the cause and plan again.
+
 ### Before any full apply: the nutrition ETL stays
 
 A full plan (no `-target`) must not delete or replace any nutrition ETL resource. On 2026-12-09
