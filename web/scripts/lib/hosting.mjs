@@ -108,7 +108,8 @@ export const CACHE = {
   // Content-hashed CSS and fonts.
   hashed: 'public, max-age=31536000, immutable',
   files: 'public, max-age=86400',
-  // The old German URLs' 301s (web D18): an hour, not forever, so the paths stay free.
+  // The old German URLs' 301s (web D18) and the /preview paths' (web D38): an hour, not forever, so the
+  // paths stay free.
   german: 'public, max-age=3600',
   aasa: 'public, max-age=3600',
   // /privacy shows the text in force: revalidated after every deploy.
@@ -156,11 +157,15 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
       // the ryftlab-docs site (docs.ryftlab.de, web D32), never to ryftlab.de.
       ignore: ['**/*.gz', 'science/docs/**'],
       // Before any file is looked up. 1: #156's trailing slash, the only one (trailingSlash is
-      // unset, so Hosting redirects no other). 2: bare /de as an exact rule, so it never depends
-      // on how Hosting fills a capture that did not match. 3: /de/<path> to the English page.
+      // unset, so Hosting redirects no other). 2, 3: the Direction preview's paths (web D33, D38),
+      // which the switch moved to the final ones: bare /preview as an exact rule, so it never
+      // depends on how Hosting fills a capture that did not match, and /preview/<path> (so
+      // /preview/de is /de and /preview/de/beta is /de/beta). 4: /de/<path> to the English page,
+      // for the German paths that are not served; /de itself is the German home, a page.
       redirects: [
         { regex: `^/(?P<p>${SAFE})/$`, destination: '/:p', type: 301 },
-        { source: '/de', destination: '/', type: 301 },
+        { source: '/preview', destination: '/', type: 301 },
+        { regex: `^/preview/(?P<p>${SAFE})$`, destination: '/:p', type: 301 },
         { regex: `^/de/(?P<p>${ENGLISH_ONLY})$`, destination: '/:p', type: 301 },
       ],
       rewrites: [
@@ -178,8 +183,9 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
         cache(`^/_next/static/${ANY}*$`, CACHE.hashed),
         // After /_next/static/ and before /de and the app links, as nginx's locations ranked them.
         cache(`^/${ANY}*\\.(?:${DAY_EXTENSIONS.join('|')})$`, CACHE.files),
-        // Exactly the paths redirects 2 and 3 answer.
-        cache(`^/de(?:/${ENGLISH_ONLY})?$`, CACHE.german),
+        // Exactly the paths redirects 2, 3 and 4 answer: /de itself is a page (CACHE.pages).
+        cache(`^/de/${ENGLISH_ONLY}$`, CACHE.german),
+        cache(`^/preview(?:/${SAFE})?$`, CACHE.german),
         cache(`^/(?:${APP_LINKS.join('|')})(?:/${ANY}*)?$`, CACHE.never),
         cache('^/h(/.*)?$', CACHE.never),
         cache('^/sticker(?:\\.html)?$', CACHE.never),

@@ -135,11 +135,15 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
     expect(fb.emulators).toEqual({ hosting: { host: 'localhost', port: 8080 }, ui: { enabled: false } });
   });
 
-  it('redirects #156, /de and /de/<path>, and rewrites the app links to their fallback pages', () => {
-    expect(hosting.redirects.slice(0, 2)).toEqual([
+  it('redirects #156, /preview, /preview/<path> and /de/<path>, and rewrites the app links', () => {
+    expect(hosting.redirects).toHaveLength(4);
+    expect(hosting.redirects.slice(0, 3)).toEqual([
       { regex: '^/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)/$', destination: '/:p', type: 301 },
-      { source: '/de', destination: '/', type: 301 },
+      { source: '/preview', destination: '/', type: 301 },
+      { regex: '^/preview/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)$', destination: '/:p', type: 301 },
     ]);
+    // Bare /de is the German home, a page: no rule answers it.
+    expect(hosting.redirects.some((r) => r.source === '/de')).toBe(false);
     expect(hosting.rewrites).toEqual([
       { regex: '^/(day|sleep|insights|journal|train|auth|invite)(/.*)?$', destination: '/open.html' },
       { regex: '^/h(/.*)?$', destination: '/sticker.html' },
@@ -149,7 +153,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
   it('writes every pattern as an anchored regex in the RE2 subset, and headers by regex only', () => {
     const all = [...hosting.redirects, ...hosting.rewrites, ...hosting.headers];
     const patterns = all.flatMap((r) => (r.regex === undefined ? [] : [r.regex]));
-    expect(patterns).toHaveLength(2 + hosting.rewrites.length + hosting.headers.length);
+    expect(patterns).toHaveLength(3 + hosting.rewrites.length + hosting.headers.length);
     for (const p of patterns) {
       for (const [bad, what] of NOT_RE2) expect.soft(bad.test(p), `${p}: ${what}`).toBe(false);
       expect.soft(p, `${p}: anchored`).toMatch(/^\^.*\$$/);
@@ -230,7 +234,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/day/x.png', CACHE.never],
       ['/dayx', CACHE.pages],
       ['/open', CACHE.pages],
-      ['/de', CACHE.german],
+      ['/de', CACHE.pages],
       // Served: the German beta page and a permalink; /de/privacy is a 301 while it is a draft.
       ['/de/beta', CACHE.pages],
       ['/de/privacy/2026-12-08', CACHE.pages],
@@ -307,7 +311,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
 // An open redirect (#156): a capture that becomes Location must never start with "//" or "/\"
 // (another host to a browser) or carry a backslash, space or control character.
 describe('the redirects keep Location on the site', () => {
-  const [slash, de, deCapture] = hosting.redirects;
+  const [slash, previewHome, previewCapture, deCapture] = hosting.redirects;
   const redirects = hosting.redirects.map((r) => ({ ...r, re: r.regex ? jsRegExp(r.regex) : null }));
 
   /** Hosting's redirects in order, the first match wins: the Location a path gets, or null. */
@@ -369,8 +373,9 @@ describe('the redirects keep Location on the site', () => {
     }
   });
 
-  it('sends bare /de to / by an exact rule, and /de/<path> on through the safe capture only', () => {
-    expect(de).toEqual({ source: '/de', destination: '/', type: 301 });
+  it('serves bare /de as a page, and sends /de/<path> on through the safe capture only', () => {
+    expect(previewHome).toEqual({ source: '/preview', destination: '/', type: 301 });
+    expect(previewCapture.regex).toBeDefined();
     const re = jsRegExp(deCapture.regex);
     for (const path of [
       '/de/\\evil.com',
@@ -389,8 +394,8 @@ describe('the redirects keep Location on the site', () => {
     ]) {
       expect.soft(re.test(path), JSON.stringify(path)).toBe(false);
     }
+    expect(location('/de')).toBeNull();
     for (const [from, to] of [
-      ['/de', '/'],
       ['/de/science', '/science'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
@@ -405,8 +410,8 @@ describe('the redirects keep Location on the site', () => {
       expect.soft(location(`/de${path}/`), path).toBe(`/de${path}`);
     }
     expect(location('/de/%5Cevil.example')).toBeNull();
-    // A trailing slash first, then the language: two hops, as with nginx.
-    expect(follow('/de/')).toEqual(['/de/', '/de', '/']);
+    // A trailing slash first, and then the German home is served.
+    expect(follow('/de/')).toEqual(['/de/', '/de']);
     // /de/privacy is served once the German privacy text is published; until then it is a 301 too.
     expect(follow('/de/privacy/')).toEqual(
       germanServed.includes('/privacy')
@@ -772,5 +777,124 @@ describe('check-hosting.mjs', () => {
     expect(shownVersion('<span>Version 2026-10-2</span>', 'Version {version}')).toBeNull();
     // The template from messages/en.json (legal.version).
     expect(shownVersion(html)).toBe('2026-10-26');
+  });
+});
+
+// The Direction switch (web D38): the /preview paths are 301s to the final ones, /de is the German home.
+describe('the /preview paths and the German home after the switch', () => {
+  const redirects = hosting.redirects.map((r) => ({ ...r, re: r.regex ? jsRegExp(r.regex) : null }));
+
+  /** Hosting's redirects in order, the first match wins: the Location a path gets, or null. */
+  function location(path: string): string | null {
+    for (const r of redirects) {
+      if (r.re === null) {
+        if (path === r.source) return r.destination;
+        continue;
+      }
+      const m = r.re.exec(path);
+      if (m) return r.destination.replace(/:(\w+)/g, (_, name: string) => m.groups?.[name] ?? '');
+    }
+    return null;
+  }
+
+  it('301s /preview and /preview/<path> to the same path without it, in one hop', () => {
+    for (const [from, to] of [
+      ['/preview', '/'],
+      ['/preview/privacy', '/privacy'],
+      ['/preview/privacy/2026-12-17', '/privacy/2026-12-17'],
+      ['/preview/science', '/science'],
+      ['/preview/parts', '/parts'],
+      ['/preview/de', '/de'],
+      ['/preview/de/beta', '/de/beta'],
+      ['/preview/de/privacy/2026-12-17', '/de/privacy/2026-12-17'],
+      // A trailing slash first, then the rule: the first hop of two.
+      ['/preview/', '/preview'],
+    ]) {
+      expect.soft(location(from), from).toBe(to);
+    }
+  });
+
+  it('puts no host, backslash, space or dot-file in the Location of a /preview path', () => {
+    for (const path of [
+      '/preview//evil.com',
+      '/preview/\\evil.com',
+      '/preview/ x',
+      '/preview/.hidden',
+      '/preview/%5Cevil.example',
+      '/preview/\n',
+      '/previews',
+      '/preview.html',
+      '/previewx/privacy',
+    ]) {
+      expect.soft(location(path), JSON.stringify(path)).toBeNull();
+    }
+  });
+
+  it('serves / and /de as pages, with the one marketing CSP; the /preview 301s cache an hour', () => {
+    for (const path of ['/', '/de']) {
+      expect.soft(location(path), path).toBeNull();
+      expect.soft(sent(path, 'Cache-Control').at(-1), path).toBe(CACHE.pages);
+      expect.soft(sent(path, 'Content-Security-Policy'), path).toEqual([MARKETING]);
+    }
+    for (const path of ['/preview', '/preview/privacy', '/preview/de', '/preview/de/beta']) {
+      expect.soft(sent(path, 'Cache-Control').at(-1), path).toBe(CACHE.german);
+      expect.soft(sent(path, 'Content-Security-Policy'), path).toEqual([MARKETING]);
+    }
+  });
+});
+
+// The Sentry gate (deploy.yml, D388) reads the metadata card of the Direction document page: the version in
+// one paragraph, the effective date in the next (web D38). The earlier layout, two spans in one paragraph, is
+// pinned by the --policy-only cases above.
+describe('check-hosting --policy-only on the Direction document page', () => {
+  async function gate(card: string) {
+    const html = `<main><h1>Privacy policy</h1>${card}<article><p>We use Sentry.</p></article></main>`;
+    const request = vi.spyOn(http, 'request').mockImplementation(((
+      _opts: http.RequestOptions,
+      reply: (res: http.IncomingMessage) => void,
+    ) =>
+      Object.assign(new EventEmitter(), {
+        end() {
+          const res = new http.IncomingMessage(new Socket());
+          res.statusCode = 200;
+          res.rawHeaders = ['Content-Type', 'text/html'];
+          reply(res);
+          res.push(Buffer.from(html));
+          res.push(null);
+        },
+      })) as typeof http.request);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const opts = parseArgs([
+        '--base',
+        'http://example.test',
+        '--policy-only',
+        '--policy-version',
+        '2026-12-01',
+      ]);
+      const failures = await run({ ...opts, now: new Date('2026-12-08T23:59:59Z') });
+      return { failures, lines: log.mock.calls.map(([line]) => String(line)) };
+    } finally {
+      log.mockRestore();
+      request.mockRestore();
+    }
+  }
+  const card = (next: string) =>
+    `<div class="dd-meta"><p>Version 2026-12-01 (revision note)</p><p>${next}</p>` +
+    '<div class="dd-previous"><p>Previous versions:</p><p>none yet</p></div></div>';
+
+  it('passes a published version in force', async () => {
+    expect((await gate(card('In force since 8 December 2026'))).failures).toBe(0);
+  });
+
+  it('fails a version that is not in force, or whose next paragraph is not its date', async () => {
+    for (const next of ['Not yet in force', 'Previous versions:']) {
+      const { failures, lines } = await gate(card(next));
+      expect(failures, next).toBe(1);
+      expect(
+        lines.some((line) => line.startsWith('FAIL') && line.includes('is in force')),
+        next,
+      ).toBe(true);
+    }
   });
 });

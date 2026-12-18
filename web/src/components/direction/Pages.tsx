@@ -23,7 +23,7 @@ const topics = new Map([
 function PreviewPage({ className, children }: { className: string; children: ReactNode }) {
   return (
     <div className={`dp-page ${className}`}>
-      <DirectionNav home="/preview" />
+      <DirectionNav home="/" />
       <main id="main" className="dx-container" tabIndex={-1}>
         {children}
       </main>
@@ -71,7 +71,7 @@ export function DirectionFaq() {
                     <div className="dp-faq-answer">
                       <p>{brand(a)}</p>
                       {link && (
-                        <a className="dp-link" href={`/preview${link.href}`}>
+                        <a className="dp-link" href={link.href}>
                           {brand(link.label)}
                         </a>
                       )}
@@ -81,7 +81,7 @@ export function DirectionFaq() {
               </section>
             ))}
           </div>
-          <a className="dp-link dp-faq-support" href="/preview/support">
+          <a className="dp-link dp-faq-support" href="/support">
             Visit support <Icon name="right" />
           </a>
         </div>
@@ -123,7 +123,7 @@ export function DirectionOpen({ open, testflightUrl }: { open: boolean; testflig
       actions={
         <>
           {testflight && <Button href={testflight}>{copy.testflight}</Button>}
-          <Button href="/preview" variant={testflight ? 'secondary' : 'primary'}>
+          <Button href="/" variant={testflight ? 'secondary' : 'primary'}>
             {brand(copy.about)}
           </Button>
         </>
@@ -141,7 +141,7 @@ export function DirectionSticker() {
     <MessageCard
       icon="drop"
       title={brand(en.sticker.title)}
-      actions={<Button href="/preview">{brand(en.open.about)}</Button>}
+      actions={<Button href="/">{brand(en.open.about)}</Button>}
     >
       <p>{brand(en.sticker.body)}</p>
       <section lang="de" aria-labelledby="sticker-de">
@@ -160,8 +160,8 @@ export function DirectionNotFound() {
       title={copy.title}
       actions={
         <>
-          <Button href="/preview">{copy.home}</Button>
-          <Button href="/preview/support" variant="secondary">
+          <Button href="/">{copy.home}</Button>
+          <Button href="/support" variant="secondary">
             {copy.support}
           </Button>
         </>

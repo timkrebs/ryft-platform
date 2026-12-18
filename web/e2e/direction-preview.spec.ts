@@ -3,12 +3,12 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { BETA_OPEN } from '../src/lib/site';
 
-// /preview/parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36):
+// /parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36, D38):
 // renders under the marketing CSP, no script, request or storage, no serious axe finding, a visible focus
 // outline on everything a keyboard reaches, the navigation as drawn at each width. Screenshots for the
 // review go to test-results/direction/ (git-ignored). The widths are set here, so the phone project (a
 // third run of the same widths) is skipped.
-const PATH = '/preview/parts';
+const PATH = '/parts';
 const WIDTHS = [
   { width: 1440, height: 900, desktop: true },
   { width: 390, height: 844, desktop: false },
@@ -17,7 +17,7 @@ const WIDTHS = [
 test.skip(({ isMobile }) => isMobile, 'the widths are set here; the phone project would repeat them');
 
 for (const { width, height, desktop } of WIDTHS) {
-  test.describe(`/preview/parts at ${width}`, () => {
+  test.describe(`/parts at ${width}`, () => {
     test.use({ viewport: { width, height } });
 
     test('renders under the marketing CSP with no script, request, cookie or storage', async ({
@@ -182,7 +182,7 @@ for (const { width, height, desktop } of WIDTHS) {
   });
 }
 
-test('the preview is not in robots.txt or the sitemap', async ({ request }) => {
-  expect(await (await request.get('/robots.txt')).text()).not.toMatch(/preview|disallow/i);
-  expect(await (await request.get('/sitemap.xml')).text()).not.toContain('preview');
+test('/parts is not in robots.txt or the sitemap', async ({ request }) => {
+  expect(await (await request.get('/robots.txt')).text()).not.toMatch(/parts|disallow/i);
+  expect(await (await request.get('/sitemap.xml')).text()).not.toContain('/parts');
 });

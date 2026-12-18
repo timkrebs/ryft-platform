@@ -1,8 +1,11 @@
 import { expect, test } from '@playwright/test';
 
+/** The beta page of a home: `/beta` for `/`, `/de/beta` for `/de`. */
+const betaOf = (home: string) => (home === '/' ? '/beta' : `${home}/beta`);
+
 for (const [path, alternate] of [
-  ['/preview', '/preview/de'],
-  ['/preview/de', '/preview'],
+  ['/', '/de'],
+  ['/de', '/'],
 ]) {
   test(`switch languages and reach beta without scripts at ${path}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 });
@@ -14,20 +17,18 @@ for (const [path, alternate] of [
     const language = page.locator('.dx-nav a[hreflang]');
     await expect(language).toBeInViewport({ ratio: 1 });
     await expect(language).toHaveAttribute('href', alternate);
-    await expect(language).toHaveAccessibleName(
-      alternate === '/preview/de' ? 'DE – Deutsch' : 'EN – English',
-    );
+    await expect(language).toHaveAccessibleName(alternate === '/de' ? 'DE – Deutsch' : 'EN – English');
     await language.click();
     await expect(page.locator('.dx-nav-home')).toHaveAttribute('href', alternate);
     const beta = page.locator('.dx-nav .dx-button');
     await expect(beta).toBeInViewport({ ratio: 1 });
     await beta.click();
-    await expect(page).toHaveURL(alternate + '/beta');
-    await expect(page.locator('.dx-nav a[hreflang]')).toHaveAttribute('href', path + '/beta');
+    await expect(page).toHaveURL(betaOf(alternate));
+    await expect(page.locator('.dx-nav a[hreflang]')).toHaveAttribute('href', betaOf(path));
   });
 }
 
-for (const path of ['/preview', '/preview/de']) {
+for (const path of ['/', '/de']) {
   for (const width of [320, 390, 412, 759, 760, 768, 1024, 1440]) {
     test(`sticky photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
       test.skip(isMobile, 'Explicit sizes cover narrow and wide layouts.');
@@ -50,11 +51,9 @@ for (const path of ['/preview', '/preview/de']) {
       });
       expect(glass).toEqual(['rgb(21, 21, 21)', '0.8', 'solid', 'rgb(255, 255, 255)']);
       await expect(links).toHaveText(
-        path === '/preview'
-          ? ['How it works', 'Science', 'FAQ']
-          : ["So funktioniert's", 'Wissenschaft', 'FAQ'],
+        path === '/' ? ['How it works', 'Science', 'FAQ'] : ["So funktioniert's", 'Wissenschaft', 'FAQ'],
       );
-      await expect(links.nth(1)).toHaveAttribute('href', '/preview/science');
+      await expect(links.nth(1)).toHaveAttribute('href', '/science');
       expect(await header.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
       const bounds = (await hero.boundingBox())!;
       expect(bounds.x).toBe(0);
@@ -202,7 +201,7 @@ for (const path of ['/preview', '/preview/de']) {
 }
 
 test('German navigation stays inside the bar with larger text and custom spacing', async ({ page }) => {
-  await page.goto('/preview/de');
+  await page.goto('/de');
   const nav = page.locator('.dx-nav');
   await expect(nav.getByRole('link')).toHaveCount(6);
   for (const width of [320, 360, 390, 760]) {

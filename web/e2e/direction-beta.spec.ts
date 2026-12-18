@@ -2,8 +2,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const PAGES = [
-  { path: '/preview/beta', lang: 'en', skip: 'Skip to content' },
-  { path: '/preview/de/beta', lang: 'de', skip: 'Zum Inhalt springen' },
+  { path: '/beta', lang: 'en', skip: 'Skip to content' },
+  { path: '/de/beta', lang: 'de', skip: 'Zum Inhalt springen' },
 ];
 const VIEWPORTS = [
   { width: 390, height: 844, columns: 1 },
@@ -60,7 +60,7 @@ for (const { path, lang, skip } of PAGES) {
         expect(headers['content-security-policy']).not.toContain('unsafe-inline');
         expect(headers['set-cookie']).toBeUndefined();
         await expect(page.locator('html')).toHaveAttribute('lang', lang);
-        await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+        await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
         await expect(page.locator('script, form')).toHaveCount(0);
 
         await page.keyboard.press('Tab');

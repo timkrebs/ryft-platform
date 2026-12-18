@@ -8,12 +8,13 @@ import { describe, expect, it } from 'vitest';
 import { directionPageMetadata } from '@/components/direction/Pages';
 import { directionDocumentMetadata } from '@/components/direction/Documents';
 import { DirectionNav } from '@/components/direction/Shell';
-import { publishedGermanPaths } from '@/lib/i18n';
+import { homes } from '@/lib/direction-home';
+import { ownPath, publishedGermanPaths } from '@/lib/i18n';
 import { SITE_URL, BETA_OPEN } from '@/lib/site';
 import tokens from '@/styles/tokens.json';
 
 export function directionDiscoveryTests() {
-  it('does not advertise a fixed set of daily scores in preview fallback descriptions', async () => {
+  it('does not advertise a fixed set of daily scores in fallback descriptions', async () => {
     for (const metadata of [
       directionPageMetadata,
       await directionDocumentMetadata('en', 'support'),
@@ -26,8 +27,9 @@ export function directionDiscoveryTests() {
     }
   });
 
-  const homes = { en: '/preview', de: '/preview/de' };
-  const built = existsSync('out/preview.html');
+  const built = existsSync('out/index.html') && existsSync('out/de.html');
+  /** The exported file of a path: the home is index.html, every other page `<path>.html`. */
+  const fileOf = (pathname: string) => (pathname === '/' ? 'out/index.html' : 'out' + pathname + '.html');
   for (const locale of ['en', 'de'] as const) {
     const path = homes[locale];
     const other = locale === 'en' ? 'de' : 'en';
@@ -76,7 +78,7 @@ export function directionDiscoveryTests() {
         renderToStaticMarkup(createElement(DirectionNav, { locale, home: path, alternate: homes[other] })),
       );
       const links = DomUtils.getElementsByTagName('a', doc.children);
-      const beta = links.filter((a) => a.attribs.href === path + '/beta');
+      const beta = links.filter((a) => a.attribs.href === ownPath(locale, '/beta'));
       expect(beta).toHaveLength(1);
       expect(DomUtils.textContent(beta[0])).toBe(
         locale === 'en'
@@ -90,7 +92,7 @@ export function directionDiscoveryTests() {
       expect(links.find((a) => a.attribs.hreflang === other)?.attribs.href).toBe(homes[other]);
     });
     describe.skipIf(!built)(path, () => {
-      const read = () => parseDocument(readFileSync('out' + path + '.html', 'utf8'));
+      const read = () => parseDocument(readFileSync(fileOf(path), 'utf8'));
       it('shares one content-hashed base sheet', () => {
         const doc = read();
         const styles = DomUtils.getElementsByTagName('link', doc.children).filter(
@@ -98,18 +100,20 @@ export function directionDiscoveryTests() {
         );
         expect(styles).toHaveLength(4);
         // The parts page imports the same three files and retains the original links.
-        const parts = parseDocument(readFileSync('out/preview/parts.html', 'utf8'));
+        const parts = parseDocument(readFileSync('out/parts.html', 'utf8'));
         const original = DomUtils.getElementsByTagName('link', parts.children)
           .filter((el) => el.attribs.rel === 'stylesheet')
           .slice(0, 3)
           .map((el) => readFileSync('out' + el.attribs.href, 'utf8'));
         const css = original.join('\n');
-        expect(css).not.toMatch(/url\s*\(|@import/i);
+        expect(css).not.toMatch(/@import/i);
+        // Every url() is relative to the chunk directory, where the joined sheet also lives (web D38).
+        for (const [, url] of css.matchAll(/url\(\s*["']?([^"')]+)/gi)) expect(url).toMatch(/^\.\.\/media\//);
         const hash = createHash('sha256').update(css).digest('hex').slice(0, 16);
         const href = '/_next/static/chunks/direction-base-' + hash + '.css';
         expect(styles[0].attribs.href).toBe(href);
         expect(readFileSync('out' + href, 'utf8')).toBe(css);
-        expect(readFileSync('out/index.html', 'utf8')).not.toContain(href);
+        expect(readFileSync('out/parts.html', 'utf8')).not.toContain(href);
       });
       it('prioritizes the full-bleed runner while loading Today eagerly', () => {
         const doc = read();
@@ -148,21 +152,23 @@ export function directionDiscoveryTests() {
           expect(existsSync('out' + img.attribs.src)).toBe(true);
         }
       });
-      it('publishes localized metadata only inside the noindex preview', async () => {
+      it('publishes indexable, localized metadata with the pair as hreflang', async () => {
         const doc = read();
         const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
         const meta = (key: string) =>
           tags('meta').find((m) => (m.attribs.property ?? m.attribs.name) === key)?.attribs.content;
         expect(tags('html')[0].attribs.lang).toBe(locale);
-        expect(meta('robots')).toContain('noindex');
-        expect(tags('link').find((l) => l.attribs.rel === 'canonical')?.attribs.href).toBe(SITE_URL + path);
+        expect(meta('robots')).toBeUndefined();
+        // Next writes the root's URL without the trailing slash (https://ryftlab.de).
+        const abs = (p: string) => (p === '/' ? SITE_URL : SITE_URL + p);
+        expect(tags('link').find((l) => l.attribs.rel === 'canonical')?.attribs.href).toBe(abs(path));
         expect(
           Object.fromEntries(
             tags('link')
               .filter((l) => l.attribs.hreflang)
               .map((l) => [l.attribs.hreflang, l.attribs.href]),
           ),
-        ).toEqual({ en: SITE_URL + homes.en, de: SITE_URL + homes.de, 'x-default': SITE_URL + homes.en });
+        ).toEqual({ en: abs(homes.en), de: abs(homes.de), 'x-default': abs(homes.en) });
         const title = DomUtils.textContent(tags('title')[0]);
         expect(title).toContain('RYFT');
         expect(title).toContain(locale === 'en' ? 'recovery' : 'Erholung');
@@ -190,17 +196,17 @@ export function directionDiscoveryTests() {
           format: 'png',
         });
       });
-      it('keeps every landing destination in the preview and resolves its fragment', () => {
+      it('keeps every landing destination on the site and resolves its fragment', () => {
         const doc = read();
         for (const link of DomUtils.getElementsByTagName('a', doc.children)) {
           const href = link.attribs.href;
           const target = new URL(href, SITE_URL + path);
           expect(target.origin, href).toBe(SITE_URL);
-          expect(target.pathname, href).toMatch(/^\/preview(?:\/|$)/);
-          if (target.pathname.startsWith('/preview/de/')) {
-            expect(publishedGermanPaths.has(target.pathname.slice('/preview/de'.length)), href).toBe(true);
+          expect(target.pathname, href).not.toMatch(/^\/preview(?:\/|$)/);
+          if (target.pathname.startsWith('/de/')) {
+            expect(publishedGermanPaths.has(target.pathname.slice('/de'.length)), href).toBe(true);
           }
-          const file = 'out' + target.pathname + '.html';
+          const file = fileOf(target.pathname);
           expect(existsSync(file), href).toBe(true);
           if (target.hash) {
             const dest = parseDocument(readFileSync(file, 'utf8'));

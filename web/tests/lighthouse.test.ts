@@ -75,7 +75,8 @@ describe('lighthouserc.json', () => {
         assertions: { 'color-contrast': ['error', { minScore: 1, aggregationMethod: 'pessimistic' }] },
       },
       {
-        matchingUrlPattern: '^http://localhost:8080/(science|beta|de/beta)?$',
+        // The German home joined the indexable pages at the switch (web D38).
+        matchingUrlPattern: '^http://localhost:8080/(science|beta|de|de/beta)?$',
         assertions: { 'categories:seo': ['error', { minScore: 0.9 }] },
       },
     ]);

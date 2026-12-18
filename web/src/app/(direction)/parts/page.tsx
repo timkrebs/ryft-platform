@@ -19,23 +19,23 @@ import { messages } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 
 // The Direction shell and parts on one page (web D33 step 3, D36). noindex by meta tag, not in the sitemap or
-// robots.txt, linked from no page outside /preview/. English only. Nothing here is new copy for the site:
+// robots.txt, linked from no page. English only. Nothing here is new copy for the site:
 // the sample text is the site's own, or says what the part is.
 export const metadata: Metadata = {
   ...pageMetadata({
     locale: 'en',
-    path: '/preview/parts',
+    path: '/parts',
     description: 'The shared parts of the new site design on one page. A preview, not indexed.',
     noindex: true,
   }),
-  // The name in capitals (web D33); the site's title template and social card still say "ryft" until the switch.
+  // The name in capitals (web D33); this dev page keeps the site's plain title and carries no social card.
   title: { absolute: 'Direction parts · RYFT' },
   openGraph: undefined,
   twitter: undefined,
 };
 
 const t = messages('en');
-const HOME = '/preview';
+const HOME = '/';
 
 const SECTIONS: [id: string, title: string][] = [
   ['shell', 'Navigation and footer'],
@@ -69,7 +69,7 @@ export default function Page() {
           title="Direction parts"
           lead="The shared parts of the new site design on one page. Sample text only; this page is not indexed and nothing links to it."
         >
-          <Button href="/preview/beta" arrow>
+          <Button href="/beta" arrow>
             {t.direction.join}
           </Button>
         </PageHeader>
@@ -100,19 +100,19 @@ export default function Page() {
 
             <Section id="buttons" title="Buttons and pills">
               <div className="dx-row">
-                <Button href="/preview/beta">{t.direction.join}</Button>
-                <Button href="/preview/science" variant="secondary">
+                <Button href="/beta">{t.direction.join}</Button>
+                <Button href="/science" variant="secondary">
                   Read the science
                 </Button>
-                <Button href="/preview/beta" arrow>
+                <Button href="/beta" arrow>
                   How to join
                 </Button>
               </div>
               <div className="dx-row">
-                <Button href="/preview/beta" small>
+                <Button href="/beta" small>
                   {t.direction.join}
                 </Button>
-                <Button href="/preview/science" variant="secondary" small>
+                <Button href="/science" variant="secondary" small>
                   Science
                 </Button>
               </div>
@@ -144,7 +144,7 @@ export default function Page() {
                 <CardTitle as="h3">One Volt card per page at most</CardTitle>
                 <CardText>The call to action. Its button is Carbon.</CardText>
                 <p className="dx-row">
-                  <Button href="/preview/beta" variant="dark" arrow>
+                  <Button href="/beta" variant="dark" arrow>
                     How to join
                   </Button>
                 </p>

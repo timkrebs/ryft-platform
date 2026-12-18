@@ -133,7 +133,7 @@ describe('the Direction subpages', () => {
           .map(({ q, a, link }) => ({
             q: brand(q),
             a: brand(a),
-            link: link && { href: `/preview${link.href}`, label: brand(link.label) },
+            link: link && { href: link.href, label: brand(link.label) },
           })),
       ),
     );
@@ -153,9 +153,9 @@ describe('the Direction subpages', () => {
       showTestflight
         ? [
             [en.open.testflight, props.testflightUrl, 'dx-button dx-button-primary'],
-            [brand(en.open.about), '/preview', 'dx-button dx-button-secondary'],
+            [brand(en.open.about), '/', 'dx-button dx-button-secondary'],
           ]
-        : [[brand(en.open.about), '/preview', 'dx-button dx-button-primary']],
+        : [[brand(en.open.about), '/', 'dx-button dx-button-primary']],
     );
   });
 

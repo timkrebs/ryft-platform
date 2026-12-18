@@ -1192,4 +1192,68 @@ label the screen as illustrative sample data. The percentage shown for Strain an
 label belong to the design sample. The interactive explanation uses the 0–21 Strain scale.
 Before public release, compare the artwork with the shipping app and resolve both discrepancies.
 
-See [review and switch checks](../README.md#direction-preview) before changing any public URL.
+See [review and switch checks](../README.md#direction-design-the-site-since-the-switch) before changing any public URL.
+
+## D38 — The switch: the Direction design is the site (2026-12-18; D33 step 10)
+
+The owner gave the go on 2026-12-18 ("go, starte die Umschaltung"). The plan is
+`docs/work/2026-12-18-direction-switch/plan.md` (the platform repository's `docs/`). The Direction pages
+(D33–D37) moved from `/preview/…` to the paths of the site they replace, the old pages left routing, and
+`/preview` became a 301. **D30 (Signal Atlas) and D31 (the public document layout) are superseded**; the
+"Homepage" section and the paper-palette sentence of `web/CLAUDE.md` are rewritten in this PR, as D33 said.
+
+**The paths.**
+
+| Path | Now |
+|---|---|
+| `/`, `/beta`, `/faq`, `/science`, `/open`, `/sticker`, `/support`, `/impressum`, `/licenses` | 200 Direction page |
+| `/privacy` (in force, `no-cache`), `/privacy/<v>`, `/terms`, `/terms/<v>` | 200 Direction page, same cache as before |
+| `/day…`, `/sleep…`, `/insights…`, `/journal…`, `/train…`, `/auth…`, `/invite…` | 200 `open.html`, now the Direction Open page, `no-store` |
+| `/h/<id>` | 200 `sticker.html`, now the Direction Sticker page, `no-store` |
+| `/.well-known/apple-app-site-association` | unchanged |
+| `/de`, `/de/beta`, `/de/<doc>/<version>` | 200 Direction German page; `/de` was a 301 to `/` |
+| `/de/privacy`, `/de/terms`, `/de/impressum`, `/de/support` | the alias page is exported; Hosting serves it once its German file is published, until then 301 to English (unchanged) |
+| other `/de/<p>` | 301 to `/<p>` (unchanged) |
+| `/preview`, `/preview/<p>` (`/preview/de/<p>`) | 301 to `/`, `/<p>` (`/de/<p>`), one hop, cached an hour (`CACHE.german`) |
+| `/parts` | the shared parts on one page, `noindex`, in no sitemap and linked from nowhere |
+| `/styleguide`, `/admin` | unchanged |
+| unknown path | 404 with the Direction 404 (`global-not-found.tsx`) |
+
+**Calls.**
+1. *Indexing.* Every promoted page is indexable except the app-link pages (`/open`, `/sticker`), the 404, and
+   the drafts (a legal text with `status: draft`, as before). `/parts` and `/styleguide` stay `noindex` dev
+   pages. Both homes are in the sitemap; `/` and `/de` are each other's hreflang, `x-default` is `/`; the Beta
+   pair is the same (`/beta`, `/de/beta`).
+2. *One metadata helper.* `src/components/direction/metadata.ts` wraps `pageMetadata`: canonical, hreflang,
+   Open Graph and Twitter as the site always had them, an absolute title, the name in capitals (`pageMetadata`
+   takes a `siteName`). The pages other than the homes keep the shared `/og/en.png` card; the homes keep their
+   own runner cards (D37). The legal pages use the rules of the former `legalMetadata`, ported: the alias is
+   the canonical of the newest version it shows (English always, German once published), a draft's permalink is
+   its own canonical and `noindex`, hreflang only between two published texts.
+3. *German aliases.* `/de/privacy|terms|impressum|support` pages are exported whether or not the German file
+   is published, as the old `(de)` aliases were; `scripts/lib/german-paths.mjs` and Hosting decide whether they
+   are served. Static export cannot skip a page, and a draft alias that Hosting 301s is never seen.
+4. *The language link returns to the document pages.* The old document pages had one (English on German pages,
+   German on English pages once published); the Direction documents had none in the preview. The navigation's
+   EN/DE link is back on them, with the old rules (`alternatePath` in `Documents.tsx`).
+5. *Hosting.* Bare `/de` is a page: its exact 301 is gone and the `german` cache rule is `^/de/<english-only>$`.
+   `/preview` and `/preview/<safe path>` are 301s after the trailing-slash rule, with the same safe capture as
+   every other redirect (a Location starts with a letter or digit). `tests/hosting.test.ts`, `check-hosting.mjs`
+   (and so `deploy.yml`'s live check) and `e2e/switch.spec.ts` walk the table.
+6. *The Sentry gate reads the new page.* `check-hosting.mjs --policy-only` took the effective date from the
+   second span of the version paragraph; the Direction meta card puts it in the paragraph after the version
+   line. The gate accepts both. Without this the gate fails on the switch.
+7. *`/styleguide` stays*, a `noindex` developer page on the old tokens in its own root layout (`(en)`). Nothing
+   links to it.
+8. *Satoshi stays.* D33 asks the owner first; this PR does not remove the font script, the font files in the
+   export or the Satoshi lines on `/licenses`. The photographs, their provenance line (AI-generated, no real
+   people) and the German line stay as D37 left them.
+9. *Left in the tree.* The old views (`src/views`, `src/components` outside `direction/`, the Atlas CSS) are
+   no longer routed. Some still serve the science guide's own site (`scripts/science-docs.mjs`, web D32) and
+   `tests/beta.test.ts`; removing the rest is a clean-up PR, not part of a switch that must stay easy to
+   revert. The subpage motion copy in `direction-pages.css` (step 9, item 4) is also still there.
+10. *The preview tests* compare against the content (the MDX source, `messages/`, `docs/SCORING.md`) where
+    they compared the Direction page with the old live page; the old page no longer exists.
+
+Rollback: revert the merge commit; `deploy.yml` redeploys the old site (OPERATIONS → The site). Browsers that
+cached the old `/de` 301 (`max-age=3600`) reach `/` for up to an hour after the switch.

@@ -1,17 +1,10 @@
-import { format, localePath, messages, type Locale } from '@/lib/i18n';
-import { previewHomes } from '@/lib/direction-home';
+import { format, localePath, messages, ownPath, type Locale } from '@/lib/i18n';
+import { howHref } from '@/lib/direction-home';
 import { BETA_OPEN, BUILD_YEAR } from '@/lib/site';
 import { brand } from './copy';
 import { betaCopy } from './landing-copy';
 import { Button } from './Parts';
 import { Wordmark } from './Wordmark';
-
-// Preview documents have English aliases only. Once a German alias is published,
-// point to that published page until the preview has its own German alias.
-export function previewDocument(locale: Locale, path: string) {
-  const published = localePath(locale, path);
-  return published === path ? '/preview' + path : published;
-}
 
 export function SkipLink({ locale = 'en' }: { locale?: Locale }) {
   return (
@@ -47,10 +40,10 @@ export function DirectionNav({
         </a>
         <ul className="dx-nav-links">
           <li>
-            <a href={how ?? previewHomes[locale] + '#how'}>{t.nav.how}</a>
+            <a href={how ?? howHref(locale)}>{t.nav.how}</a>
           </li>
           <li>
-            <a href="/preview/science">{t.nav.science}</a>
+            <a href="/science">{t.nav.science}</a>
           </li>
           {faq && (
             <li>
@@ -70,7 +63,7 @@ export function DirectionNav({
               {other === 'de' ? 'DE' : 'EN'}
             </a>
           )}
-          <Button href={previewHomes[locale] + '/beta'} small>
+          <Button href={ownPath(locale, '/beta')} small>
             {cta}
           </Button>
         </div>
@@ -81,21 +74,22 @@ export function DirectionNav({
 
 const groups = (locale: Locale, how: string) => {
   const t = messages(locale);
-  const to = (path: string) => previewDocument(locale, path);
+  // A German page is linked only once its file is published; until then the English page.
+  const to = (path: string) => localePath(locale, path);
   const sections: { title: string; links: [label: string, href: string][] }[] = [
     {
       title: t.direction.product,
       links: [
         [t.nav.how, how],
-        [t.nav.science, '/preview/science'],
-        [t.nav.beta, previewHomes[locale] + '/beta'],
+        [t.nav.science, '/science'],
+        [t.nav.beta, ownPath(locale, '/beta')],
       ],
     },
     {
       title: t.direction.help,
       links: [
         [t.footer.support, to('/support')],
-        [t.direction.faq, '/preview/faq'],
+        [t.direction.faq, '/faq'],
       ],
     },
     {
@@ -103,7 +97,7 @@ const groups = (locale: Locale, how: string) => {
       links: [
         [t.footer.privacy, to('/privacy')],
         [t.footer.terms, to('/terms')],
-        [t.footer.licenses, '/preview/licenses'],
+        [t.footer.licenses, '/licenses'],
         [t.footer.impressum, to('/impressum')],
       ],
     },
@@ -151,7 +145,7 @@ export function DirectionFooter({
           )}
         </div>
         <nav className="dx-footer-groups" aria-label={t.a11y.footerNav}>
-          {groups(locale, how ?? previewHomes[locale] + '#how').map((group) => (
+          {groups(locale, how ?? howHref(locale)).map((group) => (
             <div className="dx-footer-group" key={group.title}>
               <h2 className="dx-footer-heading">{group.title}</h2>
               <ul className="dx-footer-list">

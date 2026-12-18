@@ -1,17 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MDXComponents } from 'mdx/types';
-import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import {
-  documentLinker,
   loadDirectionDocument,
   SUPPORT_CONTACT_ID,
   SUPPORT_STEPS_ID,
   type DocumentHeading,
 } from '@/lib/direction-documents';
-import { previewHomes } from '@/lib/direction-home';
-import { format, intlLocale, localePath, messages, type Locale } from '@/lib/i18n';
+import { homes } from '@/lib/direction-home';
+import {
+  format,
+  germanHref,
+  intlLocale,
+  localePath,
+  messages,
+  ownPath,
+  pairedLocale,
+  publishedGermanPaths,
+  type Locale,
+} from '@/lib/i18n';
 import {
   currentVersionOf,
   isDraft,
@@ -22,37 +30,85 @@ import {
   type LegalFrontMatter,
   type VersionedDoc,
 } from '@/lib/legal';
-import { pageMetadata } from '@/lib/metadata';
-import { BUILD_YEAR, SITE_NAME, SUPPORT_EMAIL } from '@/lib/site';
+import { BUILD_YEAR, SUPPORT_EMAIL } from '@/lib/site';
 import { brand } from './copy';
 import { Icon } from './Icon';
+import { directionMetadata } from './metadata';
 import { Button, Card, CardTitle, IconTile, OnThisPage, PageHeader } from './Parts';
 import { DirectionFooter, DirectionNav } from './Shell';
 import '@/styles/direction-documents.css';
 
-function previewMetadata(locale: Locale, path: string, title: string, description?: string): Metadata {
-  return {
-    ...pageMetadata({ locale, path, noindex: true }),
-    title: { absolute: title },
-    applicationName: brand(SITE_NAME),
-    description: brand(description ?? `${title} · RYFT`),
-    alternates: undefined,
-    openGraph: undefined,
-    twitter: undefined,
-  };
-}
+const docPath = (doc: LegalDoc, version?: string) => (version ? `/${doc}/${version}` : `/${doc}`);
 
+/**
+ * The path the language link pairs on: the page's own for a versioned document, the alias for a single
+ * one (its German permalink /impressum/<version> pairs with English /impressum).
+ */
+const pairPath = (doc: LegalDoc, version?: string) => docPath(doc, isVersioned(doc) ? version : undefined);
+
+/**
+ * A legal page's metadata (web D38; the rules of the former `legalMetadata`): the alias is the newest
+ * version's canonical once it is served (always in English, in German once published); a draft's permalink is
+ * its own canonical and `noindex` (its alias 301s to English); hreflang only between two published texts.
+ */
 export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadDirectionDocument(locale, doc, version);
-  const own = version ? `/${doc}/${version}` : `/${doc}`;
-  const path = `/preview${locale === 'de' ? '/de' : ''}${own}`;
-  return previewMetadata(locale, path, data.title);
+  const latest = isVersioned(doc) ? await currentVersionOf(locale, doc) : data.version;
+  const path = docPath(doc, version);
+  const aliasServed = locale === 'en' || publishedGermanPaths.has(docPath(doc));
+  // An alias page (no version) is its own canonical: it shows the newest version.
+  const canonical = version !== undefined && version === latest && aliasServed ? docPath(doc) : path;
+  const own = pairPath(doc, version);
+  const other = pairedLocale(locale, own);
+  const noindex = isDraft(data);
+  let translations;
+  if (!noindex && other) {
+    const otherVersion = isVersioned(doc) ? version : undefined;
+    if (!isDraft((await loadDirectionDocument(other, doc, otherVersion)).data)) {
+      const otherLatest = isVersioned(doc) ? await currentVersionOf(other, doc) : undefined;
+      const ownUrl = ownPath(locale, canonical);
+      const otherUrl = ownPath(other, version !== undefined && version === otherLatest ? docPath(doc) : own);
+      translations = locale === 'en' ? { en: ownUrl, de: otherUrl } : { de: ownUrl, en: otherUrl };
+    }
+  }
+  return directionMetadata({
+    locale,
+    path,
+    canonicalPath: canonical,
+    title: data.title,
+    noindex,
+    translations,
+  });
 }
 
-function DocumentFrame({ locale, children }: { locale: Locale; children: ReactNode }) {
+/**
+ * The other language of a document page, for the navigation's language link: every German page has an
+ * English one (its same version when that exists, else the alias); an English page has a German one once
+ * that is published.
+ */
+async function alternatePath(locale: Locale, doc: LegalDoc, version?: string) {
+  const own = pairPath(doc, version);
+  const other = pairedLocale(locale, own);
+  if (other === 'de') return ownPath('de', own);
+  if (other === 'en' && isVersioned(doc) && version) {
+    const english = doc === 'privacy' ? await publishedVersionsOf('en', doc) : await versionsOf('en', doc);
+    if (!english.includes(version)) return docPath(doc);
+  }
+  return other ? own : undefined;
+}
+
+function DocumentFrame({
+  locale,
+  alternate,
+  children,
+}: {
+  locale: Locale;
+  alternate?: string;
+  children: ReactNode;
+}) {
   return (
     <div className="dd-page">
-      <DirectionNav home={previewHomes[locale]} locale={locale} />
+      <DirectionNav home={homes[locale]} locale={locale} alternate={alternate} />
       <main className="dx-container" id="main" tabIndex={-1}>
         {children}
       </main>
@@ -119,7 +175,7 @@ async function DocumentMeta({
           <ul>
             {previous.map((version) => (
               <li key={version}>
-                <a href={`/preview${localePath(locale, `/${doc}/${version}`)}`}>
+                <a href={localePath(locale, `/${doc}/${version}`)}>
                   {version}
                   <Icon name="right" />
                 </a>
@@ -164,7 +220,7 @@ async function DocumentNotice({
             {data.draftNote && <p>{data.draftNote}</p>}
             {draftPrivacy && locale === 'en' && (
               <p>
-                <a href="/preview/privacy">{brand(messages('en').legal.toCurrent)}</a>
+                <a href="/privacy">{brand(messages('en').legal.toCurrent)}</a>
               </p>
             )}
           </div>
@@ -173,7 +229,7 @@ async function DocumentNotice({
       {archived && (
         <p className="dd-archived">
           {brand(messages('en').legal.archived)}{' '}
-          <a href={`/preview/${doc}`}>{brand(messages('en').legal.toCurrent)}</a>
+          <a href={`/${doc}`}>{brand(messages('en').legal.toCurrent)}</a>
         </p>
       )}
     </>
@@ -244,12 +300,11 @@ export async function DirectionDocument({
   version?: string;
 }) {
   const { direction, legal } = messages(locale);
-  const [{ data, Content, Intro, headings }, linkTo] = await Promise.all([
-    loadDirectionDocument(locale, doc, version),
-    documentLinker(),
-  ]);
+  const { data, Content, Intro, headings } = await loadDirectionDocument(locale, doc, version);
+  const alternate = await alternatePath(locale, doc, version);
   const components: MDXComponents = {
-    a: ({ href, ...props }) => <a href={href && linkTo(href)} {...props} />,
+    // A link written in German content to a German page that is not published goes to the English page.
+    a: ({ href, ...props }) => <a href={href && germanHref(href)} {...props} />,
     Todo: 'mark',
     ...(Intro && { section: SupportTopic }),
   };
@@ -262,7 +317,7 @@ export async function DirectionDocument({
     : headings;
 
   return (
-    <DocumentFrame locale={locale}>
+    <DocumentFrame locale={locale} alternate={alternate}>
       {/* The title is the legal text's own (front matter), shown unchanged. */}
       <PageHeader pill={brand(Intro ? direction.help : direction.legal)} title={data.title}>
         {Intro && (
@@ -304,7 +359,12 @@ type ComponentLicence = { name: string; version: string; license: string; url: s
 const licences = messages('en').licenses;
 
 export function directionLicencesMetadata() {
-  return previewMetadata('en', '/preview/licenses', brand(licences.title), licences.description);
+  return directionMetadata({
+    locale: 'en',
+    path: '/licenses',
+    title: brand(licences.title),
+    description: licences.description,
+  });
 }
 
 function LicenceGroup({

@@ -41,7 +41,10 @@ function bundleDirectionBase(html) {
   const group = links.map(([tag]) => tag).join('');
   if (links.length !== 3 || !html.includes(group)) return html;
   const sheets = links.map(([, href]) => readFileSync(join(OUT, href), 'utf8'));
-  if (sheets.some((css, i) => !css.includes(markers[i]) || /url\s*\(|@import/i.test(css))) return html;
+  // The joined file sits in the same directory as its sources, so a relative url() (since the switch the
+  // first chunk also carries the shared @font-face rules, web D38) resolves to the same file; an @import
+  // would change the cascade order, so it still keeps the sheets apart.
+  if (sheets.some((css, i) => !css.includes(markers[i]) || /@import/i.test(css))) return html;
   const css = sheets.join('\n');
   const hash = createHash('sha256').update(css).digest('hex').slice(0, 16);
   const href = `/_next/static/chunks/direction-base-${hash}.css`;
@@ -59,7 +62,7 @@ for (const file of walk(OUT)) {
     const html = readFileSync(file, 'utf8');
     const { html: stripped, removed } = stripRuntime(html);
     removedScripts += removed;
-    const home = rel === 'preview.html' || rel === 'preview/de.html';
+    const home = rel === 'index.html' || rel === 'de.html';
     writeFileSync(file, home ? bundleDirectionBase(stripped) : stripped);
     pages++;
   } else if ((rel.endsWith('.txt') && !KEEP_TXT.has(rel)) || /(^|\/)__next\./.test(rel)) {

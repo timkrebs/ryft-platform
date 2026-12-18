@@ -1,7 +1,7 @@
 import { DirectionHome } from '@/components/direction/Home';
-import { directionHomeMetadata, previewHomes } from '@/lib/direction-home';
+import { directionHomeMetadata } from '@/lib/direction-home';
 
-export const metadata = directionHomeMetadata('en', previewHomes, true);
+export const metadata = directionHomeMetadata('en');
 
 export default function Page() {
   return <DirectionHome locale="en" />;

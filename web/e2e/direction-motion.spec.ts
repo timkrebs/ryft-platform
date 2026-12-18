@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 for (const reducedMotion of ['reduce', 'no-preference'] as const) {
   test('score selection with ' + reducedMotion, async ({ page }) => {
     await page.emulateMedia({ reducedMotion });
-    await page.goto('/preview');
+    await page.goto('/');
     const active = reducedMotion === 'no-preference';
     await expect(page.locator('html.direction')).toHaveCSS('scroll-behavior', active ? 'smooth' : 'auto');
     for (const selector of ['.dl-intro h1', '.dl-stage > picture img', '.dl-device picture']) {
@@ -25,7 +25,7 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
 for (const reducedMotion of ['reduce', 'no-preference'] as const) {
   test('Recovery fills with ' + reducedMotion, async ({ page }) => {
     await page.emulateMedia({ reducedMotion });
-    await page.goto('/preview');
+    await page.goto('/');
     const bars = page.locator('.dl-science dl rect');
     await expect(bars).toHaveCount(4);
     const widths = () =>
