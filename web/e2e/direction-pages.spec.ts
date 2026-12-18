@@ -28,7 +28,8 @@ for (const viewport of viewports) {
         const response = await page.goto(path);
         expect(response?.status()).toBe(status);
         await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-        if (robots) await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', robots);
+        // On the real 404 Next adds its own `noindex` tag next to the page's (global-not-found, web D38).
+        if (robots) await expect(page.locator(`meta[name="robots"][content="${robots}"]`)).toHaveCount(1);
         else await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
         await expect(page.locator('script')).toHaveCount(0);
         const overflow = await page.locator('html').evaluate((el) => el.scrollWidth - el.clientWidth);

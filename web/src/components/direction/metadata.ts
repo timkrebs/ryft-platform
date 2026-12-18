@@ -25,7 +25,8 @@ export function directionMetadata({ title, description, ...page }: DirectionMeta
   const text = brand(description ?? `${title} · RYFT`);
   return {
     ...pageMetadata({ ...page, title, description: text, siteName: 'RYFT' }),
-    title: { absolute: title },
+    // The tab names the site, as every page did before the switch ("Privacy policy · RYFT").
+    title: { absolute: /\bRYFT\b/.test(title) ? title : `${title} · RYFT` },
     applicationName: 'RYFT',
   };
 }

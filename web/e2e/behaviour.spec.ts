@@ -23,7 +23,8 @@ test('public pages keep the Direction light palette under a dark system setting 
 });
 
 test('the FAQ opens without JavaScript', async ({ browser }) => {
-  const context = await browser.newContext({ javaScriptEnabled: false });
+  // Still: the Direction FAQ items rise in on scroll (dp-rise), so a click mid-entrance can miss.
+  const context = await browser.newContext({ javaScriptEnabled: false, reducedMotion: 'reduce' });
   const page = await context.newPage();
   await page.goto('/');
   await page.getByRole('contentinfo').getByRole('link', { name: 'FAQ', exact: true }).click();

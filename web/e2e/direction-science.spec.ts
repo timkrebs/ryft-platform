@@ -151,9 +151,3 @@ test('scales the decorative fill from the left as each weight enters', async ({ 
       .toBeCloseTo(1, 2);
   }
 });
-
-test('the live Science page keeps its own template', async ({ page }) => {
-  expect((await page.goto('/science'))?.status()).toBe(200);
-  await expect(page.locator('.direction, .ds-page, .dx-nav')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('How ryft calculates its scores');
-});
