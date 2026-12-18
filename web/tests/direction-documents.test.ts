@@ -61,9 +61,10 @@ describe.skipIf(!built)('built Direction documents', () => {
     const page = read(path);
     const body = main(page);
     const draft = data.status !== 'published';
-    // The title is legal text: unchanged, in the heading and the document title.
+    // The title is legal text: unchanged, in the heading and the document title, which adds the site's
+    // name after it as every page did before the switch (web D38).
     expect(textOf(tags('h1', body.children)[0])).toBe(normalize(data.title));
-    expect(textOf(tags('title', page.children)[0])).toBe(normalize(data.title));
+    expect(textOf(tags('title', page.children)[0])).toBe(`${normalize(data.title)} · RYFT`);
     // The Markdown is rendered whole (tests/legal-output.test.ts compares its text): here its structure.
     const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, body.children);
     expect(bodies.flatMap((el) => tags('h2', el.children)).length).toBe(content.match(/^## /gm)?.length ?? 0);
@@ -149,7 +150,11 @@ describe.skipIf(!built)('built Direction documents', () => {
     expect(tags('html', page.children)[0].attribs.lang).toBe(locale);
     const titles = tags('h1', page.children);
     expect(titles).toHaveLength(1);
-    expect(textOf(tags('title', page.children)[0])).toBe(textOf(titles[0]));
+    // The tab: the heading, then the site's name unless the heading already says it (web D38).
+    const heading = textOf(titles[0]);
+    expect(textOf(tags('title', page.children)[0])).toBe(
+      /\bRYFT\b/.test(heading) ? heading : `${heading} · RYFT`,
+    );
     expect(body.attribs).toMatchObject({ id: 'main', tabindex: '-1' });
     const skip = DomUtils.findOne((el) => hasClass(el, 'dx-skip'), page.children)!;
     expect(skip.attribs.href).toBe('#main');
