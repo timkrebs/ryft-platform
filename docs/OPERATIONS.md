@@ -745,7 +745,8 @@ confirmed them. None of them is secret, and no `FILL_ME_IN` is left:
 | `PUSH_SA_ID` | `100999984647275261823` | `terraform -chdir=infra/gcp output -raw push_sa_unique_id` |
 | `SUPABASE_PROJECT_REF` | `ydgbemufggwnegbnjhkm` | step 7 |
 | `SUPABASE_POOLER_HOST` | `aws-1-eu-central-1.pooler.supabase.com` | step 7 |
-| `APPLE_KEY_ID`, `APNS_KEY_ID` | `3GY48KHYHL` (one key with both services) | Apple Developer → Keys |
+| `APPLE_KEY_ID` | `3GY48KHYHL` (Sign in with Apple only; api) | Apple Developer → Keys |
+| `APNS_KEY_ID` | `SJSACK4436` (APNs, Sandbox & Production, team scoped; notify, `apns-key-p8` version 2) | Apple Developer → Keys |
 
 To check them against the sources, or after a change (a new key, another pooler host), edit
 the file in a PR, run `make cloudrun-check`, and merge it before the next deploy. `deploy.yml`
@@ -6578,14 +6579,21 @@ notify sends with token-based APNs (D73). Until the key exists it runs and count
 stored meanwhile. Once the Apple Developer Program membership is active:
 
 1. Apple Developer → Certificates, IDs & Profiles → Keys → **+**, enable **Apple Push
-   Notifications service (APNs)**, download `AuthKey_<key id>.p8` (once). The same key
-   serves sandbox and production. The App ID `dev.timkrebs.ryft` needs the Push
-   Notifications capability (the app side adds it in Xcode).
+   Notifications service (APNs)**, environment **Sandbox & Production**, **Team Scoped**, download
+   `AuthKey_<key id>.p8` (once). The App ID `dev.timkrebs.ryft` needs the Push Notifications
+   capability (the app side adds it in Xcode). **Check before you use it:** the key's page in Keys must
+   list **Apple Push Notifications service (APNs)** with its environment. A key that lists only Sign in
+   with Apple signs tokens APNs refuses (`403 InvalidProviderToken` in both environments): that was
+   `3GY48KHYHL` until 18 Dec. APNs has its own key, `SJSACK4436`; Sign in with Apple keeps `3GY48KHYHL`.
 2. The .p8 into the secret `apns-key-p8` (**GCP → 5**) and the key's id as `APNS_KEY_ID` in
    `deploy/run/config.env` (**GCP → 7a**); `APNS_TEAM_ID` and `APNS_TOPIC` are in
    `deploy/run/notify.yaml`. A new key's version is a pin move (**GCP → Deploy, roll back, rotate →
-   Another secret's pin**). After the deploy notify's log says `apns configured`.
-3. Check: register a debug build (`env: sandbox`), then notify's lines after the next morning sync:
+   Another secret's pin**). After the deploy notify's log says `apns configured` with the new `key_id`.
+3. After the deploy, read the auth probe (**Reading the auth probe** below): both environments must say
+   `status` `400`, `reason` `BadDeviceToken`, `result` `ok` after notify's new revision starts (at the latest by its next tick). A
+   `refused` means the key, its id or the pinned version is wrong: move the pin back as in **Another
+   secret's pin** and check the key's page again.
+4. Check end to end: register a debug build (`env: sandbox`), then notify's lines after the next morning sync:
 
    ```bash
    gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="notify" AND jsonPayload.message:"apns"' \
