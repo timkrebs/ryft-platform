@@ -238,7 +238,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `cmd/scoring` | scoring scores the pushed ingest events and runs the 15-minute tick that keeps today and yesterday fresh. | app, coach, config, db, eventbus, events, events/outbox, httpx, localday, logx, metrics, model, ryftage, scoring, store | 5 files (Postgres) |
 | `internal/aigateway` | is the single outbound route for meal recognition model calls. | mealphoto, model | 4 files |
 | `internal/aigateway/aigatewaytest` | provides a scripted TLS model provider for tests. | none | via cmd/api, aigateway |
-| `internal/apns` | sends one APNs request per device token with token-based authentication: an ES256 JWT from the team's .p8 key over HTTP/2 (net/http negotiates it). | apple | 1 file |
+| `internal/apns` | sends one APNs request per device token with token-based authentication: an ES256 JWT from the team's .p8 key over HTTP/2 (net/http negotiates it). | apple | 2 files |
 | `internal/app` | owns a service's lifecycle: it opens the pool and the transport, serves the push, tick and health routes, pushes the metrics, and stops in reverse. | auth, config, db, eventbus, events, events/outbox, httpx, metrics, observability/sentry, ratelimit | 7 files |
 | `internal/appattest` | verifies Apple App Attest attestations and assertions and mints and checks the HMAC app tokens. | none | 6 files |
 | `internal/appattest/appattesttest` | builds App Attest test vectors: a generated CA chain, attestations and assertions in CBOR, signed with real P-256 keys. | none | via cmd/api, cmd/ingest, appattest, config, gate |
@@ -269,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/mealphoto` | prepares meal images and validates model answers in memory. | none | 4 files |
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
 | `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 13 files |
-| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 13 files |
+| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 14 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 4 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
 | `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 7 files |

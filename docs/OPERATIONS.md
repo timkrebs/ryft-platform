@@ -6593,8 +6593,35 @@ stored meanwhile. Once the Apple Developer Program membership is active:
      --format='value(timestamp,severity,jsonPayload.message,jsonPayload.err)'
    ```
 
-Revoking the key in Apple Developer makes APNs answer `403` (no alert since D236; `APNsRejectsOurKey`
-was a Grafana rule: notify's error lines show it).
+Revoking the key in Apple Developer makes APNs answer `403`; policy 7 (**RYFT · Notify failing**, D441) alerts
+on three 403s in 30 minutes.
+
+**Reading the auth probe.** Without a device, notify proves the key per environment. Once at start (in the
+background, so a slow Apple never delays startup) and then at most once an hour per instance (the `apns auth` tick),
+it sends one silent push to each of `sandbox` and `production`, addressed to a token that no device has (64 hex zeros,
+never read from the database). APNs checks the provider token before the device token, so the answer says whether
+the key, its id and the team are accepted. One line per environment, message `apns auth`, keys `env`, `status`
+(`0`: no answer) and `reason` (APNs' reason, absent without an answer or on a `200`), and `result`:
+
+- `ok` (info): `400 BadDeviceToken`. APNs accepted the provider token. This is the healthy answer.
+- `refused` (error): any `403` (`InvalidProviderToken`, `ExpiredProviderToken`, `MissingProviderToken`,
+  `BadEnvironmentKeyInToken`, `UnrelatedKeyIdInToken`, `Forbidden`) or a `400 TopicDisallowed` or `BadTopic`: the
+  key, its id or the team is wrong, or the key may not serve `dev.timkrebs.ryft`. A refusal also writes one
+  `apns refused` line (`category` `auth_probe`, with `env`, no device), which counts once in
+  `ryft_apns_refusals{status="403"}`. The probe alone cannot reach policy 7's three in 30 minutes (two an hour at
+  most); real devices' refusals add to it.
+- `unknown` (warning): no answer, `429`, `5xx` or anything else. It proves nothing; the next probe comes within the
+  hour.
+
+The probe is not a push: it reaches no device, adds nothing to `ryft_push_notifications_total` or
+`ryft_apns_responses_total`, and reads nothing from the database.
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="notify" AND jsonPayload.message="apns auth"' \
+  --project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs --freshness=1d --limit=10 \
+  --format='value(timestamp,jsonPayload.env,jsonPayload.status,jsonPayload.reason,jsonPayload.result)'
+```
+
 A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`), unless the app
 registered it again after the `410`'s timestamp (D327). Before each send notify reads the binding
 again: `push binding changed` (info) is an install another account signed in on since the event
