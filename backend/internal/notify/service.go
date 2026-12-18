@@ -64,6 +64,8 @@ type Service struct {
 
 	givebackMu sync.Mutex
 	givebacks  map[giveback]struct{} // morning claims whose give-back failed; the next tick tries again
+
+	probe probeState // the APNs auth probe's hourly gate (authprobe.go)
 }
 
 // giveback is a claim that reached no device and goes back: deleted (ReleaseNotification), or for
