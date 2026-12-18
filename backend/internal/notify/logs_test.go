@@ -209,7 +209,8 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	}
 	// 6. the auth probe, in the loop's context, with both environments' key refused
 	s, _, _ = build()
-	if err := s.CheckAPNsAuth(context.Background()); err != nil {
+	// The tick's context may carry a request and a user (as an event's does): the probe's lines must not.
+	if err := s.CheckAPNsAuth(logx.WithFields(context.Background(), &logx.Fields{RequestID: uuid.NewString(), UserID: uuid.NewString()})); err != nil {
 		t.Fatal(err)
 	}
 

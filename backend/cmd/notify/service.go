@@ -58,12 +58,11 @@ func build(d app.Deps, push pushSettings) (app.Parts, error) {
 	svc.StartAPNsAuthProbe()
 	return app.Parts{
 		Push: []app.PushRoutes{routes},
-		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}, {Name: "morning check", Run: svc.CheckMorning},
-			{Name: "apns auth", Run: svc.CheckAPNsAuth}, {Name: "coach log retention", Run: func(ctx context.Context) error {
-				// The log and its claims. A guardrail period has no retention: it lives until a GREEN day, a withdrawal,
-				// a merge or the account's deletion ends it (D380).
-				return coach.SafeError(store.New(d.Pool).PruneCoachLog(ctx))
-			}}},
+		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}, {Name: "morning check", Run: svc.CheckMorning}, {Name: "coach log retention", Run: func(ctx context.Context) error {
+			// The log and its claims. A guardrail period has no retention: it lives until a GREEN day, a withdrawal,
+			// a merge or the account's deletion ends it (D380).
+			return coach.SafeError(store.New(d.Pool).PruneCoachLog(ctx))
+		}}, {Name: "apns auth", Run: svc.CheckAPNsAuth}}, // last: it never delays the pushes' own checks
 	}, nil
 }
 

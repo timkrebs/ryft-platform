@@ -97,9 +97,10 @@ the D257 messages, and the hook's seven outcomes, to the Go that writes them); t
 - **`ryft_apns_refusals`** (D441) counts notify's `apns refused` lines by APNs HTTP `status`, its only
   extracted label. Policy 7 uses statuses 403, 429 and 5xx to detect provider failures and throttling.
   Notify's auth probe also writes `apns refused` (`category` `auth_probe`, `env`, no device) when APNs
-  refuses the key: at most two an hour. Its own line `apns auth` (`env`, `status`, `reason`, `result`
-  `ok|refused|unknown`; once at start, then hourly per instance) is read in OPERATIONS → Push (APNs); no
-  metric, no policy.
+  refuses the key: once per environment per start and per hour of an instance, so a broken key can page
+  policy 7 after a few starts (intended: no push can go out). Its own line `apns auth` (`env`, `status`,
+  `reason`, `result` `ok|refused|unknown`; once at start, then hourly per instance) is read in OPERATIONS →
+  Push (APNs); no metric of its own.
 
 A counter writes no point for a minute without a matching line, so "no tick" is an absent series:
 policy 3 names every service and asks for each. A log-based metric counts from its creation on,

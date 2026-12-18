@@ -6608,10 +6608,12 @@ the key, its id and the team are accepted. One line per environment, message `ap
   `BadEnvironmentKeyInToken`, `UnrelatedKeyIdInToken`, `Forbidden`) or a `400 TopicDisallowed` or `BadTopic`: the
   key, its id or the team is wrong, or the key may not serve `dev.timkrebs.ryft`. A refusal also writes one
   `apns refused` line (`category` `auth_probe`, with `env`, no device), which counts once in
-  `ryft_apns_refusals{status="403"}`. The probe alone cannot reach policy 7's three in 30 minutes (two an hour at
-  most); real devices' refusals add to it.
-- `unknown` (warning): no answer, `429`, `5xx` or anything else. It proves nothing; the next probe comes within the
-  hour.
+  `ryft_apns_refusals{status="403"}`. The gate is per process and notify scales to zero, so every start (a deploy,
+  a cold start, a restart) probes again: a refused probe counts once per environment per start and per hour, and a
+  broken key can page policy 7 after a few starts (two starts 20 minutes apart with both environments refused are
+  four lines). That is intended: with a refused key no push can go out.
+- `unknown` (warning): no answer, `429`, `5xx` or anything else. It proves nothing, and when both environments are
+  unknown the hour is not used up: the next tick probes again.
 
 The probe is not a push: it reaches no device, adds nothing to `ryft_push_notifications_total` or
 `ryft_apns_responses_total`, and reads nothing from the database.

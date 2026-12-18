@@ -345,3 +345,50 @@ func TestProbeSkipsWithoutAKeyOrBudget(t *testing.T) {
 		t.Fatalf("no APNs key: err %v, gate %v", err, none.probe.last)
 	}
 }
+
+// A probe that learned nothing (every environment unknown) does not use up the hour: the next tick probes
+// again. One environment's conclusive answer, ok or refused, keeps the hour.
+func TestProbeReopensTheHourAfterNoAnswer(t *testing.T) {
+	type answer struct {
+		status int
+		reason string
+	}
+	down := answer{503, "ServiceUnavailable"}
+	for _, c := range []struct {
+		name                string
+		sandbox, production answer
+		start               bool // the first probe is the start-up one
+		wantAgain           bool
+	}{
+		{"both unknown", down, down, false, true},
+		{"both unknown at start", down, down, true, true},
+		{"one ok, one unknown", answer{400, "BadDeviceToken"}, down, false, false},
+		{"one unknown, one refused", down, answer{403, "InvalidProviderToken"}, false, false},
+		{"both ok", answer{400, "BadDeviceToken"}, answer{400, "BadDeviceToken"}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sandbox, production := newProbeHost(t, c.sandbox.status, c.sandbox.reason), newProbeHost(t, c.production.status, c.production.reason)
+			now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+			s, _ := probeService(t, sandbox, production, &now)
+			total := func() int { return len(sandbox.requests()) + len(production.requests()) }
+
+			if c.start {
+				s.StartAPNsAuthProbe()
+			}
+			if err := s.CheckAPNsAuth(t.Context()); err != nil { // after a start probe it waits for it, then the gate decides
+				t.Fatal(err)
+			}
+			first := total()
+			if !c.start && first != 2 {
+				t.Fatalf("the first tick sent %d requests, want 2", first)
+			}
+			now = now.Add(time.Minute)
+			if err := s.CheckAPNsAuth(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if again := total() > first; again != c.wantAgain {
+				t.Errorf("a tick a minute later probed again = %v, want %v (%d then %d requests)", again, c.wantAgain, first, total())
+			}
+		})
+	}
+}

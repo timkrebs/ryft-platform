@@ -12,7 +12,9 @@
   OPERATIONS → Push (APNs) has "Reading the auth probe" and the query; OBSERVABILITY names the lines.
 - **Open.** The probe shows whether production auth works; it does not fix the key. After the deploy, read the
   query below: `refused` in `sandbox` means the key, its id or the team in the deployed configuration is wrong. The
-  probe alone cannot trip policy 7 (two refusals an hour at most against three in 30 minutes). Notify has CPU
+  gate is per process and notify scales to zero, so each start probes again; a refused probe counts once per
+  environment per start and per hour, and a broken key can page policy 7 after a few starts (intended: no push
+  can go out). A probe whose environments are all `unknown` reopens the hour. Notify has CPU
   throttling: the start-up probe can be slowed once the request that woke the instance ends, so the first tick
   waits for it and the hourly one runs inside the tick's request.
 - **Deploy.** The merge's `deploy.yml` rolls notify only. No migration, no Terraform, no config change. After it:
