@@ -16,8 +16,8 @@ for (const path of ALL) {
       const res = await page.goto(path, { waitUntil: 'networkidle' });
       expect(res?.status()).toBe(200);
       await expect(page.locator('h1').first()).toBeVisible();
-      expect(await page.locator('html').getAttribute('lang')).toBe(path.startsWith('/de/') ? 'de' : 'en');
-      expect(await page.title()).toMatch(/ryft/);
+      expect(await page.locator('html').getAttribute('lang')).toBe(/^\/de(?:\/|$)/.test(path) ? 'de' : 'en');
+      expect(await page.title()).toMatch(/ryft/i);
       expect(await page.locator('html').evaluate((e) => getComputedStyle(e).colorScheme)).toBe('light');
 
       const axe = await new AxeBuilder({ page })

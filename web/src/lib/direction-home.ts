@@ -2,7 +2,11 @@ import type { Metadata } from 'next';
 import type { Locale } from './i18n';
 import { absoluteUrl } from './site';
 
-export const previewHomes = { en: '/preview', de: '/preview/de' };
+/** The two homes (web D33 step 10): English at the root, German below `/de`. */
+export const homes: Record<Locale, string> = { en: '/', de: '/de' };
+
+/** The home's "how it works" section: `/#how`, `/de#how`. */
+export const howHref = (locale: Locale) => `${homes[locale]}#how`;
 
 const details = {
   en: {
@@ -19,26 +23,21 @@ const details = {
   },
 };
 
-// Pass the pair of actual routes together. Preview German lives below /preview.
-export function directionHomeMetadata(
-  locale: Locale,
-  paths: Record<Locale, string>,
-  noindex: boolean,
-): Metadata {
+// Indexable: the canonical is the home itself, hreflang pairs `/` with `/de`, x-default is `/`.
+export function directionHomeMetadata(locale: Locale): Metadata {
   const { title, description, alt } = details[locale];
-  const url = absoluteUrl(paths[locale]);
+  const url = absoluteUrl(homes[locale]);
   const image = { url: absoluteUrl('/og/direction-' + locale + '.png'), width: 1200, height: 630, alt };
   const languages = {
-    en: absoluteUrl(paths.en),
-    de: absoluteUrl(paths.de),
-    'x-default': absoluteUrl(paths.en),
+    en: absoluteUrl(homes.en),
+    de: absoluteUrl(homes.de),
+    'x-default': absoluteUrl(homes.en),
   };
   const locales = { en: 'en_GB', de: 'de_DE' };
   return {
     title: { absolute: title },
     applicationName: 'RYFT',
     description,
-    robots: noindex ? { index: false, follow: true } : undefined,
     alternates: { canonical: url, languages },
     openGraph: {
       type: 'website',

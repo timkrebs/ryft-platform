@@ -34,6 +34,8 @@ type PageMeta = {
   noindex?: boolean;
   /** Both language versions are indexable. Paths are their respective canonicals. */
   translations?: { en: string; de: string };
+  /** The name in Open Graph and Twitter titles; the Direction pages write it in capitals (web D33). */
+  siteName?: string;
 };
 
 /** Title, description, canonical, Open Graph and Twitter for a page. */
@@ -45,17 +47,18 @@ export function pageMetadata({
   description,
   noindex,
   translations,
+  siteName = SITE_NAME,
 }: PageMeta): Metadata {
   const t = messages(locale);
   // The page's own URL, which exists whether or not anything links to it (a draft's permalink).
   const url = absoluteUrl(ownPath(locale, path));
-  const ogTitle = title ? `${title} · ${SITE_NAME}` : `${SITE_NAME} — ${t.site.tagline}`;
+  const ogTitle = title ? `${title} · ${siteName}` : `${siteName} — ${t.site.tagline}`;
   const desc = description ?? t.site.description;
   const image = {
     url: '/og/en.png',
     width: 1200,
     height: 630,
-    alt: `${SITE_NAME} — ${t.site.tagline}`,
+    alt: `${siteName} — ${t.site.tagline}`,
   };
   return {
     title: title ?? { absolute: `${SITE_NAME} — ${t.site.tagline}` },
@@ -70,7 +73,7 @@ export function pageMetadata({
     },
     openGraph: {
       type: 'website',
-      siteName: SITE_NAME,
+      siteName,
       url,
       title: ogTitle,
       description: desc,

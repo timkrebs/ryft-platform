@@ -1,6 +1,5 @@
 import { Fragment } from 'react';
-import { previewDocument } from './Shell';
-import type { Locale } from '@/lib/i18n';
+import { localePath, ownPath, type Locale } from '@/lib/i18n';
 import { BETA_OPEN } from '@/lib/site';
 import photos from '../../../config/direction-landing.json';
 import { brand } from './copy';
@@ -186,7 +185,7 @@ function Scores({ copy: c }: Content) {
               <ScoreArt id={id} copy={c} />
               <div className="dl-interpretation">
                 <p>{c.scores[id][2]}</p>
-                <a href={'/preview/science#' + id}>
+                <a href={'/science#' + id}>
                   {c.formula}
                   <Icon name="right" />
                 </a>
@@ -301,7 +300,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
         <div>
           <h2>{c.science}</h2>
           <p>{c.missing}</p>
-          <a href="/preview/science#recovery">
+          <a href="/science#recovery">
             {c.formula}
             <Icon name="right" />
           </a>
@@ -352,7 +351,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
                 {brand(body)}
               </p>
             ))}
-            <a href={previewDocument(locale, '/privacy')}>{c.policy}</a>
+            <a href={localePath(locale, '/privacy')}>{c.policy}</a>
           </details>
         </div>
       </section>
@@ -362,7 +361,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           <h2>{c.invitation}</h2>
           <p>{beta.label}</p>
           <p>{beta.lead}</p>
-          <Button href={locale === 'en' ? '/preview/beta' : '/preview/de/beta'} arrow>
+          <Button href={ownPath(locale, '/beta')} arrow>
             {beta.card}
           </Button>
         </div>

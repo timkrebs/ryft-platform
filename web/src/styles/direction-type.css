@@ -9,8 +9,7 @@
  * Sizes and line heights are px at 1440 (desktop) and 390 (mobile) wide frames. Tracking is in em (the
  * handover's per cent of the size). Where the handover gives no line height or weight, the property is
  * left out rather than guessed; the step that builds a page decides it there.
- * Used by no live page until the switch (the old site stays live, handover, owner's decision 3): only
- * the preview pages under /preview/ read it.
+ * Every public page reads it since the switch (web D38).
  */
 :root {
   /* Display: 96 / 96 Semibold, −3.5 % · mobile 52 / 54 */

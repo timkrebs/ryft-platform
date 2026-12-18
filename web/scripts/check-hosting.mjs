@@ -292,7 +292,7 @@ export function slashWant(path, { emulator = false } = {}) {
 
 /**
  * The privacy version a /privacy page shows: the "Version {version}" line (messages/en.json →
- * legal.version, rendered by src/views/Legal.tsx), the first one on the page. The site job checks
+ * legal.version, rendered by src/components/direction/Documents.tsx), the first one on the page. The site job checks
  * the displayed revision. The Sentry gate also checks publication, the effective date and disclosure.
  * @param {string} html
  * @returns {string | null}
@@ -352,14 +352,21 @@ function checkSentryPolicy(html, version, now, report) {
     return report(false, '/privacy is published', 'draft banner found');
   }
 
-  // Legal.tsx renders the version and effective date in adjacent spans in the metadata paragraph.
-  // Read that date only from the same paragraph as the first version line.
-  const meta = Array.from(markup.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)).find(([, paragraph]) =>
-    shownVersion(renderedText(paragraph), versionLine),
-  );
-  const lines = meta?.[1].match(/^\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*>([\s\S]*?)<\/span>/i);
-  const effective =
-    lines && shownVersion(renderedText(lines[1]), versionLine) === version ? renderedText(lines[2]) : '';
+  // The page's metadata card (src/components/direction/Documents.tsx, web D38) holds the version line
+  // in one paragraph and the effective date in the paragraph right after it (the earlier layout:
+  // two adjacent spans of one paragraph). Read the date only next to the first version line.
+  const paragraphs = Array.from(markup.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi), (m) => m[1]);
+  const at = paragraphs.findIndex((paragraph) => shownVersion(renderedText(paragraph), versionLine));
+  const spans =
+    at < 0
+      ? null
+      : paragraphs[at].match(/^\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*>([\s\S]*?)<\/span>/i);
+  let effective = '';
+  if (spans) {
+    if (shownVersion(renderedText(spans[1]), versionLine) === version) effective = renderedText(spans[2]);
+  } else if (at >= 0 && shownVersion(renderedText(paragraphs[at]), versionLine) === version) {
+    effective = renderedText(paragraphs[at + 1] ?? '');
+  }
   if (effective === notInForce) {
     return report(false, `/privacy version ${version} is in force`, notInForce);
   }
@@ -484,7 +491,8 @@ export async function run({
     ['/impressum', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
-    // The German pages Hosting serves: /beta, every permalink, the aliases of published texts.
+    // The German pages Hosting serves: the home ('' = /de), /beta, every permalink, the aliases of
+    // published texts.
     ...germanServed.map((path) => [`/de${path}`, CACHE.pages]),
   ]) {
     await probe(`${path} is a page`, path, { status: [200], csp: 'marketing', cache, type: HTML });
@@ -497,10 +505,13 @@ export async function run({
     robots: true,
   });
 
-  // Redirects: #156's trailing slash, the old German URLs (web D18), cleanUrls' .html. What the
-  // admin ones carry differs live and on the emulator (redirectWant, web D21).
+  // Redirects: #156's trailing slash, the old German URLs (web D18), the /preview paths (web D38),
+  // cleanUrls' .html. What the admin ones carry differs live and on the emulator (redirectWant, web D21).
   const redirects = [
-    ['/de', '/'],
+    ['/preview', '/'],
+    ['/preview/privacy', '/privacy'],
+    ['/preview/de', '/de'],
+    ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],
     ['/de/science', '/science'],
@@ -518,10 +529,7 @@ export async function run({
     await probe(`${from} → 301 ${to}`, from, redirectWant(to, { emulator }));
   }
   // A query string may stay or go (D19 records which); the path may not change.
-  for (const [from, to] of [
-    ['/de?x=1', '/'],
-    ['/privacy/?x=1', '/privacy'],
-  ]) {
+  for (const [from, to] of [['/privacy/?x=1', '/privacy']]) {
     const want = { status: [301], location: [`${to}?x=1`, to], csp: 'marketing' };
     await probe(`${from} → 301 ${to}, with or without ?x=1`, from, want);
   }

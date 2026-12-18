@@ -1,7 +1,13 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
-const pages = ['faq', 'open', 'sticker', 'not-found'] as const;
+// The 404 page is the document of any unknown path (web D38): a 404, never indexed but followed.
+const pages = [
+  { name: 'faq', path: '/faq', status: 200, robots: undefined },
+  { name: 'open', path: '/open', status: 200, robots: 'noindex, nofollow' },
+  { name: 'sticker', path: '/sticker', status: 200, robots: 'noindex, nofollow' },
+  { name: 'not-found', path: '/no-such-page', status: 404, robots: 'noindex, follow' },
+] as const;
 const viewports = [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
@@ -17,15 +23,14 @@ for (const viewport of viewports) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport });
 
-    for (const name of pages) {
-      test(`/preview/${name} renders, stays still and is accessible`, async ({ page }, info) => {
-        const response = await page.goto(`/preview/${name}`);
-        expect(response?.status()).toBe(200);
+    for (const { name, path, status, robots } of pages) {
+      test(`${path} renders, stays still and is accessible`, async ({ page }, info) => {
+        const response = await page.goto(path);
+        expect(response?.status()).toBe(status);
         await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-        await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
-          'content',
-          name === 'not-found' ? 'noindex, follow' : 'noindex, nofollow',
-        );
+        // On the real 404 Next adds its own `noindex` tag next to the page's (global-not-found, web D38).
+        if (robots) await expect(page.locator(`meta[name="robots"][content="${robots}"]`)).toHaveCount(1);
+        else await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
         await expect(page.locator('script')).toHaveCount(0);
         const overflow = await page.locator('html').evaluate((el) => el.scrollWidth - el.clientWidth);
         expect(overflow).toBeLessThanOrEqual(0);
@@ -70,7 +75,7 @@ for (const viewport of viewports) {
 
         if (name === 'open' || name === 'sticker') {
           await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
-          await expect(page.getByRole('link', { name: 'About RYFT' })).toHaveAttribute('href', '/preview');
+          await expect(page.getByRole('link', { name: 'About RYFT' })).toHaveAttribute('href', '/');
         }
         if (name === 'open') await expect(page.getByRole('link', { name: /TestFlight/i })).toHaveCount(0);
         if (name === 'sticker') await expect(page.locator('section[lang="de"]')).toBeVisible();
@@ -112,11 +117,11 @@ for (const viewport of viewports) {
     }
 
     for (const name of ['open', 'sticker']) {
-      test(`/preview/${name} omits the referrer when following a link`, async ({ page }) => {
-        await page.goto(`/preview/${name}?source=preview-check`);
+      test(`/${name} omits the referrer when following a link`, async ({ page }) => {
+        await page.goto(`/${name}?source=referrer-check`);
         const [request] = await Promise.all([
           page.waitForRequest(
-            (request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/preview',
+            (request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/',
           ),
           page.getByRole('link', { name: 'About RYFT' }).click(),
         ]);
@@ -127,9 +132,9 @@ for (const viewport of viewports) {
     test.describe('with motion', () => {
       test.use({ reducedMotion: 'no-preference' });
 
-      for (const name of pages) {
-        test(`/preview/${name}: every entrance comes to rest`, async ({ page }) => {
-          await page.goto(`/preview/${name}`);
+      for (const { path } of pages) {
+        test(`${path}: every entrance comes to rest`, async ({ page }) => {
+          await page.goto(path);
           // Pass every scroll range in steps, then rest at the bottom: a finished view() entrance holds its end.
           const height = await page.evaluate(() => document.documentElement.scrollHeight);
           for (let top = 0; top <= height; top += 200) {
@@ -154,7 +159,7 @@ for (const viewport of viewports) {
     test('FAQ questions toggle with Enter and contents links jump to the topic headings', async ({
       page,
     }) => {
-      await page.goto('/preview/faq');
+      await page.goto('/faq');
       const items = page.locator('details.dp-faq-item');
       await expect(items).toHaveCount(10);
       await expect(items.first()).toHaveAttribute('open', '');

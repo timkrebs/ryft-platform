@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 test.skip(({ isMobile }) => isMobile, 'Viewports are set explicitly.');
 test.use({ reducedMotion: 'reduce' });
 
-for (const path of ['/preview', '/preview/de']) {
+for (const path of ['/', '/de']) {
   for (const width of [320, 390, 768, 1024, 1440]) {
     test(path + ' at ' + width, async ({ page, context }, info) => {
       await page.setViewportSize({ width, height: width === 1024 ? 768 : 844 });
@@ -121,7 +121,7 @@ for (const path of ['/preview', '/preview/de']) {
 test.describe('mobile LCP image', () => {
   test.use({ viewport: { width: 412, height: 823 }, deviceScaleFactor: 1.75 });
   test('selects the intermediate runner at Lighthouse density', async ({ page }) => {
-    await page.goto('/preview');
+    await page.goto('/');
     await expect(page.locator('.dl-device img')).toHaveJSProperty(
       'currentSrc',
       new URL('/studio/today-pro-640.avif', page.url()).href,

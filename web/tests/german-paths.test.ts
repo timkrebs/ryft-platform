@@ -32,6 +32,9 @@ describe('the German front matter reader', () => {
     const { served, published } = readGermanPaths(WEB);
     expect(served).toContain('/beta');
     expect(published).toContain('/beta');
+    // The German home, /de itself (web D38).
+    expect(served).toContain('');
+    expect(published).toContain('');
     for (const file of mdx(GERMAN)) {
       const { data } = matter(readFileSync(file, 'utf8'));
       const doc = file.slice(GERMAN.length + 1, -4);

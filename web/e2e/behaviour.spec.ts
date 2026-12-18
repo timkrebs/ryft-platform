@@ -3,36 +3,36 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import matter from 'gray-matter';
 
-test('public pages keep the paper palette under a dark system setting without storing a preference', async ({
+test('public pages keep the Direction light palette under a dark system setting without storing a preference', async ({
   page,
   context,
 }) => {
+  const tokens = JSON.parse(readFileSync(join(process.cwd(), 'src', 'styles', 'tokens.json'), 'utf8'));
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/science');
   const html = page.locator('html');
   await expect(html).not.toHaveAttribute('data-theme', /./);
   expect(await html.evaluate((e) => getComputedStyle(e).colorScheme)).toBe('light');
-  await expect(page.locator('main')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   const themeColor = page.locator('meta[name="theme-color"]');
   await expect(themeColor).toHaveCount(1);
-  await expect(themeColor).toHaveAttribute('content', 'white');
+  await expect(themeColor).toHaveAttribute('content', tokens.direction.colors.cloud);
   await expect(page.locator('[data-theme-switch], [data-theme-option]')).toHaveCount(0);
   await expect(page.locator('script')).toHaveCount(0);
-  // The home page draws the app's screens itself (web D26): no capture to pick a dark variant of.
-  await expect(page.locator('picture')).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
   expect(await context.cookies()).toEqual([]);
 });
 
 test('the FAQ opens without JavaScript', async ({ browser }) => {
-  const context = await browser.newContext({ javaScriptEnabled: false });
+  // Still: the Direction FAQ items rise in on scroll (dp-rise), so a click mid-entrance can miss.
+  const context = await browser.newContext({ javaScriptEnabled: false, reducedMotion: 'reduce' });
   const page = await context.newPage();
   await page.goto('/');
   await page.getByRole('contentinfo').getByRole('link', { name: 'FAQ', exact: true }).click();
   await expect(page).toHaveURL(/\/faq$/);
-  const first = page.locator('.question-list details').first();
-  await first.locator('summary').click();
-  await expect(first).toHaveAttribute('open', '');
+  // The first answer is open when the page loads; the second opens with a click.
+  const second = page.locator('details.dp-faq-item').nth(1);
+  await second.locator('summary').click();
+  await expect(second).toHaveAttribute('open', '');
   await context.close();
 });
 
@@ -86,36 +86,4 @@ test('the draft banner shows on every legal draft and on no published page', asy
   }
   // Whether the site has a draft left does not matter here: the draft rule itself is pinned
   // by fixtures in tests/draft.test.ts.
-});
-
-test('landing navigation, score formulas and setup disclosures work without scripts', async ({
-  browser,
-  baseURL,
-}, info) => {
-  const context = await browser.newContext({
-    baseURL,
-    javaScriptEnabled: false,
-    viewport: info.project.use.viewport,
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto('/');
-    const menu = page.getByLabel('Navigation menu', { exact: true });
-    if (await menu.isVisible()) await menu.click();
-    await page.locator('header a[href="#scores"]:visible').click();
-    await expect(page).toHaveURL(/#scores$/);
-    const score = page.getByRole('group', { name: 'Choose a daily score' });
-    await score.getByRole('radio', { name: 'Recovery', exact: true }).check();
-    await page.getByRole('link', { name: 'See the formula for Recovery' }).click();
-    await expect(page.locator('#recovery')).toBeVisible();
-    await page.goto('/#how');
-    const steps = page.locator('#how details');
-    await steps.nth(0).locator('summary').click();
-    await expect(steps.nth(0)).toHaveAttribute('open', '');
-    await steps.nth(1).locator('summary').click();
-    await expect(steps.nth(0)).not.toHaveAttribute('open', '');
-    await expect(steps.nth(1)).toHaveAttribute('open', '');
-  } finally {
-    await context.close();
-  }
 });

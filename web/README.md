@@ -33,11 +33,14 @@ npm run build      # static site in out/ (postbuild: runtime removed, CSP hashes
 `npm run dev` and `npm run build` fetch the fonts and the licence texts themselves when
 they're missing.
 
-## Direction preview
+## Direction design (the site, since the switch)
 
-From `web/`, run `npm run build` then `npm run preview`. Review [English](http://localhost:4321/preview)
-and [German](http://localhost:4321/preview/de). Use the Hosting emulator below to check headers
-and redirects. The preview is noindex and accessible by URL. It has no access control.
+The Direction design became the site at the switch (web D38, 2026-12-18). It was reviewed under
+`/preview` until then; that prefix is history: Hosting answers `/preview` and `/preview/<path>` with a
+301 to the same path without it (`/preview/de` is `/de`). From `web/`, run `npm run build` then
+`npm run preview`. Review [English](http://localhost:4321/) and [German](http://localhost:4321/de).
+Use the Hosting emulator below to check headers and redirects. `/parts` (the shared parts on one
+page) and `/styleguide` stay as noindex developer pages.
 
 Check the sticky bar over the hero and the light sections. Below 760px, How it works, Science
 and FAQ share a second row. Follow the How it works and FAQ links in each language and check
@@ -66,25 +69,15 @@ node scripts/direction-today.mjs "/Volumes/Bezel-iPhone-18/PNG/iPhone 18 Pro/iPh
 Keep the standalone frame and package outside Git, `public/` and `out/`. Check both languages
 for a visible design-sample caption and an accessible description of the Today screen.
 
-### Future public switch after owner review
+### The public switch (web D38)
 
-- Compare Today with the shipping app before publication. The Strain percentage and Fuel label
-  in the Figma sample are illustrative. Verify the 0–21 Strain scale and available beta features,
-  then update the screenshot to match before switching the public pages.
-
-- Move the approved homes to `/` and `/de`. Remove the bare `/de` → `/` 301 from
-  `scripts/lib/hosting.mjs` and exclude bare `/de` from its German redirect cache rule.
-  Update `scripts/check-hosting.mjs` and routing tests. Verify `/de` with and without a query
-  returns 200, `/de/` redirects once to `/de`, and unpublished German aliases still fall back.
-- Call `directionHomeMetadata` with the public pair and noindex disabled for approved homes only.
-  Check self canonicals, reciprocal English and German alternates, English x-default, OG URLs,
-  Twitter cards, image dimensions and the visible app properties in exported HTML.
-- Include both public homes in the sitemap. Check robots and the served headers for indexing
-  conflicts. Keep previews out of public links, sitemap and robots. Recheck all anchors,
-  the language switch, privacy destinations and both beta states. Preserve existing public URLs.
-- Run `make web-test web-build web-e2e` at the platform root. Review keyboard navigation,
-  reduced motion and initial image loads at 320, 390, 768, 1024 and 1440 pixels in both languages.
-  Hold the switch if any check fails. Roll back a released switch through a reviewed revert.
+What the switch did, for the next reader: the homes moved to `/` and `/de`, and bare `/de` is a page
+(its 301 to `/` is gone; the `german` cache rule covers `/de/<path>` only). Both homes are
+indexable with self canonicals, reciprocal English and German hreflang and an English x-default, and
+both are in the sitemap. The `/preview` paths are 301s (`scripts/lib/hosting.mjs`, checked by
+`scripts/check-hosting.mjs` and `e2e/switch.spec.ts`). Compare Today with the shipping app whenever the
+app changes: the Strain percentage and Fuel label in the Figma sample are illustrative. A released
+switch is rolled back through a reviewed revert.
 
 ## Firebase Hosting, locally
 

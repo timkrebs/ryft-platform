@@ -1,11 +1,20 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import matter from 'gray-matter';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
 import { brand } from '../src/components/direction/copy';
-import { messages, type Locale } from '../src/lib/i18n';
-import { versionParams } from '../src/lib/legal';
-import { SITE_URL } from '../src/lib/site';
+import { format, intlLocale, localePath, messages, type Locale } from '../src/lib/i18n';
+import {
+  currentVersionOf,
+  isVersioned,
+  publishedVersionsOf,
+  versionParams,
+  versionsOf,
+  type LegalDoc,
+  type VersionedDoc,
+} from '../src/lib/legal';
+import { SITE_URL, SUPPORT_EMAIL } from '../src/lib/site';
 
 const OUT = 'out';
 const built = existsSync(join(OUT, 'index.html'));
@@ -16,123 +25,160 @@ const textOf = (element: Element) => normalize(DomUtils.textContent(element));
 const tags = DomUtils.getElementsByTagName;
 type Element = ReturnType<typeof tags>[number];
 const hasClass = (node: Element, name: string) => node.attribs.class?.split(' ').includes(name) ?? false;
-const moduleClass = (node: Element, name: string) =>
-  node.attribs.class?.split(' ').some((part) => part.endsWith(`_${name}`)) ?? false;
 const read = (path: string) => parseDocument(readFileSync(join(OUT, `${path}.html`), 'utf8'));
 const main = (doc: ReturnType<typeof read>) => tags('main', doc.children)[0];
 
-const legalPages: { path: string; locale: Locale }[] = [
-  ...['privacy', 'terms', 'impressum', 'support'].map((path) => ({ path, locale: 'en' as const })),
-];
-for (const doc of ['privacy', 'terms'] as const) {
-  for (const { version } of await versionParams(doc))
-    legalPages.push({ path: `${doc}/${version}`, locale: 'en' });
-}
-for (const doc of ['privacy', 'terms', 'impressum', 'support'] as const) {
-  for (const { version } of await versionParams(doc, 'de')) {
-    legalPages.push({ path: `de/${doc}/${version}`, locale: 'de' });
+// Every legal page of the export (web D38): the English and German aliases, every English privacy and terms
+// version and every German version. The German aliases are exported whether or not their file is published;
+// Hosting serves one only once it is (tests/hosting.test.ts).
+type LegalPage = { path: string; locale: Locale; doc: LegalDoc; version?: string };
+const legalPages: LegalPage[] = [];
+for (const locale of ['en', 'de'] as const) {
+  const prefix = locale === 'de' ? 'de/' : '';
+  for (const doc of ['privacy', 'terms', 'impressum', 'support'] as const) {
+    legalPages.push({ path: `${prefix}${doc}`, locale, doc });
+    // An English single document has no permalink page; a German one has its version's.
+    if (locale === 'en' && !isVersioned(doc)) continue;
+    for (const { version } of await versionParams(doc, locale)) {
+      legalPages.push({ path: `${prefix}${doc}/${version}`, locale, doc, version });
+    }
   }
 }
 const pages = [...legalPages, { path: 'licenses', locale: 'en' as const }];
-const served = new Set(pages.map(({ path }) => `/${path}`));
+
+async function source({ locale, doc, version }: LegalPage) {
+  const file = isVersioned(doc)
+    ? `content/legal/${locale}/${doc}/${version ?? (await currentVersionOf(locale, doc))}.mdx`
+    : `content/legal/${locale}/${doc}.mdx`;
+  return matter(readFileSync(file, 'utf8'));
+}
 
 describe.skipIf(!built)('built Direction documents', () => {
-  it.each(legalPages)('keeps the legal body and facts of /$path', ({ path }) => {
-    const live = main(read(path));
-    const preview = main(read(`preview/${path}`));
-    const prose = DomUtils.findOne((el) => moduleClass(el, 'prose'), live.children)!;
-    // The title is legal text: unchanged, in the heading and the document title.
-    const title = textOf(tags('h1', live.children)[0]);
-    expect(textOf(tags('h1', preview.children)[0])).toBe(title);
-    expect(textOf(tags('title', read(`preview/${path}`).children)[0])).toBe(title);
-    const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, preview.children);
-    expect(normalize(bodies.map((el) => DomUtils.textContent(el)).join(' '))).toBe(textOf(prose));
-    expect(bodies.flatMap((el) => tags('h2', el.children).map(textOf))).toEqual(
-      tags('h2', prose.children).map(textOf),
+  it.each(legalPages)('keeps the legal text and facts of /$path', async (legal) => {
+    const { path, locale, doc, version } = legal;
+    const { data, content } = await source(legal);
+    const t = messages(locale).legal;
+    const page = read(path);
+    const body = main(page);
+    const draft = data.status !== 'published';
+    // The title is legal text: unchanged, in the heading and the document title, which adds the site's
+    // name after it as every page did before the switch (web D38).
+    expect(textOf(tags('h1', body.children)[0])).toBe(normalize(data.title));
+    expect(textOf(tags('title', page.children)[0])).toBe(`${normalize(data.title)} · RYFT`);
+    // The Markdown is rendered whole (tests/legal-output.test.ts compares its text): here its structure.
+    const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, body.children);
+    expect(bodies.flatMap((el) => tags('h2', el.children)).length).toBe(content.match(/^## /gm)?.length ?? 0);
+    expect(bodies.flatMap((el) => tags('mark', el.children)).length).toBe(
+      content.match(/<Todo\b/g)?.length ?? 0,
     );
-    expect(bodies.flatMap((el) => tags('mark', el.children).map(textOf))).toEqual(
-      tags('mark', prose.children).map(textOf),
-    );
-
-    const liveLinks = tags('a', prose.children);
-    const previewLinks = bodies.flatMap((el) => tags('a', el.children));
-    expect(previewLinks.map(textOf)).toEqual(liveLinks.map(textOf));
-    expect(previewLinks.map((a) => a.attribs.href)).toEqual(
-      liveLinks.map(({ attribs: { href } }) => {
-        const path = href.split(/[?#]/, 1)[0];
-        return served.has(path) ? `/preview${href}` : href;
-      }),
-    );
-
-    const liveMeta = DomUtils.findOne((el) => moduleClass(el, 'meta'), live.children);
-    const previewMeta = DomUtils.findOne((el) => hasClass(el, 'dd-meta'), preview.children);
-    expect(Boolean(previewMeta)).toBe(Boolean(liveMeta));
-    if (liveMeta && previewMeta) {
-      // The first two live spans hold version (including its note) and the localized in-force date or status.
-      const [version, status] = tags('span', liveMeta.children);
-      expect(tags('p', previewMeta.children).slice(0, 2).map(textOf)).toEqual(
-        [version, status].map(textOf).map(brand),
-      );
-      const livePrevious = DomUtils.findOne((el) => moduleClass(el, 'previous'), liveMeta.children)!;
-      const previewPrevious = DomUtils.findOne((el) => hasClass(el, 'dd-previous'), previewMeta.children)!;
-      const [previousLabel, none] = tags('span', livePrevious.children);
-      expect(textOf(tags('p', previewPrevious.children)[0])).toBe(brand(textOf(previousLabel)));
-      if (!tags('a', livePrevious.children).length) {
-        expect(textOf(tags('p', previewPrevious.children)[1])).toBe(brand(textOf(none)));
-      }
-      expect(tags('a', previewMeta.children).map((a) => [textOf(a), a.attribs.href])).toEqual(
-        tags('a', liveMeta.children).map((a) => [textOf(a), `/preview${a.attribs.href}`]),
-      );
+    for (const a of bodies.flatMap((el) => tags('a', el.children))) {
+      expect(a.attribs.href, 'a link in the text').not.toMatch(/^\/preview(?:[/#?]|$)/);
     }
 
-    for (const [liveClass, previewClass] of [
-      ['draft', 'dd-draft'],
-      ['archived', 'dd-archived'],
-    ]) {
-      const liveNote = DomUtils.findOne((el) => moduleClass(el, liveClass), live.children);
-      const previewNote = DomUtils.findOne((el) => hasClass(el, previewClass), preview.children);
-      expect(Boolean(previewNote)).toBe(Boolean(liveNote));
-      if (liveNote && previewNote) {
-        expect(textOf(previewNote)).toBe(brand(textOf(liveNote)));
-        expect(tags('a', previewNote.children).map((a) => a.attribs.href)).toEqual(
-          tags('a', liveNote.children).map((a) => `/preview${a.attribs.href}`),
+    // The metadata card: the version (with its note once in force), the date, the other versions.
+    const meta = DomUtils.findOne((el) => hasClass(el, 'dd-meta'), body.children);
+    expect(Boolean(meta)).toBe(isVersioned(doc));
+    if (meta) {
+      const date = data.effective
+        ? new Intl.DateTimeFormat(intlLocale(locale), { dateStyle: 'long', timeZone: 'UTC' }).format(
+            new Date(`${data.effective}T00:00:00Z`),
+          )
+        : null;
+      expect(tags('p', meta.children).slice(0, 2).map(textOf)).toEqual([
+        normalize(
+          brand(format(t.version, { version: data.version })) +
+            (!draft && data.versionNote ? ` (${data.versionNote})` : ''),
+        ),
+        brand(date ? format(t.inForce, { date }) : t.notInForce),
+      ]);
+      const listed = doc === 'privacy' ? publishedVersionsOf : versionsOf;
+      const versions = await listed('en', doc as VersionedDoc);
+      const previous = versions.filter((v) => v !== data.version);
+      const list = DomUtils.findOne((el) => hasClass(el, 'dd-previous'), meta.children)!;
+      expect(textOf(tags('p', list.children)[0])).toBe(brand(t.previous) + ':');
+      if (previous.length) {
+        expect(tags('a', list.children).map((a) => [textOf(a), a.attribs.href])).toEqual(
+          previous.map((v) => [v, localePath(locale, `/${doc}/${v}`)]),
         );
+      } else {
+        expect(textOf(tags('p', list.children)[1])).toBe(brand(t.none));
       }
+    }
+
+    // The draft banner and the note on an archived version, with their links to the current text.
+    const banner = DomUtils.findOne((el) => hasClass(el, 'dd-draft'), body.children);
+    expect(Boolean(banner)).toBe(draft);
+    if (banner && doc === 'privacy' && locale === 'en') {
+      expect(tags('a', banner.children).map((a) => a.attribs.href)).toEqual(['/privacy']);
+    }
+    const current = isVersioned(doc) ? await currentVersionOf(locale, doc) : data.version;
+    const archived = DomUtils.findOne((el) => hasClass(el, 'dd-archived'), body.children);
+    expect(Boolean(archived)).toBe(
+      locale === 'en' && Boolean(version) && !(doc === 'privacy' && draft) && version !== current,
+    );
+    if (archived) expect(tags('a', archived.children).map((a) => a.attribs.href)).toEqual([`/${doc}`]);
+  });
+
+  it.each(legalPages)('indexes /$path unless it is a draft, with canonical and Open Graph', async (legal) => {
+    const { data } = await source(legal);
+    const meta = tags('meta', read(legal.path).children);
+    const robots = meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content ?? '';
+    expect(robots.includes('noindex')).toBe(data.status !== 'published');
+    const links = tags('link', read(legal.path).children);
+    const canonical = links.find((link) => link.attribs.rel === 'canonical')!;
+    const alias = `/${legal.path
+      .split('/')
+      .slice(0, legal.version ? -1 : undefined)
+      .join('/')}`;
+    // The alias is the canonical of the newest version it shows; a permalink is its own otherwise.
+    expect([`${SITE_URL}/${legal.path}`, `${SITE_URL}${alias}`]).toContain(canonical.attribs.href);
+    expect(meta.find((tag) => tag.attribs.property === 'og:image')?.attribs.content, 'og:image').toBe(
+      `${SITE_URL}/og/en.png`,
+    );
+    // hreflang only between two published texts, and always with its x-default.
+    const alternates = links.filter((link) => link.attribs.rel === 'alternate');
+    if (data.status !== 'published') expect(alternates).toEqual([]);
+    if (alternates.length) {
+      expect(alternates.map((link) => link.attribs.hreflang).sort()).toEqual(['de', 'en', 'x-default']);
+      for (const link of alternates) expect(link.attribs.href.startsWith(`${SITE_URL}/`)).toBe(true);
     }
   });
 
-  it.each(pages)('exports /preview/$path as isolated HTML in $locale', ({ path, locale }) => {
-    const preview = read(`preview/${path}`);
-    const body = main(preview);
-    expect(tags('html', preview.children)[0].attribs.lang).toBe(locale);
-    const titles = tags('h1', preview.children);
+  it.each(pages)('exports /$path as isolated HTML in $locale', ({ path, locale }) => {
+    const page = read(path);
+    const body = main(page);
+    expect(tags('html', page.children)[0].attribs.lang).toBe(locale);
+    const titles = tags('h1', page.children);
     expect(titles).toHaveLength(1);
-    expect(textOf(tags('title', preview.children)[0])).toBe(textOf(titles[0]));
+    // The tab: the heading, then the site's name unless the heading already says it (web D38).
+    const heading = textOf(titles[0]);
+    expect(textOf(tags('title', page.children)[0])).toBe(
+      /\bRYFT\b/.test(heading) ? heading : `${heading} · RYFT`,
+    );
     expect(body.attribs).toMatchObject({ id: 'main', tabindex: '-1' });
-    const skip = DomUtils.findOne((el) => hasClass(el, 'dx-skip'), preview.children)!;
+    const skip = DomUtils.findOne((el) => hasClass(el, 'dx-skip'), page.children)!;
     expect(skip.attribs.href).toBe('#main');
     expect(textOf(skip)).toBe(messages(locale).a11y.skip);
-    const meta = tags('meta', preview.children);
-    expect(meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content).toContain('noindex');
-    expect(
-      meta.filter(({ attribs }) => /^(og|twitter):/.test(attribs.property ?? attribs.name ?? '')),
-    ).toEqual([]);
-    for (const name of ['script', 'form', 'style']) expect(tags(name, preview.children)).toEqual([]);
+    for (const name of ['script', 'form', 'style']) expect(tags(name, page.children)).toEqual([]);
     const svgNodes = new Set(
-      tags('svg', preview.children).flatMap((svg) => [svg, ...DomUtils.findAll(() => true, svg.children)]),
+      tags('svg', page.children).flatMap((svg) => [svg, ...DomUtils.findAll(() => true, svg.children)]),
     );
-    const outsideSvg = DomUtils.findAll((el) => !svgNodes.has(el), preview.children);
+    const outsideSvg = DomUtils.findAll((el) => !svgNodes.has(el), page.children);
     expect(outsideSvg.filter((el) => 'style' in el.attribs)).toEqual([]);
-    // Published source citations can be navigated to. The page itself loads only same-origin resources.
-    const liveExternal = new Set(tags('a', main(read(path)).children).map((a) => a.attribs.href));
-    for (const { name, attribs } of outsideSvg) {
-      for (const url of [attribs.href, attribs.src, attribs.poster, attribs.srcset]) {
+    // Published source citations can be navigated to (links in the text and the licence sources); the page
+    // itself loads only same-origin resources.
+    const cited = new Set(
+      path === 'licenses'
+        ? tags('a', body.children)
+        : DomUtils.findAll((el) => 'data-legal-text' in el.attribs, body.children).flatMap((el) =>
+            tags('a', el.children),
+          ),
+    );
+    for (const el of outsideSvg) {
+      for (const url of [el.attribs.href, el.attribs.src, el.attribs.poster, el.attribs.srcset]) {
         if (!url || !/^(?:https?:)?\/\//i.test(url)) continue;
-        if (name === 'a' && url === attribs.href && liveExternal.has(url)) continue;
+        if (el.name === 'a' && url === el.attribs.href && cited.has(el)) continue;
         expect(new URL(url, SITE_URL).origin, url).toBe(SITE_URL);
-      }
-      if (name === 'link' && ['alternate', 'canonical'].includes(attribs.rel)) {
-        expect(new URL(attribs.href, SITE_URL).pathname).toMatch(/^\/preview\//);
       }
     }
     const headings = tags('h2', body.children).map((h) => h.attribs.id);
@@ -149,7 +195,7 @@ describe.skipIf(!built)('built Direction documents', () => {
     'keeps the full Support instructions and configured contact on /$path',
     ({ path, locale }) => {
       const t = messages(locale).legal;
-      const body = main(read(`preview/${path}`));
+      const body = main(read(path));
       const cards = DomUtils.findAll((el) => hasClass(el, 'dd-step'), body.children);
       expect(cards).toHaveLength(2);
       [t.steps.export, t.steps.delete].forEach((step, index) => {
@@ -168,12 +214,8 @@ describe.skipIf(!built)('built Direction documents', () => {
       });
       const contact = DomUtils.findOne((el) => hasClass(el, 'dd-contact'), body.children)!;
       expect(textOf(tags('h2', contact.children)[0])).toBe(brand(t.contact.title));
-      const live = main(read(path));
-      const liveContact = DomUtils.findOne(
-        (el) => el.attribs['aria-labelledby'] === 'contact-title',
-        live.children,
-      )!;
-      const original = tags('a', liveContact.children).map((a) => [brand(textOf(a)), a.attribs.href]);
+      // The contact button exists only with a configured address (NEXT_PUBLIC_SUPPORT_EMAIL).
+      const original = SUPPORT_EMAIL ? [[brand(t.contact.button), `mailto:${SUPPORT_EMAIL}`]] : [];
       for (const section of [
         contact,
         DomUtils.findOne((el) => hasClass(el, 'dx-page-header'), body.children)!,
@@ -190,7 +232,7 @@ describe.skipIf(!built)('built Direction documents', () => {
       'app' | 'web',
       Component[]
     >;
-    const page = main(read('preview/licenses'));
+    const page = main(read('licenses'));
     for (const group of ['app', 'web'] as const) {
       const section = DomUtils.findOne(
         (el) => el.attribs['aria-labelledby'] === `${group}-title`,
@@ -208,21 +250,11 @@ describe.skipIf(!built)('built Direction documents', () => {
     }
   });
 
-  it('keeps every preview document out of discovery files and links from public pages', () => {
-    const paths = /\/preview\/(?:de\/)?(?:privacy|terms|impressum|support|licenses)(?=[/?#"'<>\s]|$)/;
-    for (const name of ['sitemap.xml', 'robots.txt']) {
-      expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(paths);
+  it('exports the German aliases too, and lists the published English documents in the sitemap', () => {
+    for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
+      expect(existsSync(join(OUT, 'de', `${doc}.html`)), doc).toBe(true);
     }
-    for (const name of readdirSync(OUT, { recursive: true, encoding: 'utf8' })) {
-      if (!name.endsWith('.html') || name === 'preview.html' || name.startsWith('preview/')) continue;
-      const doc = parseDocument(readFileSync(join(OUT, name), 'utf8'));
-      expect(
-        tags('a', doc.children).filter((a) => paths.test(a.attribs.href)),
-        name,
-      ).toEqual([]);
-    }
-    for (const path of ['privacy', 'terms', 'impressum', 'support', 'licenses']) {
-      expect(existsSync(join(OUT, 'preview', 'de', `${path}.html`))).toBe(false);
-    }
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).toContain(`<loc>${SITE_URL}/privacy</loc>`);
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).toContain(`<loc>${SITE_URL}/licenses</loc>`);
   });
 });

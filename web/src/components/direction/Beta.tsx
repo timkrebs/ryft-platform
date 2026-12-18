@@ -2,14 +2,14 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import trackerData from '@/content/trackers.json';
 import { brandText } from '@/lib/brand';
-import { format, messages, type Locale } from '@/lib/i18n';
-import { previewHomes } from '@/lib/direction-home';
-import { pageMetadata } from '@/lib/metadata';
-import { SITE_NAME, SUPPORT_EMAIL } from '@/lib/site';
+import { format, localePath, messages, ownPath, type Locale } from '@/lib/i18n';
+import { homes } from '@/lib/direction-home';
+import { SUPPORT_EMAIL } from '@/lib/site';
 import { brand } from './copy';
 import { Icon, type IconName } from './Icon';
+import { directionMetadata } from './metadata';
 import { Button, Card, CardTitle, IconTile, PageHeader, TableCard } from './Parts';
-import { DirectionFooter, DirectionNav, previewDocument } from './Shell';
+import { DirectionFooter, DirectionNav } from './Shell';
 
 /** The TestFlight link when the beta is open and the link exists; otherwise null (the before state). */
 const joinLink = (open: boolean, testflightUrl: string | null) =>
@@ -17,15 +17,14 @@ const joinLink = (open: boolean, testflightUrl: string | null) =>
 
 export function directionBetaMetadata(locale: Locale, open: boolean, testflightUrl: string | null): Metadata {
   const t = messages(locale).beta;
-  return {
-    ...pageMetadata({ locale, path: '/preview/beta', noindex: true }),
-    title: { absolute: brand(t.heading) },
-    applicationName: brand(SITE_NAME),
-    description: brand(joinLink(open, testflightUrl) ? t.description : t.preLaunch.description),
-    alternates: undefined,
-    openGraph: undefined,
-    twitter: undefined,
-  };
+  // Indexable in both languages: `/beta` and `/de/beta` are each other's hreflang, x-default is English.
+  return directionMetadata({
+    locale,
+    path: '/beta',
+    title: brand(t.heading),
+    description: joinLink(open, testflightUrl) ? t.description : t.preLaunch.description,
+    translations: { en: '/beta', de: '/de/beta' },
+  });
 }
 
 function BetaSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -178,16 +177,17 @@ export function DirectionBeta({
 }) {
   const { beta: t, landing, footer } = messages(locale);
   const joinUrl = joinLink(open, testflightUrl);
-  const supportPage = previewDocument(locale, '/support');
+  // A German page is linked only once its file is published; until then the English page.
+  const supportPage = localePath(locale, '/support');
   const supportEmail = SUPPORT_EMAIL ?? 'support@ryftlab.de';
 
   return (
     <div className="db-page">
       <DirectionNav
-        home={previewHomes[locale]}
+        home={homes[locale]}
         locale={locale}
         open={Boolean(joinUrl)}
-        alternate={previewHomes[locale === 'en' ? 'de' : 'en'] + '/beta'}
+        alternate={ownPath(locale === 'en' ? 'de' : 'en', '/beta')}
       />
       <main className="dx-container db-main" id="main" tabIndex={-1}>
         <header className="db-hero">
@@ -262,7 +262,7 @@ export function DirectionBeta({
             <Card className="db-rise">
               <CardTitle as="h2">{brand(footer.privacy)}</CardTitle>
               <p className="dx-card-text">{brand(t.privacy)}</p>
-              <a className="db-link" href={previewDocument(locale, '/privacy')}>
+              <a className="db-link" href={localePath(locale, '/privacy')}>
                 {brand(t.privacyLink)} <Icon name="right" />
               </a>
             </Card>

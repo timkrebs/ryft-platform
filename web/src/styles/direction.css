@@ -1,6 +1,6 @@
 /*
  * The Direction shell and parts (web D33 step 3, D36): navigation, footer, buttons, pills, cards, icon tiles,
- * page header, "On this page" card and table cards, for the preview pages under /preview/.
+ * page header, "On this page" card and table cards, for every page of the site (D38, the switch).
  *
  * Rules (tests/direction-shell.test.ts pins them):
  *  - Colours are `var(--direction-*)` only (tokens.css, generated from the app): no hex, rgb, hsl or named
@@ -664,7 +664,7 @@
   font-weight: var(--direction-type-card-title-weight);
 }
 
-/* The icon set on the preview page. */
+/* The icon set on the parts page. */
 .dx-icon-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));

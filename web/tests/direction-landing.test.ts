@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import matter from 'gray-matter';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,9 +12,9 @@ import en from '../messages/en.json';
 import { builtHashes } from '../scripts/lib/csp.mjs';
 import { IMAGES, SOURCE_DIR } from '../scripts/lib/direction-images.mjs';
 import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
-import { previewDocument } from '../src/components/direction/Shell';
 import { brand } from '../src/components/direction/copy';
 import { PICTURES } from '../src/components/direction/Picture';
+import { localePath, ownPath } from '../src/lib/i18n';
 import { BETA_OPEN } from '../src/lib/site';
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
@@ -182,9 +182,9 @@ describe('Direction studio', () => {
       expect(html.match(/checked=""/g)).toHaveLength(1);
       expect(html).not.toMatch(/<(?:form|script|style|button)\b|\sstyle=/);
       for (const score of ['recovery', 'strain', 'sleep'])
-        expect(html).toContain('href="/preview/science#' + score + '"');
-      expect(html).toContain('href="' + (english ? '/preview/beta' : '/preview/de/beta') + '"');
-      expect(html).toContain('href="' + previewDocument(locale, '/privacy') + '"');
+        expect(html).toContain('href="/science#' + score + '"');
+      expect(html).toContain('href="' + ownPath(locale, '/beta') + '"');
+      expect(html).toContain('href="' + localePath(locale, '/privacy') + '"');
 
       expect(text).toContain(english ? 'missing signal' : 'Fehlt ein Signal');
       expect(text.match(/(?:45|25|5) %/g)).toEqual(['45 %', '25 %', '25 %', '5 %']);
@@ -203,7 +203,7 @@ describe('Direction studio', () => {
   }
 });
 const OUT = join(ROOT, 'out');
-const built = existsSync(join(OUT, 'preview.html'));
+const built = existsSync(join(OUT, 'index.html'));
 if (!built && process.env.REQUIRE_OUT) throw new Error('out/ is missing: run `npm run build` first');
 
 function* files(dir: string): Generator<string> {
@@ -214,20 +214,18 @@ function* files(dir: string): Generator<string> {
   }
 }
 
-describe.skipIf(!built)('the built /preview', () => {
+describe.skipIf(!built)('the built homes (/ and /de)', () => {
   // The page without React's `<!-- -->` text separators.
-  const page = () => readFileSync(join(OUT, 'preview.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+  const page = () => readFileSync(join(OUT, 'index.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
-  // Every page that is not the preview's own (`preview.html`, `preview/…`).
-  const others = () => html.filter((f) => !/^preview[./]/.test(relative(OUT, f)));
 
-  it('contains static, local, noindex landing pages', () => {
-    for (const html of [page(), read('out/preview/de.html')]) {
-      expect(html).toMatch(/<meta name="robots" content="noindex/);
+  it('contains static, local, indexable landing pages', () => {
+    for (const html of [page(), read('out/de.html')]) {
+      expect(html).not.toMatch(/<meta name="robots" content="noindex/);
       expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
       expect(html).not.toMatch(/<script\b|<style\b|<form\b|<iframe\b|\sstyle\s*=/i);
       for (const [, url] of html.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/gi))
-        expect(url).toMatch(/^https:\/\/ryftlab\.de\//);
+        expect(url).toMatch(/^https:\/\/ryftlab\.de(?:\/|$)/);
       const imgs = html.match(/<img\b[^>]*>/g) ?? [];
       expect(imgs).toHaveLength(7);
       expect(imgs[6]).toContain('/studio/stride-');
@@ -240,11 +238,14 @@ describe.skipIf(!built)('the built /preview', () => {
       }
     }
   });
-  it('is not in the sitemap or robots.txt, and no live page links to it', () => {
-    expect(read('out/sitemap.xml')).not.toContain('preview');
+  it('are in the sitemap and robots.txt blocks nothing; no page links to /preview any more', () => {
+    const sitemap = read('out/sitemap.xml');
+    for (const url of ['https://ryftlab.de/', 'https://ryftlab.de/de'])
+      expect(sitemap).toContain(`<loc>${url}</loc>`);
+    expect(sitemap).not.toContain('preview');
     expect(read('out/robots.txt')).not.toMatch(/preview|disallow/i);
-    expect(others().length).toBeGreaterThan(10);
-    for (const f of others()) {
+    expect(html.length).toBeGreaterThan(10);
+    for (const f of html) {
       expect(
         /(?:href|src|action)="[^"]*\/preview(?:[/"?#])/.test(readFileSync(f, 'utf8')),
         `${f} links to /preview`,
@@ -252,15 +253,20 @@ describe.skipIf(!built)('the built /preview', () => {
     }
   });
 
-  it('is served by the marketing CSP and no other: one CSP rule matches /preview', () => {
+  it('are served by the marketing CSP and no other: one CSP rule matches / and /de', () => {
     const { hashes, adminHashes } = builtHashes(OUT);
     const config = firebaseJson({ hashes, adminHashes, config: adminConfig });
     const headerRules = config.hosting.headers as { regex: string; headers: { key: string }[] }[];
     const hasCsp = (r: (typeof headerRules)[number]) =>
       r.headers.some((h) => h.key === 'Content-Security-Policy');
-    const matching = headerRules.filter((r) => hasCsp(r) && jsRegExp(r.regex).test('/preview'));
-    expect(matching.map((r) => r.regex)).toEqual([`^/${allExcept('admin')}$`]);
-    expect(headerRules.some((r) => /preview/.test(r.regex))).toBe(false);
+    for (const path of ['/', '/de']) {
+      const matching = headerRules.filter((r) => hasCsp(r) && jsRegExp(r.regex).test(path));
+      expect(
+        matching.map((r) => r.regex),
+        path,
+      ).toEqual([`^/${allExcept('admin')}$`]);
+    }
+    expect(headerRules.some((r) => hasCsp(r) && /preview/.test(r.regex))).toBe(false);
   });
 
   it('names only files that are in out/: every source and image of every picture', () => {
