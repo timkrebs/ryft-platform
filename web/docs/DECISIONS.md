@@ -1240,7 +1240,7 @@ The owner gave the go on 2026-12-18 ("go, starte die Umschaltung"). The plan is
    `/preview` and `/preview/<safe path>` are 301s after the trailing-slash rule, with the same safe capture as
    every other redirect (a Location starts with a letter or digit). `tests/hosting.test.ts`, `check-hosting.mjs`
    (and so `deploy.yml`'s live check) and `e2e/switch.spec.ts` walk the table.
-6. *The Sentry gate reads the new page.* `check-hosting.mjs --policy-only` took the effective date from the
+6. *The policy gate reads the new page.* `check-hosting.mjs --policy-only` took the effective date from the
    second span of the version paragraph; the Direction meta card puts it in the paragraph after the version
    line. The gate accepts both. Without this the gate fails on the switch.
 7. *`/styleguide` stays*, a `noindex` developer page on the old tokens in its own root layout (`(en)`). Nothing
@@ -1254,6 +1254,16 @@ The owner gave the go on 2026-12-18 ("go, starte die Umschaltung"). The plan is
    revert. The subpage motion copy in `direction-pages.css` (step 9, item 4) is also still there.
 10. *The preview tests* compare against the content (the MDX source, `messages/`, `docs/SCORING.md`) where
     they compared the Direction page with the old live page; the old page no longer exists.
+11. *The homes' joined base sheet (D37) may carry url().* With fewer routes the bundler puts the shared
+    `@font-face` rules into the first Direction chunk, so the join that skipped any sheet with a `url()` stopped
+    joining. The joined file sits in the same directory as its sources, so a relative `url(../media/…)` resolves
+    to the same file; the postbuild now refuses only `@import`, and the built-site test pins every `url()` to
+    `../media/`. Those `@font-face` rules load nothing on a Direction page (no element uses Satoshi); they go
+    with Satoshi (item 8).
+12. *Two test files meet the open privacy PR #431* (`e2e/routes.spec.ts`, the sticker test; `tests/output.test.ts`,
+    the privacy-alias block): both PRs change the same assertions, the switch for the Direction markup ("RYFT",
+    hreflang on the home, the meta card's link). No legal text, `privacy-versions.json` or policy version
+    conflicts. Whichever merges second keeps the other's text and applies its own change to those lines.
 
 Rollback: revert the merge commit; `deploy.yml` redeploys the old site (OPERATIONS → The site). Browsers that
 cached the old `/de` 301 (`max-age=3600`) reach `/` for up to an hour after the switch.

@@ -178,7 +178,7 @@ export function directionDiscoveryTests() {
         for (const text of [title, meta('description'), meta('og:image:alt'), meta('twitter:image:alt')]) {
           expect(text).not.toMatch(claim);
         }
-        expect(meta('og:url')).toBe(SITE_URL + path);
+        expect(meta('og:url')).toBe(abs(path));
         expect(meta('og:locale')).toBe(locale === 'en' ? 'en_GB' : 'de_DE');
         expect(meta('twitter:card')).toBe('summary_large_image');
         const image = '/og/direction-' + locale + '.png';
