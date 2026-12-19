@@ -73,6 +73,41 @@ export function directionDiscoveryTests() {
       const mean = data.reduce((sum, value) => sum + value, 0) / data.length;
       expect(mean).toBeLessThan(90);
     });
+    it(`keeps the ${locale} home menu and the section links on the same fragment channel`, () => {
+      const doc = parseDocument(
+        renderToStaticMarkup(
+          createElement(DirectionNav, {
+            locale,
+            home: path,
+            alternate: homes[other],
+            how: '#how',
+            faq: '#faq',
+          }),
+        ),
+      );
+      const panel = DomUtils.getElementById('menu', doc.children)!;
+      const trigger = DomUtils.getElementById('navigation', doc.children)!;
+      expect(trigger.attribs['aria-label']).toBe(locale === 'en' ? 'Menu' : 'Menü');
+      expect(trigger.attribs.href).toBe('#menu');
+      expect(panel.attribs.popover).toBeUndefined();
+      expect(
+        DomUtils.getElementsByTagName('a', doc.children).some((a) => a.attribs.href === '#navigation'),
+      ).toBe(true);
+      expect(DomUtils.getElementsByTagName('a', panel.children).map((a) => a.attribs.href)).toEqual([
+        '#how',
+        '/science',
+        '#faq',
+        homes[other],
+      ]);
+    });
+    it(`provides a native ${locale} menu for cross-page links`, () => {
+      const doc = parseDocument(renderToStaticMarkup(createElement(DirectionNav, { locale, home: path })));
+      const buttons = DomUtils.getElementsByTagName('button', doc.children);
+      expect(buttons).toHaveLength(1);
+      const trigger = buttons[0].attribs;
+      expect(trigger['aria-label']).toBe(locale === 'en' ? 'Menu' : 'Menü');
+      expect(DomUtils.getElementById(trigger.popovertarget, doc.children)?.attribs.popover).toBe('auto');
+    });
     it(`links to the ${locale} beta once, with a language switch`, () => {
       const doc = parseDocument(
         renderToStaticMarkup(createElement(DirectionNav, { locale, home: path, alternate: homes[other] })),

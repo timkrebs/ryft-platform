@@ -1267,3 +1267,24 @@ The owner gave the go on 2026-12-18 ("go, starte die Umschaltung"). The plan is
 
 Rollback: revert the merge commit; `deploy.yml` redeploys the old site (OPERATIONS → The site). Browsers that
 cached the old `/de` 301 (`max-age=3600`) reach `/` for up to an hour after the switch.
+
+## D39 — A single mobile navigation row and the default iOS icon (2026-12-19)
+
+The Direction homes keep the wordmark, beta link and a 44px menu control in a 56px sticky bar below
+760px. Other Direction pages switch at 960px. The dark menu holds the existing links and any available
+language switch. The panel scrolls on short screens and fades in only when motion is enabled. The shorter
+portrait cover brings the timeline and the original Today picture up with the headline. The photo stays
+full bleed and section links clear the bar by 16px.
+
+A native auto popover stays open after a same-document jump in Chrome. On the homes the menu therefore
+uses the URL fragment. Opening it targets `#menu`, closing it targets `#navigation`, and choosing `#how`
+or `#faq` closes it in the same tap. The two fixed targets preserve scroll position. This adds browser
+history entries. Use the close link or tap below the bar to dismiss it. Subpages use a native auto
+popover with Escape and light dismissal, with fragment links as a fallback where popovers are unavailable.
+Both layouts share a single set of destination links. The marketing CSP and static export stay unchanged.
+
+The browser icons now come from the default iOS artwork in
+`Ryft/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png`, also used for the Apple touch and install
+icons. The source at app commit `6bd70fbb` matches the recorded source at the web pin. The site and
+science guide use the 16, 32 and 48px PNGs and the 180px touch icon. The artwork hash versions icon URLs
+so browsers can replace the old mark. The generator and export tests cover the references and assets.

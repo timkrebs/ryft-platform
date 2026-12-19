@@ -14,6 +14,7 @@ for (const [path, alternate] of [
     await expect(page.locator('.dx-skip')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.locator('main')).toBeFocused();
+    await page.locator('#navigation').click();
     const language = page.locator('.dx-nav a[hreflang]');
     await expect(language).toBeInViewport({ ratio: 1 });
     await expect(language).toHaveAttribute('href', alternate);
@@ -29,7 +30,7 @@ for (const [path, alternate] of [
 }
 
 for (const path of ['/', '/de']) {
-  for (const width of [320, 390, 412, 759, 760, 768, 1024, 1440]) {
+  for (const width of [320, 390, 402, 412, 430, 759, 760, 768, 1024, 1440]) {
     test(`sticky photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
       test.skip(isMobile, 'Explicit sizes cover narrow and wide layouts.');
       await page.setViewportSize({ width, height: 844 });
@@ -43,13 +44,18 @@ for (const path of ['/', '/de']) {
       const language = nav.locator('[hreflang]');
       const links = nav.locator('.dx-nav-links a');
       await expect(header).toHaveCSS('position', 'sticky');
-      await expect(nav).toHaveCSS('backdrop-filter', /blur/);
+      const mobile = width < 760;
+      const blur = await nav.evaluate(
+        (el, narrow) => getComputedStyle(el, narrow ? '::before' : null).backdropFilter,
+        mobile,
+      );
+      expect(blur).toContain('blur');
       const glass = await nav.evaluate((el) => {
         const tint = getComputedStyle(el, '::before');
         const edge = getComputedStyle(el, '::after');
         return [tint.backgroundColor, tint.opacity, edge.borderTopStyle, edge.borderTopColor];
       });
-      expect(glass).toEqual(['rgb(21, 21, 21)', '0.8', 'solid', 'rgb(255, 255, 255)']);
+      expect(glass).toEqual(['rgb(21, 21, 21)', mobile ? '0.95' : '0.8', 'solid', 'rgb(255, 255, 255)']);
       await expect(links).toHaveText(
         path === '/' ? ['How it works', 'Science', 'FAQ'] : ["So funktioniert's", 'Wissenschaft', 'FAQ'],
       );
@@ -63,7 +69,7 @@ for (const path of ['/', '/de']) {
       expect(bar.x).toBeGreaterThanOrEqual(12);
       expect(bar.x + bar.width / 2).toBeCloseTo(width / 2, 0);
       expect(bar.y).toBe(width < 760 ? 12 : 20);
-      expect(bar.height).toBe(width < 760 ? 100 : 68);
+      expect(bar.height).toBe(mobile ? 56 : 68);
       const bottom = bar.y + bar.height;
       // The Today heading sits about one fifth down the supplied device composite.
       // Check the screen itself, since the top bezel alone can enter the viewport.
@@ -80,19 +86,28 @@ for (const path of ['/', '/de']) {
       }
       const logoBox = (await home.boundingBox())!;
       const betaBox = (await beta.boundingBox())!;
-      const langBox = (await language.boundingBox())!;
-      const first = (await links.first().boundingBox())!;
-      const last = (await links.last().boundingBox())!;
-      expect((first.x + last.x + last.width) / 2).toBeCloseTo(width / 2, 0);
-      expect(logoBox.x + logoBox.width).toBeLessThan(langBox.x);
-      expect(langBox.x + langBox.width).toBeLessThan(betaBox.x);
-      if (width < 760) {
-        expect(first.y).toBeGreaterThanOrEqual(betaBox.y + betaBox.height);
+      const toggle = nav.locator('#navigation');
+      const panel = nav.locator('#menu');
+      if (mobile) {
+        await expect(toggle).toHaveAccessibleName(path === '/' ? 'Menu' : 'Menü');
+        await expect(panel).toBeHidden();
+        const button = (await toggle.boundingBox())!;
+        expect(button.width).toBeGreaterThanOrEqual(44);
+        expect(logoBox.x + logoBox.width).toBeLessThan(betaBox.x);
+        expect(betaBox.x + betaBox.width).toBeLessThan(button.x);
+        expect((await hero.locator('.dl-intro').boundingBox())!.y).toBeGreaterThan(bottom);
+        if (width <= 412) expect((await hero.locator('.dl-device img').boundingBox())!.y).toBeLessThan(658);
       } else {
+        await expect(toggle).toBeHidden();
+        const langBox = (await language.boundingBox())!;
+        const first = (await links.first().boundingBox())!;
+        const last = (await links.last().boundingBox())!;
+        expect((first.x + last.x + last.width) / 2).toBeCloseTo(width / 2, 0);
+        expect(langBox.x + langBox.width).toBeLessThan(betaBox.x);
         expect(first.x).toBeGreaterThan(logoBox.x + logoBox.width);
         expect(last.x + last.width).toBeLessThan(langBox.x);
       }
-      for (const link of await nav.locator('a').all()) {
+      for (const link of await nav.locator('a:visible').all()) {
         await expect(link).toBeInViewport({ ratio: 1 });
         const rect = (await link.boundingBox())!;
         expect(rect.x).toBeGreaterThan(bar.x);
@@ -100,14 +115,14 @@ for (const path of ['/', '/de']) {
         expect(rect.height).toBeGreaterThanOrEqual(44);
         expect(rect.y + rect.height).toBeLessThan(bottom);
       }
-      for (const link of [home, language, ...(await links.all())]) {
+      for (const link of mobile ? [home, toggle] : [home, language, ...(await links.all())]) {
         await expect(link).toHaveCSS('color', 'rgb(255, 255, 255)');
       }
       await expect(beta).toHaveCSS('background-color', 'rgb(209, 250, 56)');
       await page.screenshot({ path: info.outputPath('navigation.png') });
       await page.keyboard.press('Tab');
       await expect(page.locator('.dx-skip')).toBeFocused();
-      for (const link of await nav.locator('a').all()) {
+      for (const link of await nav.locator('a:visible').all()) {
         await page.keyboard.press('Tab');
         await expect(link).toBeFocused();
         await expect(link).toHaveCSS('outline-style', 'solid');
@@ -157,7 +172,16 @@ for (const path of ['/', '/de']) {
       if (smooth) await page.emulateMedia({ reducedMotion: 'no-preference' });
       await expect(page.locator('html')).toHaveCSS('scroll-behavior', smooth ? 'smooth' : 'auto');
       for (const id of ['faq', 'how']) {
+        if (mobile) {
+          await toggle.click();
+          await expect(panel).toBeVisible();
+          for (const link of [language, ...(await links.all())]) {
+            await expect(link).toHaveCSS('color', 'rgb(255, 255, 255)');
+            expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+          }
+        }
         await nav.locator(`[href="#${id}"]`).click();
+        if (mobile) await expect(panel).toBeHidden();
         await expect(page).toHaveURL(path + '#' + id);
         const section = page.locator('#' + id);
         await expect
@@ -203,9 +227,10 @@ for (const path of ['/', '/de']) {
 test('German navigation stays inside the bar with larger text and custom spacing', async ({ page }) => {
   await page.goto('/de');
   const nav = page.locator('.dx-nav');
-  await expect(nav.getByRole('link')).toHaveCount(6);
+
   for (const width of [320, 360, 390, 760]) {
     await page.setViewportSize({ width, height: 812 });
+    await expect(nav.getByRole('link')).toHaveCount(width < 760 ? 3 : 6);
     for (const rule of [
       '.dx-nav * { letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important }',
       '.dx-nav a { font-size: 125% !important }',
@@ -215,7 +240,9 @@ test('German navigation stays inside the bar with larger text and custom spacing
         const index = sheet.insertRule(css, sheet.cssRules.length);
         try {
           const bounds = bar.getBoundingClientRect();
-          const boxes = Array.from(bar.querySelectorAll('a'), (link) => link.getBoundingClientRect());
+          const boxes = Array.from(bar.querySelectorAll('a'), (link) => link.getBoundingClientRect()).filter(
+            (box) => box.width,
+          );
           const inside = boxes.every(
             (box) =>
               box.left >= bounds.left &&
@@ -236,4 +263,23 @@ test('German navigation stays inside the bar with larger text and custom spacing
       expect(result, `${width}px, ${rule}`).toEqual({ inside: true, overlap: false, overflow: 0 });
     }
   }
+});
+
+test('home menu closes by link or outside tap, with keyboard access in landscape', async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 260 });
+  await page.goto('/');
+  const toggle = page.locator('#navigation');
+  const menu = page.locator('#menu');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(menu.locator('a').first()).toBeFocused();
+  await menu.locator('[hreflang]').scrollIntoViewIfNeeded();
+  await expect(menu.locator('[hreflang]')).toBeInViewport({ ratio: 1 });
+  await page.getByRole('link', { name: 'Close menu' }).click();
+  await expect(menu).toBeHidden();
+  await toggle.click();
+  await page.mouse.click(2, 150);
+  await expect(menu).toBeHidden();
 });

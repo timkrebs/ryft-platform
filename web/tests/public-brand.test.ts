@@ -1,10 +1,23 @@
-import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import record from '../config/app-icon.json';
 import { rootMetadata } from '../src/lib/metadata';
 import { SITE_NAME } from '../src/lib/site';
 
-it('uses the lowercase wordmark and the pixel R for browser tabs', () => {
+const version = '?v=' + record.sha256.slice(0, 12);
+const tabs = [16, 32, 48].map((size) => ({
+  url: `/favicon-${size}.png${version}`,
+  sizes: `${size}x${size}`,
+  type: 'image/png',
+}));
+const touch = '/apple-touch-icon.png' + version;
+const manifest = '/site.webmanifest' + version;
+
+it.each(['en', 'de'] as const)('uses the app icon in %s browser and install metadata', (locale) => {
   expect(SITE_NAME).toBe('ryft');
-  expect(rootMetadata('en').icons).toHaveProperty('icon.0.url', '/favicon.svg?v=pixel-r');
-  expect(readFileSync('public/favicon.svg', 'utf8')).toContain('shape-rendering="crispEdges"');
+  const metadata = rootMetadata(locale);
+  expect(metadata.icons).toEqual({
+    icon: tabs,
+    apple: [{ url: touch, sizes: '180x180', type: 'image/png' }],
+  });
+  expect(metadata.manifest).toBe(manifest);
 });
