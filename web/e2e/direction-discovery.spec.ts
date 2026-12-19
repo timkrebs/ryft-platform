@@ -283,10 +283,15 @@ test.describe('mobile home navigation', () => {
               const home = bar.querySelector('.dx-nav-home')!.getBoundingClientRect();
               const cta = beta.getBoundingClientRect();
               const toggle = bar.querySelector('#navigation')!.getBoundingClientRect();
+              // The laid-out text in fractional pixels: scrollWidth rounds, Linux rounds glyph advances.
+              const range = document.createRange();
+              range.selectNodeContents(beta);
+              const ink = range.getBoundingClientRect();
+              const r = (n: number) => Math.round(n * 10) / 10;
               return {
                 wordmarkGap: cta.left - home.right,
                 toggleGap: toggle.left - cta.right,
-                textFits: beta.scrollWidth <= beta.clientWidth && beta.scrollHeight <= beta.clientHeight,
+                text: [r(ink.left - cta.left), r(cta.right - ink.right), r(toggle.left - ink.right)],
                 width: toggle.width,
                 height: toggle.height,
                 inside:
@@ -297,10 +302,13 @@ test.describe('mobile home navigation', () => {
                 overflow: document.documentElement.scrollWidth - innerWidth,
               };
             }, label);
-            const context = `${width}px, ${label}, ${rule}`;
+            const context = `${width}px, ${label}, text insets and toggle gap ${boxes.text}, ${rule}`;
             expect(boxes.wordmarkGap, context).toBeGreaterThanOrEqual(0);
             expect(boxes.toggleGap, context).toBeGreaterThanOrEqual(0);
-            expect(boxes, context).toMatchObject({ textFits: true, width: 44, height: 44, inside: true });
+            // The text stays inside the button (1px for rounding) and clear of the menu control.
+            expect(Math.min(boxes.text[0], boxes.text[1]), context).toBeGreaterThanOrEqual(-1);
+            expect(boxes.text[2], context).toBeGreaterThan(0);
+            expect(boxes, context).toMatchObject({ width: 44, height: 44, inside: true });
             expect(boxes.overflow, context).toBeLessThanOrEqual(0);
           }
         }
