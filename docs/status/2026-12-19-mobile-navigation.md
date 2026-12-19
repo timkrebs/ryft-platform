@@ -1,6 +1,6 @@
 ## Mobile navigation and browser icons (2026-12-19, web D39)
 
-- **PR.** `web/mobile-navigation` into `main`.
+- **PR.** #440 (`web/mobile-navigation` into `main`).
 - **Done.** The English and German Direction homes have a single sticky row, a dark menu and a shorter
   portrait hero. The website and science guide reference versioned icons from the default iOS artwork.
   The app pin, policy, hosting rules and CSP are unchanged.
@@ -13,5 +13,6 @@
   and 632 responsive layout checks. Go vet, Go tests,
   `make lint` and `make cloudrun-check` passed.
 - **Open.** Verify on a physical iPhone. The local API and ingest services were unavailable for backend smoke.
+  Below 960px on both homes, Escape leaves the menu open and Back after closing it reopens it.
 - **Deploy.** No manual commands. Merging to main runs the site job in `deploy.yml`, including live checks.
   No migration or infrastructure change.
