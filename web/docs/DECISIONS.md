@@ -1270,11 +1270,14 @@ cached the old `/de` 301 (`max-age=3600`) reach `/` for up to an hour after the 
 
 ## D39 — A single mobile navigation row and the default iOS icon (2026-12-19)
 
-The Direction homes keep the wordmark, beta link and a 44px menu control in a 56px sticky bar below
-760px. Other Direction pages switch at 960px. The dark menu holds the existing links and any available
-language switch. The panel scrolls on short screens and fades in only when motion is enabled. The shorter
-portrait cover brings the timeline and the original Today picture up with the headline. The photo stays
-full bleed and section links clear the bar by 16px.
+Below 960px, every Direction page keeps the wordmark, beta link and a 44px menu control in a 56px
+sticky bar. The dark menu holds the existing links and any available language switch. The panel scrolls
+on short screens and fades in only when motion is enabled. At 960px and above, the homes use a grid to
+center the links and reserve space for the language and beta controls. This keeps FAQ clear of the
+language switch when readers increase German text spacing or use a wider font.
+
+The home hero still switches at 760px. The shorter portrait cover brings the timeline and the original
+Today picture up with the headline. The photo stays full bleed and section links clear the bar by 16px.
 
 A native auto popover stays open after a same-document jump in Chrome. On the homes the menu therefore
 uses the URL fragment. Opening it targets `#menu`, closing it targets `#navigation`, and choosing `#how`

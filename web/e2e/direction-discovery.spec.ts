@@ -30,7 +30,7 @@ for (const [path, alternate] of [
 }
 
 for (const path of ['/', '/de']) {
-  for (const width of [320, 390, 402, 412, 430, 759, 760, 768, 1024, 1440]) {
+  for (const width of [320, 390, 402, 412, 430, 759, 760, 768, 959, 960, 1024, 1440]) {
     test(`sticky photo navigation at ${path}, ${width}px`, async ({ page, isMobile }, info) => {
       test.skip(isMobile, 'Explicit sizes cover narrow and wide layouts.');
       await page.setViewportSize({ width, height: 844 });
@@ -44,7 +44,7 @@ for (const path of ['/', '/de']) {
       const language = nav.locator('[hreflang]');
       const links = nav.locator('.dx-nav-links a');
       await expect(header).toHaveCSS('position', 'sticky');
-      const mobile = width < 760;
+      const mobile = width < 960;
       const blur = await nav.evaluate(
         (el, narrow) => getComputedStyle(el, narrow ? '::before' : null).backdropFilter,
         mobile,
@@ -68,7 +68,7 @@ for (const path of ['/', '/de']) {
       const bar = (await nav.boundingBox())!;
       expect(bar.x).toBeGreaterThanOrEqual(12);
       expect(bar.x + bar.width / 2).toBeCloseTo(width / 2, 0);
-      expect(bar.y).toBe(width < 760 ? 12 : 20);
+      expect(bar.y).toBe(width < 960 ? 12 : 20);
       expect(bar.height).toBe(mobile ? 56 : 68);
       const bottom = bar.y + bar.height;
       // The Today heading sits about one fifth down the supplied device composite.
@@ -228,39 +228,56 @@ test('German navigation stays inside the bar with larger text and custom spacing
   await page.goto('/de');
   const nav = page.locator('.dx-nav');
 
-  for (const width of [320, 360, 390, 760]) {
-    await page.setViewportSize({ width, height: 812 });
-    await expect(nav.getByRole('link')).toHaveCount(width < 760 ? 3 : 6);
-    for (const rule of [
-      '.dx-nav * { letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important }',
-      '.dx-nav a { font-size: 125% !important }',
-    ]) {
-      const result = await nav.evaluate((bar, css) => {
-        const sheet = document.styleSheets[0];
-        const index = sheet.insertRule(css, sheet.cssRules.length);
-        try {
-          const bounds = bar.getBoundingClientRect();
-          const boxes = Array.from(bar.querySelectorAll('a'), (link) => link.getBoundingClientRect()).filter(
-            (box) => box.width,
-          );
-          const inside = boxes.every(
-            (box) =>
-              box.left >= bounds.left &&
-              box.right <= bounds.right &&
-              box.top >= bounds.top &&
-              box.bottom <= bounds.bottom,
-          );
-          const overlap = boxes.some((a, i) =>
-            boxes
-              .slice(i + 1)
-              .some((b) => a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top),
-          );
-          return { inside, overlap, overflow: document.documentElement.scrollWidth - innerWidth };
-        } finally {
-          sheet.deleteRule(index);
-        }
-      }, rule);
-      expect(result, `${width}px, ${rule}`).toEqual({ inside: true, overlap: false, overflow: 0 });
+  const spacing =
+    'letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important';
+  for (const open of [false, true]) {
+    await nav.evaluate((bar, active) => {
+      bar.toggleAttribute('data-beta-open', active);
+      bar.querySelector('.dx-button')!.textContent = active ? 'Beta beitreten' : 'Beta-Infos';
+    }, open);
+    for (const width of [320, 360, 390, 402, 760, 800, 860, 959, 960, 1024, 1120, 1200, 1440]) {
+      await page.setViewportSize({ width, height: 812 });
+      await expect(nav.getByRole('link')).toHaveCount(width < 960 ? 3 : 6);
+      for (const rule of [
+        `.dx-nav * { ${spacing} }`,
+        '.dx-nav a { font-size: 125% !important }',
+        `.dx-nav * { font-family: Verdana, sans-serif !important; ${spacing} }`,
+        `.dx-nav * { font-family: Verdana, sans-serif !important; font-size-adjust: .6 !important; ${spacing} }`,
+      ]) {
+        const result = await nav.evaluate((bar, css) => {
+          const sheet = document.styleSheets[0];
+          const index = sheet.insertRule(css, sheet.cssRules.length);
+          try {
+            const bounds = bar.getBoundingClientRect();
+            const boxes = Array.from(bar.querySelectorAll('a'), (link) =>
+              link.getBoundingClientRect(),
+            ).filter((box) => box.width);
+            const inside = boxes.every(
+              (box) =>
+                box.left >= bounds.left &&
+                box.right <= bounds.right &&
+                box.top >= bounds.top &&
+                box.bottom <= bounds.bottom,
+            );
+            const overlap = boxes.some((a, i) =>
+              boxes
+                .slice(i + 1)
+                .some((b) => a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top),
+            );
+            const centered =
+              boxes.length === 3 || Math.abs((boxes[1].left + boxes[3].right) / 2 - innerWidth / 2) < 0.5;
+            return { inside, overlap, centered, overflow: document.documentElement.scrollWidth - innerWidth };
+          } finally {
+            sheet.deleteRule(index);
+          }
+        }, rule);
+        expect(result, `beta open=${open}, ${width}px, ${rule}`).toEqual({
+          inside: true,
+          overlap: false,
+          centered: true,
+          overflow: 0,
+        });
+      }
     }
   }
 });

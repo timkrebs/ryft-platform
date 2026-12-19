@@ -328,19 +328,19 @@ describe('direction.css: the glass bar, focus, motion', () => {
     ]);
   });
 
-  it('keeps the 760px hero breakpoint local to the landing bar', () => {
+  it('switches all navigation at 960px independently of the 760px hero', () => {
     const queries = [...CSS.matchAll(/@media\s*([^{]+)\{/g)].map((m) => m[1]!.trim());
     expect(new Set(queries)).toEqual(
       new Set([
         '(min-width: 960px)',
-        '(min-width: 760px)',
         '(width < 960px)',
-        '(width < 760px)',
-        '(760px <= width < 1120px)',
+        '(960px <= width < 1200px)',
         '(prefers-reduced-motion: no-preference)',
       ]),
     );
-    const landing = blockAfter(CSS, /@media \(min-width: 760px\)\s*\{/);
+    const landing = blockAfter(CSS, /@media \(960px <= width < 1200px\)\s*\{/);
+    const wide = RULES.find((r) => r.selector === '.dl-page .dx-nav-links' && r.decls.has('position'));
+    expect(wide?.decls.get('position')).toBe('static');
     for (const { selector } of rules(landing)) expect(selector).toContain('.dl-page');
   });
 });

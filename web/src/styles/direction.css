@@ -8,7 +8,7 @@
  *    (Pure on Carbon).
  *  - Type is `var(--direction-type-*)` only (direction-type.css). The `--dx-*` names below only pick the
  *    desktop or the mobile value of one of those at the breakpoint.
- *  - The shared shell switches at 960px. The landing bar follows its hero at 760px.
+ *  - The shell switches at 960px on all pages, independently of the hero.
  *  - The radii, gaps and widths are the handover's numbers (Tokens and type, Subpages → Shared parts).
  *  - Only the open menu fades in, with motion enabled. Every link, button and summary has a
  *    visible :focus-visible outline.
@@ -193,7 +193,7 @@
   }
 
   /* Put the blur on the tint so the fixed fragment targets use the viewport. */
-  @media (width < 760px) {
+  @media (width < 960px) {
     .dl-page .dx-nav {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
@@ -925,7 +925,7 @@
   text-underline-offset: 5px;
 }
 
-@media (min-width: 760px) {
+@media (min-width: 960px) {
   .direction:has(.dl-page) {
     --dl-nav-top: calc(20px + env(safe-area-inset-top, 0px));
     --dl-bar-height: 68px;
@@ -943,8 +943,27 @@
     width: clamp(80px, 6.5vw, 92px);
   }
 
+  /* Equal side columns keep the links centered. The language and beta controls
+     share the right side, with the language target aligned to the button. */
+  .dl-page .dx-nav {
+    display: grid;
+    grid-template-columns: 31% 38% 1fr auto;
+    gap: 0;
+  }
+
   .dl-page .dx-nav-links {
-    max-width: calc(100% - 2 * clamp(185px, 24vw, 240px));
+    position: static;
+    width: 100%;
+    gap: clamp(4px, 8vw - 80px, 22px);
+  }
+
+  .dl-page .dx-nav-links a {
+    padding-inline: clamp(6px, 4vw - 34px, 16px);
+  }
+
+  .dl-page .dx-language {
+    justify-self: end;
+    margin-right: 12px;
   }
 
   .dl-page .dx-nav .dx-button-small {
@@ -963,20 +982,16 @@
   outline-offset: -4px;
 }
 
-/* Mobile navigation. The homes reach the wide layout with the photo at 760px,
-   the rest with the shared shell at 960px. */
+/* Mobile navigation */
 @media (width < 960px) {
   .direction:not(:has(.dl-page)) {
     scroll-padding-top: calc(var(--dx-nav-top) + var(--dx-nav-height) + 16px);
   }
 
   .dx-nav-wrap {
+    container: mobile-nav / inline-size;
     --dx-panel-top: calc(var(--dx-nav-top) + var(--dx-nav-height) + 8px);
     --dx-panel-width: calc(100% - 2 * var(--dx-margin));
-  }
-
-  .dx-nav-wrap:has(button) {
-    container: mobile-nav / inline-size;
   }
 }
 
@@ -1137,15 +1152,21 @@
   }
 }
 
-@media (width < 760px) {
+@media (width < 960px) {
   .dl-page > .dx-nav-wrap {
-    container: mobile-nav / inline-size;
     --dx-panel-top: calc(var(--dl-nav-height) + 8px);
     --dx-panel-width: min(100% - 24px, 540px);
   }
 
   .dl-page .dx-nav {
     padding-right: 56px;
+  }
+
+  .dl-page .dx-nav .dx-button-small {
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+    text-align: center;
   }
 
   .dl-page .dx-menu-toggle {
@@ -1155,24 +1176,10 @@
   }
 }
 
-/* Leave room for "Beta beitreten" with larger text at the tablet breakpoint. */
-@media (760px <= width < 1120px) {
-  .dl-page .dx-nav[data-beta-open]:lang(de),
-  .dl-page .dx-nav[data-beta-open]:lang(de) .dx-nav-links a,
-  .dl-page .dx-nav[data-beta-open]:lang(de) .dx-button {
+@media (960px <= width < 1200px) {
+  .dl-page .dx-nav,
+  .dl-page .dx-nav-links a,
+  .dl-page .dx-nav .dx-button-small {
     font-size: var(--direction-type-label-size);
-  }
-
-  .dl-page .dx-nav[data-beta-open]:lang(de) .dx-nav-links {
-    max-width: calc(100% - 2 * clamp(205px, 27vw, 260px));
-    gap: clamp(0px, 7vw - 64px, 22px);
-  }
-
-  .dl-page .dx-nav[data-beta-open]:lang(de) .dx-nav-links a {
-    padding-inline: clamp(6px, 5vw - 32px, 16px);
-  }
-
-  .dl-page .dx-nav[data-beta-open]:lang(de) .dx-button {
-    padding-inline: clamp(7px, 7vw - 48px, 22px);
   }
 }
