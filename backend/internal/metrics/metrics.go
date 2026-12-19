@@ -202,8 +202,26 @@ var (
 	}, []string{"reason", "service"})
 	Consents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_consents_total",
-		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded).",
+		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded), erasure_pending (a grant or a withdrawal answered 503 because the erasure after the last withdrawal could not finish, or still held the account's locks for more than two seconds; nothing recorded, D442).",
 	}, []string{"action"})
+	// HealthErasures counts the runs of the automatic erasure after a withdrawal (D442), by what started it
+	// (trigger: withdrawal, grant, tick) and how it ended (result: ok = erased, nothing = no pending job left,
+	// error = failed and rolled back, retried by the tick, busy = another erasure ran on the request path of this
+	// instance, so the job was left to the tick).
+	HealthErasures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_health_erasures_total",
+		Help: "Runs of the automatic health-data erasure after a withdrawal by trigger (withdrawal, grant, tick) and result (ok, nothing, error, busy).",
+	}, []string{"trigger", "result"})
+	// HealthErasurePending is the number of accounts whose erasure after a withdrawal has not run yet, and
+	// HealthErasureOldestSeconds how long the oldest one has been due; both are set by the tick's step.
+	HealthErasurePending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ryft_health_erasure_pending",
+		Help: "Accounts whose health-data erasure after a withdrawal is pending, set by the tick step health data erasure.",
+	})
+	HealthErasureOldestSeconds = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ryft_health_erasure_oldest_seconds",
+		Help: "How long the oldest pending health-data erasure has been due, 0 when none is pending.",
+	})
 	InviteRedemptions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_invite_redemptions_total",
 		Help: "POST /v1/me/invite: ok (a use spent), already (the account had access), invalid.",

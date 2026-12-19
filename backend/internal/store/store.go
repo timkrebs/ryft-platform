@@ -558,12 +558,34 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 // baseline by hand, makes it the baseline in use. changed says whether the
 // baseline in use moved (its days then need rescoring).
 func (s *Store) SetLearnedBase(ctx context.Context, id uuid.UUID, minutes int) (changed bool, err error) {
-	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
-		UPDATE users u SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
-		  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
-		  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'learned' END
-		FROM old WHERE u.id=$1
-		RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, minutes).Scan(&changed)
+	return s.SetLearnedBaseUnder(ctx, id, minutes, nil)
+}
+
+// SetLearnedBaseUnder is SetLearnedBase under the account's apply lock, the lock a withdrawal, a grant and the erasure
+// of health data take, so a pass that computed the estimate before the erasure cannot write it back after. With a grant
+// (the consent that admitted the pass) it also reads the current consent under the lock and, unless that grant is
+// still current, writes nothing: ErrConsentChanged. A nil grant (the consent check off) rechecks nothing.
+func (s *Store) SetLearnedBaseUnder(ctx context.Context, id uuid.UUID, minutes int, grant *model.Consent) (changed bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		changed = false
+		if grant != nil {
+			current, err := consentUnderLock(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if !sameGrant(current, grant) {
+				return ErrConsentChanged
+			}
+		} else if _, err := tx.Exec(ctx, lockApply, id); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
+			UPDATE users u SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
+			  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
+			  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'learned' END
+			FROM old WHERE u.id=$1
+			RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, minutes).Scan(&changed)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	}
@@ -643,7 +665,7 @@ func (s *Store) ReconcileSleepBase(ctx context.Context, id uuid.UUID, r BaseReco
 		if r.Grant != nil && !sameGrant(current, r.Grant) {
 			return ErrConsentChanged
 		}
-		// The row lock also orders this with the weekly estimate (SetLearnedBase), which takes no lockApply.
+		// The row lock also orders this with the weekly estimate (SetLearnedBaseUnder), which takes lockApply too.
 		var m, o *string
 		err = tx.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users
 			WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&m, &o)
