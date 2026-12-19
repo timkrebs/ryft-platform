@@ -13,5 +13,6 @@
   and 632 responsive layout checks. Go vet, Go tests,
   `make lint` and `make cloudrun-check` passed.
 - **Open.** Verify on a physical iPhone. The local API and ingest services were unavailable for backend smoke.
+  Below 760px on both homes, Escape leaves the menu open and Back after closing it reopens it.
 - **Deploy.** No manual commands. Merging to main runs the site job in `deploy.yml`, including live checks.
   No migration or infrastructure change.

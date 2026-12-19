@@ -1278,9 +1278,11 @@ full bleed and section links clear the bar by 16px.
 
 A native auto popover stays open after a same-document jump in Chrome. On the homes the menu therefore
 uses the URL fragment. Opening it targets `#menu`, closing it targets `#navigation`, and choosing `#how`
-or `#faq` closes it in the same tap. The two fixed targets preserve scroll position. This adds browser
-history entries. Use the close link or tap below the bar to dismiss it. Subpages use a native auto
-popover with Escape and light dismissal, with fragment links as a fallback where popovers are unavailable.
+or `#faq` closes it in the same tap. The two fixed targets preserve scroll position and add browser
+history entries. On the homes below 760px, Escape leaves the menu open and Back after closing it reopens
+it. Tabbing past the close link moves focus into the page and leaves the menu open. Use the close link or
+tap outside the panel to dismiss it. Subpages use a native auto popover with Escape and light dismissal,
+with fragment links as a fallback where popovers are unavailable.
 Both layouts share a single set of destination links. The marketing CSP and static export stay unchanged.
 
 The browser icons now come from the default iOS artwork in

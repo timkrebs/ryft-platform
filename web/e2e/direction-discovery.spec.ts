@@ -224,6 +224,91 @@ for (const path of ['/', '/de']) {
   }
 }
 
+test.describe('mobile home navigation', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' });
+
+  for (const path of ['/', '/de']) {
+    test(`outside taps dismiss the menu and the bar links stay tappable at ${path}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(path);
+      const nav = page.locator('.dx-nav');
+      const menu = nav.locator('#menu');
+      const toggle = nav.locator('#navigation');
+      await toggle.tap();
+      await expect(menu).toBeVisible();
+      for (const link of [
+        nav.locator('.dx-nav-home'),
+        nav.locator('.dx-button'),
+        nav.locator('.dx-menu-close'),
+        menu.locator('a').first(),
+      ]) {
+        const hit = await link.evaluate((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        });
+        expect(hit, link.toString()).toBe(true);
+      }
+      await page.touchscreen.tap(2, 30);
+      await expect(menu).toBeHidden();
+      await toggle.tap();
+      await expect(menu).toBeVisible();
+      await page.touchscreen.tap(195, 4);
+      await expect(menu).toBeHidden();
+      await toggle.tap();
+      await expect(menu).toBeVisible();
+      await page.touchscreen.tap(195, 800);
+      await expect(menu).toBeHidden();
+    });
+
+    test(`the beta label fits between the wordmark and menu control at ${path}`, async ({ page }) => {
+      await page.goto(path);
+      const nav = page.locator('.dx-nav');
+      const current = await nav.locator('.dx-button').innerText();
+      // The link token is in px, so also enlarge the text itself and apply custom spacing.
+      for (const rule of [
+        ':root { font-size: 100% !important }',
+        ':root { font-size: 125% !important }',
+        '.dx-nav .dx-button { font-size: 1rem !important; letter-spacing: .12em; word-spacing: .16em }',
+      ]) {
+        await page.evaluate((css) => {
+          const sheet = document.styleSheets[0];
+          sheet.insertRule(css, sheet.cssRules.length);
+        }, rule);
+        for (const width of [320, 360, 390, 430]) {
+          await page.setViewportSize({ width, height: 844 });
+          for (const label of [current, 'Beta beitreten']) {
+            const boxes = await nav.evaluate((bar, text) => {
+              const beta = bar.querySelector('.dx-button')!;
+              beta.textContent = text;
+              const home = bar.querySelector('.dx-nav-home')!.getBoundingClientRect();
+              const cta = beta.getBoundingClientRect();
+              const toggle = bar.querySelector('#navigation')!.getBoundingClientRect();
+              return {
+                wordmarkGap: cta.left - home.right,
+                toggleGap: toggle.left - cta.right,
+                textFits: beta.scrollWidth <= beta.clientWidth && beta.scrollHeight <= beta.clientHeight,
+                width: toggle.width,
+                height: toggle.height,
+                inside:
+                  toggle.left >= 0 &&
+                  toggle.top >= 0 &&
+                  toggle.right <= innerWidth &&
+                  toggle.bottom <= innerHeight,
+                overflow: document.documentElement.scrollWidth - innerWidth,
+              };
+            }, label);
+            const context = `${width}px, ${label}, ${rule}`;
+            expect(boxes.wordmarkGap, context).toBeGreaterThanOrEqual(0);
+            expect(boxes.toggleGap, context).toBeGreaterThanOrEqual(0);
+            expect(boxes, context).toMatchObject({ textFits: true, width: 44, height: 44, inside: true });
+            expect(boxes.overflow, context).toBeLessThanOrEqual(0);
+          }
+        }
+      }
+    });
+  }
+});
+
 test('German navigation stays inside the bar with larger text and custom spacing', async ({ page }) => {
   await page.goto('/de');
   const nav = page.locator('.dx-nav');

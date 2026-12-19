@@ -1114,7 +1114,7 @@
     display: grid;
   }
 
-  /* The close link also catches a tap in the space below the bar. */
+  /* The fallback close link also catches taps below the bar. */
   .dx-menu-close::before {
     content: '';
     position: fixed;
@@ -1146,6 +1146,33 @@
 
   .dl-page .dx-nav {
     padding-right: 56px;
+  }
+
+  /* Cover the gutters too. The panel and the two in-flow links sit above the fixed close link. */
+  .dl-page .dx-menu-close::before {
+    inset: 0;
+  }
+
+  .dl-page .dx-nav-home,
+  .dl-page .dx-nav > .dx-button {
+    z-index: 1;
+  }
+
+  .dl-page .dx-nav-home {
+    min-width: 44px;
+  }
+
+  .dl-page .dx-nav-mark {
+    min-width: 0;
+  }
+
+  /* Shrink the mark first. Reserve its 44px tap target, 10px margin and 4px gap before wrapping. */
+  .dl-page .dx-nav .dx-button-small {
+    flex: none;
+    max-width: calc(100% - 58px);
+    white-space: normal;
+    text-align: center;
+    line-height: var(--direction-type-link-line);
   }
 
   .dl-page .dx-menu-toggle {
