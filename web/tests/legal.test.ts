@@ -96,10 +96,48 @@ describe('legal content', () => {
       version: '2026-12-08',
       status: 'published',
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+    const draft = { status: 'draft', effective: null };
+    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
       version: published.version,
-      status: 'draft',
-      effective: null,
+      ...draft,
+    });
+    // The German alias shows the newest German file; while that is a draft, Hosting answers it with a 301.
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
+  });
+
+  // The next version, for the training import and drinks by NFC tag: the owner approves the wording and
+  // puts it in force. The step that does so replaces this test.
+  describe('the privacy draft for the training import and drinks by NFC tag', () => {
+    const draft = 'privacy/2026-12-22.mdx';
+
+    it.each(locales)('is a draft without an effective date in %s', (locale) => {
+      const front = { version: '2026-12-22', status: 'draft', effective: null };
+      expect(read(locale, draft).data).toMatchObject(front);
+    });
+
+    it.each(locales)('describes both features as current ones in %s', (locale) => {
+      const body = read(locale, draft).content.split(/^(?:Changed|Geändert) /m)[0];
+      expect(body).toMatch(/\*\*(?:Training import|Trainingsimport)\.\*\*/);
+      expect(body).toMatch(/\*\*(?:Drinks and NFC tags|Getränke und NFC-Tags)\.\*\*/);
+      // The owner's answers of 2026-12-17: the source app stays unnamed, and the erasure covers imports.
+      expect(body).not.toMatch(/Alpha Progression/);
+      expect(body).toMatch(/imported training and the body weight|Trainingsdaten und das Körpergewicht/);
+      expect(body).not.toMatch(/you imported training data earlier|früher Trainingsdaten importiert/);
+      expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
+    });
+
+    it.each(locales)('has no open question to the owner in %s', (locale) => {
+      expect(read(locale, draft).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
+    });
+
+    // The owner's answer of 2026-12-17: the app's export carries the drinks and the tags.
+    it('says in both languages that drinks and NFC tags are in the export file', () => {
+      expect(read('en', draft).content).toContain(
+        'Your drinks and the settings of your NFC tags (a sticker or, later, a bottle with a tag) are in the JSON file too.',
+      );
+      expect(read('de', draft).content).toContain(
+        'Deine Getränke und die Einstellungen deiner NFC-Tags (ein Sticker oder später eine Flasche mit NFC-Tag) sind ebenfalls in der JSON-Datei.',
+      );
     });
   });
 
