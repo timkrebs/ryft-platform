@@ -67,7 +67,7 @@ for (const { width, height, desktop } of WIDTHS) {
     });
 
     test(
-      desktop ? 'shows the wordmark, two links and the button' : 'shows the wordmark and the button only',
+      desktop ? 'shows the wordmark, two links and the button' : 'keeps links behind the native menu',
       async ({ page }) => {
         await page.goto(PATH);
         const nav = page.getByRole('navigation', { name: 'Main' });
@@ -79,6 +79,22 @@ for (const { width, height, desktop } of WIDTHS) {
           const link = nav.getByRole('link', { name, exact: true });
           if (desktop) await expect(link).toBeVisible();
           else await expect(link).toBeHidden();
+        }
+        const toggle = nav.getByRole('button', { name: 'Menu' });
+        if (desktop) await expect(toggle).toBeHidden();
+        else {
+          await toggle.focus();
+          await page.keyboard.press('Enter');
+          const first = nav.getByRole('link', { name: 'How it works' });
+          await expect(first).toBeVisible();
+          await page.keyboard.press('Tab');
+          await expect(first).toBeFocused();
+          await page.keyboard.press('Escape');
+          await expect(first).toBeHidden();
+          await expect(toggle).toBeFocused();
+          await toggle.click();
+          await page.mouse.click(8, 320);
+          await expect(first).toBeHidden();
         }
         // The bar: a pill (radius is half its height), 1200 wide at 1440 and 358 at 390, 64 / 56 high.
         const box = (await nav.boundingBox())!;

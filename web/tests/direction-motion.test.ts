@@ -135,6 +135,19 @@ describe('Direction motion', () => {
     // direction-pages.css (step 9) moves on its own, guarded; tests/direction-pages.test.ts holds it.
     for (const path of [...direction.filter((p) => !p.endsWith('/direction-pages.css')), ...modules]) {
       const css = readCss(path);
+      // D39 permits just the mobile menu fade. Check its guard before testing the remaining sheet.
+      if (path.endsWith('/direction.css')) {
+        css.walkAtRules('media', (rule) => {
+          if (rule.params !== '(prefers-reduced-motion: no-preference)') return;
+          rule.walkRules((child) => {
+            expect(child.selector).toBe('.dx-nav-panel:is(:popover-open, :target)');
+          });
+          rule.walkDecls((decl) => {
+            expect(['transition: opacity 140ms ease-out', 'opacity: 0']).toContain(decl.toString());
+          });
+          rule.remove();
+        });
+      }
       css.walkAtRules(motionAtRule, (rule) => expect.fail(`@${rule.name} in ${path}`));
       css.walkDecls((decl) => {
         expect(decl.prop, path).not.toMatch(animation);

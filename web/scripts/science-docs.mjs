@@ -7,6 +7,8 @@ import { createElement as el } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
+import { readRecord } from './lib/app-icon.mjs';
+import { browserIcons, favicons, touchIcon } from '../src/lib/icon-links.mjs';
 import { renderFormula } from '../src/lib/mathml.mjs';
 import en from '../messages/en.json' with { type: 'json' };
 import { guides } from '../science-docs/topics.mjs';
@@ -14,6 +16,13 @@ import { signalFigure } from '../science-docs/illustration.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const out = join(root, 'out/science/docs');
+const { icon, apple } = browserIcons(readRecord().sha256);
+const iconLink = (rel, { url, sizes, type }) =>
+  `<link rel="${rel}" href="${url}" sizes="${sizes}" type="${type}">`;
+const iconLinks = [
+  ...icon.map((png) => iconLink('icon', png)),
+  ...apple.map((png) => iconLink('apple-touch-icon', png)),
+].join('');
 const origin = 'https://docs.ryftlab.de';
 const main = 'https://ryftlab.de';
 const { data, content } = matter(await readFile(join(root, 'content/science/en.mdx'), 'utf8'));
@@ -88,7 +97,7 @@ function nav(current) {
 }
 function layout(page, toc, body) {
   const anchors = toc.map(([id, text]) => `<a href="#${id}">${text}</a>`).join('');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="white"><title>${escape(page.title)} · ryft Science</title><meta name="description" content="${escape(page.lead)}"><link rel="canonical" href="${origin}/${page.id}"><link rel="icon" href="./mark.svg?v=pixel-r" type="image/svg+xml"><link rel="stylesheet" href="./${cssFile}"></head><body>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="white"><title>${escape(page.title)} · ryft Science</title><meta name="description" content="${escape(page.lead)}"><link rel="canonical" href="${origin}/${page.id}">${iconLinks}<link rel="stylesheet" href="./${cssFile}"></head><body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="mast"><div>${wordmark}<nav aria-label="Site links"><a class="index-link" href="./topics">Topic index</a><a href="${main}/">ryft home <span aria-hidden="true">↗</span></a></nav></div></header>
   <details class="mobile-nav"><summary>Browse documentation</summary><nav aria-label="Documentation">${nav(page.id)}</nav></details>
@@ -167,9 +176,11 @@ for (const [i, page] of guides.entries()) {
 await save(cssFile, css);
 await save(
   '404.html',
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found · ryft Science</title><link rel="icon" href="/mark.svg?v=pixel-r"><link rel="stylesheet" href="/${cssFile}"></head><body><main class="not-found"><h1>Page not found</h1><p>Browse the <a href="/overview">science overview</a> or the <a href="/topics">topic index</a>.</p></main></body></html>`,
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found · ryft Science</title>${iconLinks}<link rel="stylesheet" href="/${cssFile}"></head><body><main class="not-found"><h1>Page not found</h1><p>Browse the <a href="/overview">science overview</a> or the <a href="/topics">topic index</a>.</p></main></body></html>`,
 );
-await save('mark.svg', await readFile(join(root, 'public/favicon.svg'), 'utf8'));
+for (const { name } of [...favicons, touchIcon]) {
+  await save(name, await readFile(join(root, 'public', name)));
+}
 await save('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 await save(
   'sitemap.xml',
