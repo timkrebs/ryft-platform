@@ -356,7 +356,7 @@ describe.skipIf(!built)('built site', () => {
     'terms',
     'terms/2026-11-26',
     'impressum',
-    'impressum/2026-12-11',
+    'impressum/2026-12-20',
     'support',
     'support/2026-11-26',
   ];
