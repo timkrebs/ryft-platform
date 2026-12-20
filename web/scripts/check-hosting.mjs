@@ -488,10 +488,11 @@ export async function run({
   for (const [path, cache] of [
     ['/', CACHE.pages],
     ['/privacy', CACHE.inForce],
+    ['/about', CACHE.pages],
     ['/impressum', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
-    // The German pages Hosting serves: the home ('' = /de), /beta, every permalink, the aliases of
+    // The German pages Hosting serves: the home ('' = /de), /about, /beta, every permalink, the aliases of
     // published texts.
     ...germanServed.map((path) => [`/de${path}`, CACHE.pages]),
   ]) {
@@ -511,6 +512,8 @@ export async function run({
     ['/preview', '/'],
     ['/preview/privacy', '/privacy'],
     ['/preview/de', '/de'],
+    ['/preview/about', '/about'],
+    ['/preview/de/about', '/de/about'],
     ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],

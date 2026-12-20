@@ -135,6 +135,31 @@ describe('Direction motion', () => {
     // direction-pages.css (step 9) moves on its own, guarded; tests/direction-pages.test.ts holds it.
     for (const path of [...direction.filter((p) => !p.endsWith('/direction-pages.css')), ...modules]) {
       const css = readCss(path);
+      // D40 limits About motion to the heading and photograph, with no hidden text.
+      if (path.endsWith('/direction-about.css')) {
+        const frames: string[] = [];
+        css.walkAtRules(motionAtRule, (rule) => {
+          expectGuards(rule);
+          expect(rule.name).toBe('keyframes');
+          frames.push(rule.params);
+          rule.walkDecls((decl) => expect(decl.prop).toBe('transform'));
+          rule.remove();
+        });
+        expect(frames).toEqual(['da-lift', 'da-settle']);
+        const effects: string[] = [];
+        css.walkDecls(animation, (decl) => {
+          expectGuards(decl);
+          if (decl.parent?.type !== 'rule') throw new Error(decl.toString());
+          effects.push(decl.parent.selector + ' ' + decl.toString());
+          decl.remove();
+        });
+        expect(effects).toEqual([
+          '.da-cover h1 animation: da-lift 1s cubic-bezier(0.16, 1, 0.3, 1)',
+          '.da-story img animation: da-settle linear both',
+          '.da-story img animation-timeline: view()',
+          '.da-story img animation-range: entry 0% cover 65%',
+        ]);
+      }
       // D39 permits just the mobile menu fade. Check its guard before testing the remaining sheet.
       if (path.endsWith('/direction.css')) {
         css.walkAtRules('media', (rule) => {

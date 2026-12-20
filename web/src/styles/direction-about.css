@@ -1,0 +1,276 @@
+/* Keep the shared popover and sticky row above the photograph. */
+.da-page > .dx-nav-wrap {
+  margin-block: 0 calc(-1 * var(--dx-nav-height));
+}
+.da-page .dx-nav,
+.da-page .dx-nav::before {
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+}
+.da-page .dx-nav {
+  box-shadow: none;
+}
+/* A popover has CanvasText even when it becomes display: contents on desktop. */
+.da-page .dx-nav :is(.dx-nav-panel, .dx-nav-home, .dx-nav-links a, .dx-language) {
+  color: var(--direction-pure);
+}
+.da-page .dx-nav :focus-visible,
+.da-page .da-partners a:focus-visible {
+  outline-color: var(--direction-pure);
+}
+.da-page .da-main:focus-visible {
+  outline-offset: -4px;
+  outline-color: var(--direction-pure);
+}
+.da-main {
+  --da-serif: Georgia, 'Times New Roman', serif;
+  --da-space: clamp(68px, 9vw, var(--dx-gap-section));
+  overflow-wrap: anywhere;
+  font-size: var(--dx-lead-size);
+  line-height: 1.48;
+}
+.da-main :where(h1, h2, p) {
+  margin: 0;
+  text-wrap: pretty;
+}
+.da-main :is(h1, h2) {
+  font-weight: var(--direction-type-display-weight);
+  letter-spacing: var(--direction-type-display-tracking);
+  line-height: 1.03;
+  text-wrap: balance;
+}
+.da-main h2 {
+  font-size: clamp(var(--direction-type-h2-size-mobile), 4.1vw, var(--direction-type-h2-size));
+}
+.da-main picture {
+  display: block;
+  overflow: hidden;
+}
+.da-main img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.da-cover,
+.da-partners {
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+}
+.da-cover {
+  isolation: isolate;
+  position: relative;
+  padding: clamp(304px, 88vw, 490px) 0 52px;
+}
+.da-cover picture,
+.da-cover picture::after {
+  position: absolute;
+  inset: 0;
+}
+.da-cover picture {
+  z-index: -1;
+  height: min(125vw, 700px);
+}
+.da-cover picture::after {
+  content: '';
+  background: linear-gradient(
+    to top,
+    var(--direction-carbon),
+    color-mix(in srgb, var(--direction-carbon) 72%, transparent) 28%,
+    transparent 55%
+  );
+}
+.da-cover img {
+  object-position: center top;
+}
+.da-label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--direction-type-button-small-size);
+  font-weight: var(--direction-type-button-weight);
+}
+.da-label::before,
+.da-partners h2::before {
+  content: '';
+  width: 36px;
+  height: 2px;
+  background: var(--direction-volt);
+}
+.da-partners h2::before {
+  display: block;
+  margin-bottom: 24px;
+}
+.da-cover h1 {
+  margin-block: 20px 24px;
+  font-size: clamp(36px, 11vw, 78px);
+}
+.da-cover em {
+  display: block;
+  font-family: var(--da-serif);
+  font-size: 1.15em;
+  font-weight: var(--direction-type-body-weight);
+  letter-spacing: var(--direction-type-display-tracking);
+}
+.da-cover:lang(de) em {
+  font-size: 1.03em;
+}
+.da-mission {
+  max-width: 42ch;
+}
+.da-story,
+.da-columns {
+  display: grid;
+  gap: 32px;
+}
+.da-story,
+.da-partners,
+.da-company {
+  padding-block: var(--da-space);
+}
+.da-story picture {
+  aspect-ratio: 4 / 3;
+  border-radius: var(--dx-radius-md);
+}
+.da-story h2 {
+  margin-bottom: 28px;
+}
+.da-story p + p,
+.da-story a + p,
+.da-partners p + p {
+  margin-top: 20px;
+}
+.da-story .da-note {
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+.da-main a {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 8px;
+  padding-block: 10px;
+  font-size: var(--direction-type-button-small-size);
+  font-weight: var(--direction-type-button-weight);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 5px;
+}
+.da-main a:hover {
+  text-decoration-thickness: 2px;
+}
+.da-partners h2 {
+  font-family: var(--da-serif);
+  font-weight: var(--direction-type-body-weight);
+  font-style: italic;
+  font-size: clamp(31px, 8.6vw, 60px);
+}
+.da-main .da-email {
+  font-size: clamp(var(--direction-type-card-title-size), 3vw, var(--direction-type-section-title-size));
+  letter-spacing: var(--direction-type-section-title-tracking);
+  text-decoration-color: var(--direction-volt);
+  text-underline-offset: 0.25em;
+}
+.da-email svg {
+  vertical-align: middle;
+  width: 0.86em;
+  height: 0.86em;
+  margin-inline-start: 0.4em;
+  transform: rotate(-45deg);
+}
+.da-company {
+  border-bottom: 1px solid var(--direction-inactive);
+}
+.da-company p:first-child {
+  font-weight: var(--direction-type-button-weight);
+}
+.da-company p + p {
+  margin-top: 6px;
+}
+.da-page .dx-footer {
+  margin-top: 56px;
+}
+@media (width < 760px) {
+  .da-cover:lang(de) h1 {
+    font-size: min(10.3vw, 72px);
+  }
+  .da-main .dx-container {
+    width: calc(100% - 2 * max(20px, 6vw));
+  }
+}
+@media (min-width: 760px) {
+  .da-cover {
+    display: grid;
+    align-items: end;
+    min-height: clamp(580px, 54vw, 960px);
+    padding-block: 160px clamp(64px, 7vw, 120px);
+  }
+  .da-cover picture {
+    height: auto;
+  }
+  .da-cover img {
+    object-position: 78% top;
+  }
+  .da-cover picture::after {
+    background:
+      linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--direction-carbon) 86%, transparent),
+        color-mix(in srgb, var(--direction-carbon) 64%, transparent) 42%,
+        color-mix(in srgb, var(--direction-carbon) 50%, transparent) 58%,
+        transparent 76%
+      ),
+      linear-gradient(0deg, color-mix(in srgb, var(--direction-carbon) 62%, transparent), transparent 60%);
+  }
+  .da-cover h1 {
+    font-size: clamp(48px, 6.1vw, var(--direction-type-display-size));
+    margin-block: 26px 36px;
+  }
+  .da-mission {
+    max-width: min(44vw, 42ch);
+  }
+  .da-story,
+  .da-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(40px, 7vw, 108px);
+  }
+  .da-story picture {
+    aspect-ratio: auto;
+    align-self: stretch;
+    position: relative;
+    min-height: min(40vw, 680px);
+    max-height: 680px;
+  }
+  .da-story img {
+    position: absolute;
+    inset: 0;
+    object-position: 45% center;
+  }
+  .da-story > div {
+    align-self: center;
+  }
+  .da-partners h2 {
+    font-size: clamp(32px, 4.1vw, 60px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes da-lift {
+    from {
+      transform: translateY(24px);
+    }
+  }
+  .da-cover h1 {
+    animation: da-lift 1s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @supports (animation-timeline: view()) {
+    @keyframes da-settle {
+      from {
+        transform: scale(1.06);
+      }
+    }
+    .da-story img {
+      animation: da-settle linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 65%;
+    }
+  }
+}

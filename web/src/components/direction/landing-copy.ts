@@ -22,7 +22,7 @@ export function betaCopy(open: boolean, locale: Locale = 'en') {
       ? brand(t.beta.lead)
       : locale === 'en'
         ? en.landing.betaLeadSoon
-        : 'Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig.',
+        : 'Die Beta über TestFlight ist kostenlos. Zurzeit kannst du nur mit Einladung teilnehmen. Die Plätze sind begrenzt.',
   };
 }
 
@@ -93,7 +93,7 @@ export const landingCopy = {
       ],
       [
         'When does RYFT learn my baseline?',
-        'Calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days.',
+        'Full calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days. You may see a Recovery score sooner.',
       ],
       ['What does the beta cost?', 'The beta is free.'],
     ],
@@ -173,7 +173,7 @@ export const landingCopy = {
       ],
       [
         'Ab wann kennt RYFT meine üblichen Werte?',
-        'Für die Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls.',
+        'Für die vollständige Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls. Einen Erholungswert kannst du schon vorher sehen.',
       ],
       ['Was kostet die Beta?', 'Die Teilnahme an der Beta ist kostenlos.'],
     ],

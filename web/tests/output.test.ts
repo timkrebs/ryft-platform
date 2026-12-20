@@ -348,6 +348,7 @@ describe.skipIf(!built)('built site', () => {
   // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
   // the aliases and permalinks come out of the export either way, the links only once published.
   const GERMAN = [
+    'about',
     'beta',
     'privacy',
     'privacy/2026-12-08',
@@ -380,7 +381,11 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain('<html lang="de"');
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
-      expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
+      expect(de, path).toContain(
+        'property="og:image" content="https://ryftlab.de/og/' +
+          (path === 'about' ? 'about-de' : 'en') +
+          '.png"',
+      );
       // The language link in the navigation: EN on the German page, DE on the English one once published.
       expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>EN</a>`));
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>DE</a>`);
@@ -398,6 +403,42 @@ describe.skipIf(!built)('built site', () => {
         expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${english}</loc>`);
         // A draft is not what the app asks consent to.
         expect(de, path).not.toContain('die App bittet dich um deine Einwilligung in diese Version');
+      }
+    }
+    expect(isPublishedGerman('about')).toBe(true);
+    for (const [path, lang, og] of [
+      ['about', 'en', 'en_GB'],
+      ['de/about', 'de', 'de_DE'],
+    ]) {
+      const page = readFileSync(join(OUT, path + '.html'), 'utf8');
+      const url = 'https://ryftlab.de/' + path;
+      expect(page).toContain('<html lang="' + lang + '"');
+      expect(page).toContain('rel="canonical" href="' + url + '"');
+      expect(page).toContain('property="og:url" content="' + url + '"');
+      expect(page).toContain('property="og:locale" content="' + og + '"');
+      const image = 'https://ryftlab.de/og/about-' + lang + '.png';
+      expect(page).toContain('property="og:image" content="' + image + '"');
+      expect(page).toContain('name="twitter:image" content="' + image + '"');
+      const alt =
+        lang === 'de'
+          ? 'Über RYFT – Zwei Laufende werfen lange Schatten.'
+          : 'About RYFT – Two runners cast long shadows.';
+      expect(page).toContain('property="og:image:alt" content="' + alt + '"');
+      expect(page).toContain('name="twitter:image:alt" content="' + alt + '"');
+      expect(existsSync(join(OUT, 'og/about-' + lang + '.png'))).toBe(true);
+      expect(page).not.toContain('content="noindex');
+      expect(sitemap).toContain('<loc>' + url + '</loc>');
+      for (const [locale, target] of [
+        ['en', 'about'],
+        ['de', 'de/about'],
+        ['x-default', 'about'],
+      ]) {
+        expect(page).toMatch(
+          new RegExp(
+            '<link rel="alternate" hreflang="' + locale + '" href="https://ryftlab.de/' + target + '"',
+            'i',
+          ),
+        );
       }
     }
     expect(isPublishedGerman('beta')).toBe(true);
@@ -500,12 +541,14 @@ describe.skipIf(!built)('built site', () => {
 
   it('discloses the photograph provenance in English and German on /licenses', () => {
     const page = readFileSync(join(OUT, 'licenses.html'), 'utf8');
-    expect(page).toContain(
-      '>The photographs on this website are generated with AI and show no real people.</p>',
+    expect(readFileSync(join(OUT, 'impressum.html'), 'utf8')).toContain(
+      'We use photographs from Pexels, among other sources.',
     );
-    expect(page).toContain(
-      'lang="de">Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.</p>',
+    expect(readFileSync(join(OUT, 'de/impressum.html'), 'utf8')).toContain(
+      'Wir verwenden unter anderem Fotos von Pexels.',
     );
+    expect(page).toContain('>We use photographs from Pexels, among other sources.</p>');
+    expect(page).toContain('lang="de">Wir verwenden unter anderem Fotos von Pexels.</p>');
   });
 
   it('labels the home’s beta link for the enrollment state', () => {

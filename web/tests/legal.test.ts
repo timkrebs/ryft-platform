@@ -272,8 +272,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
       'Tim Krebs',
       '+49 151 45053771',
       en
-        ? 'The photographs on this website are generated with AI and show no real people.'
-        : 'Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.',
+        ? 'We use photographs from Pexels, among other sources.'
+        : 'Wir verwenden unter anderem Fotos von Pexels.',
     ]) {
       expect(content).toContain(detail);
     }

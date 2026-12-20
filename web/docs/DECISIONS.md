@@ -1293,3 +1293,25 @@ The browser icons now come from the default iOS artwork in
 icons. The source at app commit `6bd70fbb` matches the recorded source at the web pin. The site and
 science guide use the 16, 32 and 48px PNGs and the 180px touch icon. The artwork hash versions icon URLs
 so browsers can replace the old mark. The generator and export tests cover the references and assets.
+
+## D40 — About RYFT and technology enquiries (2026-12-20)
+
+About is a static Direction page in English at `/about` and German at `/de/about`. Both appear in
+the sitemap and have their own canonical URL, reciprocal language links and localized social cards.
+English is the default. The German path registry serves About directly and keeps draft legal aliases
+pointing to English. Beta links to the localized `#partnerships` section. Current Apple Health data
+sharing and planned direct connections are described separately. The contact is a mail link.
+
+The fourth destination shares the same desktop grid on homes and subpages. At 960px and above the
+link group stays centered while the language control and beta button have their own columns. This
+prevents enlarged German text from intercepting a click on the language switch. Smaller screens
+keep the home fragment menu and the native subpage popover from D39.
+
+The cover uses Pexels 5036843 and the strength photograph uses Pexels 841131. The mobile cover has
+a separate crop. Both photographs use local AVIF and WebP files. Run `node scripts/about-og.mjs`
+from `web/` to regenerate the two About cards. Only the heading and strength photograph move, and
+only when the reader allows motion. Both pages use the existing Lighthouse budgets and marketing CSP.
+
+The owner-approved Pexels credit replaces only the last sentence of each imprint and appears in both
+languages on Licences. The registry and effective date changes belong to #441, which must land first.
+The German draft status, privacy version and beta configuration stay unchanged.
