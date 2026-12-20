@@ -360,13 +360,15 @@ describe.skipIf(!built)('built site', () => {
     'support',
     'support/2026-11-26',
   ];
+  /** The draft banner of a legal page (Documents.tsx, the Direction layout since #439). */
+  const DRAFT_BANNER = 'id="dd-draft-label"';
   /**
    * The English page of a German path: a single document's permalink pairs with its alias, and so does a
    * version that is still a draft in English (nothing links a draft).
    */
   const englishOf = (path: string) =>
     /^(?:privacy|terms)\//.test(path) &&
-    !readFileSync(join(OUT, `${path}.html`), 'utf8').includes('id="draft-title"')
+    !readFileSync(join(OUT, `${path}.html`), 'utf8').includes(DRAFT_BANNER)
       ? path
       : path.split('/')[0];
   const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
@@ -443,7 +445,7 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('Version 2026-12-17');
       expect(page).toContain('In force since 16 December 2026');
       expect(page).toContain('the app asks for your consent to this version');
-      expect(page).not.toContain('id="draft-title"');
+      expect(page).not.toContain(DRAFT_BANNER);
       expect(page).not.toContain('noindex');
       expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
       expect(page).toContain('href="/privacy/2026-12-08"');
@@ -466,7 +468,7 @@ describe.skipIf(!built)('built site', () => {
     const own = [join(OUT, `${draft}.html`), join(OUT, `de${draft}.html`)];
     const page = readFileSync(own[0], 'utf8');
     expect(page).toMatch(/<meta name="robots" content="noindex/);
-    expect(page).toContain('id="draft-title"');
+    expect(page).toContain(DRAFT_BANNER);
     expect(page).not.toContain('In force since');
     expect(html.filter((f) => !own.includes(f) && readFileSync(f, 'utf8').includes(draft))).toEqual([]);
     expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain(draft);
