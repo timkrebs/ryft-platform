@@ -39,6 +39,7 @@ test.describe('routes the app depends on', () => {
     return !existsSync(file) || matter(readFileSync(file, 'utf8')).data.status !== 'published';
   };
   const english = (path: string) => {
+    if (path === '') return '/'; // the German home's English page (web D38)
     if (englishPrivacyDraft(path)) return '/privacy';
     return /^\/(?:privacy|terms)\//.test(path) ? path : `/${path.split('/')[1]}`;
   };
@@ -49,16 +50,22 @@ test.describe('routes the app depends on', () => {
       expect(res?.headers()['cache-control']).toBe('public, max-age=300');
       expect(res?.headers()['content-security-policy']).toContain("script-src 'none';");
       await expect(page.locator('html')).toHaveAttribute('lang', 'de');
-      // Every German page links to its English page, a draft included.
-      const other = page.getByRole('link', { name: 'English', exact: true });
+      // Every German page links to its English page, a draft included (the navigation's EN link).
+      const menu = page.locator('.dx-menu-toggle:visible');
+      if (await menu.count()) await menu.click();
+      const other = page.getByRole('link', { name: 'EN – English', exact: true });
       await expect(other).toHaveAttribute('href', english(path));
       await expect(other).toHaveAttribute('hreflang', 'en');
       await expect(other).toHaveAttribute('lang', 'en');
       await other.click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      if (await menu.count()) await menu.click();
       // The way back exists only for a published German page; a draft is not linked.
-      const german = page.getByRole('link', { name: 'Deutsch', exact: true });
-      if (germanPublished.includes(english(path))) {
-        await expect(german).toHaveAttribute('href', `/de${english(path)}`);
+      const german = page.getByRole('link', { name: 'DE – Deutsch', exact: true });
+      // The English home `/` pairs with the German home ('' below /de).
+      const back = english(path) === '/' ? '' : english(path);
+      if (germanPublished.includes(back)) {
+        await expect(german).toHaveAttribute('href', `/de${back}`);
         await expect(german).toHaveAttribute('hreflang', 'de');
         await expect(german).toHaveAttribute('lang', 'de');
       } else {
@@ -79,7 +86,6 @@ test.describe('routes the app depends on', () => {
   }
   test('the old German URLs redirect to the English page', async ({ request, baseURL }) => {
     for (const [from, to] of [
-      ['/de', '/'],
       ['/de/science', '/science'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
@@ -94,12 +100,15 @@ test.describe('routes the app depends on', () => {
       expect.soft(res.status(), from).toBe(301);
       expect.soft(sitePath(baseURL!, res.headers()['location']), from).toBe(to);
     }
-    // Followed to the end, every old link lands on an English page.
-    for (const from of ['/de/', '/de/science/', '/de/licenses']) {
+    // Followed to the end, every old link lands on an English page; /de/ lands on the German home.
+    for (const from of ['/de/science/', '/de/licenses']) {
       const res = await request.get(from);
       expect(res.status(), from).toBe(200);
       expect(new URL(res.url()).pathname, from).not.toMatch(/^\/de/);
     }
+    const home = await request.get('/de/');
+    expect(home.status()).toBe(200);
+    expect(new URL(home.url()).pathname).toBe('/de');
   });
 
   // The /de rule builds Location from a capture, like the trailing-slash rule: nothing under /de/
@@ -150,10 +159,10 @@ test.describe('routes the app depends on', () => {
     '/invite/RYFT7Q2K',
     '/auth/callback',
   ]) {
-    test(`${path} shows "Open this in ryft"`, async ({ request }) => {
+    test(`${path} shows "Open this in RYFT"`, async ({ request }) => {
       const res = await request.get(path, { maxRedirects: 0 });
       expect(res.status()).toBe(200);
-      expect(await res.text()).toContain('Open this in ryft');
+      expect(await res.text()).toContain('Open this in RYFT');
       expect(res.headers()['cache-control']).toBe('no-store');
     });
   }
@@ -164,15 +173,15 @@ test.describe('routes the app depends on', () => {
     expect(res?.status()).toBe(200);
     expect(res?.headers()['cache-control']).toBe('no-store');
     expect(res?.headers()['referrer-policy']).toBe('no-referrer');
-    await expect(page.getByText('This is a ryft NFC tag for drinks.', { exact: false })).toBeVisible();
-    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein ryft-NFC-Tag für Getränke.');
+    await expect(page.getByText('This is a RYFT NFC tag for drinks.', { exact: false })).toBeVisible();
+    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein RYFT-NFC-Tag für Getränke.');
     expect(await page.locator('script').count()).toBe(0);
     expect(await page.content()).not.toContain(id);
   });
 
   test('an auth callback with tokens runs no script that reads them', async ({ page }) => {
     await page.goto('/auth/callback?code=abc#access_token=secret&refresh_token=secret');
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Open this in ryft');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Open this in RYFT');
     // No script at all (web D20), so nothing on the page can read them.
     expect(await page.locator('script').count()).toBe(0);
     expect(await page.locator('a[href*="secret"]').count()).toBe(0);

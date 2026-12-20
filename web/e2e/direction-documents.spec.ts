@@ -70,7 +70,11 @@ for (const { path, locale } of PAGES) {
         expect(headers['content-security-policy']).not.toContain('unsafe-inline');
         expect(headers['set-cookie']).toBeUndefined();
         await expect(page.locator('html')).toHaveAttribute('lang', locale);
-        await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+        // A draft is noindex (and says so in its banner); a published text is indexable (web D38).
+        const robots = page.locator('meta[name="robots"]');
+        if (await page.locator('.dd-draft').count())
+          await expect(robots).toHaveAttribute('content', /noindex/);
+        else await expect(robots).toHaveCount(0);
         await expect(page.locator('script, form')).toHaveCount(0);
 
         await page.keyboard.press('Tab');

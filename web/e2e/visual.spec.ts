@@ -80,7 +80,7 @@ for (const [name, path, status] of SHOTS) {
         const parts: [string, string][] = [
           ['hero', 'main > :first-child'],
           ['scores', '#scores'],
-          ['features', '#features'],
+          ['how', '#how'],
         ];
         for (const [part, selector] of parts) {
           const detail = `home-${part}-${scheme}-${info.project.name}.jpg`;

@@ -127,6 +127,25 @@ describe('legal content', () => {
       expect(read('de', 'support.mdx').content).toContain(scope);
     });
 
+    // RYFT Lab is in the commercial register (owner, 2026-12-20: HRB 36005): section 1 names the company
+    // without "i. G." and the change note says so. The note on 2026-12-17 keeps the name it recorded.
+    it.each(locales)('names the registered company as the controller in %s', (locale) => {
+      const en = locale === 'en';
+      const { content } = read(locale, text);
+      const controller = content.split('\n## 1. ')[1].split('\n## ')[0];
+      expect(controller).toContain('RYFT Lab UG (haftungsbeschränkt), Feldwieser Straße 52');
+      expect(controller).not.toContain('i. G.');
+      const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const note = (version: string) =>
+        content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
+      expect(note('2026-12-22')).toContain(
+        en
+          ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
+          : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
+      );
+      expect(note('2026-12-17')).toContain('RYFT Lab UG (haftungsbeschränkt) i. G.');
+    });
+
     // A text with an open question must not go live.
     it.each(locales)('has no open question to the owner in %s', (locale) => {
       expect(read(locale, text).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
@@ -287,15 +306,30 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  const company = 'RYFT Lab UG (haftungsbeschränkt) i. G.';
+  // The company is in the commercial register since December 2026 (HRB 36005): the imprint and privacy
+  // 2026-12-22 name it without "i. G."; the change note on 2026-12-17 keeps the name that version recorded.
+  const company = 'RYFT Lab UG (haftungsbeschränkt)';
+  const companyInFormation = `${company} i. G.`;
+  const register = en
+    ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
+    : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
   const { content: draft } = read(locale, 'privacy/2026-12-22.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
-  it('identifies the provider and credits the photographs in the December 11 imprint', () => {
+  it('identifies the registered provider and credits the photographs in the December 20 imprint', () => {
     const { content, data } = read(locale, 'impressum.mdx');
-    expect(data.version).toBe('2026-12-11');
+    expect(data.version).toBe('2026-12-20');
+    const provider = content.split(`\n## ${en ? 'Provider' : 'Anbieter'}\n`)[1].split('\n## ')[0];
+    expect(provider).toContain(`${company}<br />`);
+    expect(provider).not.toContain('i. G.');
+    // The register line follows the representative, in the provider section.
+    expect(provider.indexOf(register)).toBeGreaterThan(
+      provider.indexOf(en ? 'Represented by' : 'Vertreten durch'),
+    );
+    expect(content.match(/HRB 36005/g)).toHaveLength(1);
     for (const detail of [
       company,
+      register,
       'Feldwieser Straße 52',
       '83236 Übersee',
       'Tim Krebs',
@@ -306,7 +340,6 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     ]) {
       expect(content).toContain(detail);
     }
-    expect(content).not.toMatch(/HRB|Handelsregister|Amtsgericht/);
     expect(content.match(/TODO\(user\)/g) ?? []).toHaveLength(en ? 0 : 1);
     if (!en) expect(content).toContain('<Todo>TODO(user): Welche Sprachfassung verbindlich ist');
     expect(content).not.toContain(en ? 'on request' : 'auf Anfrage');
@@ -314,7 +347,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('names the controller and discloses the absence of a data protection officer', () => {
     const controller = section(draft, 1);
-    expect(controller).toContain(company);
+    expect(controller).toContain(`${company},`);
+    expect(controller).not.toContain('i. G.');
     expect(controller).toContain(
       en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
     );
@@ -383,7 +417,7 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     const note = section(draft, 13)
       .split('\n\n')
       .find((p) => p.startsWith(prefix));
-    expect(note).toContain(company);
+    expect(note).toContain(companyInFormation);
     expect(note).toContain('Art. 19');
     expect(note).toContain('Art. 21');
   });

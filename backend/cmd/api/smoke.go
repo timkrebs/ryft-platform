@@ -30,6 +30,7 @@ var smokeRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/v1/config"},
 	{http.MethodGet, "/v1/model"},
 	{http.MethodGet, "/v1/me/connections"},
+	{http.MethodGet, "/v1/me/sync"},
 	{http.MethodGet, "/v1/days"},
 	{http.MethodGet, "/v1/days/{day}"},
 }

@@ -12,6 +12,7 @@
 // admin bundle (src/admin, web D15), the one script left (the theme scripts went with the
 // light palette, web D20). scripts/firebase-json.mjs hashes it into the admin page's CSP; every
 // other page runs no script (script-src 'none').
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { inlineScripts, stripRuntime } from './lib/html.mjs';
@@ -27,6 +28,30 @@ if (!existsSync(OUT)) {
 const PUBLIC = new Set([...walk(join(ROOT, 'public'))].map((p) => relative(join(ROOT, 'public'), p)));
 const KEEP_TXT = new Set(['robots.txt', ...[...PUBLIC].filter((p) => p.endsWith('.txt'))]);
 
+// Turbopack exports the three imports of direction-base.css as separate links.
+// Join these small, independent sheets only on the two homes. Keep the larger
+// layout, landing and motion files parallel, and all other pages untouched.
+function bundleDirectionBase(html) {
+  const links = [
+    ...html.matchAll(
+      /<link rel="stylesheet" href="(\/_next\/static\/chunks\/[\w-]+\.css)" data-precedence="next"\s*\/?>/g,
+    ),
+  ].slice(0, 3);
+  const markers = ['--direction-cloud:', '--direction-type-display-size:', '.visually-hidden{'];
+  const group = links.map(([tag]) => tag).join('');
+  if (links.length !== 3 || !html.includes(group)) return html;
+  const sheets = links.map(([, href]) => readFileSync(join(OUT, href), 'utf8'));
+  // The joined file sits in the same directory as its sources, so a relative url() (since the switch the
+  // first chunk also carries the shared @font-face rules, web D38) resolves to the same file; an @import
+  // would change the cascade order, so it still keeps the sheets apart.
+  if (sheets.some((css, i) => !css.includes(markers[i]) || /@import/i.test(css))) return html;
+  const css = sheets.join('\n');
+  const hash = createHash('sha256').update(css).digest('hex').slice(0, 16);
+  const href = `/_next/static/chunks/direction-base-${hash}.css`;
+  writeFileSync(join(OUT, href), css);
+  return html.replace(group, links[0][0].replace(links[0][1], href));
+}
+
 let pages = 0;
 let removedScripts = 0;
 let removedFiles = 0;
@@ -37,7 +62,8 @@ for (const file of walk(OUT)) {
     const html = readFileSync(file, 'utf8');
     const { html: stripped, removed } = stripRuntime(html);
     removedScripts += removed;
-    writeFileSync(file, stripped);
+    const home = rel === 'index.html' || rel === 'de.html';
+    writeFileSync(file, home ? bundleDirectionBase(stripped) : stripped);
     pages++;
   } else if ((rel.endsWith('.txt') && !KEEP_TXT.has(rel)) || /(^|\/)__next\./.test(rel)) {
     rmSync(file);

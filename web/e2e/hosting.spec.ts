@@ -49,8 +49,12 @@ const CLASSES: [string, string][] = [
   ['/icon-192.png', 'public, max-age=86400'],
   ['/.well-known/apple-app-site-association', HOUR],
   ['/invite/abc', NO_STORE],
-  ['/de', HOUR],
+  // The German home is a page; the /preview paths and the other /de paths are 301s (web D38).
+  ['/de', PAGES],
   ['/de/science', HOUR],
+  ['/preview', HOUR],
+  ['/preview/privacy', HOUR],
+  ['/preview/de/beta', HOUR],
   ...germanServed.map((path): [string, string] => [`/de${path}`, PAGES]),
   // The alias of a German draft is a 301 like any other /de path (web D27, #312 r1).
   ...germanDraftAliases.map((alias): [string, string] => [`/de${alias}`, HOUR]),
@@ -95,10 +99,13 @@ test('(b) the AASA: 200, no redirect, application/json from a headers rule', asy
   expect.soft(res.body.equals(readFileSync('public/.well-known/apple-app-site-association'))).toBe(true);
 });
 
-test('(c) /de → /, /de/ → /de, /de/science → /science', async ({ baseURL }) => {
+test('(c) /preview → /, /preview/de → /de, /de/ → /de, /de/science → /science', async ({ baseURL }) => {
   const base = origin(baseURL);
   for (const [from, to] of [
-    ['/de', '/'],
+    ['/preview', '/'],
+    ['/preview/privacy', '/privacy'],
+    ['/preview/de', '/de'],
+    ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],
     ['/de/science', '/science'],
@@ -152,7 +159,7 @@ test('(d) /privacy/ → /privacy; //, /\\ and %5C never become a Location', asyn
 test('(e) query strings on the redirects', async ({ baseURL }) => {
   const base = origin(baseURL);
   for (const [from, to] of [
-    ['/de?x=1', '/'],
+    ['/preview?x=1', '/'],
     ['/de/science?x=1&y=2', '/science'],
     ['/de/?x=1', '/de'],
     ['/privacy/?x=1', '/privacy'],

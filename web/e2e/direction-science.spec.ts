@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-const PREVIEW = '/preview/science';
+const SCIENCE = '/science';
 const VIEWPORTS = [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
@@ -45,19 +45,19 @@ async function expectFocusRing(target: Locator) {
 }
 
 for (const viewport of VIEWPORTS) {
-  test.describe(`Science preview at ${viewport.width}`, () => {
+  test.describe(`Science at ${viewport.width}`, () => {
     test.use({ viewport });
 
     test('keeps the complete page accessible and the contents links keyboard reachable', async ({
       page,
     }, info) => {
-      const response = await page.goto(PREVIEW);
+      const response = await page.goto(SCIENCE);
       expect(response?.status()).toBe(200);
       const csp = response!.headers()['content-security-policy'];
       expect(csp).toContain("script-src 'none';");
       expect(csp).toContain("connect-src 'none';");
       expect(csp).toContain("style-src 'self';");
-      await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+      await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
       await expect(page.locator('script')).toHaveCount(0);
       await expectStill(page);
       // Check the accessibility tree as well as the markup, including with the cells stacked.
@@ -125,13 +125,13 @@ test('shows every card and bar at rest without scroll timelines', async ({ page 
       await route.fulfill({ response, body });
     });
   }
-  await page.goto(PREVIEW);
+  await page.goto(SCIENCE);
   await expectStill(page);
 });
 
 test('scales the decorative fill from the left as each weight enters', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto(PREVIEW);
+  await page.goto(SCIENCE);
   test.skip(!(await page.evaluate(() => CSS.supports('animation-timeline: view()'))), 'no scroll timelines');
 
   const weights = page.locator('.ds-weights');
@@ -150,10 +150,4 @@ test('scales the decorative fill from the left as each weight enters', async ({ 
       )
       .toBeCloseTo(1, 2);
   }
-});
-
-test('the live Science page keeps its own template', async ({ page }) => {
-  expect((await page.goto('/science'))?.status()).toBe(200);
-  await expect(page.locator('.direction, .ds-page, .dx-nav')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('How ryft calculates its scores');
 });
