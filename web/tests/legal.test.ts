@@ -126,6 +126,25 @@ describe('legal content', () => {
       expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
     });
 
+    // RYFT Lab is in the commercial register (owner, 2026-12-20: HRB 36005): section 1 names the company
+    // without "i. G." and the change note says so. The note on 2026-12-17 keeps the name it recorded.
+    it.each(locales)('names the registered company as the controller in %s', (locale) => {
+      const en = locale === 'en';
+      const { content } = read(locale, draft);
+      const controller = content.split('\n## 1. ')[1].split('\n## ')[0];
+      expect(controller).toContain('RYFT Lab UG (haftungsbeschränkt), Feldwieser Straße 52');
+      expect(controller).not.toContain('i. G.');
+      const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const note = (version: string) =>
+        content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
+      expect(note('2026-12-22')).toContain(
+        en
+          ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
+          : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
+      );
+      expect(note('2026-12-17')).toContain('RYFT Lab UG (haftungsbeschränkt) i. G.');
+    });
+
     it.each(locales)('has no open question to the owner in %s', (locale) => {
       expect(read(locale, draft).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
     });
