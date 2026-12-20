@@ -5,9 +5,10 @@ import { absoluteUrl } from '@/lib/site';
 
 export const dynamic = 'force-static';
 
-// Published pages only: no drafts, no styleguide, no app-link fallback, no 404.
+// Published pages only: no drafts, no /parts or /styleguide, no app-link fallback, no 404. Both homes
+// (`/` and `/de`) are listed (web D38).
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const pages = ['/', '/science', '/faq', '/beta', '/licenses', '/de/beta'];
+  const pages = ['/', '/de', '/science', '/faq', '/beta', '/licenses', '/de/beta'];
   for (const locale of locales) {
     for (const doc of [...VERSIONED, ...SINGLE]) {
       const path = `/${doc}`;

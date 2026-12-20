@@ -47,6 +47,20 @@ on Pub/Sub and Cloud Run.
 Each step ends with its stop rule. A stop means: do nothing further, find the cause, then start
 that step again.
 
+### Every plan and apply: the HCP provider stays enabled, and no apply after an error
+
+- **The provider `hcp-terraform/app-terraform-io` stays enabled.** It was disabled on 14 December 2026; on 17 December
+  the owner decided it stays enabled. A plan that fails with `invalid_target` means someone disabled it again. Enable it
+  and plan again:
+
+  ```bash
+  gcloud iam workload-identity-pools providers update-oidc app-terraform-io \
+    --workload-identity-pool=hcp-terraform --location=global --project=ryftlab-prod --no-disabled
+  ```
+
+- **Never apply a plan file after an error.** With HCP's remote execution, `plan -out=…` prints "Saved the plan" even
+  when the plan failed. If the plan printed any error, don't run `terraform apply <file>`: fix the cause and plan again.
+
 ### Before any full apply: the nutrition ETL stays
 
 A full plan (no `-target`) must not delete or replace any nutrition ETL resource. On 2026-12-09
@@ -731,7 +745,8 @@ confirmed them. None of them is secret, and no `FILL_ME_IN` is left:
 | `PUSH_SA_ID` | `100999984647275261823` | `terraform -chdir=infra/gcp output -raw push_sa_unique_id` |
 | `SUPABASE_PROJECT_REF` | `ydgbemufggwnegbnjhkm` | step 7 |
 | `SUPABASE_POOLER_HOST` | `aws-1-eu-central-1.pooler.supabase.com` | step 7 |
-| `APPLE_KEY_ID`, `APNS_KEY_ID` | `3GY48KHYHL` (one key with both services) | Apple Developer → Keys |
+| `APPLE_KEY_ID` | `3GY48KHYHL` (Sign in with Apple only; api) | Apple Developer → Keys |
+| `APNS_KEY_ID` | `SJSACK4436` (APNs, Sandbox & Production, team scoped; notify, `apns-key-p8` version 2) | Apple Developer → Keys |
 
 To check them against the sources, or after a change (a new key, another pooler host), edit
 the file in a PR, run `make cloudrun-check`, and merge it before the next deploy. `deploy.yml`
@@ -3157,6 +3172,11 @@ main only), and only while the repository variable `GCP_DEPLOY` is `on`. One run
    error sends every listed service back. That includes a failed lookup of a new revision after
    its replace, and the services after it are never replaced. No input skips this smoke.
    `migrate_only` skips the whole rollout.
+   The smoke also reads the contract fields the app depends on: `goal_detail` and `focus_metrics` (`/v1/me`),
+   `score.drivers` with each entry's `usual` (`/v1/days/{day}`) and `import_coverage` (`/v1/me/sync`). A missing
+   field or a wrong type fails it. Look for `→ contract fields:` in the log. The smoke account syncs only steps, so
+   it has no drivers, and the line says no `usual` was read. Against an api revision from before this check, main's
+   script fails on `/v1/me/sync` (403); smoke a rollback that far with that revision's own commit.
    Before anything moves, the step prints "Restore by hand", one `update-traffic` command per
    service, to its log and its summary. Every gcloud call and the smoke has a deadline. The
    forward calls never run past the job's 60 minutes minus the time the four restores need (90 s
@@ -3393,7 +3413,9 @@ Alerting; the dashboard RYFT · Overview) for 30 minutes. What each outcome leav
   notify, scoring) and failed: check `status.traffic` of the four (step 8's loop, and the run's
   summary), then run `make smoke-prod` once yourself against that state (step 9's environment). The
   new revisions stay, unrouted, until the next deploy. If the recorded revisions predate D286, the
-  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below).
+  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below). If the recorded api predates
+  #434, main's smoke ends with `contract, GET /v1/me/sync: the request failed` (403) although that api is
+  healthy: run `make smoke-prod` from a checkout of that revision's own commit.
 
 Merges close together are safe. A run deploys only while its commit is main's head (checked
 when `ci-ok` is found and again before `migrate`), so an older commit never deploys over a newer
@@ -3653,7 +3675,9 @@ By traffic:
    not a failed rollback. The next push then stops as "bootstrap pending": dispatch
    `gh workflow run deploy.yml --ref main -R "$R"` (it runs the bootstrap check by itself, **The smoke
    authentication**), and its post-rollout smoke runs as always. Once #248 has written meal labels,
-   don't roll the api back to such a revision at all (**The D285 floor**).
+   don't roll the api back to such a revision at all (**The D285 floor**). An api revision from before
+   #434 refuses `GET /v1/me/sync` to the smoke token (403, `contract, GET /v1/me/sync: the request failed`):
+   that is expected too. Run the smoke from a checkout of that revision's own commit.
 5. Merge the fix or the revert. With the hold set, nothing deploys. Delete the hold and run
    `deploy.yml` by hand. That deploy ends the traffic pin.
 
@@ -6555,14 +6579,21 @@ notify sends with token-based APNs (D73). Until the key exists it runs and count
 stored meanwhile. Once the Apple Developer Program membership is active:
 
 1. Apple Developer → Certificates, IDs & Profiles → Keys → **+**, enable **Apple Push
-   Notifications service (APNs)**, download `AuthKey_<key id>.p8` (once). The same key
-   serves sandbox and production. The App ID `dev.timkrebs.ryft` needs the Push
-   Notifications capability (the app side adds it in Xcode).
+   Notifications service (APNs)**, environment **Sandbox & Production**, **Team Scoped**, download
+   `AuthKey_<key id>.p8` (once). The App ID `dev.timkrebs.ryft` needs the Push Notifications
+   capability (the app side adds it in Xcode). **Check before you use it:** the key's page in Keys must
+   list **Apple Push Notifications service (APNs)** with its environment. A key that lists only Sign in
+   with Apple signs tokens APNs refuses (`403 InvalidProviderToken` in both environments): that was
+   `3GY48KHYHL` until 18 Dec. APNs has its own key, `SJSACK4436`; Sign in with Apple keeps `3GY48KHYHL`.
 2. The .p8 into the secret `apns-key-p8` (**GCP → 5**) and the key's id as `APNS_KEY_ID` in
    `deploy/run/config.env` (**GCP → 7a**); `APNS_TEAM_ID` and `APNS_TOPIC` are in
    `deploy/run/notify.yaml`. A new key's version is a pin move (**GCP → Deploy, roll back, rotate →
-   Another secret's pin**). After the deploy notify's log says `apns configured`.
-3. Check: register a debug build (`env: sandbox`), then notify's lines after the next morning sync:
+   Another secret's pin**). After the deploy notify's log says `apns configured` with the new `key_id`.
+3. After the deploy, read the auth probe (**Reading the auth probe** below): both environments must say
+   `status` `400`, `reason` `BadDeviceToken`, `result` `ok` after notify's new revision starts (at the latest by its next tick). A
+   `refused` means the key, its id or the pinned version is wrong: move the pin back as in **Another
+   secret's pin** and check the key's page again.
+4. Check end to end: register a debug build (`env: sandbox`), then notify's lines after the next morning sync:
 
    ```bash
    gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="notify" AND jsonPayload.message:"apns"' \
@@ -6570,8 +6601,37 @@ stored meanwhile. Once the Apple Developer Program membership is active:
      --format='value(timestamp,severity,jsonPayload.message,jsonPayload.err)'
    ```
 
-Revoking the key in Apple Developer makes APNs answer `403` (no alert since D236; `APNsRejectsOurKey`
-was a Grafana rule: notify's error lines show it).
+Revoking the key in Apple Developer makes APNs answer `403`; policy 7 (**RYFT · Notify failing**, D441) alerts
+on three 403s in 30 minutes.
+
+**Reading the auth probe.** Without a device, notify proves the key per environment. Once at start (in the
+background, so a slow Apple never delays startup) and then at most once an hour per instance (the `apns auth` tick),
+it sends one silent push to each of `sandbox` and `production`, addressed to a token that no device has (64 hex zeros,
+never read from the database). APNs checks the provider token before the device token, so the answer says whether
+the key, its id and the team are accepted. One line per environment, message `apns auth`, keys `env`, `status`
+(`0`: no answer) and `reason` (APNs' reason, absent without an answer or on a `200`), and `result`:
+
+- `ok` (info): `400 BadDeviceToken`. APNs accepted the provider token. This is the healthy answer.
+- `refused` (error): any `403` (`InvalidProviderToken`, `ExpiredProviderToken`, `MissingProviderToken`,
+  `BadEnvironmentKeyInToken`, `UnrelatedKeyIdInToken`, `Forbidden`) or a `400 TopicDisallowed` or `BadTopic`: the
+  key, its id or the team is wrong, or the key may not serve `dev.timkrebs.ryft`. A refusal also writes one
+  `apns refused` line (`category` `auth_probe`, with `env`, no device), which counts once in
+  `ryft_apns_refusals{status="403"}`. The gate is per process and notify scales to zero, so every start (a deploy,
+  a cold start, a restart) probes again: a refused probe counts once per environment per start and per hour, and a
+  broken key can page policy 7 after a few starts (two starts 20 minutes apart with both environments refused are
+  four lines). That is intended: with a refused key no push can go out.
+- `unknown` (warning): no answer, `429`, `5xx` or anything else. It proves nothing, and when both environments are
+  unknown the hour is not used up: the next tick probes again.
+
+The probe is not a push: it reaches no device, adds nothing to `ryft_push_notifications_total` or
+`ryft_apns_responses_total`, and reads nothing from the database.
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="notify" AND jsonPayload.message="apns auth"' \
+  --project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs --freshness=1d --limit=10 \
+  --format='value(timestamp,jsonPayload.env,jsonPayload.status,jsonPayload.reason,jsonPayload.result)'
+```
+
 A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`), unless the app
 registered it again after the `410`'s timestamp (D327). Before each send notify reads the binding
 again: `push binding changed` (info) is an install another account signed in on since the event

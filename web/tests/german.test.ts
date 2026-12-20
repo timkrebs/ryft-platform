@@ -48,10 +48,12 @@ function fixture(status: {
 const ALL_DRAFT = { privacyNew: 'draft', terms: 'draft', impressum: 'draft', support: 'draft' } as const;
 
 describe('readGermanPaths', () => {
-  it('serves /beta and every permalink, and no alias, while every text is a draft', () => {
+  it('serves the home, /beta and every permalink, and no alias, while every text is a draft', () => {
     const { served, published } = readGermanPaths(fixture(ALL_DRAFT));
-    expect(published).toEqual(['/beta']);
+    // '' is the German home, /de itself (web D38).
+    expect(published).toEqual(['', '/beta']);
     expect([...served].sort()).toEqual([
+      '',
       '/beta',
       '/impressum/2026-11-27',
       '/privacy/2026-12-01',
@@ -62,7 +64,7 @@ describe('readGermanPaths', () => {
 
   it('flipping one page to published serves and links its alias and permalink, and only those', () => {
     const { served, published } = readGermanPaths(fixture({ ...ALL_DRAFT, impressum: 'published' }));
-    expect(published.sort()).toEqual(['/beta', '/impressum', '/impressum/2026-11-27']);
+    expect(published.sort()).toEqual(['', '/beta', '/impressum', '/impressum/2026-11-27']);
     expect(served).toContain('/impressum');
     for (const other of ['/privacy', '/terms', '/support']) expect(served).not.toContain(other);
     // The permalinks stay served, published or not.
@@ -94,7 +96,8 @@ describe('readGermanPaths', () => {
 describe('what Hosting does with it', () => {
   const redirect = (served: string[]) => {
     const json = firebaseJson({ hashes: [], adminHashes: ["'sha256-YWRtaW4='"], config, served });
-    return jsRegExp(json.hosting.redirects[2].regex!);
+    // The rule that sends /de/<path> to English (after the trailing-slash and the two /preview rules).
+    return jsRegExp(json.hosting.redirects.find((r) => r.regex?.startsWith('^/de/'))!.regex!);
   };
 
   it('301s a draft alias to English and serves its permalink; publishing serves the alias', () => {

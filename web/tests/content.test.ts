@@ -8,6 +8,7 @@ import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
 import { brand } from '../src/components/direction/copy';
+import { directionScienceText } from '../src/components/direction/Science';
 import { loadMdx } from '../src/lib/content';
 
 // loadMdx gained a text transform and an intro split for /preview/science (web D33 step 7). The live pages must
@@ -36,6 +37,17 @@ describe('loadMdx', () => {
     expect(live).not.toMatch(/>[^<]*\bRYFT\b/);
     expect(preview).toMatch(/\bRYFT\b/);
     expect(preview).not.toMatch(/>[^<]*\bryft\b/);
+  });
+
+  it('changes only the Today placement claim in branded Direction science prose', async () => {
+    const original = render((await loadMdx('science/en.mdx', { text: brand })).Content, science);
+    const preview = render(
+      (await loadMdx('science/en.mdx', { text: directionScienceText })).Content,
+      science,
+    );
+    const placement = 'The number at the top of Today. It blends Recovery';
+    expect(original).toContain(placement);
+    expect(preview === original.replace(placement, 'Readiness blends Recovery')).toBe(true);
   });
 
   it('never changes a link destination or a component attribute', async () => {

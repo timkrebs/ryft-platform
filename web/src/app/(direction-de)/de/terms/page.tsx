@@ -1,0 +1,11 @@
+import { DirectionDocument, directionDocumentMetadata } from '@/components/direction/Documents';
+
+// The alias shows the newest German version. It is exported either way, but Hosting serves it only once
+// that file is published; until then /de/terms is a 301 to English (web D27, D38).
+export function generateMetadata() {
+  return directionDocumentMetadata('de', 'terms');
+}
+
+export default function Page() {
+  return <DirectionDocument locale="de" doc="terms" />;
+}

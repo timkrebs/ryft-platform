@@ -5,6 +5,7 @@ import matter from 'gray-matter';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
+import appIcon from '../config/app-icon.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
@@ -12,8 +13,8 @@ import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
 import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
 import { isBetaOpen } from '../src/lib/site';
-import de from '../messages/de.json';
 import en from '../messages/en.json';
+import tokens from '../src/styles/tokens.json';
 
 // Checks on the built site (out/). Skipped before a build unless REQUIRE_OUT=1 (CI).
 const OUT = 'out';
@@ -46,8 +47,33 @@ const ADMIN_RULE = '^/admin$';
 describe.skipIf(!built)('built site', () => {
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
 
-  describe('the Direction Science preview', () => {
-    const path = '/preview/science';
+  it('exports the current app icons on every page, including both 404s', () => {
+    const version = '?v=' + appIcon.sha256.slice(0, 12);
+    const tabs = [16, 32, 48].map((size) => `/favicon-${size}.png${version}`);
+    const touch = '/apple-touch-icon.png' + version;
+    const manifest = '/site.webmanifest' + version;
+    expect(html).toEqual(expect.arrayContaining(['out/404.html', 'out/science/docs/404.html']));
+    for (const dir of [OUT, join(OUT, 'science/docs')]) {
+      for (const url of [...tabs, touch, ...(dir === OUT ? [manifest] : [])]) {
+        const name = url.split('?')[0];
+        expect(readFileSync(join(dir, name)).equals(readFileSync(join('public', name))), url).toBe(true);
+      }
+    }
+    for (const file of html) {
+      const doc = parseDocument(readFileSync(file, 'utf8'));
+      const links = DomUtils.getElementsByTagName('link', doc.children);
+      const hrefs = (rel: string) =>
+        links.filter((link) => link.attribs.rel === rel).map((link) => link.attribs.href);
+      expect(hrefs('icon'), file).toEqual(tabs);
+      expect(hrefs('apple-touch-icon'), file).toEqual([touch]);
+      if (!file.startsWith('out/science/docs/') && !isAdminPage(file)) {
+        expect(hrefs('manifest'), file).toEqual([manifest]);
+      }
+    }
+  });
+
+  describe('the Direction Science page', () => {
+    const path = '/science';
     const ids = [
       'sources',
       'baselines',
@@ -62,7 +88,7 @@ describe.skipIf(!built)('built site', () => {
     const source = () => matter(readFileSync('content/science/en.mdx', 'utf8'));
     const page = () => parseDocument(readFileSync(join(OUT, `${path.slice(1)}.html`), 'utf8'));
 
-    it('exports English, script-free HTML with branded metadata and stays out of discovery files', () => {
+    it('exports English, script-free, indexable HTML with branded metadata, listed in the sitemap', () => {
       const doc = page();
       const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
       const { data } = source();
@@ -71,11 +97,15 @@ describe.skipIf(!built)('built site', () => {
       expect(tags('meta').find((tag) => tag.attribs.name === 'description')?.attribs.content).toBe(
         brand(data.description),
       );
-      expect(tags('meta').find((tag) => tag.attribs.name === 'robots')?.attribs.content).toContain('noindex');
-      expect(
-        tags('meta').some((tag) => /^(og:|twitter:)/.test(tag.attribs.property ?? tag.attribs.name ?? '')),
-      ).toBe(false);
-      expect(tags('link').some((tag) => /^(alternate|canonical)$/.test(tag.attribs.rel))).toBe(false);
+      expect(tags('meta').find((tag) => tag.attribs.name === 'robots')).toBeUndefined();
+      const social = (prefix: string) =>
+        tags('meta').filter((tag) => (tag.attribs.property ?? tag.attribs.name ?? '').startsWith(prefix));
+      expect(social('og:').length).toBeGreaterThan(0);
+      expect(social('twitter:').length).toBeGreaterThan(0);
+      const links = tags('link').filter((tag) => /^(alternate|canonical)$/.test(tag.attribs.rel));
+      expect(links.map((tag) => [tag.attribs.rel, tag.attribs.href])).toEqual([
+        ['canonical', 'https://ryftlab.de/science'],
+      ]);
       expect([...tags('script'), ...tags('img'), ...tags('picture')]).toEqual([]);
       const body = tags('body')[0];
       expect(DomUtils.textContent(body)).not.toMatch(/\bryft\b/);
@@ -84,27 +114,29 @@ describe.skipIf(!built)('built site', () => {
         doc.children,
       )) {
         const url = tag.attribs.href ?? tag.attribs.src;
-        if (/^(https?:)?\/\//.test(url)) expect(url).toBe('https://docs.ryftlab.de/overview');
+        // The site's own absolute URLs (the canonical) aside, the only other origin is the guide.
+        if (/^(https?:)?\/\//.test(url) && !url.startsWith('https://ryftlab.de/'))
+          expect(url).toBe('https://docs.ryftlab.de/overview');
       }
       expect(tags('a').some((tag) => tag.attribs.href === 'https://docs.ryftlab.de/overview')).toBe(
         process.env.RYFT_SCIENCE_DOCS_LIVE === 'on',
       );
-      for (const file of ['sitemap.xml', 'robots.txt']) {
-        expect(readFileSync(join(OUT, file), 'utf8')).not.toContain(path);
-      }
-      for (const file of html.filter((file) => !relative(OUT, file).startsWith('preview'))) {
-        // Any link into the preview, with or without a fragment or query, would publish it.
+      const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+      expect(sitemap).toContain(`<loc>https://ryftlab.de${path}</loc>`);
+      expect(readFileSync(join(OUT, 'robots.txt'), 'utf8')).not.toContain(path);
+      for (const file of html) {
+        // The /preview paths are 301s now (web D38): no page links to one.
         expect(readFileSync(file, 'utf8'), file).not.toMatch(/href="\/preview(?:[/#?"])/);
       }
-      for (const file of [
-        'preview.html',
-        'preview/parts.html',
-        'preview/beta.html',
-        'preview/de/beta.html',
-      ]) {
-        expect(readFileSync(join(OUT, file), 'utf8').match(/href="\/preview\/science"/g), file).toHaveLength(
-          file === 'preview.html' ? 3 : 2,
-        );
+      for (const file of ['index.html', 'de.html', 'parts.html', 'beta.html', 'de/beta.html']) {
+        const doc = parseDocument(readFileSync(join(OUT, file), 'utf8'));
+        for (const className of ['dx-nav', 'dx-footer-groups']) {
+          const nav = DomUtils.findOne((tag) => tag.attribs.class === className, doc.children)!;
+          const science = DomUtils.getElementsByTagName('a', nav.children).filter(
+            (a) => a.attribs.href === path,
+          );
+          expect(science, file).toHaveLength(1);
+        }
       }
     });
 
@@ -137,11 +169,15 @@ describe.skipIf(!built)('built site', () => {
       expect(usualRange).not.toBeNull();
       const usualRangeText = usualRange!.slice(1).join(' ').replace(/\s+/g, ' ');
       expect(DomUtils.textContent(article).replace(/\s+/g, ' ')).toContain(brand(usualRangeText));
-      const live = parseDocument(readFileSync(join(OUT, 'science.html'), 'utf8'));
-      expect(DomUtils.textContent(live).replace(/\s+/g, ' ')).toContain(usualRangeText);
+      // The model is unchanged; the Direction page no longer leads Today with Readiness.
+      const position = 'The number at the top of Today. It blends Recovery';
+      expect(DomUtils.textContent(article)).not.toContain(position);
+      expect(DomUtils.textContent(article)).toContain(
+        "Readiness blends Recovery with last night's sleep performance",
+      );
       expect(
-        DomUtils.findAll((tag) => /\b(direction|ds-page)\b/.test(tag.attribs.class ?? ''), live.children),
-      ).toEqual([]);
+        DomUtils.findAll((tag) => (tag.attribs.class ?? '').split(' ').includes('ds-page'), doc.children),
+      ).toHaveLength(1);
     });
 
     it('sets each decorative bar to the Recovery weight from MDX relative to the largest one', () => {
@@ -177,12 +213,12 @@ describe.skipIf(!built)('built site', () => {
     expect([...files(OUT)].filter((f) => f.endsWith('.js'))).toEqual([]);
   });
 
-  it('keeps a fixed paper theme on all public pages', () => {
-    for (const f of ['index.html', 'privacy.html', 'faq.html', '404.html']) {
+  it('keeps one fixed light theme on all public pages: the Direction ground, Cloud', () => {
+    for (const f of ['index.html', 'de.html', 'privacy.html', 'faq.html']) {
       const page = readFileSync(join(OUT, f), 'utf8');
       const metas = [...page.matchAll(/<meta\b[^>]*\bname="theme-color"[^>]*>/g)].map((m) => m[0]);
       expect(metas, f).toHaveLength(1);
-      expect(metas[0], f).toContain('content="white"');
+      expect(metas[0], f).toContain(`content="${tokens.direction.colors.cloud}"`);
       expect(metas[0], f).not.toContain('media=');
     }
     const css = [...files(OUT)].filter((f) => f.endsWith('.css')).map((f) => readFileSync(f, 'utf8'));
@@ -320,7 +356,7 @@ describe.skipIf(!built)('built site', () => {
     'terms',
     'terms/2026-11-26',
     'impressum',
-    'impressum/2026-12-11',
+    'impressum/2026-12-20',
     'support',
     'support/2026-11-26',
   ];
@@ -336,7 +372,8 @@ describe.skipIf(!built)('built site', () => {
   const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
 
   it('exports the German pages, with language links only to published ones and indexable beta alternates', () => {
-    expect(existsSync(join(OUT, 'de.html'))).toBe(false);
+    // The German home is a page of its own (web D38), listed in the sitemap; `de/` holds the other pages.
+    expect(existsSync(join(OUT, 'de.html'))).toBe(true);
     expect([...files(join(OUT, 'de'))].filter((f) => f.endsWith('.html')).sort()).toEqual(
       GERMAN.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
     );
@@ -352,10 +389,11 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>English</a>`));
-      const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>Deutsch</a>`);
+      // The language link in the navigation: EN on the German page, DE on the English one once published.
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>EN</a>`));
+      const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>DE</a>`);
       if (published) expect(en, path).toMatch(back);
-      else expect(en, path).not.toMatch(/>Deutsch<\/a>/);
+      else expect(en, path).not.toMatch(/>DE<\/a>/);
       // The published state (the front matter, via germanPublished) decides, not the banner's text.
       const banner = de.includes('Entwurf – noch nicht in Kraft');
       expect(banner, path).toBe(!published);
@@ -389,7 +427,7 @@ describe.skipIf(!built)('built site', () => {
       expect(page).not.toMatch(/<meta name="robots" content="noindex/);
     }
     expect(sitemap).toContain('<loc>https://ryftlab.de/de/beta</loc>');
-    for (const path of ['index', 'science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
+    for (const path of ['science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       expect(page, path).not.toMatch(/hrefLang=/i);
       expect(page, path).toContain('<html lang="en"');
@@ -416,7 +454,7 @@ describe.skipIf(!built)('built site', () => {
     expect(german).toContain('Entwurf – noch nicht in Kraft');
     expect(archived).toContain('Version 2026-12-08');
     expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-08"');
-    expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17</a>');
+    expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17<');
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');
@@ -451,58 +489,14 @@ describe.skipIf(!built)('built site', () => {
     expect(listed.sort()).toEqual(aliases.sort());
   });
 
-  // The export follows the environment the build ran with (the test must run with the same one):
-  // launch content only with NEXT_PUBLIC_BETA_OPEN=1 and NEXT_PUBLIC_TESTFLIGHT_URL (web D27, #312 r1).
-  it('exports the launch content only when the switch and the join link are both set', () => {
-    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
-    const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
-    for (const [path, date, button, signIn, privacy, description] of [
-      [
-        'beta',
-        'January 2027',
-        'Open in TestFlight',
-        'Apple or Google',
-        '/privacy',
-        [en.beta.description, en.beta.preLaunch.description],
-      ],
-      // The German privacy text is linked once published; until then the English page is.
-      [
-        'de/beta',
-        'Januar 2027',
-        'In TestFlight öffnen',
-        'Apple oder Google',
-        germanPublished.includes('/privacy') ? '/de/privacy' : '/privacy',
-        [de.beta.description, de.beta.preLaunch.description],
-      ],
-    ] as const) {
-      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
-      // The sources section names Google Health as a data source; the rest of the page must not
-      // mention Google before the launch.
-      const rest = page.replace(/<section id="sources"[\s\S]*?<\/section>/, '');
-      expect(page).toContain(`href="${privacy}"`);
-      expect(page).toContain('href="mailto:');
-      expect(page).not.toContain('subject=');
-      expect(page).toContain(`<meta name="description" content="${description[open ? 0 : 1]}"/>`);
-      if (open) {
-        expect(page).toContain(url!.replaceAll('&', '&amp;'));
-        expect(page).toContain(button);
-        expect(page).toContain(signIn);
-        expect(page).not.toContain(date);
-      } else {
-        expect(page).toContain(date);
-        expect(page).not.toContain(button);
-        expect(page).not.toContain('testflight.apple.com');
-        expect(page).not.toContain(signIn);
-        expect(rest).not.toContain('Google');
-      }
-    }
-  });
+  // The launch content of /beta and /de/beta (the TestFlight link, the join steps, the dates) follows the
+  // environment the build ran with: tests/direction-beta.test.ts checks both states on the built pages.
 
   it('shows the TestFlight button on /open under the same condition as the beta pages', () => {
     const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
     const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
     const page = readFileSync(join(OUT, 'open.html'), 'utf8');
-    expect(page).toContain(en.open.about);
+    expect(page).toContain(brand(en.open.about));
     if (open) {
       expect(page).toContain(url!.replaceAll('&', '&amp;'));
       expect(page).toContain(en.open.testflight);
@@ -533,14 +527,13 @@ describe.skipIf(!built)('built site', () => {
     );
   });
 
-  it('labels the hero beta link for the enrollment state', () => {
+  it('labels the home’s beta link for the enrollment state', () => {
     const page = readFileSync(join(OUT, 'index.html'), 'utf8');
-    const hero = page.match(/<section[^>]*aria-labelledby="hero-title"[\s\S]*?<\/section>/)?.[0];
     const open = isBetaOpen(
       process.env.NEXT_PUBLIC_BETA_OPEN,
       process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim(),
     );
-    expect(hero).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
+    expect(page).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {
