@@ -117,8 +117,9 @@ test('/h/<id> is the Direction sticker page, never stored, English and German', 
   expect(res.headers()['cache-control']).toBe(NO_STORE);
   const html = await res.text();
   expect(html).toContain(direction('en'));
-  expect(html).toContain('Hydration stickers are not part of this beta');
-  expect(html).toContain('Trink-Sticker sind nicht Teil dieser Beta');
+  expect(html).toContain('This is a RYFT NFC tag for drinks.');
+  expect(html).toContain('Das ist ein RYFT-NFC-Tag für Getränke.');
+  expect(html).not.toMatch(/not part of this beta|nicht Teil dieser Beta/);
   expect(html).toContain('<meta name="referrer" content="no-referrer"');
   expect(html).not.toContain(STICKER_ID);
 });
