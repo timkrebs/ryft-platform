@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
@@ -15,10 +15,7 @@ import {
 } from '../scripts/lib/app-icon.mjs';
 import { directionColors, parseDirectionColors } from '../scripts/lib/direction-colors.mjs';
 
-// The touch and manifest icons and the OG card come from the app's icon (M1, web D22): the largest
-// PNG of its AppIcon set. config/app-icon.json records which file and its SHA-256, written by
-// `npm run icons` (path, sha256) and `npm run og` (ogSha256). The tab icon (favicon.svg,
-// favicon-32.png) is the site's own mark and stays out of it (web D23).
+// Browser, touch, install and OG artwork share the app source recorded in config/app-icon.json.
 
 type Entry = { filename?: string; size?: string; scale?: string; appearances?: object[] };
 
@@ -144,30 +141,52 @@ describe('tileProblem() holds the icon’s tile to the app’s volt (web D34)', 
 });
 
 describe('the icons in public/', () => {
-  it.each([
+  const fullBleed = [
+    ['favicon-16.png', 16],
+    ['favicon-32.png', 32],
+    ['favicon-48.png', 48],
     ['apple-touch-icon.png', 180],
     ['icon-192.png', 192],
     ['icon-512.png', 512],
-    ['icon-maskable-512.png', 512],
-  ])('%s is %i px square and opaque, like the app’s icon', async (name, size) => {
+  ] as const;
+  const icons = [...fullBleed, ['icon-maskable-512.png', 512] as const];
+  it.each(icons)('%s is %i px square and opaque, like the app’s icon', async (name, size) => {
     const { width, height, hasAlpha } = await sharp(join('public', name)).metadata();
     expect([width, height]).toEqual([size, size]);
     expect(hasAlpha).toBe(false);
   });
 
-  // The tab icon is the site's own mark (web D23): committed files `npm run icons` never writes.
-  it('keeps the tab icon: favicon.svg and the 32 px favicon-32.png', async () => {
-    expect(existsSync('public/favicon.svg')).toBe(true);
-    const { width, height } = await sharp('public/favicon-32.png').metadata();
-    expect([width, height]).toEqual([32, 32]);
+  const dir = appDir(process.env, []);
+  it.skipIf(!hasAppIconSet(dir))('matches the app pixels at every full-bleed size', async () => {
+    const { bytes } = appIcon(dir);
+    for (const [name, size] of fullBleed) {
+      const expected = await sharp(bytes).resize(size, size).removeAlpha().raw().toBuffer();
+      const actual = await sharp(join('public', name)).raw().toBuffer();
+      expect(sha256(actual), name).toBe(sha256(expected));
+    }
+  });
+
+  it('keeps the legacy SVG URL on the same artwork', () => {
+    const svg = readFileSync('public/favicon.svg', 'utf8');
+    expect(svg).toContain(readFileSync('public/favicon-48.png').toString('base64'));
+  });
+
+  it('lists the versioned install icons generated from the same app icon', () => {
+    const manifest = JSON.parse(readFileSync('public/site.webmanifest', 'utf8'));
+    const version = '?v=' + readRecord().sha256.slice(0, 12);
+    expect(manifest.icons).toEqual([
+      { src: '/icon-192.png' + version, sizes: '192x192', type: 'image/png' },
+      { src: '/icon-512.png' + version, sizes: '512x512', type: 'image/png' },
+      { src: '/icon-maskable-512.png' + version, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ]);
   });
 
   // The tile the record names is the committed icons' corner: the full-bleed icons and the maskable
   // one (full bleed, or padded with the same colour) all start with it (web D34).
-  it('the four icons have the recorded tile colour in their corner', async () => {
+  it('all icons have the recorded tile colour in their corner', async () => {
     const tile = readRecord().tile;
     expect(tile, 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref').toMatch(/^#[0-9a-f]{6}$/);
-    for (const name of ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png']) {
+    for (const [name] of icons) {
       const { data } = await sharp(join('public', name))
         .extract({ left: 0, top: 0, width: 1, height: 1 })
         .removeAlpha()

@@ -259,7 +259,7 @@ describe('the sticky landing bar', () => {
     expect(rule('.direction:has(.dl-page)')?.get('scroll-padding-top')).toBe(
       'calc(var(--dl-nav-height) + 16px)',
     );
-    expect(rule('.dl-page .dx-nav-links')?.get('display')).toBe('flex');
+    expect(rule('.dx-nav-links')?.get('display')).toBe('flex');
     expect(rule('.dl-page .dx-nav a:focus-visible')?.get('outline-color')).toBe('var(--direction-pure)');
   });
 
@@ -312,8 +312,13 @@ describe('direction.css: the glass bar, focus, motion', () => {
     expect(skip.decls.get('outline')).toContain('var(--direction-pure)');
   });
 
-  it('has no motion in this step: no transition, animation, keyframes or will-change', () => {
-    expect(CSS).not.toMatch(/\b(?:transition|animation|will-change|scroll-behavior)\b|@keyframes/);
+  it('only fades the open menu when motion is enabled', () => {
+    const guard = /@media \(prefers-reduced-motion: no-preference\)\s*\{/;
+    const fade = blockAfter(CSS, guard);
+    expect(fade).toContain('.dx-nav-panel:is(:popover-open, :target)');
+    expect(fade).toContain('transition: opacity');
+    expect(CSS.replace(fade, '')).not.toContain('transition:');
+    expect(CSS).not.toMatch(/\b(?:animation|will-change|scroll-behavior)\b|@keyframes/);
     // The transforms are static states: the skip link off screen and in view, the open row's chevron.
     const transforms = RULES.filter((r) => r.decls.has('transform')).map((r) => r.selector);
     expect(transforms.sort()).toEqual([
@@ -323,10 +328,19 @@ describe('direction.css: the glass bar, focus, motion', () => {
     ]);
   });
 
-  it('keeps the 760px hero breakpoint local to the landing bar', () => {
+  it('switches all navigation at 960px independently of the 760px hero', () => {
     const queries = [...CSS.matchAll(/@media\s*([^{]+)\{/g)].map((m) => m[1]!.trim());
-    expect([...new Set(queries)]).toEqual(['(min-width: 960px)', '(min-width: 760px)']);
-    const landing = blockAfter(CSS, /@media \(min-width: 760px\)\s*\{/);
+    expect(new Set(queries)).toEqual(
+      new Set([
+        '(min-width: 960px)',
+        '(width < 960px)',
+        '(960px <= width < 1200px)',
+        '(prefers-reduced-motion: no-preference)',
+      ]),
+    );
+    const landing = blockAfter(CSS, /@media \(960px <= width < 1200px\)\s*\{/);
+    const wide = RULES.find((r) => r.selector === '.dl-page .dx-nav-links' && r.decls.has('position'));
+    expect(wide?.decls.get('position')).toBe('static');
     for (const { selector } of rules(landing)) expect(selector).toContain('.dl-page');
   });
 });

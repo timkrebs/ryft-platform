@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import appIcon from '../../config/app-icon.json';
+import { browserIcons, iconVersion } from './icon-links.mjs';
 import { messages, ownPath, type Locale } from './i18n';
 import { SITE_NAME, SITE_URL, absoluteUrl } from './site';
 
@@ -10,15 +12,8 @@ export function rootMetadata(locale: Locale): Metadata {
     title: { default: `${SITE_NAME} — ${t.site.tagline}`, template: `%s · ${SITE_NAME}` },
     description: t.site.description,
     applicationName: SITE_NAME,
-    // The tab icon is the site's own mark (web D23); the touch icon is the app's (web D22).
-    icons: {
-      icon: [
-        { url: '/favicon.svg?v=pixel-r', type: 'image/svg+xml' },
-        { url: '/favicon-32.png?v=pixel-r', sizes: '32x32', type: 'image/png' },
-      ],
-      apple: [{ url: '/apple-touch-icon.png', sizes: '180x180' }],
-    },
-    manifest: '/site.webmanifest',
+    icons: browserIcons(appIcon.sha256),
+    manifest: '/site.webmanifest' + iconVersion(appIcon.sha256),
     formatDetection: { telephone: false, email: false, address: false },
   };
 }

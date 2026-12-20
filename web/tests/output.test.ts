@@ -5,6 +5,7 @@ import matter from 'gray-matter';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
+import appIcon from '../config/app-icon.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
@@ -45,6 +46,31 @@ const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
+
+  it('exports the current app icons on every page, including both 404s', () => {
+    const version = '?v=' + appIcon.sha256.slice(0, 12);
+    const tabs = [16, 32, 48].map((size) => `/favicon-${size}.png${version}`);
+    const touch = '/apple-touch-icon.png' + version;
+    const manifest = '/site.webmanifest' + version;
+    expect(html).toEqual(expect.arrayContaining(['out/404.html', 'out/science/docs/404.html']));
+    for (const dir of [OUT, join(OUT, 'science/docs')]) {
+      for (const url of [...tabs, touch, ...(dir === OUT ? [manifest] : [])]) {
+        const name = url.split('?')[0];
+        expect(readFileSync(join(dir, name)).equals(readFileSync(join('public', name))), url).toBe(true);
+      }
+    }
+    for (const file of html) {
+      const doc = parseDocument(readFileSync(file, 'utf8'));
+      const links = DomUtils.getElementsByTagName('link', doc.children);
+      const hrefs = (rel: string) =>
+        links.filter((link) => link.attribs.rel === rel).map((link) => link.attribs.href);
+      expect(hrefs('icon'), file).toEqual(tabs);
+      expect(hrefs('apple-touch-icon'), file).toEqual([touch]);
+      if (!file.startsWith('out/science/docs/') && !isAdminPage(file)) {
+        expect(hrefs('manifest'), file).toEqual([manifest]);
+      }
+    }
+  });
 
   describe('the Direction Science page', () => {
     const path = '/science';

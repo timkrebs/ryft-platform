@@ -101,7 +101,7 @@ export function writeRecord(fields) {
   const { path, sha256: hash, tile, ogSha256 } = { ...readRecord(), ...fields };
   const record = {
     $comment:
-      'The app icon (web D22, D34) the committed touch and manifest icons (npm run icons: path, sha256, tile) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another, or another tile colour.',
+      'The default iOS icon used by npm run icons (browser, touch and manifest icons) and npm run og (ogSha256). tests/app-icon.test.ts checks the source at web/.app-ref.',
     path,
     sha256: hash,
     tile,
