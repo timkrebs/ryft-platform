@@ -51,7 +51,7 @@
   color: var(--direction-pure);
 }
 .dl-hero {
-  --dl-cover: clamp(670px, 162vw, min(860px, 99svh));
+  --dl-cover: clamp(610px, 152vw, min(810px, 94svh));
   --dl-phone: clamp(244px, 71vw, 300px);
   background: linear-gradient(
     to bottom,
@@ -60,7 +60,7 @@
   );
   display: grid;
   grid-template-rows: 1fr auto auto;
-  padding: calc(var(--dl-nav-height) + 32px) var(--dl-gutter) 0;
+  padding: calc(var(--dl-nav-height) + 30px) var(--dl-gutter) 0;
 }
 .dl-stage {
   display: contents;
@@ -88,7 +88,7 @@
     linear-gradient(
       90deg,
       color-mix(in srgb, var(--direction-carbon) 78%, transparent),
-      color-mix(in srgb, var(--direction-carbon) 67%, transparent) 46%,
+      color-mix(in srgb, var(--direction-carbon) 72%, transparent) 46%,
       transparent 75%
     ),
     linear-gradient(
@@ -98,13 +98,14 @@
       transparent 20%
     ),
     radial-gradient(
-      ellipse 58% 17% at 51% 25%,
+      ellipse 58% 17% at 51% 22%,
       color-mix(in srgb, var(--direction-carbon) 62%, transparent) 29%,
       transparent 87%
     );
 }
 .dl-intro {
-  min-height: calc(var(--dl-cover) - var(--dl-nav-height) - 106px);
+  min-height: calc(var(--dl-cover) - var(--dl-nav-height) - 104px);
+  padding-bottom: 36px;
 }
 .dl-intro h1 {
   font-size: clamp(39px, 12.35vw, 84px);
@@ -229,7 +230,7 @@
   flex: 1;
 }
 .dl-main > section + section {
-  margin-top: clamp(64px, 10cqi, 128px);
+  margin-top: clamp(56px, 10cqi, 128px);
 }
 .dl-split {
   display: grid;
@@ -675,6 +676,7 @@
   }
   .dl-intro {
     min-height: 0;
+    padding-bottom: 0;
   }
   .dl-intro h1 {
     font-size: min(8.35vw, 124px);

@@ -32,30 +32,49 @@ export function DirectionNav({
   const t = messages(locale);
   const other = locale === 'en' ? 'de' : 'en';
   const cta = betaCopy(open, locale).hero;
+  // A native popover stays open across fragment navigation. On the homes,
+  // #menu, #how and #faq instead compete for the same document target.
+  const local = how?.startsWith('#');
+  const menuName = locale === 'de' ? 'Menü' : 'Menu';
+  const menuIcon = (
+    <svg
+      aria-hidden="true"
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+    >
+      <path className="dx-menu-lines" d="M3 8h18M3 16h18" />
+      <path className="dx-menu-cross" d="M5 5l14 14M19 5L5 19" />
+    </svg>
+  );
   return (
     <header className="dx-nav-wrap dx-container">
-      <nav className="dx-nav" aria-label={t.a11y.mainNav}>
+      <nav className="dx-nav" data-beta-open={open || undefined} aria-label={t.a11y.mainNav}>
         <a className="dx-nav-home" href={home} aria-label={brand(t.direction.home)}>
           <Wordmark className="dx-nav-mark" />
         </a>
-        <ul className="dx-nav-links">
-          <li>
-            <a href={how ?? howHref(locale)}>{t.nav.how}</a>
-          </li>
-          <li>
-            <a href="/science">{t.nav.science}</a>
-          </li>
-          {faq && (
+        <div className="dx-nav-panel" id="menu" popover={local ? undefined : 'auto'}>
+          <ul className="dx-nav-links">
             <li>
-              <a href={faq}>{t.direction.faq}</a>
+              <a href={how ?? howHref(locale)}>{t.nav.how}</a>
             </li>
-          )}
-        </ul>
-        <div className="dx-nav-actions">
+            <li>
+              <a href="/science">{t.nav.science}</a>
+            </li>
+            {faq && (
+              <li>
+                <a href={faq}>{t.direction.faq}</a>
+              </li>
+            )}
+          </ul>
           {alternate && (
             <a
               className="dx-language"
               href={alternate}
+              data-language={other === 'de' ? 'Deutsch' : 'English'}
               lang={other}
               hrefLang={other}
               aria-label={other === 'de' ? 'DE – Deutsch' : 'EN – English'}
@@ -63,10 +82,25 @@ export function DirectionNav({
               {other === 'de' ? 'DE' : 'EN'}
             </a>
           )}
-          <Button href={ownPath(locale, '/beta')} small>
-            {cta}
-          </Button>
         </div>
+        <Button href={ownPath(locale, '/beta')} small>
+          {cta}
+        </Button>
+        <a className="dx-menu-toggle" id="navigation" href="#menu" aria-label={menuName}>
+          {menuIcon}
+        </a>
+        <a
+          className="dx-menu-toggle dx-menu-close"
+          href="#navigation"
+          aria-label={locale === 'de' ? 'Menü schließen' : 'Close menu'}
+        >
+          {menuIcon}
+        </a>
+        {!local && (
+          <button type="button" className="dx-menu-toggle" popoverTarget="menu" aria-label={menuName}>
+            {menuIcon}
+          </button>
+        )}
       </nav>
     </header>
   );

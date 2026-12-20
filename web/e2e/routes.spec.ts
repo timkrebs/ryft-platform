@@ -51,11 +51,15 @@ test.describe('routes the app depends on', () => {
       expect(res?.headers()['content-security-policy']).toContain("script-src 'none';");
       await expect(page.locator('html')).toHaveAttribute('lang', 'de');
       // Every German page links to its English page, a draft included (the navigation's EN link).
+      const menu = page.locator('.dx-menu-toggle:visible');
+      if (await menu.count()) await menu.click();
       const other = page.getByRole('link', { name: 'EN – English', exact: true });
       await expect(other).toHaveAttribute('href', english(path));
       await expect(other).toHaveAttribute('hreflang', 'en');
       await expect(other).toHaveAttribute('lang', 'en');
       await other.click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      if (await menu.count()) await menu.click();
       // The way back exists only for a published German page; a draft is not linked.
       const german = page.getByRole('link', { name: 'DE – Deutsch', exact: true });
       // The English home `/` pairs with the German home ('' below /de).

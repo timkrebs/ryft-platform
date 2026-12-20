@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// The touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
+// The browser, touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
 // AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. Since
 // app #234 that raster is the Figma export of the RYFT wordmark in Carbon on a Volt tile; the site
 // doesn't redraw it. The tile must be one colour, the app's Direction `volt`, read from the app's
 // DirectionColor.swift (scripts/lib/direction-colors.mjs, D34): never a hex typed here.
+//   public/favicon-{16,32,48}.png and the legacy favicon.svg wrapper
 //   public/apple-touch-icon.png   180 × 180, full bleed (iOS rounds the corners)
 //   public/icon-{192,512}.png     full bleed
 //   public/icon-maskable-512.png  the word's ink inside the 80 % safe circle: the full-bleed icon
@@ -11,13 +12,11 @@
 //                                 colour when it isn't
 //   public/site.webmanifest       background and theme colour: the tokens' background (D34 keeps it)
 //   config/app-icon.json          the source's path, SHA-256 and tile (tests/app-icon.test.ts, the drift check)
-// Not the tab icon: public/favicon.svg and public/favicon-32.png are the site's pixel R,
-// committed files this script never writes (web D23). The output is committed. Run again, with
-// RYFT_APP_DIR at the app's commit in web/.app-ref, when the app's icon or the tokens change; then
-// `npm run og`.
+// Regenerate with RYFT_APP_DIR at web/.app-ref when the icon or tokens change, then run npm run og.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
+import { favicons, iconVersion, touchIcon } from '../src/lib/icon-links.mjs';
 import { appIconOrExit, TILE_COLOR, tileProblem, writeRecord } from './lib/app-icon.mjs';
 import { directionColors } from './lib/direction-colors.mjs';
 
@@ -106,16 +105,24 @@ const png = (input, size) =>
     .toBuffer();
 
 const outputs = [
-  ['apple-touch-icon.png', icon.bytes, 180],
+  ...[...favicons, touchIcon].map(({ name, size }) => [name, icon.bytes, size]),
   ['icon-192.png', icon.bytes, 192],
   ['icon-512.png', icon.bytes, 512],
   ['icon-maskable-512.png', maskable, 512],
 ];
 for (const [name, input, size] of outputs) writeFileSync(join(PUBLIC, name), await png(input, size));
 
+// Preserve the old SVG URL for cached pages. New pages link the PNGs directly.
+const legacy = readFileSync(join(PUBLIC, 'favicon-48.png')).toString('base64');
+writeFileSync(
+  join(PUBLIC, 'favicon.svg'),
+  `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><image width="48" height="48" href="data:image/png;base64,${legacy}"/></svg>\n`,
+);
+
+const version = iconVersion(icon.sha256);
 const manifest = {
-  name: 'RYFT',
-  short_name: 'RYFT',
+  name: 'ryft',
+  short_name: 'ryft',
   description: 'Your whole health.',
   start_url: '/',
   scope: '/',
@@ -123,9 +130,9 @@ const manifest = {
   background_color: background,
   theme_color: background,
   icons: [
-    { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-    { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
-    { src: '/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    { src: '/icon-192.png' + version, sizes: '192x192', type: 'image/png' },
+    { src: '/icon-512.png' + version, sizes: '512x512', type: 'image/png' },
+    { src: '/icon-maskable-512.png' + version, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
   ],
 };
 writeFileSync(join(PUBLIC, 'site.webmanifest'), `${JSON.stringify(manifest, null, 2)}\n`);
