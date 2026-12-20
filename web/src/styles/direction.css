@@ -307,7 +307,9 @@
     place-items: center;
     min-width: 44px;
     min-height: 44px;
-    padding: 0 clamp(4px, 4vw - 36px, 16px);
+    /* Leave room for descenders when enlarged labels wrap onto two lines. */
+    line-height: var(--direction-type-nav-link-line);
+    padding: 2px clamp(4px, 4vw - 36px, 16px);
   }
 }
 

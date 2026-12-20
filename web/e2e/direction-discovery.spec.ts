@@ -355,6 +355,7 @@ for (const path of ['/de', '/de/about', '/de/beta']) {
             '.dx-nav {}',
             `.dx-nav * { ${spacing} }`,
             '.dx-nav a { font-size: 125% !important }',
+            '.dx-nav a { font-size: 125% !important; font-family: Verdana, sans-serif !important }',
             `.dx-nav * { font-family: Verdana, sans-serif !important; ${spacing} }`,
             `.dx-nav * { font-family: Verdana, sans-serif !important; font-size-adjust: .6 !important; ${spacing} }`,
           ]) {
