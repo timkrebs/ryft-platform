@@ -57,7 +57,14 @@ for (const path of ['/', '/de']) {
       });
       expect(glass).toEqual(['rgb(21, 21, 21)', mobile ? '0.95' : '0.8', 'solid', 'rgb(255, 255, 255)']);
       await expect(links).toHaveText(
-        path === '/' ? ['How it works', 'Science', 'FAQ'] : ["So funktioniert's", 'Wissenschaft', 'FAQ'],
+        path === '/'
+          ? ['How it works', 'Science', 'FAQ', 'About']
+          : ["So funktioniert's", 'Wissenschaft', 'FAQ', 'Über uns'],
+      );
+      const about = path === '/' ? '/about' : '/de/about';
+      await expect(links.last()).toHaveAttribute('href', about);
+      await expect(page.locator('footer a[href="' + about + '"]')).toHaveText(
+        path === '/' ? 'About' : 'Über uns',
       );
       await expect(links.nth(1)).toHaveAttribute('href', '/science');
       expect(await header.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
@@ -317,63 +324,107 @@ test.describe('mobile home navigation', () => {
   }
 });
 
-test('German navigation stays inside the bar with larger text and custom spacing', async ({ page }) => {
-  await page.goto('/de');
-  const nav = page.locator('.dx-nav');
+for (const path of ['/de', '/de/about', '/de/beta']) {
+  test(
+    'German navigation stays inside the bar with larger text and custom spacing at ' + path,
+    async ({ page }) => {
+      await page.goto(path);
+      const nav = page.locator('.dx-nav');
 
-  const spacing =
-    'letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important';
-  for (const open of [false, true]) {
-    await nav.evaluate((bar, active) => {
-      bar.toggleAttribute('data-beta-open', active);
-      bar.querySelector('.dx-button')!.textContent = active ? 'Beta beitreten' : 'Beta-Infos';
-    }, open);
-    for (const width of [320, 360, 390, 402, 760, 800, 860, 959, 960, 1024, 1120, 1200, 1440]) {
-      await page.setViewportSize({ width, height: 812 });
-      await expect(nav.getByRole('link')).toHaveCount(width < 960 ? 3 : 6);
-      for (const rule of [
-        `.dx-nav * { ${spacing} }`,
-        '.dx-nav a { font-size: 125% !important }',
-        `.dx-nav * { font-family: Verdana, sans-serif !important; ${spacing} }`,
-        `.dx-nav * { font-family: Verdana, sans-serif !important; font-size-adjust: .6 !important; ${spacing} }`,
-      ]) {
-        const result = await nav.evaluate((bar, css) => {
-          const sheet = document.styleSheets[0];
-          const index = sheet.insertRule(css, sheet.cssRules.length);
-          try {
-            const bounds = bar.getBoundingClientRect();
-            const boxes = Array.from(bar.querySelectorAll('a'), (link) =>
-              link.getBoundingClientRect(),
-            ).filter((box) => box.width);
-            const inside = boxes.every(
-              (box) =>
-                box.left >= bounds.left &&
-                box.right <= bounds.right &&
-                box.top >= bounds.top &&
-                box.bottom <= bounds.bottom,
-            );
-            const overlap = boxes.some((a, i) =>
-              boxes
-                .slice(i + 1)
-                .some((b) => a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top),
-            );
-            const centered =
-              boxes.length === 3 || Math.abs((boxes[1].left + boxes[3].right) / 2 - innerWidth / 2) < 0.5;
-            return { inside, overlap, centered, overflow: document.documentElement.scrollWidth - innerWidth };
-          } finally {
-            sheet.deleteRule(index);
+      const spacing =
+        'letter-spacing: .12em !important; word-spacing: .16em !important; line-height: 1.5 !important';
+      for (const open of [false, true]) {
+        await nav.evaluate((bar, active) => {
+          bar.toggleAttribute('data-beta-open', active);
+          bar.querySelector('.dx-button')!.textContent = active ? 'Beta beitreten' : 'Beta-Infos';
+        }, open);
+        for (const width of [
+          320, 360, 390, 402, 760, 800, 860, 959, 960, 961, 1024, 1120, 1199, 1200, 1440,
+        ]) {
+          await page.setViewportSize({ width, height: 812 });
+          const destinations = nav.locator('.dx-nav-links a');
+          const count = path === '/de/beta' ? 3 : 4;
+          await expect(destinations).toHaveCount(count);
+          await expect(nav.locator('a:visible,button:visible')).toHaveCount(width < 960 ? 3 : count + 3);
+          if (width >= 960) {
+            const color = path === '/de/beta' ? 'rgb(21, 21, 21)' : 'rgb(255, 255, 255)';
+            for (const link of await nav.locator('.dx-nav-panel a').all())
+              await expect(link).toHaveCSS('color', color);
           }
-        }, rule);
-        expect(result, `beta open=${open}, ${width}px, ${rule}`).toEqual({
-          inside: true,
-          overlap: false,
-          centered: true,
-          overflow: 0,
-        });
+          for (const rule of [
+            '.dx-nav {}',
+            `.dx-nav * { ${spacing} }`,
+            '.dx-nav a { font-size: 125% !important }',
+            `.dx-nav * { font-family: Verdana, sans-serif !important; ${spacing} }`,
+            `.dx-nav * { font-family: Verdana, sans-serif !important; font-size-adjust: .6 !important; ${spacing} }`,
+          ]) {
+            const result = await nav.evaluate((bar, css) => {
+              const sheet = document.styleSheets[0];
+              const index = sheet.insertRule(css, sheet.cssRules.length);
+              try {
+                const bounds = bar.getBoundingClientRect();
+                const boxes = Array.from(bar.querySelectorAll('a,button'), (link) =>
+                  link.getBoundingClientRect(),
+                ).filter((box) => box.width);
+                const inside = boxes.every(
+                  (box) =>
+                    box.left >= bounds.left &&
+                    box.right <= bounds.right &&
+                    box.top >= bounds.top &&
+                    box.bottom <= bounds.bottom,
+                );
+                const overlap = boxes.some((a, i) =>
+                  boxes
+                    .slice(i + 1)
+                    .some(
+                      (b) => a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top,
+                    ),
+                );
+                // A wrapped label can overflow its link even when the hit boxes fit.
+                const labelsFit = Array.from(bar.querySelectorAll('.dx-nav-links a')).every(
+                  (link) => link.scrollWidth <= link.clientWidth && link.scrollHeight <= link.clientHeight,
+                );
+                const language = bar.querySelector('.dx-language')!;
+                const rect = language.getBoundingClientRect();
+                const languageHit =
+                  !rect.width ||
+                  [0.1, 0.5, 0.9].every((fraction) =>
+                    language.contains(
+                      document.elementFromPoint(
+                        rect.left + rect.width * fraction,
+                        rect.top + rect.height / 2,
+                      ),
+                    ),
+                  );
+                const centered =
+                  boxes.length === 3 ||
+                  Math.abs((boxes[1].left + boxes[boxes.length - 3].right) / 2 - innerWidth / 2) < 0.5;
+                return {
+                  inside,
+                  overlap,
+                  centered,
+                  labelsFit,
+                  languageHit,
+                  overflow: document.documentElement.scrollWidth - innerWidth,
+                };
+              } finally {
+                sheet.deleteRule(index);
+              }
+            }, rule);
+            expect(result, `beta open=${open}, ${width}px, ${rule}`).toEqual({
+              inside: true,
+              overlap: false,
+              centered: true,
+              labelsFit: true,
+              languageHit: true,
+              overflow: 0,
+            });
+          }
+        }
       }
-    }
-  }
-});
+    },
+  );
+}
 
 test('home menu closes by link or outside tap, with keyboard access in landscape', async ({ page }) => {
   await page.setViewportSize({ width: 568, height: 260 });

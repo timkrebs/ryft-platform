@@ -11,11 +11,12 @@
   },
   "nav": {
     "how": "So funktioniert's",
+    "about": "Über uns",
     "science": "Wissenschaft",
     "beta": "Beta"
   },
   "landing": {
-    "betaOpens": "Öffentliche Beta · startet im Januar 2027"
+    "betaOpens": "Öffentliche Beta · für Januar 2027 geplant"
   },
   "direction": {
     "join": "Bei der Beta mitmachen",
@@ -74,10 +75,10 @@
     "description": "Teste die öffentliche ryft-Beta über TestFlight. Hier erfährst du, was du brauchst, welche Daten in Apple Health ankommen und wie du Feedback sendest.",
     "heading": "Die öffentliche ryft-Beta",
     "preLaunch": {
-      "description": "Die öffentliche ryft-Beta startet im Januar 2027. Hier erfährst du, was du brauchst und welche Daten in Apple Health ankommen werden.",
-      "lead": "Die öffentliche ryft-Beta startet im Januar 2027. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
-      "joinTitle": "Wann es losgeht",
-      "joinBody": "Wie du mitmachst, steht auf dieser Seite, sobald sie startet. Bis dahin gibt es nichts zu installieren."
+      "description": "Derzeit kannst du ryft nur mit Einladung testen. Die öffentliche Beta ist für Januar 2027 geplant. Prüfe, welche Daten dein Gerät an Apple Health sendet.",
+      "lead": "Zurzeit kannst du ryft nur mit Einladung testen. Die Teilnahme ist kostenlos und die Plätze sind begrenzt. Die App ändert sich häufig. Manche Funktionen laufen noch nicht wie erwartet.",
+      "joinTitle": "So machst du mit",
+      "joinBody": "Sobald die öffentliche Beta startet, findest du hier den Link und eine Anleitung."
     },
     "lead": "Die öffentliche ryft-Beta läuft über TestFlight, Apples App zum Testen. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
     "who": {
@@ -91,7 +92,7 @@
     },
     "join": {
       "title": "So machst du mit",
-      "opens": "Die öffentliche Beta startet im Januar 2027.",
+      "opens": "Zurzeit kannst du über TestFlight nur mit Einladung teilnehmen. Die öffentliche Beta ist für Januar 2027 geplant.",
       "install": "Installiere TestFlight aus dem App Store und öffne dann den ryft-Link in TestFlight.",
       "signIn": "Öffne ryft und melde dich mit Apple oder Google an.",
       "allow": "Erlaube ryft den Zugriff auf Apple Health und aktiviere alle Kategorien.",
@@ -99,8 +100,8 @@
       "testflight": "In TestFlight öffnen"
     },
     "sources": {
-      "title": "Was in Apple Health ankommt",
-      "caption": "Daten, die {name} an Apple Health sendet",
+      "title": "Gerätedaten in Apple Health",
+      "caption": "{name} · Verfügbarkeit in Apple Health",
       "signal": "Messwert",
       "availability": "Verfügbarkeit",
       "limits": "Einschränkungen",
@@ -126,7 +127,10 @@
         "workouts": "Trainings",
         "steps": "Schritte"
       },
-      "recovery": "Für die Erholung vergleicht ryft deine nächtliche HRV und deinen Ruhepuls mit deinen persönlichen Vergleichswerten. Wenn deine Datenquelle keine HRV an Apple Health sendet, wie bei Garmin und Oura, bleibt die Erholung in der Kalibrierung. Warten allein hilft nicht. Damit die Kalibrierung enden kann, muss eine Quelle HRV in Apple Health schreiben."
+      "recovery": "Garmin Connect überträgt keine Herzfrequenzvariabilität (HRV) an Apple Health. Mit Schlafdaten kann ryft auch ohne HRV einen Erholungswert berechnen. Für die vollständige Kalibrierung braucht ryft mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls innerhalb der letzten 30 Tage.",
+      "sourceInfo": "ryft liest die Daten, die du über Apple Health freigibst. Wir haben noch nicht geprüft, welche Messwerte Suunto überträgt. Schau in der Health-App auf deinem iPhone nach, bei welchen Messwerten Suunto als Quelle steht.",
+      "connections": "Optionale direkte Verbindungen zu Garmin und Suunto sind geplant, aber noch nicht verfügbar.",
+      "partnerships": "Technologiepartnerschaften"
     },
     "testers": {
       "title": "Was du beim Testen machst",
@@ -145,7 +149,7 @@
     "wellness": "ryft ist eine Wellness-App, kein Medizinprodukt."
   },
   "licenses": {
-    "photos": "Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen."
+    "photos": "Wir verwenden unter anderem Fotos von Pexels."
   },
   "sticker": {
     "title": "ryft-Trink-Sticker",

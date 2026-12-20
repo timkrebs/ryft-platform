@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { messages } from '@/lib/i18n';
-import { SITE_NAME } from '@/lib/site';
+import { BETA_OPEN, SITE_NAME } from '@/lib/site';
 import { brand } from './copy';
 import { Icon, type IconName } from './Icon';
 import { Button, Card, IconTile, OnThisPage, PageHeader } from './Parts';
@@ -62,7 +62,7 @@ export function DirectionFaq() {
                 <h2 id={id} className="dp-faq-topic dp-rise" tabIndex={-1}>
                   {brand(topic)}
                 </h2>
-                {items.map(({ q, a, link }, index) => (
+                {items.map(({ q, a, access, link }, index) => (
                   <details key={q} className="dp-faq-item dp-rise" open={sectionIndex === 0 && index === 0}>
                     <summary>
                       {brand(q)}
@@ -70,6 +70,7 @@ export function DirectionFaq() {
                     </summary>
                     <div className="dp-faq-answer">
                       <p>{brand(a)}</p>
+                      {access && <p>{BETA_OPEN ? access.open : access.before}</p>}
                       {link && (
                         <a className="dp-link" href={link.href}>
                           {brand(link.label)}

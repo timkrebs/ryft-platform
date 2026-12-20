@@ -97,6 +97,7 @@ export function directionDiscoveryTests() {
         '#how',
         '/science',
         '#faq',
+        ownPath(locale, '/about'),
         homes[other],
       ]);
     });

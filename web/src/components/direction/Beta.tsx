@@ -137,6 +137,7 @@ function TrackerSources({ locale }: { locale: Locale }) {
   const t = messages(locale).beta.sources;
   return (
     <Card className="db-rise db-sources dx-wide">
+      <p className="dx-card-text">{brand(t.sourceInfo)}</p>
       <fieldset className="db-fieldset">
         <legend className="visually-hidden">{t.title}</legend>
         <div className="db-picker">
@@ -160,7 +161,12 @@ function TrackerSources({ locale }: { locale: Locale }) {
       </fieldset>
       <p className="db-recovery">
         <Icon name="info" />
-        <span>{brand(t.recovery)}</span>
+        <span>
+          {brand(t.recovery)} {t.connections}
+          <a className="db-link" href={ownPath(locale, '/about#partnerships')}>
+            {t.partnerships} <Icon name="right" />
+          </a>
+        </span>
       </p>
     </Card>
   );

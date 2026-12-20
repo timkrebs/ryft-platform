@@ -69,6 +69,9 @@ export function DirectionNav({
                 <a href={faq}>{t.direction.faq}</a>
               </li>
             )}
+            <li>
+              <a href={localePath(locale, '/about')}>{t.nav.about}</a>
+            </li>
           </ul>
           {alternate && (
             <a
@@ -117,6 +120,7 @@ const groups = (locale: Locale, how: string) => {
         [t.nav.how, how],
         [t.nav.science, '/science'],
         [t.nav.beta, ownPath(locale, '/beta')],
+        [t.nav.about, to('/about')],
       ],
     },
     {

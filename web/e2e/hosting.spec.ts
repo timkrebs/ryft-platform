@@ -105,6 +105,8 @@ test('(c) /preview → /, /preview/de → /de, /de/ → /de, /de/science → /sc
     ['/preview', '/'],
     ['/preview/privacy', '/privacy'],
     ['/preview/de', '/de'],
+    ['/preview/about', '/about'],
+    ['/preview/de/about', '/de/about'],
     ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],

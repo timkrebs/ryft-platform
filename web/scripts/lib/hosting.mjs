@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 import { readGermanPaths } from './german-paths.mjs';
 
 const german = readGermanPaths(resolve(import.meta.dirname, '../..'));
-/** The paths under /de that Hosting serves itself: /beta, every permalink, the published aliases. */
+/** The paths under /de that Hosting serves itself: the home, /about, /beta, every permalink, the published aliases. */
 export const germanServed = german.served;
 /** The subset that links, the sitemap and hreflang may point to (web D27, #312 r1). */
 export const germanPublished = german.published;
