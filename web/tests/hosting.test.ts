@@ -236,6 +236,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/open', CACHE.pages],
       ['/de', CACHE.pages],
       // Served: the German beta page and a permalink; /de/privacy is a 301 while it is a draft.
+      ['/de/about', CACHE.pages],
       ['/de/beta', CACHE.pages],
       ['/de/privacy/2026-12-08', CACHE.pages],
       ['/privacy/2026-12-17', CACHE.pages],
@@ -807,6 +808,8 @@ describe('the /preview paths and the German home after the switch', () => {
       ['/preview/science', '/science'],
       ['/preview/parts', '/parts'],
       ['/preview/de', '/de'],
+      ['/preview/about', '/about'],
+      ['/preview/de/about', '/de/about'],
       ['/preview/de/beta', '/de/beta'],
       ['/preview/de/privacy/2026-12-17', '/de/privacy/2026-12-17'],
       // A trailing slash first, then the rule: the first hop of two.

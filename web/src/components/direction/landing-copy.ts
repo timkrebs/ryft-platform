@@ -1,4 +1,5 @@
-import { messages, type Locale } from '@/lib/i18n';
+import { messages, ownPath, type Locale } from '@/lib/i18n';
+import { WAITLIST_OPEN } from '@/lib/site';
 import { brand } from './copy';
 
 const en = messages('en');
@@ -6,6 +7,16 @@ const de = messages('de');
 
 export function betaCopy(open: boolean, locale: Locale = 'en') {
   const t = messages(locale);
+  if (WAITLIST_OPEN && !open) {
+    const { action, lead } = t.beta.waitlist;
+    return {
+      href: ownPath(locale, '/beta#waitlist'),
+      hero: action,
+      card: action,
+      label: t.landing.betaOpens,
+      lead,
+    };
+  }
   const hero =
     locale === 'en'
       ? open
@@ -15,6 +26,7 @@ export function betaCopy(open: boolean, locale: Locale = 'en') {
         ? 'Beta beitreten'
         : 'Beta-Infos';
   return {
+    href: ownPath(locale, '/beta'),
     hero,
     card: open ? brand(t.beta.join.title) : hero,
     label: open ? t.beta.title : t.landing.betaOpens,
@@ -22,7 +34,7 @@ export function betaCopy(open: boolean, locale: Locale = 'en') {
       ? brand(t.beta.lead)
       : locale === 'en'
         ? en.landing.betaLeadSoon
-        : 'Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig.',
+        : 'Die Beta über TestFlight ist kostenlos. Zurzeit kannst du nur mit Einladung teilnehmen. Die Plätze sind begrenzt.',
   };
 }
 
@@ -42,9 +54,18 @@ export const landingCopy = {
     how: 'First, last night.',
     stages: ['Awake', 'REM', 'Light', 'Deep'],
     duration: '7h 32m',
+    after: 'Strain after your run and lifts',
     target: 'Target 12.2–16.2',
     week: 'vs. 7 days',
-    log: ['Journal', 'Today', 'Caffeine', 'Yes'],
+    bedBy: 'Bed by 22:50',
+    share: '91%',
+    need: 'of your sleep need.',
+    needLabel: 'Sleep need',
+    needed: '8h 17m',
+    shortfall: '45 minutes short.',
+    groups: ['With caffeine', 'Without caffeine'],
+    days: '5 days',
+    compare: 'RYFT averages the Recovery scores in each group. A difference alone can’t tell you the cause.',
     sample: 'Sample data',
     howBody:
       'RYFT compares sleep and heart rate from Apple Health with your usual range. See what shaped your recovery before your workout.',
@@ -58,14 +79,18 @@ export const landingCopy = {
       strain: [
         'Strain',
         '12.4',
-        'Your run and the sets you logged brought you into today’s target of 12.2–16.2. Strain measures effort on a scale of 0–21.',
+        'Strain measures effort on a scale of 0–21. Your Recovery in the morning helps set the target range for the day.',
       ],
-      sleep: ['Sleep', '91%', 'You slept 7h 32m of the 8h 17m you needed. That’s 91% of your sleep need.'],
+      sleep: [
+        'Sleep',
+        '91%',
+        'Your sleep need changes from day to day. Yesterday’s effort and missed sleep can raise it. A nap yesterday can bring it down.',
+      ],
     },
     formula: 'See the calculation',
     wellness: brand(en.home.scores.disclaimer),
     strength: 'One more rep.',
-    lift: 'Check what you lifted last time. Log the weight and reps for each set, then let the rest timer run. The work your muscles do counts toward Strain, too.',
+    lift: 'Check what you lifted last time. Log weight and reps for each set, then start the rest timer. Your muscles’ work counts toward Strain, too.',
     hands: 'A lifter tightens a wrist wrap beside a dumbbell.',
     bench: en.landing.alt.train,
     night: 'The day ends here.',
@@ -73,7 +98,7 @@ export const landingCopy = {
     room: 'A narrow shaft of sunlight falls across the bedding.',
     journal: 'Coffee or no coffee?',
     patterns:
-      'Log days with and without caffeine in your journal. Once you have at least 5 days in each group with a next-morning Recovery score, RYFT compares the two. A difference alone can’t tell you the cause.',
+      'Log days with and without caffeine. RYFT compares your Recovery the next morning once you have at least 5 days in each group.',
     walk: 'A person walking past a tree in long afternoon shadows.',
     science: 'Behind the 82%.',
     inputs: en.home.scores.items.recovery.inputs.map(([name]) => name),
@@ -93,9 +118,12 @@ export const landingCopy = {
       ],
       [
         'When does RYFT learn my baseline?',
-        'Calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days.',
+        'Full calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days. You may see a Recovery score sooner.',
       ],
-      ['What does the beta cost?', 'The beta is free.'],
+      [
+        'What does the beta cost?',
+        'The beta is free. Your scores, your history and the export of your data stay free after the beta too. If RYFT Plus comes later, it adds features; it never takes away what you already have.',
+      ],
     ],
     privacy: en.home.redesign.privacyTitle,
     privacyItems: [privacy[0], { title: privacy[3].title, body: en.landing.privacyExport }, privacy[2]],
@@ -117,9 +145,19 @@ export const landingCopy = {
     how: 'Wie war deine Nacht?',
     stages: ['Wach', 'REM', 'Leicht', 'Tief'],
     duration: '7 Std. 32 Min.',
+    after: 'Belastung nach Lauf und Krafttraining',
     target: 'Ziel 12,2–16,2',
     week: 'im 7-Tage-Vergleich',
-    log: ['Journal', 'Heute', 'Koffein', 'Ja'],
+    bedBy: 'Bis 22:50 ins Bett',
+    share: '91 %',
+    need: 'deines Schlafbedarfs.',
+    needLabel: 'Schlafbedarf',
+    needed: '8 Std. 17 Min.',
+    shortfall: '45 Minuten fehlen.',
+    groups: ['Mit Koffein', 'Ohne Koffein'],
+    days: '5 Tage',
+    compare:
+      'Pro Gruppe zählt der Mittelwert der Erholungswerte. Ein Unterschied allein erklärt noch nicht die Ursache.',
     sample: 'Beispieldaten',
     howBody:
       'RYFT vergleicht Schlaf und Puls aus Apple Health mit deinen üblichen Werten. So kannst du deine Erholung vor dem Workout einschätzen.',
@@ -133,18 +171,18 @@ export const landingCopy = {
       strain: [
         'Belastung',
         '12,4',
-        'Mit deinem Lauf und den eingetragenen Sätzen liegst du im heutigen Zielbereich von 12,2 bis 16,2. Die Belastung misst RYFT auf einer Skala von 0 bis 21.',
+        'RYFT misst deine Belastung auf einer Skala von 0 bis 21. Deine Erholung am Morgen fließt in den Zielbereich für den Tag ein.',
       ],
       sleep: [
         'Schlaf',
         '91%',
-        'Du hast 7 Std. 32 Min. geschlafen und 8 Std. 17 Min. gebraucht. Das sind 91 % deines Schlafbedarfs.',
+        'Dein Schlafbedarf ändert sich täglich. Die Belastung vom Vortag und fehlender Schlaf können ihn erhöhen. Ein Nickerchen am Vortag kann ihn senken.',
       ],
     },
     formula: 'Berechnung ansehen (Englisch)',
     wellness: brand(de.beta.wellness),
     strength: 'Noch eine Wiederholung.',
-    lift: 'Sieh nach, wie viel du zuletzt gestemmt hast. Trag Gewicht und Wiederholungen für jeden Satz ein und starte den Pausentimer. Auch die Arbeit deiner Muskeln zählt zur täglichen Belastung.',
+    lift: 'Sieh nach, wie viel du zuletzt gestemmt hast. Trag Gewicht und Wiederholungen für jeden Satz ein und starte den Pausentimer. Auch Muskelarbeit zählt zur Belastung.',
     hands: 'Hände ziehen neben einer Hantel eine Bandage fest.',
     bench:
       'Beispiel für Bankdrücken in RYFT. Zwei von vier Sätzen mit je acht Wiederholungen und 60 kg sind geschafft.',
@@ -153,7 +191,7 @@ export const landingCopy = {
     room: 'Ein schmaler Sonnenstrahl fällt auf die Bettdecke.',
     journal: 'Heute mit Koffein?',
     patterns:
-      'Notiere im Journal, wann du Koffein trinkst. Für den Vergleich braucht RYFT je fünf Tage mit und ohne Koffein, jeweils mit einem Erholungswert vom nächsten Morgen. Ein Unterschied allein erklärt noch nicht die Ursache.',
+      'RYFT vergleicht deine Erholung am nächsten Morgen. Dafür brauchst du mindestens fünf Tage mit und fünf ohne Koffein.',
     walk: 'Eine Person geht am Nachmittag durch den Schatten eines Baums.',
     science: 'Woher kommen die 82 %?',
     inputs: ['Herzfrequenzvariabilität', 'Ruhepuls', 'Anteil am Schlafbedarf', 'Atemfrequenz'],
@@ -173,9 +211,12 @@ export const landingCopy = {
       ],
       [
         'Ab wann kennt RYFT meine üblichen Werte?',
-        'Für die Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls.',
+        'Für die vollständige Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls. Einen Erholungswert kannst du schon vorher sehen.',
       ],
-      ['Was kostet die Beta?', 'Die Teilnahme an der Beta ist kostenlos.'],
+      [
+        'Was kostet die Beta?',
+        'Die Beta ist kostenlos. Deine Werte, dein Verlauf und der Export deiner Daten bleiben auch nach der Beta kostenlos. Wenn später RYFT Plus kommt, kommen Funktionen dazu; was du schon hast, bleibt.',
+      ],
     ],
     privacy: de.beta.privacyLink,
     privacyItems: [{ title: '', body: de.beta.privacy }],

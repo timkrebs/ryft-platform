@@ -237,15 +237,8 @@
         animation-timeline: view();
         animation-range: cover 0% cover 45%;
       }
-      .dl-main
-        :is(
-          .dl-training > picture,
-          .dl-log,
-          .dl-stages,
-          .dl-how > div,
-          .dl-science > div,
-          .dl-beta > div
-        ):not(:focus-within) {
+      .dl-main :is(.dl-training > picture, .dl-log, .dl-stages):not(:focus-within),
+      .dl-main :is(.dl-science > div, .dl-beta > div):not(:focus-within) {
         animation: dl-rise 1s var(--dx-ease-move) both;
         animation-timeline: view();
         animation-range: cover 0% cover 38%;
@@ -265,6 +258,192 @@
       .dl-how .dl-hrv rect:not(:focus-within) {
         animation-name: dl-sprout;
         transform-origin: bottom;
+      }
+    }
+
+    /* The morning scrolls with the document. Measure progress from its first pixel
+       entering the viewport, so a jump to #how already shows the finished sky. */
+    /* For 4.5:1 over Carbon at opacity s on Cloud, Pure needs luminance ≤ 0.183 (s ≳ 0.558) and Carbon
+       needs ≥ 0.209 (s ≲ 0.525). Jumping from 0.565 to 0.515 gives each ink about 4.6:1 on its side. */
+    @keyframes dl-sky {
+      from {
+        opacity: 1;
+      }
+      45.8% {
+        opacity: 0.565;
+        animation-timing-function: step-start;
+      }
+      45.81% {
+        opacity: 0.515;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    /* A continuous fade would give both inks just 4.27:1 at the crossover. Step the ink and sky together
+       45.8 % into their shared 20–80 % range (p ≈ 47.5 %) to skip that gap. */
+    @keyframes dl-ink {
+      from {
+        color: var(--direction-pure);
+      }
+      45.8% {
+        color: var(--direction-pure);
+        animation-timing-function: step-start;
+      }
+      to {
+        color: var(--direction-carbon);
+      }
+    }
+    @keyframes dl-glow {
+      from {
+        opacity: 0;
+      }
+      45% {
+        opacity: 1;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes dl-hour-night {
+      from,
+      50% {
+        opacity: 1;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes dl-hour-small {
+      from,
+      to {
+        opacity: 0;
+      }
+      25%,
+      65% {
+        opacity: 1;
+      }
+    }
+    @keyframes dl-hour-morning {
+      from {
+        opacity: 0;
+      }
+      35%,
+      to {
+        opacity: 1;
+      }
+    }
+    @keyframes dl-ring {
+      from {
+        stroke-dashoffset: 100;
+      }
+    }
+    @keyframes dl-copy {
+      from {
+        opacity: 0;
+        transform: translateY(var(--dx-copy-rise));
+      }
+    }
+    @media screen and (min-height: 520px) {
+      @supports (view-timeline-name: --dl-stage) and (animation-range: cover 0px cover 100svh) {
+        .dl-runner {
+          view-timeline-name: --dl-stage;
+          view-timeline-inset: 0;
+        }
+        .dl-morning {
+          position: relative;
+          isolation: isolate;
+        }
+        .dl-morning > :is(.dl-sky, .dl-glow) {
+          display: block;
+          position: absolute;
+          inset: 0 calc(-1 * var(--dl-gutter));
+          z-index: -1;
+          pointer-events: none;
+        }
+        .dl-sky {
+          background: var(--direction-carbon);
+        }
+        .dl-glow {
+          background: radial-gradient(
+            ellipse 90% 55% at 50% 100%,
+            color-mix(in srgb, var(--direction-pure) 34%, transparent),
+            transparent
+          );
+        }
+        .dl-morning .dl-hours {
+          display: grid;
+          position: absolute;
+          color: var(--direction-pure);
+        }
+        .dl-morning .dl-hours > span {
+          grid-area: 1/1;
+        }
+        .dl-morning .dl-ring-track {
+          stroke: color-mix(in srgb, currentColor 14%, transparent);
+        }
+        .dl-runner > .dl-morning:not(:focus-within) {
+          animation: dl-ink 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 16svh cover 64svh;
+        }
+        .dl-morning .dl-sky:not(:focus-within) {
+          animation: dl-sky 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 16svh cover 64svh;
+        }
+        .dl-morning .dl-glow:not(:focus-within) {
+          animation: dl-glow 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 38svh cover 80svh;
+        }
+        .dl-morning .dl-hours > span:first-child:not(:focus-within) {
+          animation: dl-hour-night 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 0svh cover 24svh;
+        }
+        .dl-morning .dl-hours > span:last-child:not(:focus-within) {
+          animation: dl-hour-small 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 11svh cover 35svh;
+        }
+        .dl-morning .dl-time > time:not(:focus-within),
+        .dl-morning .dl-time > span:not(.dl-hours):not(:focus-within) {
+          animation: dl-hour-morning 1s linear both;
+          animation-timeline: --dl-stage;
+          animation-range: cover 38svh cover 62svh;
+        }
+        .dl-morning .dl-rings {
+          view-timeline-name: --dl-rings;
+          view-timeline-inset: 0;
+        }
+        .dl-ring-recovery {
+          --dl-from: 10%;
+          --dl-to: 50%;
+        }
+        .dl-ring-sleep {
+          --dl-from: 25%;
+          --dl-to: 65%;
+        }
+        .dl-ring-strain {
+          --dl-from: 40%;
+          --dl-to: 80%;
+        }
+        .dl-ring .dl-ring-arc:not(:focus-within) {
+          animation: dl-ring 1s linear both;
+          animation-timeline: --dl-rings;
+          animation-range: entry var(--dl-from) entry var(--dl-to);
+        }
+        .dl-morning .dl-ring-text:not(:focus-within) {
+          animation: dl-copy 1s linear both;
+          animation-timeline: --dl-rings;
+          animation-range: entry var(--dl-from) entry calc(var(--dl-from) + 15%);
+        }
+        .dl-morning .dl-rings > small:not(:focus-within) {
+          animation: dl-copy 1s linear both;
+          animation-timeline: --dl-rings;
+          animation-range: entry 10% entry 25%;
+        }
       }
     }
   }

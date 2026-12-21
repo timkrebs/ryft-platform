@@ -202,7 +202,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	acct.conn = h.conn
 	purgeSeries()
 	pool := d.Pool
+	list := loadWaitlist(st, os.Getenv, log)
 	tick, err := d.Tick(tickSteps{ // the metrics push is the tick's final step (app)
+		waitlist:  list,
 		ping:      func(ctx context.Context) error { return db.Ping(ctx, pool, "api") },
 		sweep:     ob.Sweep,
 		reconcile: acct.reconcile,
@@ -241,6 +243,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 			}
 			return verifier.Ready(ctx)
 		},
+		waitlist: list,
 		tick:     tick,
 		plusPush: plusPush,
 		gate:     beta.Gate,
@@ -253,6 +256,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 
 // muxOptions is what the api's routes are built from besides the handler.
 type muxOptions struct {
+	waitlist *waitlist
 	log      *slog.Logger
 	verifier auth.Verifier
 	ready    func(context.Context) error // /readyz
@@ -276,6 +280,17 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	log, verifier, adminCfg := o.log, o.verifier, o.admin
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.ready)
+	if o.waitlist != nil {
+		page := httpx.Timeout(readTimeout, o.waitlist)
+		// Withdrawal remains available after credential retirement.
+		mux.Handle("GET /waitlist/remove", page)
+		mux.Handle("POST /waitlist/remove", page)
+		if o.waitlist.mail != nil {
+			mux.Handle("POST /waitlist/subscribe", page)
+			mux.Handle("GET /waitlist/confirm", page)
+			mux.Handle("POST /waitlist/confirm", page)
+		}
+	}
 	mux.Handle(http.MethodPost+" "+eventbus.PathTick, o.tick)
 	if o.plusPush != nil {
 		o.plusPush.Register(mux)

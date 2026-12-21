@@ -1,6 +1,6 @@
 // The Content-Security-Policies for the site, from the inline scripts of the built pages.
-// Two policies, never combined in one response (two CSP headers intersect, and the marketing
-// policy's connect-src 'none' would then win): the marketing one for every page, and the
+// Separate policies, never combined in one response (two CSP headers intersect, and the marketing
+// policy's connect-src 'none' would then win): the marketing one (optional beta form, D45) and the
 // admin page's own (web D15). Served by Firebase Hosting through firebase.json (./hosting.mjs, web
 // D19), the only place they are written (web D25).
 import { readdirSync, readFileSync } from 'node:fs';
@@ -38,11 +38,10 @@ function* walk(dir) {
   }
 }
 
-/**
- * The marketing policy: scripts only by hash (none since web D20, so script-src 'none'), everything
- * else only from this origin, nothing framed.
- */
-export function policy(hashes) {
+export const SUBSCRIBE = 'https://api.ryftlab.de/waitlist/subscribe';
+
+// Marketing remains script-free. Only the two collecting beta pages can POST (web D45).
+export function policy(hashes, waitlist = false) {
   return [
     "default-src 'none'",
     `script-src ${hashes.length ? hashes.join(' ') : "'none'"}`,
@@ -52,7 +51,7 @@ export function policy(hashes) {
     "manifest-src 'self'",
     "connect-src 'none'",
     "base-uri 'none'",
-    "form-action 'none'",
+    waitlist ? `form-action ${SUBSCRIBE}` : "form-action 'none'",
     "frame-ancestors 'none'",
     "require-trusted-types-for 'script'",
     'upgrade-insecure-requests',

@@ -3,6 +3,8 @@
     "collect": {
       "url": [
         "http://localhost:8080/",
+        "http://localhost:8080/about",
+        "http://localhost:8080/de/about",
         "http://localhost:8080/science",
         "http://localhost:8080/beta",
         "http://localhost:8080/faq",
@@ -44,7 +46,7 @@
           "assertions": { "color-contrast": ["error", { "minScore": 1, "aggregationMethod": "pessimistic" }] }
         },
         {
-          "matchingUrlPattern": "^http://localhost:8080/(science|beta|de|de/beta)?$",
+          "matchingUrlPattern": "^http://localhost:8080/(science|about|beta|de|de/about|de/beta)?$",
           "assertions": { "categories:seo": ["error", { "minScore": 0.9 }] }
         }
       ]

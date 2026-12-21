@@ -306,14 +306,15 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  // The company is in the commercial register since December 2026 (HRB 36005): the imprint and privacy
-  // 2026-12-22 name it without "i. G."; the change note on 2026-12-17 keeps the name that version recorded.
+  // The company is in the commercial register since December 2026 (HRB 36005): the imprint, privacy 2026-12-17
+  // and privacy 2026-12-22 name it without "i. G."; the copy of the 2026-12-17 change note in 2026-12-22 keeps
+  // the name it was written with.
   const company = 'RYFT Lab UG (haftungsbeschränkt)';
-  const companyInFormation = `${company} i. G.`;
   const register = en
     ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
     : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
   const { content: draft } = read(locale, 'privacy/2026-12-22.mdx');
+  const { content: previous, orig: previousFile } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
   it('identifies the registered provider and credits the photographs in the December 20 imprint', () => {
@@ -335,8 +336,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
       'Tim Krebs',
       '+49 151 45053771',
       en
-        ? 'The photographs on this website are generated with AI and show no real people.'
-        : 'Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.',
+        ? 'We use photographs from Pexels, among other sources.'
+        : 'Wir verwenden unter anderem Fotos von Pexels.',
     ]) {
       expect(content).toContain(detail);
     }
@@ -347,8 +348,10 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('names the controller and discloses the absence of a data protection officer', () => {
     const controller = section(draft, 1);
-    expect(controller).toContain(`${company},`);
+    expect(controller).toContain(`${company}, `);
     expect(controller).not.toContain('i. G.');
+    expect(section(previous, 1)).toContain(`${company}, `);
+    expect(previousFile.toString()).not.toContain('i. G');
     expect(controller).toContain(
       en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
     );
@@ -414,11 +417,15 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('records the controller and both rights in the December 17 change note', () => {
     const prefix = en ? 'Changed in the version of 2026-12-17' : 'Geändert in der Fassung vom 2026-12-17';
-    const note = section(draft, 13)
-      .split('\n\n')
-      .find((p) => p.startsWith(prefix));
-    expect(note).toContain(companyInFormation);
-    expect(note).toContain('Art. 19');
-    expect(note).toContain('Art. 21');
+    const note = (body: string) =>
+      section(body, 13)
+        .split('\n\n')
+        .find((p) => p.startsWith(prefix));
+    expect(note(previous)).toContain(`${company}. `);
+    expect(note(draft)).toContain(`${company} i. G. `);
+    for (const text of [previous, draft]) {
+      expect(note(text)).toContain('Art. 19');
+      expect(note(text)).toContain('Art. 21');
+    }
   });
 });

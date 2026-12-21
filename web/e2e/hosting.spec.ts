@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { germanDraftAliases, germanServed } from '../scripts/lib/hosting.mjs';
+import { WAITLIST_OPEN } from '../src/lib/site';
 import { cspKind, fetchRaw, sitePath, values } from '../scripts/check-hosting.mjs';
 
 // What Firebase Hosting's docs leave open, settled against the emulator (web D19, design §8):
@@ -33,6 +34,7 @@ const shown = (list: string[]) => list.join(' | ') || 'none';
 // The path classes of firebase.json: path → its Cache-Control.
 const CLASSES: [string, string][] = [
   ['/', PAGES],
+  ['/beta', PAGES],
   ['/h', NO_STORE],
   ['/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33', NO_STORE],
   ['/sticker', NO_STORE],
@@ -68,7 +70,11 @@ test('(a) and (f): one CSP and one Cache-Control per response', async ({ baseURL
     const res = await fetchRaw(base, path);
     const csp = values(res, 'content-security-policy');
     const cc = values(res, 'cache-control');
-    const want = path === '/admin' ? 'admin' : 'marketing';
+    const form = WAITLIST_OPEN && (path === '/beta' || path === '/de/beta');
+    const want = path === '/admin' ? 'admin' : form ? 'waitlist' : 'marketing';
+    if (!isRedirect(res)) {
+      expect.soft(values(res, 'referrer-policy'), path).toEqual([form ? 'strict-origin' : 'no-referrer']);
+    }
     const kinds = shown(csp.map((c) => cspKind(c)));
     observed(`${path} → ${res.status}: CSP ${kinds}; Cache-Control ${shown(cc)}`);
     // On a redirect the headers may be missing ((c) records it), never doubled.
@@ -85,6 +91,21 @@ test('(a) and (f): one CSP and one Cache-Control per response', async ({ baseURL
   const csp = values(encoded, 'content-security-policy');
   observed(`/%61dmin → ${encoded.status}: CSP ${shown(csp.map((c) => cspKind(c)))}`);
   expect.soft(csp, '/%61dmin: CSP headers').toHaveLength(1);
+});
+
+// Browsers ask for /favicon.ico without a link (Safari keeps an old icon while it 404s), and the tab links the SVG.
+test('the tab icons: /favicon.ico and /favicon.svg are served as images for a day', async ({ baseURL }) => {
+  for (const [path, type] of [
+    ['/favicon.ico', /^image\/(?:x-icon|vnd\.microsoft\.icon)$/],
+    ['/favicon.svg', /^image\/svg\+xml(?:; ?charset=utf-8)?$/i],
+  ] as const) {
+    const res = await fetchRaw(origin(baseURL), path);
+    observed(`${path} → ${res.status}, Content-Type ${shown(values(res, 'content-type'))}`);
+    expect.soft(res.status, path).toBe(200);
+    expect.soft(values(res, 'content-type')[0], path).toMatch(type);
+    expect.soft(values(res, 'cache-control'), path).toEqual(['public, max-age=86400']);
+    expect.soft(res.body.equals(readFileSync(`public${path}`)), path).toBe(true);
+  }
 });
 
 test('(b) the AASA: 200, no redirect, application/json from a headers rule', async ({ baseURL }) => {
@@ -105,6 +126,8 @@ test('(c) /preview → /, /preview/de → /de, /de/ → /de, /de/science → /sc
     ['/preview', '/'],
     ['/preview/privacy', '/privacy'],
     ['/preview/de', '/de'],
+    ['/preview/about', '/about'],
+    ['/preview/de/about', '/de/about'],
     ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],
@@ -174,3 +197,47 @@ test('(e) query strings on the redirects', async ({ baseURL }) => {
     expect.soft([to, `${to}${query}`], from).toContain(location);
   }
 });
+
+// Replay the emulator response under a synthetic HTTPS origin. Intercept
+// every request before navigating, including the native cross-origin POST.
+for (const [path, locale] of [
+  ['/beta', 'en'],
+  ['/de/beta', 'de'],
+]) {
+  test(`${path} can POST under the served policy without disclosing the path`, async ({ page, baseURL }) => {
+    test.skip(!WAITLIST_OPEN, 'only a collecting export has a form');
+    const res = await fetchRaw(origin(baseURL), path);
+    const site = 'https://site.example.test';
+    const action = 'https://api.ryftlab.de/waitlist/subscribe';
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      if (request.url() === site + path + '?preview=1') {
+        return route.fulfill({
+          body: res.body,
+          contentType: 'text/html',
+          headers: {
+            'Content-Security-Policy': values(res, 'content-security-policy')[0],
+            'Referrer-Policy': values(res, 'referrer-policy')[0],
+          },
+        });
+      }
+      if (request.url() === action) return route.fulfill({ status: 204 });
+      return route.abort();
+    });
+    await page.goto(site + path + '?preview=1');
+    await page.locator('input[type=email]').fill('preview@example.invalid');
+    const [post] = await Promise.all([
+      page.waitForRequest(action),
+      page.locator('button[type=submit]').click(),
+    ]);
+    expect(post.method()).toBe('POST');
+    expect(post.headers().origin).toBe(site);
+    expect(post.headers().referer).toBe(site + '/');
+    expect(Object.fromEntries(new URLSearchParams(post.postData() ?? ''))).toEqual({
+      email: 'preview@example.invalid',
+      locale,
+      notice: 'wl-2026-12-21',
+      website: '',
+    });
+  });
+}

@@ -338,10 +338,13 @@ describe('direction.css: the glass bar, focus, motion', () => {
         '(prefers-reduced-motion: no-preference)',
       ]),
     );
-    const landing = blockAfter(CSS, /@media \(960px <= width < 1200px\)\s*\{/);
-    const wide = RULES.find((r) => r.selector === '.dl-page .dx-nav-links' && r.decls.has('position'));
-    expect(wide?.decls.get('position')).toBe('static');
-    for (const { selector } of rules(landing)) expect(selector).toContain('.dl-page');
+    const wide = RULES.find(
+      (r) => r.selector.split(', ').includes('.dx-nav') && r.decls.has('grid-template-columns'),
+    );
+    expect(wide?.decls.get('display')).toBe('grid');
+    for (const rule of RULES.filter((r) => r.selector === '.dx-nav-links')) {
+      expect(rule.decls.get('position')).not.toBe('absolute');
+    }
   });
 });
 
@@ -414,7 +417,17 @@ describe.skipIf(!built)('the built /parts', () => {
   });
 
   it('links to the site’s pages and its own sections', () => {
-    const destinations = ['/', '/science', '/beta', '/support', '/faq', '/privacy', '/terms', '/licenses'];
+    const destinations = [
+      '/',
+      '/science',
+      '/about',
+      '/beta',
+      '/support',
+      '/faq',
+      '/privacy',
+      '/terms',
+      '/licenses',
+    ];
     destinations.push('/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/parts';
