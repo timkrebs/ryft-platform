@@ -82,6 +82,43 @@ function PulseBars() {
   );
 }
 
+function SleepChart({ copy: c }: Content) {
+  return (
+    <>
+      <div className="dl-timeline">
+        <div>
+          {c.stages.map((name) => (
+            <span key={name}>{name}</span>
+          ))}
+        </div>
+        <svg viewBox="0 0 264 100" preserveAspectRatio="none" aria-hidden="true">
+          {segments.map(([row, x, w], i) => (
+            <g key={x}>
+              {i > 0 && (
+                <path
+                  d={`M${3 * x},${12 + 25 * segments[i - 1][0]} V${12 + 25 * row}`}
+                  strokeDasharray="2 2"
+                />
+              )}
+              <rect
+                className={'dl-phase-' + row}
+                x={x * 3}
+                y={9 + 25 * row}
+                width={w * 3}
+                height={6}
+                rx={3}
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+      <div className="dl-axis">
+        23:38 <span>03:00</span> 07:10
+      </div>
+    </>
+  );
+}
+
 function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }) {
   const [label, value] = c.scores[id];
   return (
@@ -107,36 +144,7 @@ function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }
       ) : (
         <>
           <span>{c.duration}</span>
-          <div className="dl-timeline">
-            <div>
-              {c.stages.map((name) => (
-                <span key={name}>{name}</span>
-              ))}
-            </div>
-            <svg viewBox="0 0 264 100" preserveAspectRatio="none" aria-hidden="true">
-              {segments.map(([row, x, w], i) => (
-                <g key={x}>
-                  {i > 0 && (
-                    <path
-                      d={`M${3 * x},${12 + 25 * segments[i - 1][0]} V${12 + 25 * row}`}
-                      strokeDasharray="2 2"
-                    />
-                  )}
-                  <rect
-                    className={'dl-phase-' + row}
-                    x={x * 3}
-                    y={9 + 25 * row}
-                    width={w * 3}
-                    height={6}
-                    rx={3}
-                  />
-                </g>
-              ))}
-            </svg>
-          </div>
-          <div className="dl-axis">
-            23:38 <span>03:00</span> 07:10
-          </div>
+          <SleepChart copy={c} />
         </>
       )}
     </div>
@@ -272,12 +280,18 @@ function Day({ copy: c }: Content) {
           <Chapter copy={c} index={1} />
           <h2>{c.journal}</h2>
           <p>{c.patterns}</p>
-          <div className="dl-log">
-            <span>{c.log[1]}</span>
-            <b>{c.log[2]}</b>
-            <Icon name="check" />
-            {c.log[3]}
-          </div>
+          <figure className="dl-log">
+            {c.groups.map((group) => (
+              <div key={group} className="dl-days">
+                <span>{group}</span>
+                {Array.from({ length: 5 }, (_, i) => (
+                  <i key={i} aria-hidden="true" />
+                ))}
+                <b>{c.days}</b>
+              </div>
+            ))}
+            <figcaption>{c.compare}</figcaption>
+          </figure>
         </div>
       </section>
       <section id="workout" className="dl-lift">
@@ -291,6 +305,18 @@ function Day({ copy: c }: Content) {
           <Chapter copy={c} index={2} />
           <h2>{c.strength}</h2>
           <p>{c.lift}</p>
+          <figure className="dl-effort">
+            <figcaption>
+              {c.after} <b>{c.scores.strain[1]}</b>
+            </figcaption>
+            <div className="dl-scale" aria-hidden="true">
+              <span />
+              <i />
+            </div>
+            <div className="dl-axis">
+              0 <b>{c.target}</b> 21
+            </div>
+          </figure>
         </div>
       </section>
       <section id="night" className="dl-night">
@@ -356,12 +382,37 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
                 />
                 <figcaption>{c.previewCaption}</figcaption>
               </figure>
-              <div className="dl-callout" aria-hidden="true">
-                <span>{c.scores.sleep[0]}</span>
-                <em>{c.duration}</em>
+              <div className="dl-face" aria-hidden="true">
+                <div className="dl-axis">
+                  <b>{c.scores.sleep[0]}</b>
+                  {c.bedBy}
+                </div>
+                <div>
+                  <strong>91</strong> <b>%</b> {c.duration}
+                </div>
+                <SleepChart copy={c} />
               </div>
             </div>
           </div>
+          <figure className="dl-callout">
+            <figcaption>
+              <strong>{c.share}</strong> {c.need}
+            </figcaption>
+            <div>
+              <dl className="dl-times">
+                <div>
+                  <dt>{c.scores.sleep[0]}</dt>
+                  <dd>{c.duration}</dd>
+                </div>
+                <div>
+                  <dt>{c.needLabel}</dt>
+                  <dd>{c.needed}</dd>
+                </div>
+              </dl>
+              <div className="dl-balance" aria-hidden="true" />
+              <em>{c.shortfall}</em>
+            </div>
+          </figure>
         </div>
         <nav className="dl-track" aria-label={c.track}>
           {chapters.map(([id, time], i) => (

@@ -170,7 +170,8 @@ describe('Direction studio', () => {
       for (const anchor of ['scores', 'how', 'beta']) expect(html).toContain('id="' + anchor + '"');
       for (const term of english
         ? [
-            '7h 32m of the 8h 17m',
+            '7h 32m',
+            '8h 17m',
             '91% of your sleep need',
             '7 nights with HRV',
             '7 days with a measured resting heart rate',
@@ -184,16 +185,29 @@ describe('Direction studio', () => {
             '7 Nächte mit HRV',
             '7 Tage mit gemessenem Ruhepuls',
             'Heute mit Koffein?',
-            'je fünf Tage mit und ohne Koffein',
+            'mindestens fünf Tage mit und fünf ohne Koffein',
           ])
         expect(text).toContain(term);
+      const journal = html.split('id="journal"')[1]!.split('id="workout"')[0]!;
+      expect(journal.match(/class="dl-days"/g)).toHaveLength(2);
+      for (const row of journal.split('class="dl-days"').slice(1)) {
+        expect(row.split('</div>')[0]!.match(/<i /g)).toHaveLength(5);
+      }
+      expect(journal).toContain(english ? 'next morning' : 'nächsten Morgen');
+      expect(journal).toContain(english ? 'averages the Recovery scores' : 'Mittelwert der Erholungswerte');
+      expect(journal).toContain(english ? 'can’t tell you the cause' : 'erklärt noch nicht die Ursache');
+      const workout = html.split('id="workout"')[1]!.split('id="night"')[0]!;
+      expect(workout).toContain(english ? 'after your run and lifts' : 'nach Lauf und Krafttraining');
+      expect(workout).toContain(english ? 'rest timer' : 'Pausentimer');
+      expect(workout).toContain(english ? '12.4' : '12,4');
+      expect(workout).toContain(english ? '12.2–16.2' : '12,2–16,2');
       expect(text).not.toMatch(/Readiness|Fuel|Strain\s*\d+%/);
       for (const term of [
         '82%',
         'HRV',
         '68 ms',
         english ? '0–21' : '0 bis 21',
-        english ? '12.2–16.2' : '12,2 bis 16,2',
+        english ? '12.2–16.2' : '12,2–16,2',
       ])
         expect(text).toContain(term);
       expect(html.match(/type="radio"/g)).toHaveLength(3);
