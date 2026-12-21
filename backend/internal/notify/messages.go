@@ -234,7 +234,7 @@ var Catalog = map[string][2]string{
 	"COACH_GUARDRAIL_TITLE":          {"Your plan for today has changed", "Dein Tagesplan hat sich geändert"},
 	"COACH_GUARDRAIL_BODY":           {"See what’s changed and why in RYFT.", "In RYFT siehst du, was neu ist und warum."},
 	"MORNING_SCORE_TITLE":            {"Your recovery is %@", "Deine Erholung liegt bei %@"},
-	"MORNING_NO_NIGHT_TITLE":         {"Your daily overview", "Dein Tagesüberblick"},
+	"MORNING_NO_NIGHT_TITLE":         {"No recovery score yet", "Noch kein Erholungswert"},
 	"MORNING_NO_NIGHT_BODY":          {"We need last night’s sleep data before we can show your recovery score.", "Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht."},
 	"ACTIVITY_SCORED_TITLE":          {"Your activity summary", "Deine Aktivität im Überblick"},
 	"ACTIVITY_SCORED_BODY":           {"Your strain was %@. See the details in RYFT.", "Deine Belastung lag bei %@. In RYFT siehst du die Details."},

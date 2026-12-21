@@ -196,8 +196,8 @@ func TestMorningFiveCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := alertsOf(t, ap)
-		if len(a) != 2 || rendered(a[0], "en") != "Your daily overview | We need last night’s sleep data before we can show your recovery score." ||
-			rendered(a[1], "de") != "Dein Tagesüberblick | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht." ||
+		if len(a) != 2 || rendered(a[0], "en") != "No recovery score yet | We need last night’s sleep data before we can show your recovery score." ||
+			rendered(a[1], "de") != "Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht." ||
 			len(a[0].TitleArgs)+len(a[0].Args) != 0 {
 			t.Fatalf("one honest message, no number: %+v", a)
 		}

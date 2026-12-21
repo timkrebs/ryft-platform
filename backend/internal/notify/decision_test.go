@@ -99,7 +99,7 @@ func newDecisionFixture(t *testing.T, hour int) *decisionFixture {
 	})
 	f.secrets = []string{token, device.String(), req, trace, st.recipient.ID.String(), "tester@example.test",
 		"MORNING_SCORE_TITLE", "MORNING_NO_NIGHT_TITLE", "SYNC_STALE_TITLE", "content-available",
-		"Your daily overview", "82%", "Readiness 78"}
+		"No recovery score yet", "82%", "Readiness 78"}
 	s.St = f.st
 	s.Log = logx.NewCloud(&f.buf, "notify", slog.LevelDebug, "ryft-test")
 	f.respond(ap.Send)

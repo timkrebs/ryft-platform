@@ -107,7 +107,7 @@ func TestNoNightCandidatesAsNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// b's today is an empty day a range rescore stored (no_night, no data): "Your daily overview" would be false.
+	// b's today is an empty day a range rescore stored (no_night, no data): the no-night alert would be false.
 	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details, steps) VALUES
 		($1, '2026-12-15', NULL, '{"no_night": true}', 4200), ($2, '2026-12-15', NULL, '{"no_night": true, "workouts": 0}', 0),
 		($2, '2026-12-14', NULL, '{}', 900)`, a, b); err != nil {

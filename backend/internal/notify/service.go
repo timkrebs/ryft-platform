@@ -918,7 +918,7 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 	// The day as it is now the claim is held, not as the candidates' read saw it: the text must match it.
 	score, err := s.St.MorningScore(ctx, r.ID, day)
 	if err == nil && score.Recovery == nil && !score.NoNight {
-		err = store.ErrNotFound // emptied since the read (a range rescore): "Your daily overview" would be false
+		err = store.ErrNotFound // emptied since the read (a range rescore): the no-night alert would be false
 	}
 	if err != nil {
 		// Undelivered, not deleted: a later tick sends it if the day gets its data or its night back.

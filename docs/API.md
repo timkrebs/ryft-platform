@@ -3022,7 +3022,7 @@ The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
 | `MORNING_SCORE_BODY_DEPLETED` | Readiness %@. Take it easy today and give yourself time for a good night’s sleep. | Tagesform %@. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht. |
 | `MORNING_SCORE_BODY_STRAINED` | Readiness %@. Keep a steady pace and save a little energy for later. | Tagesform %@. Ein moderates Training passt heute gut. |
 | `MORNING_SCORE_TITLE` | Your recovery is %@ | Deine Erholung liegt bei %@ |
-| `MORNING_NO_NIGHT_TITLE` | Your daily overview | Dein Tagesüberblick |
+| `MORNING_NO_NIGHT_TITLE` | No recovery score yet | Noch kein Erholungswert |
 | `MORNING_NO_NIGHT_BODY` | We need last night’s sleep data before we can show your recovery score. | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht. |
 | `ACTIVITY_SCORED_TITLE` | Your activity summary | Deine Aktivität im Überblick |
 | `ACTIVITY_SCORED_BODY` | Your strain was %@. See the details in RYFT. | Deine Belastung lag bei %@. In RYFT siehst du die Details. |

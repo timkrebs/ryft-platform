@@ -92,7 +92,7 @@ func TestFailedMorningCheckLeavesTheAlertToTheNextSender(t *testing.T) {
 }
 
 // Item 2 (S4, classes 2 and 10): the day is emptied (a range rescore) between the check's read and its claim.
-// "Your daily overview" would be false: nothing is sent. Once the day has data again, a later tick sends it once.
+// The no-night alert would be false: nothing is sent. Once the day has data again, a later tick sends it once.
 func TestMorningCheckRechecksTheDayUnderTheClaim(t *testing.T) {
 	day := "2026-12-15"
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
