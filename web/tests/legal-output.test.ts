@@ -37,11 +37,11 @@ describe.skipIf(!existsSync('out/index.html'))('exported legal documents', () =>
     for (const route of routes) {
       const html = parseDocument(readFileSync(join('out', route + '.html'), 'utf8'));
       const main = DomUtils.findOne((el) => el.name === 'main', html.children)!;
-      const prose = DomUtils.findOne(
-        (el) => el.attribs.class?.split(' ').some((c) => c.endsWith('_prose')) ?? false,
-        main.children,
-      )!;
-      expect(normalize(DomUtils.textContent(prose)), route).toBe(expected);
+      // The legal text sits in the elements marked `data-legal-text` (the Direction document page, web D38):
+      // the article, or on Support the lead and its topic cards.
+      const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, main.children);
+      expect(bodies.length, route).toBeGreaterThan(0);
+      expect(normalize(bodies.map((el) => DomUtils.textContent(el)).join(' ')), route).toBe(expected);
       const title = DomUtils.findOne((el) => el.name === 'h1', main.children)!;
       expect(DomUtils.textContent(title), route).toBe(data.title);
       const note = data.status === 'draft' ? data.draftNote : version && data.versionNote;

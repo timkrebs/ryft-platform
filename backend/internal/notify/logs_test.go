@@ -43,8 +43,13 @@ var notifyLogKeys = logcheck.Lines{
 		"status": logcheck.IntBetween(100, 599), "reason": logcheck.Enum(decisionAPNsReasons...),
 	},
 	"push": {"category": categories, "day": logcheck.Day, "devices": logcheck.Count, "of": logcheck.Count},
-	"apns refused": {"category": categories, "status": logcheck.IntBetween(100, 599),
-		"reason": logcheck.Pattern(apnsReason), "device_id": logcheck.UUID},
+	// A device's refusal carries its device_id; the auth probe's (category auth_probe) has an env and no device.
+	"apns refused": {"category": logcheck.Enum(model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR, model.NotifySyncStale,
+		Refresh, ProbeCategory), "status": logcheck.IntBetween(100, 599),
+		"reason": logcheck.Pattern(apnsReason), "device_id": logcheck.UUID, "env": logcheck.Enum(apns.Sandbox, apns.Production)},
+	// The auth probe's answer per environment: status 0 and no reason when APNs did not answer.
+	"apns auth": {"env": logcheck.Enum(apns.Sandbox, apns.Production), "status": logcheck.IntBetween(0, 599),
+		"reason": logcheck.Pattern(apnsReason), "result": logcheck.Enum(string(apns.AuthOK), string(apns.AuthRefused), string(apns.AuthUnknown))},
 	"sync stale":            {"err": logcheck.Text(256)},
 	"record send":           {"err": logcheck.Text(256)},
 	"record push delivered": {"err": logcheck.Text(256)},
@@ -58,8 +63,13 @@ var notifyLogKeys = logcheck.Lines{
 		"sqlstate": logcheck.Pattern(regexp.MustCompile(`^[0-9A-Z]{5}$`))},
 }
 
-// accountFree are the lines that carry no user, request, device or trace.
-var accountFree = map[string]bool{"release claim": true, "push decision": true, "push token dropped": true}
+// accountFree are the lines that carry no user, request, device or trace. The auth probe's lines are too
+// ("apns refused" only with category auth_probe: see isAccountFree).
+var accountFree = map[string]bool{"release claim": true, "push decision": true, "push token dropped": true, "apns auth": true}
+
+func isAccountFree(msg string, rec map[string]any) bool {
+	return accountFree[msg] || (msg == "apns refused" && rec["category"] == ProbeCategory)
+}
 
 var (
 	notifyStandardKeys = logcheck.Standard("notify")
@@ -148,7 +158,7 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	build := func() (*Service, *logStore, *logAPNs) {
 		s, st, ap := service(now, model.NotificationPrefs{})
 		st.recipient.Tokens = toks
-		ls, la := &logStore{fakeStore: st}, &logAPNs{fakeAPNs: ap, refuse: map[string]bool{refused: true}}
+		ls, la := &logStore{fakeStore: st}, &logAPNs{fakeAPNs: ap, refuse: map[string]bool{refused: true, ProbeToken: true}}
 		s.St, s.apns, s.Log = ls, la, log
 		return s, ls, la
 	}
@@ -197,6 +207,12 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	if err := handle(s, ls.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: ls.recipient.ID, Day: "2026-10-19"}}); !errors.Is(err, errDB) {
 		t.Fatalf("unreadable binding: want a retry, got %v", err)
 	}
+	// 6. the auth probe, in the loop's context, with both environments' key refused
+	s, _, _ = build()
+	// The tick's context may carry a request and a user (as an event's does): the probe's lines must not.
+	if err := s.CheckAPNsAuth(logx.WithFields(context.Background(), &logx.Fields{RequestID: uuid.NewString(), UserID: uuid.NewString()})); err != nil {
+		t.Fatal(err)
+	}
 
 	forbid := logcheck.Forbidden{
 		Texts:   []string{live, dead, refused},
@@ -210,7 +226,7 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	for msg, recs := range lines {
 		for _, r := range recs {
 			_, ok := r["user_id"].(string)
-			if accountFree[msg] {
+			if isAccountFree(msg, r) {
 				if ok || r["request_id"] != nil || r["client_request_id"] != nil || r["device_id"] != nil ||
 					r["route"] != nil || r[logx.TraceKey] != nil || (msg != "push decision" && r["day"] != nil) {
 					t.Errorf("%q carries private fields: %v", msg, r)
@@ -237,6 +253,19 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 		r[0]["device_id"] != toks[2].DeviceID.String() {
 		t.Errorf("the refusal names the device by its id: %v", r)
 	}
+	// the probe's two refusals name an environment and no device; each environment has one auth line
+	probes := 0
+	for _, r := range lines["apns refused"] {
+		if r["category"] == ProbeCategory {
+			probes++
+			if r["device_id"] != nil || r["env"] == nil || r["reason"] != "InvalidProviderToken" {
+				t.Errorf("a probe refusal has an env and no device: %v", r)
+			}
+		}
+	}
+	if probes != 2 || len(lines["apns auth"]) != 2 {
+		t.Errorf("the probe logs %d refusals and %d auth lines, want 2 and 2", probes, len(lines["apns auth"]))
+	}
 }
 
 // The checker rejects, for the key it mutates, what these lines could leak.
@@ -258,6 +287,13 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("refresh push", `"err":"connection refused"`))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push decision", decisionOK))
 	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, line("push token dropped", dropOK))
+	// the auth probe's lines name no account: logx adds none outside a request
+	probe := func(msg, rest string) string { return `{` + stamp + `,"msg":"` + msg + `",` + rest + `}` }
+	authOK := `"env":"production","status":400,"reason":"BadDeviceToken","result":"ok"`
+	probeRefusedOK := `"category":"auth_probe","status":403,"reason":"InvalidProviderToken","env":"sandbox"`
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, probe("apns auth", authOK))
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, probe("apns auth", `"env":"sandbox","status":0,"result":"unknown"`))
+	logcheck.Accepts(t, notifyStandardKeys, notifyLogKeys, forbid, probe("apns refused", probeRefusedOK))
 
 	key := logcheck.Key
 	for _, m := range []struct{ name, line, want string }{
@@ -285,6 +321,14 @@ func TestNotifyLogKindsRejectMutations(t *testing.T) {
 		{"a token in an error", line("refresh push", `"err":"send to tok-secret failed"`), `holds "tok-secret"`},
 		{"user_id twice, a score first", line("push", `"user_id":82.5,`+pushOK), `key "user_id" twice`},
 		{"non-UUID user_id", `{` + stamp + `,"msg":"push","user_id":"u-82",` + pushOK + `}`, key("user_id")},
+		{"probe result outside the enum", probe("apns auth", strings.Replace(authOK, `"ok"`, `"fine tok-secret"`, 1)), key("result")},
+		{"probe env free text", probe("apns auth", strings.Replace(authOK, `production`, `tok-secret`, 1)), key("env")},
+		{"probe float status", probe("apns auth", strings.Replace(authOK, `400`, `82.5`, 1)), key("status")},
+		{"probe reason text", probe("apns auth", strings.Replace(authOK, `BadDeviceToken`, `bad token tok-secret`, 1)), key("reason")},
+		{"probe error text", probe("apns auth", authOK+`,"err":"dial tcp: no such host"`), key("err")},
+		{"probe line naming a token", probe("apns auth", authOK+`,"token":"tok-secret"`), key("token")},
+		{"probe refusal with a free category", probe("apns refused", strings.Replace(probeRefusedOK, `auth_probe`, `recovery 82`, 1)), key("category")},
+		{"probe refusal env free text", probe("apns refused", strings.Replace(probeRefusedOK, `sandbox`, `tok-secret`, 1)), key("env")},
 		{"unknown message", line("morning score sent", pushOK), "a new log line"},
 	} {
 		logcheck.Rejects(t, notifyStandardKeys, notifyLogKeys, forbid, m.name, m.line, m.want)

@@ -3020,27 +3020,29 @@ The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
 
 | Key | en | de |
 | --- | --- | --- |
-| `MORNING_SCORE_BODY_BALANCED` | Readiness %@. You're ready to perform: a good day to push. | Bereitschaft %@. Du bist bereit: ein guter Tag für hohe Belastung. |
-| `MORNING_SCORE_BODY_CALIBRATING` | Readiness %@. RYFT is still learning your baselines. | Bereitschaft %@. RYFT lernt noch deine Ausgangswerte. |
-| `MORNING_SCORE_BODY_DEPLETED` | Readiness %@. Take it easy today and protect tonight's sleep. | Bereitschaft %@. Geh es heute ruhig an und schütze deinen Schlaf. |
-| `MORNING_SCORE_BODY_STRAINED` | Readiness %@. Keep the load moderate today. | Bereitschaft %@. Belaste dich heute moderat. |
-| `MORNING_SCORE_TITLE` | Recovery %@ | Erholung %@ |
-| `MORNING_NO_NIGHT_TITLE` | Your day is in | Dein Tag ist da |
-| `MORNING_NO_NIGHT_BODY` | No night data yet, so no Recovery for now. | Noch keine Nachtdaten, daher vorerst keine Erholung. |
-| `ACTIVITY_SCORED_TITLE` | Activity scored | Aktivität ausgewertet |
-| `ACTIVITY_SCORED_BODY` | Strain %@. | Belastung %@. |
-| `PR_BODY_E1RM` | Estimated one-rep max %@ kg. | Geschätztes 1RM %@ kg. |
-| `PR_BODY_MAX_REPS` | %@ reps in one set, your most yet. | %@ Wiederholungen in einem Satz, so viele wie nie. |
-| `PR_BODY_MAX_VOLUME` | %@ kg in one set (reps × kg), your best yet. | %@ kg in einem Satz (Wdh. × kg), dein Bestwert. |
-| `PR_BODY_MAX_WEIGHT` | %@ kg, your heaviest set yet. | %@ kg, dein schwerster Satz bisher. |
-| `PR_TITLE` | New record: %@ | Neuer Rekord: %@ |
-| `SESSION_SCORED_BODY` | Strain %@. | Belastung %@. |
-| `SESSION_SCORED_BODY_PR` | Strain %@, 1 new record. | Belastung %@, 1 neuer Rekord. |
-| `SESSION_SCORED_BODY_PRS` | Strain %1$@, %2$@ new records. | Belastung %1$@, %2$@ neue Rekorde. |
-| `SESSION_SCORED_TITLE` | %@ scored | %@ ausgewertet |
-| `SESSION_SCORED_TITLE_UNTITLED` | Workout scored | Training ausgewertet |
-| `SYNC_STALE_BODY` | Nothing new from your watch for %@ hours. Open RYFT to sync. | Seit %@ Stunden nichts Neues von deiner Uhr. Öffne RYFT zum Synchronisieren. |
-| `SYNC_STALE_TITLE` | No new data | Keine neuen Daten |
+| `MORNING_SCORE_BODY_BALANCED` | Readiness %@. Feeling good? Try a slightly harder workout today. | Tagesform %@. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren. |
+| `MORNING_SCORE_BODY_CALIBRATING` | Readiness %@. RYFT is still learning what’s typical for you. | Tagesform %@. RYFT lernt noch, welche Werte für dich typisch sind. |
+| `MORNING_SCORE_BODY_DEPLETED` | Readiness %@. Take it easy today and give yourself time for a good night’s sleep. | Tagesform %@. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht. |
+| `MORNING_SCORE_BODY_STRAINED` | Readiness %@. Keep a steady pace and save a little energy for later. | Tagesform %@. Ein moderates Training passt heute gut. |
+| `MORNING_SCORE_TITLE` | Your recovery is %@ | Deine Erholung liegt bei %@ |
+| `MORNING_NO_NIGHT_TITLE` | No recovery score yet | Noch kein Erholungswert |
+| `MORNING_NO_NIGHT_BODY` | We need last night’s sleep data before we can show your recovery score. | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht. |
+| `ACTIVITY_SCORED_TITLE` | Your activity summary | Deine Aktivität im Überblick |
+| `ACTIVITY_SCORED_BODY` | Your strain was %@. See the details in RYFT. | Deine Belastung lag bei %@. In RYFT siehst du die Details. |
+| `PR_BODY_E1RM` | Your estimated one-rep max is now %@ kg. | Dein geschätztes Maximalgewicht für eine Wiederholung liegt jetzt bei %@ kg. |
+| `PR_BODY_MAX_REPS` | You’ve set a new single-set rep record of %@! | Dein neuer Rekord für Wiederholungen in einem Satz liegt bei %@! |
+| `PR_BODY_MAX_VOLUME` | %@ kg of volume in one set! That’s a new personal best. | %@ kg Trainingsvolumen in einem Satz! Das ist deine neue Bestleistung. |
+| `PR_BODY_MAX_WEIGHT` | %@ kg! That’s your heaviest set yet. | %@ kg! Das ist dein bisher schwerster Satz. |
+| `PR_TITLE` | New personal record · %@ | Neue Bestleistung · %@ |
+| `SESSION_SCORED_BODY` | Nice work! Your strain was %@. | Gut gemacht! Deine Belastung lag bei %@. |
+| `SESSION_SCORED_BODY_PR` | You set a new personal record! Your strain was %@. | Du hast eine neue Bestleistung aufgestellt! Deine Belastung lag bei %@. |
+| `SESSION_SCORED_BODY_PRS` | You set %2$@ new personal records! Your strain was %1$@. | Du hast %2$@ neue Bestleistungen aufgestellt! Deine Belastung lag bei %1$@. |
+| `SESSION_SCORED_TITLE` | %@ · Workout summary | %@ · Trainingsübersicht |
+| `SESSION_SCORED_TITLE_UNTITLED` | Your workout summary | Dein Training im Überblick |
+| `SYNC_STALE_BODY` | No new data has come through for %@ hours. Open RYFT to sync. | Seit %@ Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync. |
+| `SYNC_STALE_TITLE` | Time to sync | Daten aktualisieren |
+
+The readiness argument of the four `MORNING_SCORE_BODY_*` keys is always the day's readiness, never the recovery: a day with a recovery always has a readiness, because scoring writes both together.
 
 #### The morning notification with the brief; the guardrail notification (D358; A3; not served yet)
 
@@ -3073,9 +3075,9 @@ The notification holds the recovery (the title, as today) and nothing else from 
 
 | Key | en | de |
 | --- | --- | --- |
-| `COACH_GUARDRAIL_BODY` | Open RYFT to see what changed and why. | Öffne RYFT, um zu sehen, was sich geändert hat und warum. |
-| `COACH_GUARDRAIL_TITLE` | Today's plan has changed | Dein Plan für heute hat sich geändert |
-| `MORNING_SCORE_BODY_BRIEF` | Your brief for today is ready. | Dein Briefing für heute ist da. |
+| `COACH_GUARDRAIL_BODY` | See what’s changed and why in RYFT. | In RYFT siehst du, was neu ist und warum. |
+| `COACH_GUARDRAIL_TITLE` | Your plan for today has changed | Dein Tagesplan hat sich geändert |
+| `MORNING_SCORE_BODY_BRIEF` | Your daily brief is ready whenever you are. | Dein Tagesüberblick ist da. Schau rein, wenn du magst. |
 
 **`COACH_GUARDRAIL`** (served with `today.recommendation`, beside `MORNING_SCORE`): sent on the first day the brief lists a fuel guardrail within its period (the period is the run of days the brief's availability, from complete intake days, `SCORING.md` → `avail`, is `YELLOW` or `RED`, **either: a change from `YELLOW` to `RED` or back stays in the same period**, so the lock screen never tells an escalation from a guardrail that holds (Codex r2 on #316, finding 4); only a `GREEN` day ends it; its first day is `CoachGuardrail.since`; a day the brief does not list it, because the fuel pillar is `missing` or that availability is `UNKNOWN`, sends nothing and neither starts nor ends a period, so a gate that opens late sends it once, later, and a gate that flaps does not send it again), **at most once per guardrail period**, never during quiet hours, with the title and body above: **no argument and no health value**, so it does not say what the guardrail is. It opens the day's page like the others (`ryft.url`), collapses with `apns-collapse-id` per category and day, and is delivered now or never (`apns-expiration: 0`), like the alerts that carry a value (D327): its category alone says something about the day. The category joins `User.notifications.categories` and the keys `PATCH /v1/me/notifications` accepts **only when the flag is on for the account** (`PATCH` answers `422` when the category is unavailable): an app builds its toggle from the keys of the last `GET /v1/me` and never from its own list. Analytics events and logs carry no guardrail. **A3's test:** two consecutive days outside quiet hours, guardrail alerts on, the same recovery, `YELLOW` → `YELLOW` against `YELLOW` → `RED`: the two full notification sequences (every `MORNING_SCORE` and `COACH_GUARDRAIL` payload, in order) are byte-equal, one `COACH_GUARDRAIL` on day 1 and none on day 2.
 
@@ -10307,6 +10309,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-21 | **Push texts, DE and EN (copy revision).** Texts only: the reference texts of the 24 push keys follow the app's revised catalog. No key, argument, argument order, category, field or route changes. `SESSION_SCORED_BODY_PRS` now names the count (`%2$@`) before the strain (`%1$@`), with the same `loc-args` order. **Swift:** none. |
 | 2026-12-17 | **Automatic erasure after a withdrawal** (D442; migration 0117). Additive; no field, route, code or shape is new or changed, and the app needs no new code. From the privacy policy `2026-12-22` on (while `GET /v1/config` `privacy_policy_version` is that or a later date), `DELETE /v1/me/consent` also erases the account's health data by the list of the operator's erasure, usually before its `204` (up to 40 seconds; the app waits at least 45) and otherwise by itself within about 15 minutes; it still answers `204` when the erasure failed. The job follows the withdrawn consent's own version, so it does not depend on the version the answering instance serves. The app must say so next to the withdrawal and offer the export first. Under an older policy, and for withdrawals made before, nothing is erased by itself (no backfill): `DELETE /v1/admin/users/{id}/health-data` stays the manual path and also marks the pending automatic erasure done. `POST /v1/me/consent` while the erasure after the last withdrawal is pending runs it first and then records the grant; if it cannot, it answers `503` with `Retry-After: 30` and the standard error body (no `code`) and records nothing. The admin merge answers a plain `409` while either account has a pending erasure, and when the target has no current consent and was erased, also with `force=1`. A session save or completion admitted before a withdrawal stores no body weight, no shown target of a bodyweight exercise and no computed load after it (the session itself is saved). A repeated `DELETE /v1/me/consent` or a grant that finds the erasure still holding the account's lock waits two seconds and answers `503` with `Retry-After: 30`, recording nothing. The statements that a withdrawal deletes nothing, keeps stored scores readable or never deletes imported training now say "under a policy before `2026-12-22`". Migration 0117 adds three nullable columns and a partial index to `consents`. **Swift:** none. |
 | 2026-12-17 | **Erasure of an account's health data on request** (platform PR `privacy: erase an account's health data on request after a withdrawal`; the decision number comes from the head architect). Additive, operator only; the app never calls it and never receives its code. New route `DELETE /v1/admin/users/{id}/health-data` (key only, audited; Admin routes): the operator's step after a user withdrew the health-data consent and asked for the data to be erased without deleting the account (privacy policy §8). `404` for an unknown account (a short id too), `409` with the new `code` `consent_active` while the account has a current consent (Errors; in the table and the mirror's `APIErrorCode` as `consentActive`), a plain `409` for an account that never withdrew one, `?dry_run=1` as on the merge (any other query is `422`), `200` with `id`, `dry_run` and `erased`, the rows deleted, emptied or cleared per group, zeros on a repeat. A logged session's `volume_kg` and its exercises' `shown_target_kg` are `null` after it when the session has a bodyweight exercise or a body weight (both are nullable already). `DELETE /v1/me/consent` was unchanged by this entry (the entry above it changes it, from privacy `2026-12-22`). No field renamed or removed. Migration 0116 grants the api `DELETE` on `workout_folds`, `nutrition.goal_revisions` and `nutrition.foods` (with row policies) and `UPDATE` of `devices.last_sync_summary`. |
 | 2026-12-16 | **Privacy 2026-12-17 in force** (D440; the beta-scope text). With the merge, `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17`, so every account is asked to consent again (`403 consent_required` on writes until it does, as for every new version; reads, exports and every `DELETE` keep working). A 2026-12-17 grant opens what the text names (profile body, athlete status, RYFT Age and the heart-zone minutes, sex in Strain, the check-in and RPE) and not what it doesn't: training import, the food diary, hydration, meal photos, direct connections and the coach brief answer their existing `403 consent_required` or closed shapes. No field, route or shape changes. **Swift:** none. |

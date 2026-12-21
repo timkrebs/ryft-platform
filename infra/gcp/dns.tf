@@ -40,14 +40,22 @@ locals {
     [var.google_site_verification],
     # C1: Firebase Hosting's `hosting-site=` value for the apex (site.tf), once the wizard showed it.
     var.site_apex_txt == "" ? [] : [var.site_apex_txt],
+    # Apple Business domain verification, added 21 Dec 2026 (public, so literals). The owner set each
+    # by hand with gcloud first; this keeps the next apply from removing them. The first code was
+    # issued for www (a CNAME, so it can't hold a TXT record) and stays until Apple shows the domain
+    # verified; the second is the one for ryftlab.de.
+    [
+      "apple-domain-verification=zPCryB0JfylW6C5m",
+      "apple-domain-verification=WVHK9BZBbKZ4ukAF",
+    ],
   )
 
   dmarc = "v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;"
 
   # Label below the domain => target.
   mail_cnames = {
-    "autodiscover" = "autodiscover.outlook.com."
-    # selector1 did not resolve on 2026-11-14 (nor in Route 53's zone). Once it does, one line here.
+    "autodiscover"         = "autodiscover.outlook.com."
+    "selector1._domainkey" = "selector1-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."
     "selector2._domainkey" = "selector2-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."
     "email"                = "email.secureserver.net."
     "lyncdiscover"         = "webdir.online.lync.com."

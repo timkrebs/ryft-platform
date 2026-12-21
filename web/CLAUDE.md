@@ -9,9 +9,18 @@ here: read from it, never write there.
 
 ## Homepage
 
-The English homepage uses the approved Signal Atlas design (web D30), with its own root layout, light palette
-in `src/styles/atlas-palette.css`, system font stack and pixel R. Its topic and score selectors are native
-HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpages share the paper palette and pixel logo. Help and legal pages use the common document layout in ResourceGuide (web D31). The operator console retains its app theme. The static export and marketing CSP apply everywhere.
+The whole public site is the Direction design (web D33, switched on in D38; it replaced the Signal Atlas
+homepage D30 and the public document layout D31). The homes are photo-led: English at `/`, German at `/de`
+(the Direction landing, `src/components/direction/Landing.tsx`, with the Today picture in its device frame
+and the selectors, the charts and the entrances in CSS only; the photographs are in `public/studio/`).
+Every page shares the Direction shell (`Shell.tsx`: the skip link, the sticky navigation with its language
+link, the footer), the parts in `Parts.tsx`, the generated Direction tokens and the one hand-written type
+file (`direction-type.css`), and writes the name as "RYFT" with the app's wordmark. The pages sit in two root
+layouts, `(direction)` for English and `(direction-de)` for German (`lang`, skip link); the app-link pages
+`/open` and `/sticker`, the 404 (`global-not-found.tsx`) and the legal and Support pages (`Documents.tsx`,
+the metadata card, the "On this page" card) are Direction pages too. A page is indexable unless it says
+`noindex` (the app-link pages, the 404, a draft legal text, `/parts`). `/preview/…` is a 301 to the same path
+(web D38). The operator console retains its app theme. The static export and marketing CSP apply everywhere.
 
 ## Rules
 - **Brand rule.** One wearable brand's name never appears anywhere: text, code, comments,
@@ -27,7 +36,8 @@ HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpa
   app out there; regenerate from a checkout at that commit and move the pin in its own PR
   (`../docs/OPERATIONS.md` → GCP → Deploy, roll back, rotate → The app pin). Never hard-code a
   colour, a label's case or its tracking in CSS or components; CI fails when the tokens drift.
-  The app and operator console retain the dark tokens. Public pages use the shared fixed paper palette.
+  The app and operator console retain the dark tokens. Public pages use the Direction tokens (the fixed
+  light palette, `tokens.direction` in `tokens.json`, web D35) and the web type file `direction-type.css`.
   The Direction landing entrances use the film values in `direction-motion.css` (web D33).
 - **Static export only.** `output: 'export'`, no API routes, no proxy/middleware, no server
   runtime, no database. Pages render to HTML at build time; the postbuild removes the
@@ -75,6 +85,7 @@ HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpa
   `messages/de.json` holds only the strings those pages use, with English key and placeholder
   parity. The German legal texts are ports of the corresponding English versions and remain
   drafts until the owner publishes after legal review. Translations use the same policy version.
+  The German home `/de` is a served page (web D38; it was a 301 to `/`), as is `/de/beta`.
   A draft is served only at its permalink (`/de/<doc>/<version>`), linked from nowhere, and its alias
   (`/de/privacy`, …) keeps the 301 to English until its `status` is `published`.
   Other safe `/de/…` paths redirect with 301 to English.

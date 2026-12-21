@@ -83,9 +83,9 @@ func TestBuildWithoutAKeyRunsAndCountsWhatItWouldSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts.Push) != 1 || len(parts.Ticks) != 3 || parts.Ticks[0].Name != "stale check" || parts.Ticks[1].Name != "morning check" ||
-		parts.Ticks[2].Name != "coach log retention" {
-		t.Fatalf("push %d, ticks %+v: want one push handling, the stale and morning checks", len(parts.Push), parts.Ticks)
+	if len(parts.Push) != 1 || len(parts.Ticks) != 4 || parts.Ticks[0].Name != "stale check" || parts.Ticks[1].Name != "morning check" ||
+		parts.Ticks[2].Name != "coach log retention" || parts.Ticks[3].Name != "apns auth" {
+		t.Fatalf("push %d, ticks %+v: want one push handling, the stale, morning and APNs auth checks", len(parts.Push), parts.Ticks)
 	}
 	if parts.Routes != nil || parts.Checks != nil {
 		t.Fatal("notify serves no /v1, and app adds the db check")

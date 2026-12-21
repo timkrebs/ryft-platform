@@ -1,13 +1,14 @@
 import { mkdirSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { BETA_OPEN, WAITLIST_OPEN } from '../src/lib/site';
 
-// /preview/parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36):
+// /parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36, D38):
 // renders under the marketing CSP, no script, request or storage, no serious axe finding, a visible focus
 // outline on everything a keyboard reaches, the navigation as drawn at each width. Screenshots for the
 // review go to test-results/direction/ (git-ignored). The widths are set here, so the phone project (a
 // third run of the same widths) is skipped.
-const PATH = '/preview/parts';
+const PATH = '/parts';
 const WIDTHS = [
   { width: 1440, height: 900, desktop: true },
   { width: 390, height: 844, desktop: false },
@@ -16,7 +17,7 @@ const WIDTHS = [
 test.skip(({ isMobile }) => isMobile, 'the widths are set here; the phone project would repeat them');
 
 for (const { width, height, desktop } of WIDTHS) {
-  test.describe(`/preview/parts at ${width}`, () => {
+  test.describe(`/parts at ${width}`, () => {
     test.use({ viewport: { width, height } });
 
     test('renders under the marketing CSP with no script, request, cookie or storage', async ({
@@ -66,16 +67,36 @@ for (const { width, height, desktop } of WIDTHS) {
     });
 
     test(
-      desktop ? 'shows the wordmark, three links and the button' : 'shows the wordmark and the button only',
+      desktop ? 'shows the wordmark, two links and the button' : 'keeps links behind the native menu',
       async ({ page }) => {
         await page.goto(PATH);
         const nav = page.getByRole('navigation', { name: 'Main' });
         await expect(nav.getByRole('link', { name: 'RYFT' })).toBeVisible();
-        await expect(nav.getByRole('link', { name: 'Join the beta' })).toBeVisible();
-        for (const name of ['How it works', 'Science', 'Beta']) {
+        await expect(
+          nav.getByRole('link', {
+            name: WAITLIST_OPEN ? 'Join waitlist' : BETA_OPEN ? 'Join the beta' : 'Beta details',
+          }),
+        ).toBeVisible();
+        for (const name of ['How it works', 'Science']) {
           const link = nav.getByRole('link', { name, exact: true });
           if (desktop) await expect(link).toBeVisible();
           else await expect(link).toBeHidden();
+        }
+        const toggle = nav.getByRole('button', { name: 'Menu' });
+        if (desktop) await expect(toggle).toBeHidden();
+        else {
+          await toggle.focus();
+          await page.keyboard.press('Enter');
+          const first = nav.getByRole('link', { name: 'How it works' });
+          await expect(first).toBeVisible();
+          await page.keyboard.press('Tab');
+          await expect(first).toBeFocused();
+          await page.keyboard.press('Escape');
+          await expect(first).toBeHidden();
+          await expect(toggle).toBeFocused();
+          await toggle.click();
+          await page.mouse.click(8, 320);
+          await expect(first).toBeHidden();
         }
         // The bar: a pill (radius is half its height), 1200 wide at 1440 and 358 at 390, 64 / 56 high.
         const box = (await nav.boundingBox())!;
@@ -179,7 +200,7 @@ for (const { width, height, desktop } of WIDTHS) {
   });
 }
 
-test('the preview is not in robots.txt or the sitemap', async ({ request }) => {
-  expect(await (await request.get('/robots.txt')).text()).not.toMatch(/preview|disallow/i);
-  expect(await (await request.get('/sitemap.xml')).text()).not.toContain('preview');
+test('/parts is not in robots.txt or the sitemap', async ({ request }) => {
+  expect(await (await request.get('/robots.txt')).text()).not.toMatch(/parts|disallow/i);
+  expect(await (await request.get('/sitemap.xml')).text()).not.toContain('/parts');
 });

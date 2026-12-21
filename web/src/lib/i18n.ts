@@ -10,7 +10,7 @@ type GermanMessages = Pick<Messages, 'beta' | 'direction' | 'sticker'> & {
   licenses: Pick<Messages['licenses'], 'photos'>;
   site: Pick<Messages['site'], 'tagline' | 'description'>;
   a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
-  nav: Pick<Messages['nav'], 'how' | 'science' | 'beta'>;
+  nav: Pick<Messages['nav'], 'how' | 'science' | 'about' | 'beta'>;
   landing: Pick<Messages['landing'], 'betaOpens'>;
   footer: Omit<Messages['footer'], 'science' | 'beta'>;
   legal: Omit<
@@ -21,7 +21,7 @@ type GermanMessages = Pick<Messages, 'beta' | 'direction' | 'sticker'> & {
   };
 };
 const german: GermanMessages = de;
-/** The German paths a link may point to: `/beta` and every legal page whose file is published. */
+/** The German paths a link may point to: the home, `/about`, `/beta` and every legal page whose file is published. */
 export const publishedGermanPaths: ReadonlySet<string> = new Set(readGermanPaths(process.cwd()).published);
 
 export function messages(locale: 'en'): Messages;

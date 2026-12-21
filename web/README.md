@@ -33,6 +33,52 @@ npm run build      # static site in out/ (postbuild: runtime removed, CSP hashes
 `npm run dev` and `npm run build` fetch the fonts and the licence texts themselves when
 they're missing.
 
+## Direction design (the site, since the switch)
+
+The Direction design became the site at the switch (web D38, 2026-12-18). It was reviewed under
+`/preview` until then; that prefix is history: Hosting answers `/preview` and `/preview/<path>` with a
+301 to the same path without it (`/preview/de` is `/de`). From `web/`, run `npm run build` then
+`npm run preview`. Review [English](http://localhost:4321/) and [German](http://localhost:4321/de).
+Use the Hosting emulator below to check headers and redirects. `/parts` (the shared parts on one
+page) and `/styleguide` stay as noindex developer pages.
+
+Check the sticky bar over the hero and the light sections. Below 760px, How it works, Science
+and FAQ share a second row. Follow the How it works and FAQ links in each language and check
+that the headings and keyboard focus clear the bar. With reduced motion enabled, anchor jumps
+are immediate and the hero and score charts stay still. Tab from the hero action through the
+four links for 07:10, 12:30, 18:00 and 23:38 to the score selector. Check that each link reaches
+the matching section below the bar. Navigation works without JavaScript.
+
+The [photo manifest](config/direction-landing.json) records the local originals. Regenerate the
+derivatives with `node scripts/direction-landing.mjs /path/to/ryft-web-bilder` and the share
+cards with `npm run og:direction` using Playwright Chromium. Keep originals outside the repo.
+Use the same dawn photograph for both social cards and the hero. The portrait crop keeps the
+runner’s feet in frame. The stride photograph belongs to the closing beta invitation.
+Both languages use the model and calculation anchors from `content/science/en.mdx`.
+
+### Today artwork handoff
+
+The hero combines the original Figma screen in `docs/work/2026-12-15-direction-web/images/app-today@3x.png`
+with Apple’s official iPhone 18 Pro frame in black, portrait orientation. Use the owner’s mounted
+package locally. From `web/`, regenerate the finished responsive images with
+
+```bash
+node scripts/direction-today.mjs "/Volumes/Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Black - Portrait.png"
+```
+
+Keep the standalone frame and package outside Git, `public/` and `out/`. Check both languages
+for a visible design-sample caption and an accessible description of the Today screen.
+
+### The public switch (web D38)
+
+What the switch did, for the next reader: the homes moved to `/` and `/de`, and bare `/de` is a page
+(its 301 to `/` is gone; the `german` cache rule covers `/de/<path>` only). Both homes are
+indexable with self canonicals, reciprocal English and German hreflang and an English x-default, and
+both are in the sitemap. The `/preview` paths are 301s (`scripts/lib/hosting.mjs`, checked by
+`scripts/check-hosting.mjs` and `e2e/switch.spec.ts`). Compare Today with the shipping app whenever the
+app changes: the Strain percentage and Fuel label in the Figma sample are illustrative. A released
+switch is rolled back through a reviewed revert.
+
 ## Firebase Hosting, locally
 
 The Hosting emulator of the pinned firebase-tools (`.firebase-tools-version`, the one place the
@@ -58,16 +104,32 @@ variable `SITE_DEPLOY` is `on`); never `firebase deploy` by hand. `check:hosting
 repository root too (`node web/scripts/check-hosting.mjs`, Node built-ins only). There is no
 container image: Hosting serves `out/` itself (D25).
 
-Build-time settings (public, baked into the HTML; both may be empty):
+Build-time settings (public, baked into the HTML):
 
 | Variable | Effect |
 | --- | --- |
 | `NEXT_PUBLIC_TESTFLIGHT_URL` | The TestFlight link. On its own it shows nothing: the TestFlight buttons on the beta pages and on `/open` (the app-link fallback) need `NEXT_PUBLIC_BETA_OPEN` too. |
-| `NEXT_PUBLIC_BETA_OPEN` | Exactly `1`, together with `NEXT_PUBLIC_TESTFLIGHT_URL`, switches the beta pages from the pre-launch text (the 1 January 2027 opening date, no join steps) to the launch text (join steps, Apple Health steps, consent, the TestFlight button), and shows the TestFlight button on `/open`. Either alone leaves the pre-launch text and no button anywhere. |
+| `NEXT_PUBLIC_BETA_OPEN` | Exactly `1`, together with `NEXT_PUBLIC_TESTFLIGHT_URL`, switches the beta pages from the pre-launch text (the planned January 2027 opening, no join steps) to the launch text (join steps, Apple Health steps, consent, the TestFlight button), and shows the TestFlight button on `/open`. Either alone leaves the pre-launch text and no button anywhere. |
+| `NEXT_PUBLIC_WAITLIST_OPEN` | Exactly `1` enables the optional launch notification on the two beta pages until the beta opens. Unset by default. |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | The contact `mailto:` links. The beta pages default to `support@ryftlab.de`. |
 
 Pass them to `npm run build` from the environment. In CI they come from the repository variables
-`TESTFLIGHT_URL`, `BETA_OPEN` and `SUPPORT_EMAIL`.
+`TESTFLIGHT_URL`, `BETA_OPEN`, `WAITLIST_OPEN` and `SUPPORT_EMAIL`.
+
+Keep `WAITLIST_OPEN` unset until the owner approves the notice, the [API and mail setup](../docs/WAITLIST.md)
+is ready and the [deployment preflight](../docs/WAITLIST-DEPLOY.md) passes. The switches are independent. After approval, the owner sets `WAITLIST_OPEN=1` for collection.
+For any flag-only change, including closure or switching to TestFlight, the owner must manually run
+`gh workflow run deploy.yml --ref main` with the default inputs. A push can skip publication when
+`web/` is unchanged. Normal dispatch publishes from green main even without a web diff, provided
+`GCP_DEPLOY=on`, `SITE_DEPLOY=on` and the existing hold checks pass. It can also roll services.
+A migration-only dispatch skips the site. Verify both beta pages and the live Hosting check.
+A cached beta page can remain visible for five minutes after the switch, so close API intake separately.
+
+For a local review, use `NEXT_PUBLIC_WAITLIST_OPEN=1 make web-e2e` at the repository root with the
+beta switch unset. Keep the same environment for any separate Hosting checks. The action points
+to the public API even in a preview. Intercept requests locally before any synthetic submission.
+TestFlight takes precedence with `NEXT_PUBLIC_BETA_OPEN=1` and a configured TestFlight link.
+A plain `make web-build` with the switches unset restores the default export.
 
 ## Checks
 
@@ -91,7 +153,7 @@ npm run typecheck && npm run lint && npm test && npm run build
 | --- | --- |
 | `npm run tokens` | A colour set, `Theme.swift` metrics, the type scale or the label style changed (from the app at the commit in `.app-ref`) |
 | `npm run screenshots` | New captures in `../../app/docs/screenshots` |
-| `npm run icons` | The app's icon or the tokens changed (touch icons, manifest, `config/app-icon.json`; from the app's `AppIcon.appiconset`, D22; the tab icon is the site's own mark and no script writes it, D23) |
+| `npm run icons` | The app's icon, its wordmark's R, the onboarding tile or the tokens changed (Apple touch icon, manifest icons and `site.webmanifest` from the default iOS icon in `AppIcon.appiconset`; the tab icons `favicon.svg`, `favicon-{16,32,48}.png` and `favicon.ico` from the R of `DirectionWordmark.swift`; `config/app-icon.json`) |
 | `npm run og` | The OG image's copy, the tokens or the app's icon changed (needs Playwright's Chromium) |
 | `npm run licenses -- --sync` | The app's Swift packages changed |
 | `npm run brand:report` | Refresh `docs/BRAND_CHECK.md` for the app, this repository outside `web/`, and the shared docs |

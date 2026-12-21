@@ -17,7 +17,7 @@ type ButtonProps = {
   arrow?: boolean;
 };
 
-/** Every button on the site is a link (no form, no script). */
+/** Navigation actions are links. The Beta form uses a native submit button. */
 export function Button({ href, children, variant = 'primary', small, arrow }: ButtonProps) {
   return (
     <a className={cx('dx-button', `dx-button-${variant}`, small && 'dx-button-small')} href={href}>

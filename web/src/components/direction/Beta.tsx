@@ -2,12 +2,14 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import trackerData from '@/content/trackers.json';
 import { brandText } from '@/lib/brand';
-import { format, localePath, messages, type Locale } from '@/lib/i18n';
-import { pageMetadata } from '@/lib/metadata';
-import { SITE_NAME, SUPPORT_EMAIL } from '@/lib/site';
+import { format, localePath, messages, ownPath, type Locale } from '@/lib/i18n';
+import { homes } from '@/lib/direction-home';
+import { SUPPORT_EMAIL, WAITLIST_OPEN } from '@/lib/site';
 import { brand } from './copy';
 import { Icon, type IconName } from './Icon';
+import { directionMetadata } from './metadata';
 import { Button, Card, CardTitle, IconTile, PageHeader, TableCard } from './Parts';
+import { Waitlist } from './Waitlist';
 import { DirectionFooter, DirectionNav } from './Shell';
 
 /** The TestFlight link when the beta is open and the link exists; otherwise null (the before state). */
@@ -16,15 +18,14 @@ const joinLink = (open: boolean, testflightUrl: string | null) =>
 
 export function directionBetaMetadata(locale: Locale, open: boolean, testflightUrl: string | null): Metadata {
   const t = messages(locale).beta;
-  return {
-    ...pageMetadata({ locale, path: '/preview/beta', noindex: true }),
-    title: { absolute: brand(t.heading) },
-    applicationName: brand(SITE_NAME),
-    description: brand(joinLink(open, testflightUrl) ? t.description : t.preLaunch.description),
-    alternates: undefined,
-    openGraph: undefined,
-    twitter: undefined,
-  };
+  // Indexable in both languages: `/beta` and `/de/beta` are each other's hreflang, x-default is English.
+  return directionMetadata({
+    locale,
+    path: '/beta',
+    title: brand(t.heading),
+    description: joinLink(open, testflightUrl) ? t.description : t.preLaunch.description,
+    translations: { en: '/beta', de: '/de/beta' },
+  });
 }
 
 function BetaSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -137,6 +138,7 @@ function TrackerSources({ locale }: { locale: Locale }) {
   const t = messages(locale).beta.sources;
   return (
     <Card className="db-rise db-sources dx-wide">
+      <p className="dx-card-text">{brand(t.sourceInfo)}</p>
       <fieldset className="db-fieldset">
         <legend className="visually-hidden">{t.title}</legend>
         <div className="db-picker">
@@ -160,7 +162,12 @@ function TrackerSources({ locale }: { locale: Locale }) {
       </fieldset>
       <p className="db-recovery">
         <Icon name="info" />
-        <span>{brand(t.recovery)}</span>
+        <span>
+          {brand(t.recovery)} {t.connections}
+          <a className="db-link" href={ownPath(locale, '/about#partnerships')}>
+            {t.partnerships} <Icon name="right" />
+          </a>
+        </span>
       </p>
     </Card>
   );
@@ -177,31 +184,42 @@ export function DirectionBeta({
 }) {
   const { beta: t, landing, footer } = messages(locale);
   const joinUrl = joinLink(open, testflightUrl);
+  const waitlist = WAITLIST_OPEN && !joinUrl;
+  // A German page is linked only once its file is published; until then the English page.
   const supportPage = localePath(locale, '/support');
   const supportEmail = SUPPORT_EMAIL ?? 'support@ryftlab.de';
 
   return (
     <div className="db-page">
-      <DirectionNav home="/preview" locale={locale} />
+      <DirectionNav
+        home={homes[locale]}
+        locale={locale}
+        open={Boolean(joinUrl)}
+        alternate={ownPath(locale === 'en' ? 'de' : 'en', '/beta')}
+      />
       <main className="dx-container db-main" id="main" tabIndex={-1}>
-        <header className="db-hero">
-          <PageHeader
-            pill={brand(joinUrl ? t.title : landing.betaOpens)}
-            dot={joinUrl ? 'recovery' : undefined}
-            title={brand(t.heading)}
-            lead={brand(joinUrl ? t.lead : t.preLaunch.lead)}
-          >
-            <div className="dx-row db-actions">
-              {joinUrl && (
-                <Button href={joinUrl} arrow>
-                  {brand(t.join.testflight)}
+        <header className="db-hero" id={waitlist ? 'waitlist' : undefined}>
+          {waitlist ? (
+            <Waitlist locale={locale} />
+          ) : (
+            <PageHeader
+              pill={brand(joinUrl ? t.title : landing.betaOpens)}
+              dot={joinUrl ? 'recovery' : undefined}
+              title={brand(t.heading)}
+              lead={brand(joinUrl ? t.lead : t.preLaunch.lead)}
+            >
+              <div className="dx-row db-actions">
+                {joinUrl && (
+                  <Button href={joinUrl} arrow>
+                    {brand(t.join.testflight)}
+                  </Button>
+                )}
+                <Button href={supportPage} variant="secondary">
+                  {brand(t.support.title)}
                 </Button>
-              )}
-              <Button href={supportPage} variant="secondary">
-                {brand(t.support.title)}
-              </Button>
-            </div>
-          </PageHeader>
+              </div>
+            </PageHeader>
+          )}
           <Card className="db-rise db-needs">
             <CardTitle as="h2">{brand(t.who.title)}</CardTitle>
             <ul role="list">
@@ -217,16 +235,18 @@ export function DirectionBeta({
           </Card>
         </header>
 
-        <BetaSection id="join" title={brand(joinUrl ? t.join.title : t.preLaunch.joinTitle)}>
-          {joinUrl ? (
-            <JoinSteps locale={locale} />
-          ) : (
-            <Card className="db-rise db-before dx-wide">
-              <p className="dx-body">{brand(t.join.opens)}</p>
-              <p className="dx-body">{brand(t.preLaunch.joinBody)}</p>
-            </Card>
-          )}
-        </BetaSection>
+        {!waitlist && (
+          <BetaSection id="join" title={brand(joinUrl ? t.join.title : t.preLaunch.joinTitle)}>
+            {joinUrl ? (
+              <JoinSteps locale={locale} />
+            ) : (
+              <Card className="db-rise db-before dx-wide">
+                <p className="dx-body">{brand(t.join.opens)}</p>
+                <p className="dx-body">{brand(t.preLaunch.joinBody)}</p>
+              </Card>
+            )}
+          </BetaSection>
+        )}
 
         <BetaSection id="sources" title={brand(t.sources.title)}>
           <TrackerSources locale={locale} />
