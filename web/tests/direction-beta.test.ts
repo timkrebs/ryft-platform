@@ -10,7 +10,7 @@ import { DirectionBeta, directionBetaMetadata } from '../src/components/directio
 import { SkipLink } from '../src/components/direction/Shell';
 import trackers from '../src/content/trackers.json';
 import { localePath } from '../src/lib/i18n';
-import { BUILD_YEAR, isBetaOpen } from '../src/lib/site';
+import { BUILD_YEAR, isBetaOpen, WAITLIST_OPEN } from '../src/lib/site';
 
 const URL = 'https://testflight.apple.com/join/Example?one=1&two=2';
 const locales = [
@@ -32,17 +32,20 @@ function expectState(
   url: string | null,
 ) {
   const page = DomUtils.textContent(doc);
-  const join = DomUtils.getElementById('join', doc.children)!;
-  const lists = DomUtils.getElementsByTagName('ol', join.children);
+  const join = DomUtils.getElementById('join', doc.children);
+  const waitlist = WAITLIST_OPEN && !open;
+  expect(DomUtils.getElementsByTagName('form', doc.children)).toHaveLength(waitlist ? 1 : 0);
+  expect(Boolean(join)).toBe(!waitlist);
+  const lists = DomUtils.getElementsByTagName('ol', join?.children ?? []);
   const steps = [t.beta.join.install, t.beta.join.signIn, t.beta.join.allow, t.beta.join.consent];
 
-  expect(page).toContain(publicCopy(t.beta.heading));
+  expect(page).toContain(waitlist ? t.beta.waitlist.context : publicCopy(t.beta.heading));
   expect(links(doc).filter((href) => href === url)).toHaveLength(open ? 1 : 0);
   if (open) {
     expect(page).not.toContain(date);
     expect(page).toContain(t.beta.join.testflight);
     expect(page).toContain(publicCopy(t.beta.lead));
-    expect(DomUtils.textContent(join)).toContain(t.beta.join.title);
+    expect(DomUtils.textContent(join!)).toContain(t.beta.join.title);
     expect(lists).toHaveLength(2);
     const stepItems = lists[0].children.filter((node) => node.type === 'tag');
     expect(stepItems).toHaveLength(4);
@@ -57,11 +60,17 @@ function expectState(
     expect(links(doc).some((href) => href?.includes('testflight.apple.com'))).toBe(false);
     expect(page).toContain(date);
     expect(page).not.toMatch(/\b1(?:\. Januar| January) 2027/);
-    expect(page).toContain(t.landing.betaOpens);
-    expect(page).toContain(publicCopy(t.beta.preLaunch.lead));
+    expect(page).toContain(waitlist ? t.beta.waitlist.timing : t.landing.betaOpens);
     expect(page).not.toContain(t.beta.join.testflight);
-    for (const copy of [t.beta.preLaunch.joinTitle, t.beta.join.opens, t.beta.preLaunch.joinBody]) {
-      expect(DomUtils.textContent(join)).toContain(copy);
+    if (waitlist) {
+      expect(page).toContain(t.beta.waitlist.consent);
+      expect(page).not.toContain(t.beta.preLaunch.joinBody);
+      expect(page).not.toContain(t.beta.preLaunch.joinTitle);
+    } else {
+      expect(page).toContain(publicCopy(t.beta.preLaunch.lead));
+      for (const copy of [t.beta.preLaunch.joinTitle, t.beta.join.opens, t.beta.preLaunch.joinBody]) {
+        expect(DomUtils.textContent(join!)).toContain(copy);
+      }
     }
     for (const step of steps) expect(page).not.toContain(publicCopy(step));
   }
@@ -87,7 +96,6 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
     expect(DomUtils.textContent(DomUtils.getElementsByTagName('legend', fieldset.children)[0])).toBe(
       sourceCopy.title,
     );
-    expect(DomUtils.getElementsByTagName('form', doc.children)).toEqual([]);
     const inputs = DomUtils.getElementsByTagName('input', fieldset.children);
     expect(inputs.map((input) => input.attribs.value)).toEqual(
       trackers.trackers.map((tracker) => tracker.id),
@@ -134,13 +142,15 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
 
     for (const copy of [
       t.a11y.skip,
-      locale === 'de'
-        ? open
-          ? 'Beta beitreten'
-          : 'Beta-Infos'
-        : open
-          ? t.direction.join
-          : en.landing.betaDetails,
+      WAITLIST_OPEN && !open
+        ? t.beta.waitlist.action
+        : locale === 'de'
+          ? open
+            ? 'Beta beitreten'
+            : 'Beta-Infos'
+          : open
+            ? t.direction.join
+            : en.landing.betaDetails,
       t.direction.product,
       t.direction.help,
       t.direction.legal,

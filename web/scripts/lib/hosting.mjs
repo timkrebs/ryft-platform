@@ -6,8 +6,8 @@
 // Hosting has no locations. Every `headers` rule whose pattern matches the REQUEST PATH applies, on
 // every status (a 404 gets the headers of its path, not those of 404.html). How Hosting combines two
 // matching rules that set the same header is not documented, so:
-//  - the two CSP rules are disjoint: the marketing rule matches every path except exactly /admin
-//    (written without lookaround, which RE2 lacks), the admin rule /admin alone;
+//  - the CSP rules are disjoint: marketing excludes exactly /admin and, only while collecting,
+//    /beta and /de/beta (written without lookaround, which RE2 lacks);
 //  - every other header except Cache-Control is set by one rule only;
 //  - the Cache-Control rules go from general to specific (reported: the last matching rule wins).
 // Every pattern is a `regex` in RE2's syntax, anchored ^…$, so it means the same whether Hosting
@@ -90,7 +90,7 @@ const PERMISSIONS = [
   'browsing-topics',
 ];
 
-/** The headers every response carries, whichever policy it has (tests/hosting.test.ts pins them). */
+/** Default headers. D45 overrides only the referrer policy of the two collecting pages. */
 export const SHARED_HEADERS = [
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'Referrer-Policy', value: 'no-referrer' },
@@ -118,19 +118,27 @@ export const CACHE = {
   never: 'no-store',
 };
 
-/**
- * A pattern for every string except exactly `word` (lowercase letters), without lookaround: at each
- * position either the string ends, or it has another character there, or it has the word's
- * character and goes on; after the whole word, at least one more character.
- */
-export function allExcept(word) {
-  if (!/^[a-z]+$/.test(word)) {
-    throw new Error(`allExcept: ${JSON.stringify(word)} is not lowercase letters`);
+// RE2 has no lookaround. Match a string ending before, differing within, or
+// continuing past any excluded literal. Paths share prefixes until they branch.
+export function allExcept(...words) {
+  if (words.some((word) => !/^[a-z/]+$/.test(word))) throw new Error('Invalid path literal');
+  function exclude(paths) {
+    const next = [...new Set(paths.filter(Boolean).map((p) => p[0]))];
+    if (!next.length) return `${ANY}+`;
+    const alternatives = paths.includes('') ? [] : [''];
+    alternatives.push(`[^${next.join('')}]${ANY}*`);
+    for (const c of next) {
+      const tails = paths.filter((p) => p.startsWith(c)).map((p) => p.slice(1));
+      alternatives.push(c + exclude(tails));
+    }
+    return `(?:${alternatives.join('|')})`;
   }
-  let tail = `${ANY}+`;
-  for (const c of [...word].reverse()) tail = `(?:|[^${c}]${ANY}*|${c}${tail})`;
-  return tail;
+  return exclude(words);
 }
+
+export const WAITLIST_RULE = '^/(?:beta|de/beta)$';
+export const marketingRule = (waitlist) =>
+  `^/${waitlist ? allExcept('admin', 'beta', 'de/beta') : allExcept('admin')}$`;
 
 /** A RE2 pattern of this file as a JavaScript RegExp (RE2's (?P<name>…) is JavaScript's (?<name>…)). */
 export function jsRegExp(pattern) {
@@ -145,7 +153,11 @@ const cache = (regex, value) => ({ regex, headers: [header('Cache-Control', valu
  * policy is script-src 'none'); `adminHashes`: the admin page's one; `config`: config/admin.json
  * (the admin policy's connect-src).
  */
-export function firebaseJson({ hashes, adminHashes, config, served = germanServed }) {
+export function firebaseJson({ hashes, adminHashes, config, served = germanServed, waitlist = false }) {
+  // A native cross-origin POST under no-referrer sends Origin: null. Give
+  // only these two documents strict-origin so the API can reject null origins.
+  const referrer = SHARED_HEADERS.filter((h) => waitlist && h.key === 'Referrer-Policy');
+  const shared = SHARED_HEADERS.filter((h) => !referrer.includes(h));
   const ENGLISH_ONLY = englishOnlyPattern(served);
   return {
     hosting: {
@@ -174,11 +186,22 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
         { regex: '^/h(/.*)?$', destination: '/sticker.html' },
       ],
       headers: [
-        { regex: `^/${ANY}*$`, headers: SHARED_HEADERS.map((h) => ({ ...h })) },
+        { regex: `^/${ANY}*$`, headers: shared.map((h) => ({ ...h })) },
         {
-          regex: `^/${allExcept('admin')}$`,
-          headers: [header('Content-Security-Policy', policy(hashes))],
+          regex: marketingRule(waitlist),
+          headers: [header('Content-Security-Policy', policy(hashes)), ...referrer],
         },
+        ...(waitlist
+          ? [
+              {
+                regex: WAITLIST_RULE,
+                headers: [
+                  header('Content-Security-Policy', policy([], true)),
+                  header('Referrer-Policy', 'strict-origin'),
+                ],
+              },
+            ]
+          : []),
         cache(`^/${ANY}*$`, CACHE.pages),
         cache(`^/_next/static/${ANY}*$`, CACHE.hashed),
         // After /_next/static/ and before /de and the app links, as nginx's locations ranked them.
@@ -200,6 +223,7 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
           regex: '^/admin$',
           headers: [
             header('Content-Security-Policy', adminPolicy(adminHashes, config)),
+            ...referrer,
             header('Cache-Control', CACHE.never),
             header('X-Robots-Tag', 'noindex, nofollow'),
           ],

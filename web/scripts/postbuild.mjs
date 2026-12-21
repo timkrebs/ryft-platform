@@ -15,6 +15,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { WAITLIST_OPEN } from '../src/lib/site.ts';
+import { checkForms } from './lib/forms.mjs';
 import { inlineScripts, stripRuntime } from './lib/html.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -93,6 +95,7 @@ for (const file of walk(OUT)) {
   }
   if (/<script(?![^>]*data-ryft)/.test(html))
     broken.push(`${relative(OUT, file)} still has a runtime script`);
+  if (relative(OUT, file) !== 'admin.html') checkForms(relative(OUT, file), html, WAITLIST_OPEN);
   // No page runs a script (web D20), with one exception (web D15): /admin carries its own
   // bundle, as exactly one script, and no other page may carry it.
   const own = [...html.matchAll(/<script\b[^>]*\bdata-ryft="admin"[^>]*>/g)].length;
@@ -104,6 +107,11 @@ for (const file of walk(OUT)) {
     broken.push(`${relative(OUT, file)} carries the admin script`);
   } else if (/<script\b/i.test(html)) {
     broken.push(`${relative(OUT, file)} has a script; only /admin runs one (web D20)`);
+  }
+}
+if (WAITLIST_OPEN) {
+  for (const page of ['beta.html', 'de/beta.html']) {
+    if (!existsSync(join(OUT, page))) broken.push(page + ' is missing');
   }
 }
 if (!existsSync(join(OUT, 'admin.html'))) broken.push('admin.html is missing');

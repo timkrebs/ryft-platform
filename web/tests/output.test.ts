@@ -10,9 +10,9 @@ import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
 import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
-import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import { WAITLIST_RULE, marketingRule, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
-import { isBetaOpen } from '../src/lib/site';
+import { isBetaOpen, WAITLIST_OPEN } from '../src/lib/site';
 import en from '../messages/en.json';
 import tokens from '../src/styles/tokens.json';
 
@@ -41,7 +41,7 @@ function builtCsp(regex: string): string {
   const rule = builtRules().find((r) => r.regex === regex);
   return rule?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
 }
-const MARKETING_RULE = `^/${allExcept('admin')}$`;
+const MARKETING_RULE = marketingRule(WAITLIST_OPEN);
 const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
@@ -254,6 +254,17 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
+  it('only exports subscription details on the two collecting pages', () => {
+    for (const file of html) {
+      const expected = WAITLIST_OPEN && ['out/beta.html', 'out/de/beta.html'].includes(file);
+      const page = readFileSync(file, 'utf8');
+      expect(page.includes('https://api.ryftlab.de/waitlist/subscribe'), file).toBe(expected);
+      expect(page.includes('wl-2026-12-21'), file).toBe(expected);
+      if (!isAdminPage(file)) expect(/<form\b/i.test(page), file).toBe(expected);
+      if (!WAITLIST_OPEN || isAdminPage(file)) expect(page, file).not.toContain('#waitlist');
+    }
+  });
+
   it("pins the marketing CSP: script-src 'none' (web D20)", () => {
     // scripts/firebase-json.mjs hashes every inline script it finds, so a new script on any page
     // (or the admin bundle leaking into this policy) would widen it; this fails instead.
@@ -309,15 +320,20 @@ describe.skipIf(!built)('built site', () => {
   });
 
   // What Firebase Hosting serves by (web D19): written by firebase-json.mjs from this export, with
-  // exactly two policies, the marketing one (no script, web D20) and the admin page's (one hash).
-  it('writes firebase.json from the built hashes, with exactly the two policies', () => {
+  // a separate policy for /admin and, while collecting, the two beta pages.
+  it('writes firebase.json from the built hashes, with the expected policies', () => {
     const json = JSON.parse(readFileSync('firebase.json', 'utf8'));
     const { hashes, adminHashes } = builtHashes(OUT);
-    expect(json).toEqual(firebaseJson({ hashes, adminHashes, config: adminConfig }));
+    expect(json).toEqual(firebaseJson({ hashes, adminHashes, config: adminConfig, waitlist: WAITLIST_OPEN }));
     expect(hashes).toEqual([]);
     expect(adminHashes).toHaveLength(1);
     const rules = builtRules().filter((r) => r.headers.some((h) => h.key === 'Content-Security-Policy'));
-    expect(rules.map((r) => r.regex)).toEqual([MARKETING_RULE, ADMIN_RULE]);
+    expect(rules.map((r) => r.regex)).toEqual([
+      MARKETING_RULE,
+      ...(WAITLIST_OPEN ? [WAITLIST_RULE] : []),
+      ADMIN_RULE,
+    ]);
+    expect(builtCsp(WAITLIST_RULE)).toBe(WAITLIST_OPEN ? policy([], true) : '');
     expect([builtCsp(MARKETING_RULE), builtCsp(ADMIN_RULE)]).toEqual([
       policy([]),
       adminPolicy(adminHashes, adminConfig),
@@ -567,7 +583,8 @@ describe.skipIf(!built)('built site', () => {
       process.env.NEXT_PUBLIC_BETA_OPEN,
       process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim(),
     );
-    expect(page).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
+    if (WAITLIST_OPEN) expect(page).toContain('href="/beta#waitlist">Join waitlist');
+    else expect(page).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {

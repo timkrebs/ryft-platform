@@ -15,7 +15,7 @@ import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
 import { PICTURES } from '../src/components/direction/Picture';
 import { localePath, ownPath } from '../src/lib/i18n';
-import { BETA_OPEN } from '../src/lib/site';
+import { BETA_OPEN, WAITLIST_OPEN } from '../src/lib/site';
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 describe('the app pictures', () => {
@@ -201,7 +201,7 @@ describe('Direction studio', () => {
       expect(html).not.toMatch(/<(?:form|script|style|button)\b|\sstyle=/);
       for (const score of ['recovery', 'strain', 'sleep'])
         expect(html).toContain('href="/science#' + score + '"');
-      expect(html).toContain('href="' + ownPath(locale, '/beta') + '"');
+      expect(html).toContain('href="' + ownPath(locale, WAITLIST_OPEN ? '/beta#waitlist' : '/beta') + '"');
       expect(html).toContain('href="' + localePath(locale, '/privacy') + '"');
 
       expect(text).toContain(english ? 'missing signal' : 'Fehlt ein Signal');

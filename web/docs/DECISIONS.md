@@ -1373,3 +1373,17 @@ layout. Public pages keep their script-free policy.
 Browser tabs use the app's Carbon R on Volt at every size. The generator reads the glyph and colors
 at `web/.app-ref`. Its content hash updates the icon and manifest URLs across both exports. The
 Apple touch and install icons keep the full wordmark.
+
+## D45 — Allow a native launch notification request on two beta pages (2026-12-21)
+
+The owner requested an optional launch notification (platform D450). While the waitlist build
+switch is exactly `1` and the beta is closed, only `/beta` and `/de/beta` can submit one form.
+Both use the exact HTTPS action `https://api.ryftlab.de/waitlist/subscribe`. Postbuild checks the
+method, destination, input names, locale and draft notice identifier. The web and API switches are
+independent. Opening TestFlight takes precedence and removes the form and both header exceptions.
+
+The RE2 rules are disjoint so each response has one CSP. The beta pages still forbid scripts and
+connections. During collection only, they use `Referrer-Policy: strict-origin`. With
+`no-referrer`, Chromium and WebKit send a null Origin on this cross-origin POST. Sending only
+the origin lets the API enforce its allowlist without disclosing paths or query strings.
+Other pages keep `no-referrer` and `form-action 'none'`, including the separate admin document.

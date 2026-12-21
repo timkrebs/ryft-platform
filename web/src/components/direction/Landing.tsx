@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
-import { localePath, ownPath, type Locale } from '@/lib/i18n';
-import { BETA_OPEN } from '@/lib/site';
+import { localePath, type Locale } from '@/lib/i18n';
+import { BETA_OPEN, WAITLIST_OPEN } from '@/lib/site';
 import photos from '../../../config/direction-landing.json';
 import { brand } from './copy';
 import { Icon } from './Icon';
@@ -17,7 +17,7 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
   const srcSet = (ext: string) => widths.map((w) => `/studio/${id}-${w}.${ext} ${w}w`).join(', ');
   return (
     <picture>
-      {id === 'dawn' &&
+      {(id === 'dawn' || (id === 'stride' && WAITLIST_OPEN)) &&
         (['avif', 'webp'] as const).map((ext) => (
           <source
             key={ext}
@@ -26,8 +26,8 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
             width={1200}
             height={1500}
             type={'image/' + ext}
-            srcSet={photos['dawn-portrait'].widths
-              .map((w) => `/studio/dawn-portrait-${w}.${ext} ${w}w`)
+            srcSet={photos[`${id}-portrait`].widths
+              .map((w) => `/studio/${id}-portrait-${w}.${ext} ${w}w`)
               .join(', ')}
           />
         ))}
@@ -439,7 +439,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           <h2>{c.invitation}</h2>
           <p>{beta.label}</p>
           <p>{beta.lead}</p>
-          <Button href={ownPath(locale, '/beta')} arrow>
+          <Button href={beta.href} arrow>
             {beta.card}
           </Button>
         </div>

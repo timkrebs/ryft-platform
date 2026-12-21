@@ -1,4 +1,5 @@
-import { messages, type Locale } from '@/lib/i18n';
+import { messages, ownPath, type Locale } from '@/lib/i18n';
+import { WAITLIST_OPEN } from '@/lib/site';
 import { brand } from './copy';
 
 const en = messages('en');
@@ -6,6 +7,16 @@ const de = messages('de');
 
 export function betaCopy(open: boolean, locale: Locale = 'en') {
   const t = messages(locale);
+  if (WAITLIST_OPEN && !open) {
+    const { action, lead } = t.beta.waitlist;
+    return {
+      href: ownPath(locale, '/beta#waitlist'),
+      hero: action,
+      card: action,
+      label: t.landing.betaOpens,
+      lead,
+    };
+  }
   const hero =
     locale === 'en'
       ? open
@@ -15,6 +26,7 @@ export function betaCopy(open: boolean, locale: Locale = 'en') {
         ? 'Beta beitreten'
         : 'Beta-Infos';
   return {
+    href: ownPath(locale, '/beta'),
     hero,
     card: open ? brand(t.beta.join.title) : hero,
     label: open ? t.beta.title : t.landing.betaOpens,
