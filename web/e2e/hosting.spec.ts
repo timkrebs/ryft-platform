@@ -48,6 +48,7 @@ const CLASSES: [string, string][] = [
   ['/administrator', PAGES],
   ['/adm', PAGES],
   ['/_next/static/x.css', 'public, max-age=31536000, immutable'],
+  ['/llms.txt', 'public, max-age=86400'],
   ['/icon-192.png', 'public, max-age=86400'],
   ['/.well-known/apple-app-site-association', HOUR],
   ['/invite/abc', NO_STORE],
@@ -91,6 +92,14 @@ test('(a) and (f): one CSP and one Cache-Control per response', async ({ baseURL
   const csp = values(encoded, 'content-security-policy');
   observed(`/%61dmin → ${encoded.status}: CSP ${shown(csp.map((c) => cspKind(c)))}`);
   expect.soft(csp, '/%61dmin: CSP headers').toHaveLength(1);
+});
+
+test('the public guide is served directly as UTF-8 text', async ({ baseURL }) => {
+  const res = await fetchRaw(origin(baseURL), '/llms.txt');
+  expect(res.status).toBe(200);
+  expect(values(res, 'content-type')[0]).toMatch(/^text\/plain(?:; ?charset=utf-8)?$/i);
+  expect(values(res, 'x-robots-tag')).toEqual([]);
+  expect(res.body.equals(readFileSync('public/llms.txt'))).toBe(true);
 });
 
 // Browsers ask for /favicon.ico without a link (Safari keeps an old icon while it 404s), and the tab links the SVG.

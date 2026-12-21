@@ -10,24 +10,33 @@ export const howHref = (locale: Locale) => `${homes[locale]}#how`;
 
 const details = {
   en: {
-    title: 'RYFT — Workout, sleep and recovery on iPhone',
+    title: 'RYFT — Sleep, recovery & workout tracking for iPhone',
     description:
-      'RYFT uses Apple Health data to show how you slept, how well you recovered and how much effort to aim for in your next workout.',
+      'See how your Apple Health data shapes your estimated sleep need and recovery. Log strength workouts in RYFT and track your daily strain.',
     alt: 'RYFT — How hard today? A runner on a sunlit road at dawn.',
   },
   de: {
-    title: 'RYFT — Workout, Schlaf und Erholung auf dem iPhone',
+    title: 'RYFT — Schlaf, Erholung und Training auf dem iPhone',
     description:
-      'RYFT zeigt dir anhand deiner Daten aus Apple Health, wie du geschlafen hast, wie gut du erholt bist und wie intensiv dein nächstes Workout sein kann.',
+      'Mit Daten aus Apple Health schätzt RYFT deinen Schlafbedarf und deine Erholung. Protokolliere dein Krafttraining und verfolge deine tägliche Belastung.',
     alt: 'RYFT — Wie viel geht heute? Ein Läufer im Morgenlicht.',
   },
 };
 
+export function runnerCard(locale: Locale) {
+  return {
+    url: absoluteUrl('/og/direction-' + locale + '.png'),
+    width: 1200,
+    height: 630,
+    alt: details[locale].alt,
+  };
+}
+
 // Indexable: the canonical is the home itself, hreflang pairs `/` with `/de`, x-default is `/`.
 export function directionHomeMetadata(locale: Locale): Metadata {
-  const { title, description, alt } = details[locale];
+  const { title, description } = details[locale];
   const url = absoluteUrl(homes[locale]);
-  const image = { url: absoluteUrl('/og/direction-' + locale + '.png'), width: 1200, height: 630, alt };
+  const image = runnerCard(locale);
   const languages = {
     en: absoluteUrl(homes.en),
     de: absoluteUrl(homes.de),

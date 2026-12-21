@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import matter from 'gray-matter';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
+import { discoveryTests } from './helpers/discovery';
 import adminConfig from '../config/admin.json';
 import appIcon from '../config/app-icon.json';
 import fonts from '../config/fonts.json';
@@ -45,6 +46,7 @@ const MARKETING_RULE = marketingRule(WAITLIST_OPEN);
 const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
+  discoveryTests();
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
 
   it('exports the current app icons on every page, including both 404s', () => {
@@ -103,9 +105,11 @@ describe.skipIf(!built)('built site', () => {
       const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
       const { data } = source();
       expect(tags('html')[0].attribs.lang).toBe('en');
-      expect(DomUtils.textContent(tags('title')[0])).toBe(brand(data.title));
+      expect(DomUtils.textContent(tags('title')[0])).toBe(
+        'How RYFT calculates recovery, strain and sleep scores',
+      );
       expect(tags('meta').find((tag) => tag.attribs.name === 'description')?.attribs.content).toBe(
-        brand(data.description),
+        brand(data.description) + ' Model ' + data.model + '.',
       );
       expect(tags('meta').find((tag) => tag.attribs.name === 'robots')).toBeUndefined();
       const social = (prefix: string) =>
@@ -409,7 +413,7 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain(
         'property="og:image" content="https://ryftlab.de/og/' +
-          (path === 'about' ? 'about-de' : 'en') +
+          (path === 'about' ? 'about-de' : path === 'beta' ? 'direction-de' : 'en') +
           '.png"',
       );
       // The language link in the navigation: EN on the German page, DE on the English one once published.

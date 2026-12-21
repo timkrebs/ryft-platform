@@ -290,8 +290,11 @@ export function directionDiscoveryTests() {
         expect(Object.keys(data).sort()).toEqual([
           'applicationCategory',
           'description',
+          'inLanguage',
           'name',
           'operatingSystem',
+          'publisher',
+          'url',
         ]);
         expect(DomUtils.getElementsByTagName('script', doc.children)).toHaveLength(0);
       });
