@@ -338,14 +338,30 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
         </div>
         <div className="dl-stage">
           <Photo id="dawn" alt={c.dawn} sizes="100vw" />
-          <figure className="dl-device">
-            <Photo
-              id="today-pro"
-              alt={c.todayAlt}
-              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(173px, min(21vw, 33svh), 312px)"
-            />
-            <figcaption>{c.previewCaption}</figcaption>
-          </figure>
+          <div className="dl-rail">
+            <div className="dl-pin">
+              <figure className="dl-device">
+                <div className="dl-layers" aria-hidden="true">
+                  <div className="dl-window">
+                    <div className="dl-sheet" />
+                  </div>
+                  <div className="dl-offset">
+                    <div className="dl-card" />
+                  </div>
+                </div>
+                <Photo
+                  id="today-pro"
+                  alt={c.todayAlt}
+                  sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(173px, min(21vw, 33svh), 312px)"
+                />
+                <figcaption>{c.previewCaption}</figcaption>
+              </figure>
+              <div className="dl-callout" aria-hidden="true">
+                <span>{c.scores.sleep[0]}</span>
+                <em>{c.duration}</em>
+              </div>
+            </div>
+          </div>
         </div>
         <nav className="dl-track" aria-label={c.track}>
           {chapters.map(([id, time], i) => (

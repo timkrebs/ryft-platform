@@ -174,7 +174,9 @@ describe('Direction motion', () => {
     const direction = readdirSync(STYLES)
       .filter(
         (name) =>
-          name.startsWith('direction') && name.endsWith('.css') && ![MOTION, DOCUMENTS].includes(name),
+          name.startsWith('direction') &&
+          name.endsWith('.css') &&
+          ![MOTION, DOCUMENTS, 'direction-device.css'].includes(name),
       )
       .map((name) => join(STYLES, name));
     const modules = moduleStyles();

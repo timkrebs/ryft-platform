@@ -134,9 +134,17 @@ export function directionDiscoveryTests() {
         const styles = DomUtils.getElementsByTagName('link', doc.children).filter(
           (el) => el.attribs.rel === 'stylesheet',
         );
-        expect(styles).toHaveLength(4);
+        // Base, shell, landing, motion, then the home-only device overrides.
+        expect(styles).toHaveLength(5);
+        const device = styles.filter((el) =>
+          readFileSync('out' + el.attribs.href, 'utf8').includes('.dl-rail'),
+        );
+        expect(device).toHaveLength(1);
+        expect(device[0]).toBe(styles.at(-1));
+        const partsHtml = readFileSync('out/parts.html', 'utf8');
+        expect(partsHtml).not.toContain(device[0].attribs.href);
         // The parts page imports the same three files and retains the original links.
-        const parts = parseDocument(readFileSync('out/parts.html', 'utf8'));
+        const parts = parseDocument(partsHtml);
         const original = DomUtils.getElementsByTagName('link', parts.children)
           .filter((el) => el.attribs.rel === 'stylesheet')
           .slice(0, 3)
@@ -149,7 +157,7 @@ export function directionDiscoveryTests() {
         const href = '/_next/static/chunks/direction-base-' + hash + '.css';
         expect(styles[0].attribs.href).toBe(href);
         expect(readFileSync('out' + href, 'utf8')).toBe(css);
-        expect(readFileSync('out/parts.html', 'utf8')).not.toContain(href);
+        expect(partsHtml).not.toContain(href);
       });
       it('prioritizes the full-bleed runner while loading Today eagerly', () => {
         const doc = read();

@@ -20,7 +20,9 @@ import {
   icoFile,
   iconFilesVersion,
   MONOGRAM_INK,
+  MONOGRAM_INK_COLOR,
   MONOGRAM_SOURCE,
+  MONOGRAM_TILE_COLOR,
   MONOGRAM_TILE_SOURCE,
   monogramSource,
   monogramSvg,
@@ -285,13 +287,13 @@ describe('the R monogram (scripts/lib/monogram.mjs)', () => {
 
   it('draws the glyph MONOGRAM_INK of the side high, its box on whole units, in the tile', () => {
     const glyph = firstGlyph(parseShapePath(shape));
-    const svg = monogramSvg({ glyph, side: 16, radius: 19 / 60, tile: '#151515', ink: '#d1fa38' });
+    const svg = monogramSvg({ glyph, side: 16, radius: 19 / 60, tile: '#d1fa38', ink: '#151515' });
     expect(svg).toContain('viewBox="0 0 16 16"');
-    expect(svg).toContain('<rect width="16" height="16" rx="5.067" fill="#151515"/>');
+    expect(svg).toContain('<rect width="16" height="16" rx="5.067" fill="#d1fa38"/>');
     // 13 units high → 10 px; 13 wide → 10 px; both centred at 3.
     expect(MONOGRAM_INK * 16).toBe(10);
     expect(svg).toContain(
-      '<path fill="#d1fa38" d="M3 3L9.154 3Q12.231 3 12.231 6.077L3 13ZM6.462 8.385L13 13Z"/>',
+      '<path fill="#151515" d="M3 3L9.154 3Q12.231 3 12.231 6.077L3 13ZM6.462 8.385L13 13Z"/>',
     );
   });
 
@@ -323,6 +325,12 @@ const hexAt = (data: Buffer, i: number) =>
 describe('the tab icons: the R monogram', () => {
   const record = readRecord();
 
+  it('uses a Carbon R on a Volt tile', () => {
+    expect(MONOGRAM_TILE_COLOR).toBe('volt');
+    expect(MONOGRAM_INK_COLOR).toBe('carbon');
+    expect(record.monogram).toMatchObject({ tile: '#d1fa38', ink: '#151515' });
+  });
+
   it.each([16, 32, 48])(
     'favicon-%i.png is square, transparent outside the rounded tile, the R on the tile',
     async (size) => {
@@ -346,8 +354,8 @@ describe('the tab icons: the R monogram', () => {
       /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*><rect [^>]*\/><path [^>]*\/><\/svg>\n$/,
     );
     expect(svg).not.toMatch(/<image|data:/);
-    expect(svg).toContain(`fill="${record.monogram.tile}"`);
-    expect(svg).toContain(`fill="${record.monogram.ink}"`);
+    expect(svg).toMatch(/<rect [^>]*fill="#d1fa38"/);
+    expect(svg).toMatch(/<path [^>]*fill="#151515"/);
   });
 
   it('favicon.ico holds favicon-16, -32 and -48.png byte for byte', () => {
