@@ -132,7 +132,7 @@ describe('Direction motion', () => {
     });
   });
 
-  it('pins the morning stage only under the motion guards and leaves its static state unpinned', () => {
+  it('never pins the morning or reserves extra scroll travel', () => {
     const pinned: string[] = [];
     motion().walkDecls((decl) => {
       const selector = decl.parent?.type === 'rule' ? (decl.parent as Rule).selector : '';
@@ -146,11 +146,8 @@ describe('Direction motion', () => {
       expect(guards, decl.toString()).toContain('supports (animation-timeline: view())');
       pinned.push(decl.prop);
     });
-    expect([...new Set(pinned)].sort()).toEqual(['height', 'position', 'scroll-margin-top']);
-    // Runner heights stay at or under 300svh.
-    motion().walkDecls('--dl-run', (decl) => {
-      expect(Number.parseFloat(decl.value), decl.toString()).toBeLessThanOrEqual(300);
-    });
+    expect(pinned).toEqual([]);
+    expect(motion().toString()).not.toContain('--dl-run:');
     readCss(join(STYLES, 'direction-landing.css')).walkDecls((decl) => {
       expect(decl.prop).not.toMatch(/^(?:view-timeline|scroll-margin)/);
       expect(decl.value).not.toBe('sticky');
