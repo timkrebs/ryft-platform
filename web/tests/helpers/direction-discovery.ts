@@ -10,7 +10,7 @@ import { directionDocumentMetadata } from '@/components/direction/Documents';
 import { DirectionNav } from '@/components/direction/Shell';
 import { homes } from '@/lib/direction-home';
 import { ownPath, publishedGermanPaths } from '@/lib/i18n';
-import { SITE_URL, BETA_OPEN } from '@/lib/site';
+import { SITE_URL, BETA_OPEN, WAITLIST_OPEN } from '@/lib/site';
 import tokens from '@/styles/tokens.json';
 
 export function directionDiscoveryTests() {
@@ -114,16 +114,22 @@ export function directionDiscoveryTests() {
         renderToStaticMarkup(createElement(DirectionNav, { locale, home: path, alternate: homes[other] })),
       );
       const links = DomUtils.getElementsByTagName('a', doc.children);
-      const beta = links.filter((a) => a.attribs.href === ownPath(locale, '/beta'));
+      const beta = links.filter(
+        (a) => a.attribs.href === ownPath(locale, WAITLIST_OPEN ? '/beta#waitlist' : '/beta'),
+      );
       expect(beta).toHaveLength(1);
       expect(DomUtils.textContent(beta[0])).toBe(
-        locale === 'en'
-          ? BETA_OPEN
-            ? 'Join the beta'
-            : 'Beta details'
-          : BETA_OPEN
-            ? 'Beta beitreten'
-            : 'Beta-Infos',
+        WAITLIST_OPEN
+          ? locale === 'en'
+            ? 'Join waitlist'
+            : 'Zur Warteliste'
+          : locale === 'en'
+            ? BETA_OPEN
+              ? 'Join the beta'
+              : 'Beta details'
+            : BETA_OPEN
+              ? 'Beta beitreten'
+              : 'Beta-Infos',
       );
       expect(links.find((a) => a.attribs.hreflang === other)?.attribs.href).toBe(homes[other]);
     });

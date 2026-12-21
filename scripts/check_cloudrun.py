@@ -39,6 +39,8 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     fake provider's CONNECT_FAKE* never in a template or config.env (compose only); the consent cutoff
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
+  - optional waitlist rows (D450) in api only: all three pins only while collecting or launching,
+    the public TestFlight link only while launching (docs/WAITLIST-DEPLOY.md);
   - the env exactly as ticket-b.md's tables (names and the values the renderer builds; api may add the
     pin of posthog-project-key, D231; api and ingest may add the ring's pin and carry BETA_GATE, D238,
     XFF_TRUSTED_HOPS, D240, APP_ATTEST and APP_ATTEST_EXEMPT_USERS, D245, from config.env), every
@@ -149,18 +151,24 @@ RING_SERVICES = ("api", "ingest")
 GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garmin-client-secret"
 APPSTORE_KEY_ENV, APPSTORE_SECRET = "APPSTORE_KEY_P8", "appstore-key-p8"
 APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
-OPTIONAL_SECRET_ENV = {"api": {"POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
+WAITLIST_SECRETS = {"WAITLIST_TENANT_ID": "waitlist-tenant-id", "WAITLIST_CLIENT_ID": "waitlist-client-id",
+                    "WAITLIST_CLIENT_SECRET": "waitlist-client-secret"}
+WAITLIST_MODE, WAITLIST_URL = "WAITLIST_MODE", "WAITLIST_TESTFLIGHT_URL"
+# Same full match as cmd/api/waitlist.go and internal/waitlistmail/client.go.
+TESTFLIGHT = re.compile(r"https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}")
+OPTIONAL_SECRET_ENV = {"api": {**WAITLIST_SECRETS, "POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
                                GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
                        "ingest": {RING_ENV: RING}}
 # D388: only the serving services can read the dedicated server DSN.
 SENTRY_ENV, SENTRY_SECRET = "SENTRY_DSN", "sentry-dsn-server"
 for service in SERVICES:
     OPTIONAL_SECRET_ENV.setdefault(service, {})[SENTRY_ENV] = SENTRY_SECRET
-# Plain env a file may hold or leave out, any non-empty value: Garmin's client id (phase 2, with the pin).
+# Optional plain values must be non-empty. check_waitlist further restricts D450.
 GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
 # APPSTORE_BUNDLE_ID is not here on purpose: on Cloud Run the api uses its default, dev.timkrebs.ryft, the
 # bundle Apple's signed data must name (D363), so no template can point verification at another app.
-OPTIONAL_PLAIN = {"api": (GARMIN_ID_ENV, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES")}
+OPTIONAL_PLAIN = {"api": (GARMIN_ID_ENV, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES",
+                          WAITLIST_MODE, WAITLIST_URL)}
 # The fake provider's env (CONNECT_FAKE, CONNECT_FAKE_USER_CAP, CONNECT_FAKE_PUSH_SECRET): compose only.
 FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 # The only service accounts that can access each secret (ticket-b.md, the accessor table; infra/gcp/secrets.tf).
@@ -169,7 +177,8 @@ ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-passw
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
              "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
-             ANTHROPIC_SECRET: {"api"}, SENTRY_SECRET: set(SERVICES)}
+             ANTHROPIC_SECRET: {"api"}, SENTRY_SECRET: set(SERVICES),
+             **{secret: {"api"} for secret in WAITLIST_SECRETS.values()}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -320,6 +329,38 @@ def check_connect(cfg, pins):
     if not cap.isdigit() or int(cap) < 1:
         fail("config.env", f"garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP={cap}: a cap above 0 (the "
              "programme's number, design §6.1) in the same PR; at 0 api refuses to start (D257)")
+
+
+def check_waitlist(pins, yq, template, tmp):
+    """D450: optional literal api rows. No credentials in a cleanup-only revision."""
+    where = "api.yaml env"
+    plain, secrets = plains.get("api", {}), pins.get("api", {})
+    mode = plain.get(WAITLIST_MODE, "off")
+    if mode not in ("off", "cleanup", "collect", "launch"):
+        fail(where, "WAITLIST_MODE must be off, cleanup, collect or launch")
+    if mode in ("collect", "launch"):
+        for key in WAITLIST_SECRETS:
+            if key not in secrets:
+                fail(where, f"WAITLIST_MODE={mode} requires {key}")
+    elif WAITLIST_SECRETS.keys() & secrets.keys():
+        fail(where, "waitlist secret pins must be absent outside collect and launch")
+    if mode == "launch":
+        url = plain.get(WAITLIST_URL)
+        if not isinstance(url, str) or not TESTFLIGHT.fullmatch(url):
+            fail(where, "launch requires WAITLIST_TESTFLIGHT_URL with a public TestFlight join code")
+    elif WAITLIST_URL in plain:
+        fail(where, "WAITLIST_TESTFLIGHT_URL must be absent outside launch")
+
+    # The normal render uses fake numeric IDs that could pass as version numbers.
+    # Mask substitutions and check that every waitlist row survives unchanged.
+    if WAITLIST_MODE in plain and not errs:
+        masked = Path(tmp) / "literal-api.yaml"
+        # Only the standalone Sentry slot can expand to an entire list item.
+        source = re.sub(r"(?m)^[ \t]*\$\{SENTRY_SECRET_ENV\}[ \t]*$", "", template.read_text(encoding="utf-8"))
+        masked.write_text(re.sub(r"\$\{[A-Z0-9_]+\}", "PLACEHOLDER", source), encoding="utf-8")
+        rows = '[.spec.template.spec.containers[0].env[] | select(.name | test("^WAITLIST_"))]'
+        if yq_json(yq, rows, masked) != yq_json(yq, rows, Path(tmp) / "out/api.yaml"):
+            fail(where, "waitlist rows must be literal in api.yaml, without placeholders")
 
 
 def check_smoke():
@@ -763,6 +804,7 @@ def main(argv):
             if doc is None:
                 continue
             pins[n] = check_migrate(doc, per, digests[n]) if n == "migrate" else check_service(n, doc, per, digests[n], edge)
+        check_waitlist(pins, yq, d / "api.yaml", tmp)
     # design §4: a role's pin in migrate equals the service's own, or the next deploy sets the role back.
     for s in SERVICES:
         mine, theirs = pins.get(s, {}).get("PGPASSWORD"), pins.get("migrate", {}).get(f"DB_PASSWORD_{s.upper()}")

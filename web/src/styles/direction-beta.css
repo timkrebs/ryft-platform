@@ -358,3 +358,151 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+/* The launch notice shares the page header. Keep the consent with the controls on fragment entry. */
+#waitlist .dx-page-header {
+  gap: clamp(14px, 2vw, 24px);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#waitlist .dx-pill {
+  gap: 10px;
+  padding: 5px 18px 5px 5px;
+  line-height: var(--direction-type-caption-line);
+}
+
+#waitlist .dx-pill span span {
+  display: block;
+  font-size: var(--direction-type-caption-size);
+  font-weight: var(--direction-type-body-weight);
+}
+
+.db-daybreak {
+  flex: none;
+  fill: var(--direction-carbon);
+}
+
+.db-daybreak path:first-of-type {
+  fill: var(--direction-volt);
+}
+
+.db-daybreak path:last-of-type {
+  fill: none;
+  stroke: var(--direction-pure);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+#waitlist .dx-page-title {
+  max-width: 7em;
+  font-size: clamp(var(--direction-type-page-title-size-mobile), 6vw, 72px);
+  line-height: 1;
+  letter-spacing: var(--direction-type-display-tracking);
+  text-wrap: balance;
+  hyphens: manual;
+}
+
+#waitlist em {
+  font:
+    italic 1.17em/0.9 Georgia,
+    'Times New Roman',
+    serif;
+  letter-spacing: calc(1.7 * var(--direction-type-display-tracking));
+}
+
+.db-waitlist {
+  width: 100%;
+  max-width: 60ch;
+  min-width: 0;
+  text-wrap: pretty;
+  hyphens: manual;
+}
+
+.db-waitlist p {
+  margin: 0;
+}
+
+.db-waitlist label {
+  display: block;
+  margin-block: clamp(14px, 2vw, 22px) 8px;
+  font-weight: var(--direction-type-button-weight);
+}
+
+.db-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.db-entry input {
+  flex: 3 1 10.5em;
+  min-width: 0;
+  min-height: 52px;
+  padding-inline: 20px;
+  border: 1px solid var(--direction-muted);
+  border-radius: 999px;
+  background: var(--direction-pure);
+  color: inherit;
+  font: inherit;
+  font-size: var(--direction-type-body-size);
+}
+
+.db-entry input:focus {
+  outline: 3px solid var(--direction-carbon);
+  outline-offset: 2px;
+  border-color: var(--direction-carbon);
+  box-shadow: 0 0 0 6px var(--direction-volt-50);
+}
+
+.db-entry .dx-button {
+  flex: 1 1 auto;
+  max-width: 100%;
+  padding: 10px 18px;
+  font-size: var(--direction-type-button-small-size);
+  min-height: 52px;
+  height: auto;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.db-entry .dx-button:active {
+  box-shadow: inset 0 2px 6px color-mix(in srgb, var(--direction-carbon) 22%, transparent);
+}
+
+.db-entry + p,
+.db-waitlist details {
+  margin-top: 12px;
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.db-waitlist details {
+  border-top: 1px solid var(--direction-inactive);
+}
+
+.db-waitlist summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 48px;
+  font-weight: var(--direction-type-link-weight);
+  cursor: pointer;
+  list-style: none;
+}
+
+.db-waitlist summary::-webkit-details-marker {
+  display: none;
+}
+
+.db-waitlist details[open] svg {
+  rotate: 45deg;
+}
+
+.db-waitlist details p + p {
+  margin-top: 1em;
+}
+
+.db-waitlist a {
+  text-underline-offset: 3px;
+}

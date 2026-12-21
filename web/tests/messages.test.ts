@@ -56,6 +56,7 @@ describe('UI strings', () => {
     const known = new Set([
       'year',
       'holder',
+      'policy',
       'n',
       'license',
       'version',

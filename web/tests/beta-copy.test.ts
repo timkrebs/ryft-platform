@@ -2,7 +2,6 @@ import { DomUtils, parseDocument } from 'htmlparser2';
 import { createElement } from 'react';
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DirectionBeta } from '../src/components/direction/Beta';
 import { DirectionDocument } from '../src/components/direction/Documents';
 
 const url = 'https://testflight.apple.com/join/Example';
@@ -19,11 +18,13 @@ const locales = [
 
 describe.each(locales)('beta copy in $locale', ({ locale, invite, plan, path }) => {
   it.each([false, true])('explains access and Apple Health limits with open=%s', async (open) => {
+    vi.stubEnv('NEXT_PUBLIC_WAITLIST_OPEN', undefined);
+    setEnrollment(open);
+    const { DirectionBeta } = await import('../src/components/direction/Beta');
     const doc = parseDocument(
       renderToStaticMarkup(createElement(DirectionBeta, { locale, open, testflightUrl: url })),
     );
     const join = DomUtils.textContent(DomUtils.getElementById('join', doc.children)!);
-    setEnrollment(open);
     const { Landing } = await import('../src/components/direction/Landing');
     const home = parseDocument(
       renderToStaticMarkup(createElement<{ locale?: 'en' | 'de' }>(Landing, { locale })),

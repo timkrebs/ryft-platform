@@ -33,6 +33,7 @@ env:
   # Public values, baked into the site's HTML (repository variables, not secrets).
   NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
   NEXT_PUBLIC_BETA_OPEN: ${{ vars.BETA_OPEN }}
+  NEXT_PUBLIC_WAITLIST_OPEN: ${{ vars.WAITLIST_OPEN }}
   NEXT_PUBLIC_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
 
 jobs:
@@ -787,7 +788,7 @@ jobs:
         id: app-ref
         run: |
           ref=$(tr -d '[:space:]' < .app-ref)
-          if ! printf '%s' "$ref" | grep -Eqx '[0-9a-f]{40}'; then
+          if [[ ! $ref =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error file=web/.app-ref::not a 40-character lowercase commit SHA"
             exit 1
           fi

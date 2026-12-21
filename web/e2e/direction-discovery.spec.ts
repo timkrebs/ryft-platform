@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { WAITLIST_OPEN } from '../src/lib/site';
 
 /** The beta page of a home: `/beta` for `/`, `/de/beta` for `/de`. */
 const betaOf = (home: string) => (home === '/' ? '/beta' : `${home}/beta`);
@@ -24,7 +25,7 @@ for (const [path, alternate] of [
     const beta = page.locator('.dx-nav .dx-button');
     await expect(beta).toBeInViewport({ ratio: 1 });
     await beta.click();
-    await expect(page).toHaveURL(betaOf(alternate));
+    await expect(page).toHaveURL(betaOf(alternate) + (WAITLIST_OPEN ? '#waitlist' : ''));
     await expect(page.locator('.dx-nav a[hreflang]')).toHaveAttribute('href', betaOf(path));
   });
 }
@@ -287,7 +288,7 @@ test.describe('mobile home navigation', () => {
         }, rule);
         for (const width of [320, 360, 390, 430]) {
           await page.setViewportSize({ width, height: 844 });
-          for (const label of [current, 'Beta beitreten']) {
+          for (const label of [current, 'Beta beitreten', 'Zur Warteliste']) {
             const boxes = await nav.evaluate((bar, text) => {
               const beta = bar.querySelector('.dx-button')!;
               beta.textContent = text;
