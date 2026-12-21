@@ -97,3 +97,136 @@ func TestEngineNoHRVStaysCalibratingWithARecovery(t *testing.T) {
 		t.Fatalf("a scored day with sleep and resting HR has a recovery, got %v", g.Recovery)
 	}
 }
+
+// morningWatch reads a day the way the morning push does (store.MorningScore) after each scoring step, and
+// counts the days it saw with and without a recovery, so a test can tell it did not pass vacuously.
+type morningWatch struct {
+	t             *testing.T
+	st            *store.Store
+	user          uuid.UUID
+	with, without int
+}
+
+// read fails when the day has a recovery and no readiness, or the reverse; it says whether there is a recovery.
+func (w *morningWatch) read(day string) bool {
+	w.t.Helper()
+	m, err := w.st.MorningScore(context.Background(), w.user, day)
+	if err != nil {
+		w.t.Fatalf("%s: %v", day, err)
+	}
+	if (m.Recovery == nil) != (m.Readiness == nil) {
+		w.t.Fatalf("%s: recovery set = %t, readiness set = %t", day, m.Recovery != nil, m.Readiness != nil)
+	}
+	if m.Recovery == nil {
+		w.without++
+		return false
+	}
+	w.with++
+	return true
+}
+
+// finish checks every stored row of the user in [from, to], and that both kinds of day were seen.
+func (w *morningWatch) finish(from, to string) {
+	w.t.Helper()
+	rows := scoresByDay(w.t, w.st, w.user, from, to)
+	if len(rows) == 0 {
+		w.t.Fatalf("no stored rows in %s .. %s", from, to)
+	}
+	for day, r := range rows {
+		if (r.Recovery == nil) != (r.Readiness == nil) {
+			w.t.Errorf("%s: stored recovery set = %t, readiness set = %t", day, r.Recovery != nil, r.Readiness != nil)
+		}
+	}
+	if w.with == 0 || w.without == 0 {
+		w.t.Fatalf("the test saw %d days with a recovery and %d without: it proves nothing", w.with, w.without)
+	}
+}
+
+// The morning push reads the stored day and quotes its readiness (notify.Morning); a recovery without a
+// readiness would make it fall back to the recovery. The only writer of both columns is UpsertDailyScore with
+// one scoreRow, so no order of scoring can store one without the other. The orders that change what a day is
+// scored from: before its strain, before its night, newest day first and then the range (a recalculation).
+func TestStoredMorningHasReadinessWheneverRecovery(t *testing.T) {
+	ctx := context.Background()
+	steps := func(t *testing.T, st *store.Store, user uuid.UUID, day string) {
+		t.Helper()
+		addSamples(t, st, user, day, model.SampleSteps, "count", 800, 10*time.Hour)
+	}
+
+	t.Run("a day scored before its strain, then with it", func(t *testing.T) {
+		st, engine, user := engineStore(t)
+		seedNights(t, st, user, true)
+		w := &morningWatch{t: t, st: st, user: user}
+		if err := engine.ComputeDay(ctx, user, "2026-10-10"); err != nil {
+			t.Fatal(err)
+		}
+		if !w.read("2026-10-10") {
+			t.Fatal("a day with a night has a recovery")
+		}
+		var minutes []time.Duration
+		for m := 0; m < 40; m++ {
+			minutes = append(minutes, 10*time.Hour+time.Duration(m)*time.Minute)
+		}
+		addSamples(t, st, user, "2026-10-10", model.SampleHeartRate, "count/min", 150, minutes...)
+		if err := engine.ComputeDay(ctx, user, "2026-10-10"); err != nil {
+			t.Fatal(err)
+		}
+		if !w.read("2026-10-10") {
+			t.Fatal("the strain arriving does not take the recovery away")
+		}
+		if s := scoresByDay(t, st, user, "2026-10-10", "2026-10-10")["2026-10-10"].Strain; s == nil || *s == 0 {
+			t.Fatalf("the heart-rate samples give the day a strain: %v", s)
+		}
+		steps(t, st, user, "2026-10-12") // a day with data and no night
+		if err := engine.ComputeDay(ctx, user, "2026-10-12"); err != nil {
+			t.Fatal(err)
+		}
+		if w.read("2026-10-12") {
+			t.Fatal("a day without a night has no recovery")
+		}
+		w.finish("2026-09-01", "2026-10-12")
+	})
+
+	t.Run("a day scored before its night, then with it", func(t *testing.T) {
+		st, engine, user := engineStore(t)
+		seedNights(t, st, user, true)
+		w := &morningWatch{t: t, st: st, user: user}
+		steps(t, st, user, "2026-10-11")
+		if err := engine.ComputeDay(ctx, user, "2026-10-11"); err != nil {
+			t.Fatal(err)
+		}
+		if w.read("2026-10-11") {
+			t.Fatal("a day without a night has no recovery")
+		}
+		seedSpan(t, st, user, time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC), 1)
+		if err := engine.ComputeDay(ctx, user, "2026-10-11"); err != nil {
+			t.Fatal(err)
+		}
+		if !w.read("2026-10-11") {
+			t.Fatal("the night arriving gives the day its recovery")
+		}
+		w.finish("2026-09-01", "2026-10-11")
+	})
+
+	t.Run("the newest day first, then the range", func(t *testing.T) {
+		st, engine, user := engineStore(t)
+		seedNights(t, st, user, true)
+		w := &morningWatch{t: t, st: st, user: user}
+		steps(t, st, user, "2026-10-12")
+		if err := engine.ComputeDay(ctx, user, "2026-10-12"); err != nil {
+			t.Fatal(err)
+		}
+		w.read("2026-10-12")
+		if err := engine.ComputeDay(ctx, user, "2026-10-10"); err != nil {
+			t.Fatal(err)
+		}
+		w.read("2026-10-10")
+		if err := engine.ComputeRange(ctx, user, "2026-09-01", "2026-10-12"); err != nil {
+			t.Fatal(err)
+		}
+		for d := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC); !d.After(time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)); d = d.AddDate(0, 0, 1) {
+			w.read(d.Format(dayLayout))
+		}
+		w.finish("2026-09-01", "2026-10-12")
+	})
+}

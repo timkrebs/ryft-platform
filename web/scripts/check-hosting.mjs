@@ -31,6 +31,7 @@ import https from 'node:https';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { policy } from './lib/csp.mjs';
 import { CACHE, SHARED_HEADERS, germanDraftAliases, germanServed } from './lib/hosting.mjs';
 
 /** @typedef {{ status: number, headers: [string, string][], body: Buffer, error?: string }} RawResponse */
@@ -38,7 +39,7 @@ import { CACHE, SHARED_HEADERS, germanDraftAliases, germanServed } from './lib/h
  * @typedef {object} Want
  * @property {number[]} status the statuses that pass
  * @property {string[]} [location] on a 3xx: the paths of base Location may name
- * @property {'marketing' | 'admin'} csp which policy the response carries
+ * @property {'marketing' | 'waitlist' | 'admin'} csp which policy the response carries
  * @property {string} [cache] the one Cache-Control value (not checked on a 3xx)
  * @property {RegExp} [type] the one Content-Type
  * @property {boolean} [robots] X-Robots-Tag "noindex, nofollow" (else none)
@@ -163,18 +164,22 @@ export function sitePath(base, location) {
 }
 
 /**
- * Which of the site's two policies a CSP value is: 'marketing' (no script at all: script-src
- * 'none', connect-src 'none'; web D20), 'admin' (one hash, the Auth API and the admin routes,
+ * Which of the site's policies a CSP value is: 'marketing' (no script at all: script-src
+ * 'none', connect-src 'none'; web D20), 'waitlist' (only the exact form-action differs),
+ * 'admin' (one hash, the Auth API and the admin routes,
  * trusted-types 'none') or 'other'. A marketing policy that allows any script is 'other'.
  * @param {string} csp
- * @returns {'marketing' | 'admin' | 'other'}
+ * @returns {'marketing' | 'waitlist' | 'admin' | 'other'}
  */
 export function cspKind(csp) {
   const d = new Map();
   for (const part of csp.split(';')) {
     const [name, ...rest] = part.trim().split(/\s+/);
+    if (d.has(name)) return 'other';
     if (name) d.set(name, rest);
   }
+  if (csp === policy([], true)) return 'waitlist';
+  if (d.get('form-action')?.join(' ') !== "'none'") return 'other';
   if (csp.includes('unsafe-')) return 'other';
   const scripts = (d.get('script-src') ?? []).join(' ');
   const connect = (d.get('connect-src') ?? []).join(' ');
@@ -226,7 +231,8 @@ export function responseProblems(base, res, want) {
   for (const { key, value } of SHARED_HEADERS) {
     const got = values(res, key.toLowerCase());
     count(key, got.length);
-    if (!front && got.length === 1 && got[0] !== value) problems.push(`${key}: ${got[0]}`);
+    const expected = key === 'Referrer-Policy' && want.csp === 'waitlist' ? 'strict-origin' : value;
+    if (!front && got.length === 1 && got[0] !== expected) problems.push(`${key}: ${got[0]}`);
   }
   const cache = values(res, 'cache-control');
   count('Cache-Control', cache.length);
@@ -292,7 +298,7 @@ export function slashWant(path, { emulator = false } = {}) {
 
 /**
  * The privacy version a /privacy page shows: the "Version {version}" line (messages/en.json →
- * legal.version, rendered by src/views/Legal.tsx), the first one on the page. The site job checks
+ * legal.version, rendered by src/components/direction/Documents.tsx), the first one on the page. The site job checks
  * the displayed revision. The Sentry gate also checks publication, the effective date and disclosure.
  * @param {string} html
  * @returns {string | null}
@@ -352,14 +358,21 @@ function checkSentryPolicy(html, version, now, report) {
     return report(false, '/privacy is published', 'draft banner found');
   }
 
-  // Legal.tsx renders the version and effective date in adjacent spans in the metadata paragraph.
-  // Read that date only from the same paragraph as the first version line.
-  const meta = Array.from(markup.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)).find(([, paragraph]) =>
-    shownVersion(renderedText(paragraph), versionLine),
-  );
-  const lines = meta?.[1].match(/^\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*>([\s\S]*?)<\/span>/i);
-  const effective =
-    lines && shownVersion(renderedText(lines[1]), versionLine) === version ? renderedText(lines[2]) : '';
+  // The page's metadata card (src/components/direction/Documents.tsx, web D38) holds the version line
+  // in one paragraph and the effective date in the paragraph right after it (the earlier layout:
+  // two adjacent spans of one paragraph). Read the date only next to the first version line.
+  const paragraphs = Array.from(markup.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi), (m) => m[1]);
+  const at = paragraphs.findIndex((paragraph) => shownVersion(renderedText(paragraph), versionLine));
+  const spans =
+    at < 0
+      ? null
+      : paragraphs[at].match(/^\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*>([\s\S]*?)<\/span>/i);
+  let effective = '';
+  if (spans) {
+    if (shownVersion(renderedText(spans[1]), versionLine) === version) effective = renderedText(spans[2]);
+  } else if (at >= 0 && shownVersion(renderedText(paragraphs[at]), versionLine) === version) {
+    effective = renderedText(paragraphs[at + 1] ?? '');
+  }
   if (effective === notInForce) {
     return report(false, `/privacy version ${version} is in force`, notInForce);
   }
@@ -477,17 +490,22 @@ export async function run({
   }
   console.log(`check-hosting: ${base}, ${emulator ? "the emulator's" : "production's"} expectations`);
 
+  const { WAITLIST_OPEN } = await import('../src/lib/site.ts');
   // The pages the app and App Store Connect link to, and the operator's page.
   for (const [path, cache] of [
     ['/', CACHE.pages],
+    ['/beta', CACHE.pages],
     ['/privacy', CACHE.inForce],
+    ['/about', CACHE.pages],
     ['/impressum', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
-    // The German pages Hosting serves: /beta, every permalink, the aliases of published texts.
+    // The German pages Hosting serves: the home ('' = /de), /about, /beta, every permalink, the aliases of
+    // published texts.
     ...germanServed.map((path) => [`/de${path}`, CACHE.pages]),
   ]) {
-    await probe(`${path} is a page`, path, { status: [200], csp: 'marketing', cache, type: HTML });
+    const csp = WAITLIST_OPEN && (path === '/beta' || path === '/de/beta') ? 'waitlist' : 'marketing';
+    await probe(`${path} is a page`, path, { status: [200], csp, cache, type: HTML });
   }
   await probe('/admin is the operator page, under its own policy', '/admin', {
     status: [200],
@@ -497,10 +515,15 @@ export async function run({
     robots: true,
   });
 
-  // Redirects: #156's trailing slash, the old German URLs (web D18), cleanUrls' .html. What the
-  // admin ones carry differs live and on the emulator (redirectWant, web D21).
+  // Redirects: #156's trailing slash, the old German URLs (web D18), the /preview paths (web D38),
+  // cleanUrls' .html. What the admin ones carry differs live and on the emulator (redirectWant, web D21).
   const redirects = [
-    ['/de', '/'],
+    ['/preview', '/'],
+    ['/preview/privacy', '/privacy'],
+    ['/preview/de', '/de'],
+    ['/preview/about', '/about'],
+    ['/preview/de/about', '/de/about'],
+    ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],
     ['/de/science', '/science'],
@@ -518,10 +541,7 @@ export async function run({
     await probe(`${from} → 301 ${to}`, from, redirectWant(to, { emulator }));
   }
   // A query string may stay or go (D19 records which); the path may not change.
-  for (const [from, to] of [
-    ['/de?x=1', '/'],
-    ['/privacy/?x=1', '/privacy'],
-  ]) {
+  for (const [from, to] of [['/privacy/?x=1', '/privacy']]) {
     const want = { status: [301], location: [`${to}?x=1`, to], csp: 'marketing' };
     await probe(`${from} → 301 ${to}, with or without ?x=1`, from, want);
   }

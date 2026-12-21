@@ -7,16 +7,8 @@ import { cache } from 'react';
 import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import { CONTENT_DIR, type MdxDocument } from './content';
-import { germanHref, type Locale } from './i18n';
-import {
-  currentVersionOf,
-  isVersioned,
-  SINGLE,
-  VERSIONED,
-  versionParams,
-  type LegalDoc,
-  type LegalFrontMatter,
-} from './legal';
+import type { Locale } from './i18n';
+import { currentVersionOf, isVersioned, type LegalDoc, type LegalFrontMatter } from './legal';
 
 export type DocumentHeading = { id: string; text: string };
 
@@ -92,25 +84,3 @@ export const loadDirectionDocument = cache(async (locale: Locale, doc: LegalDoc,
   const Intro = doc === 'support' ? await compile('intro', []) : undefined;
   return { data: front, Content, Intro, headings };
 });
-
-/** The static routes available to an in-text link, after the live German fallback. */
-const previewPaths = cache(async () => {
-  const paths = new Set<string>(['/licenses', ...[...VERSIONED, ...SINGLE].map((doc) => `/${doc}`)]);
-  for (const locale of ['en', 'de'] as const) {
-    for (const doc of locale === 'en' ? VERSIONED : [...VERSIONED, ...SINGLE]) {
-      for (const { version } of await versionParams(doc, locale)) {
-        paths.add(`${locale === 'de' ? '/de' : ''}/${doc}/${version}`);
-      }
-    }
-  }
-  return paths;
-});
-
-export async function documentLinker() {
-  const paths = await previewPaths();
-  return (href: string) => {
-    const target = germanHref(href);
-    const path = target.split(/[?#]/, 1)[0].replace(/\/$/, '');
-    return paths.has(path) ? `/preview${target}` : target;
-  };
-}

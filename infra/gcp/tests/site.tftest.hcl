@@ -55,9 +55,9 @@ run "empty_adds_nothing" {
       length(google_dns_record_set.site_www_txt) == 0 &&
       length(google_dns_record_set.site_www_cname) == 0 &&
       length(google_dns_record_set.site_docs_cname) == 0 &&
-      length(google_dns_record_set.apex_txt.rrdatas) == 3
+      length(google_dns_record_set.apex_txt.rrdatas) == 5
     )
-    error_message = "with the variables empty, the site adds no record and the apex TXT set is the three of dns.tf"
+    error_message = "with the variables empty, the site adds no record and the apex TXT set is the five of dns.tf"
   }
 }
 
@@ -88,8 +88,13 @@ run "apex_and_www_by_a_records" {
         "\"v=spf1 include:secureserver.net -all\"",
         "\"google-site-verification=example-only\"",
         "\"hosting-site=ryftlab-site\"",
+        "\"apple-domain-verification=zPCryB0JfylW6C5m\"",
+        "\"apple-domain-verification=WVHK9BZBbKZ4ukAF\"",
       ]) &&
-      length(google_dns_record_set.apex_txt.rrdatas) == 4
+      length(google_dns_record_set.apex_txt.rrdatas) == 6 &&
+      google_dns_record_set.apex_txt.rrdatas[3] == "\"hosting-site=ryftlab-site\"" &&
+      google_dns_record_set.apex_txt.rrdatas[4] == "\"apple-domain-verification=zPCryB0JfylW6C5m\"" &&
+      google_dns_record_set.apex_txt.rrdatas[5] == "\"apple-domain-verification=WVHK9BZBbKZ4ukAF\""
     )
     error_message = "the apex hosting-site= value joins the one apex TXT set, quoted like the others"
   }

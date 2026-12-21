@@ -196,7 +196,7 @@ type NoNightCandidate struct {
 
 // dayWithoutNight is a daily_scores row d whose recovery is null with details.no_night and some day
 // data (steps, heart-rate minutes, active energy or a workout): a range rescore also stores an empty
-// day, and "Your day is in" would be false for it.
+// day, and the no-night alert would be false for it.
 const dayWithoutNight = `(d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
 	AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
 	  OR COALESCE((d.details->>'workouts')::int, 0) > 0))`
@@ -729,7 +729,7 @@ type Morning struct {
 	Recovery  *int
 	Readiness *int
 	State     string
-	// NoNight: the day has no night and some day data (dayWithoutNight), what "Your day is in" says (D435).
+	// NoNight: the day has no night and some day data (dayWithoutNight), what the no-night alert says (D435).
 	// False for a day a range rescore emptied after the morning check read it.
 	NoNight bool
 }

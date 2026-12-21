@@ -92,19 +92,25 @@ export function tileProblem(tile, colors) {
   return `the tile is ${tile.toLowerCase()}, the app's ${TILE_COLOR} ${expected.toLowerCase()}: the icon and the app's colours disagree; ask.`;
 }
 
-/** config/app-icon.json: `path`, `sha256` and `tile` from icons.mjs, `ogSha256` from og.mjs. */
+/**
+ * config/app-icon.json: `path`, `sha256` and `tile` (the touch and manifest icons' source), `monogram` (the tab
+ * icon's sources and colours, scripts/lib/monogram.mjs) and `version` (every icon URL's `?v=`) from icons.mjs,
+ * `ogSha256` from og.mjs.
+ */
 export function readRecord() {
   return existsSync(RECORD_PATH) ? JSON.parse(readFileSync(RECORD_PATH, 'utf8')) : {};
 }
 
 export function writeRecord(fields) {
-  const { path, sha256: hash, tile, ogSha256 } = { ...readRecord(), ...fields };
+  const { path, sha256: hash, tile, monogram, version, ogSha256 } = { ...readRecord(), ...fields };
   const record = {
     $comment:
-      'The app icon (web D22, D34) the committed touch and manifest icons (npm run icons: path, sha256, tile) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another, or another tile colour.',
+      'The default iOS icon used by npm run icons (touch and manifest icons) and npm run og (ogSha256); the R monogram of the tab icons (favicon.svg, favicon-*.png, favicon.ico); version is the ?v= of every icon URL. tests/app-icon.test.ts checks the sources at web/.app-ref.',
     path,
     sha256: hash,
     tile,
+    monogram,
+    version,
     ogSha256,
   };
   writeFileSync(RECORD_PATH, `${JSON.stringify(record, null, 2)}\n`);

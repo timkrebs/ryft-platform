@@ -1,9 +1,10 @@
+import { WAITLIST_OPEN } from '../src/lib/site';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const PAGES = [
-  { path: '/preview/beta', lang: 'en', skip: 'Skip to content' },
-  { path: '/preview/de/beta', lang: 'de', skip: 'Zum Inhalt springen' },
+  { path: '/beta', lang: 'en', skip: 'Skip to content' },
+  { path: '/de/beta', lang: 'de', skip: 'Zum Inhalt springen' },
 ];
 const VIEWPORTS = [
   { width: 390, height: 844, columns: 1 },
@@ -60,8 +61,9 @@ for (const { path, lang, skip } of PAGES) {
         expect(headers['content-security-policy']).not.toContain('unsafe-inline');
         expect(headers['set-cookie']).toBeUndefined();
         await expect(page.locator('html')).toHaveAttribute('lang', lang);
-        await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
-        await expect(page.locator('script, form')).toHaveCount(0);
+        await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
+        await expect(page.locator('script')).toHaveCount(0);
+        await expect(page.locator('form')).toHaveCount(WAITLIST_OPEN ? 1 : 0);
 
         await page.keyboard.press('Tab');
         const skipLink = page.getByRole('link', { name: skip });
@@ -126,6 +128,62 @@ for (const { path, lang, skip } of PAGES) {
         expect(await context.cookies()).toEqual([]);
         expect(foreign).toEqual([]);
       });
+    });
+  }
+
+  for (const width of [320, 1440]) {
+    test(`${path} waitlist entry at ${width}px`, async ({ page }) => {
+      test.skip(!WAITLIST_OPEN, 'Only the opt-in preview has the form');
+      await page.setViewportSize({ width, height: width === 320 ? 640 : 900 });
+      await page.goto(lang === 'de' ? '/de' : '/');
+      const action = lang === 'de' ? 'Zur Warteliste' : 'Join waitlist';
+      const target = path + '#waitlist';
+      const links = page.getByRole('link', { name: action, exact: true });
+      await expect(links).toHaveCount(2);
+      for (const link of await links.all()) await expect(link).toHaveAttribute('href', target);
+      await links.first().click();
+      await expect(page).toHaveURL(target);
+      const form = page.locator('#waitlist form');
+      await expect(form).toBeInViewport({ ratio: 1 });
+      const heading = await page.locator('h1').boundingBox();
+      const nav = await page.locator('.dx-nav').boundingBox();
+      expect(heading!.y).toBeGreaterThan(nav!.y + nav!.height);
+
+      const field = form.getByLabel(lang === 'de' ? 'E-Mail-Adresse' : 'Email address');
+      await expect(form.locator('input:visible')).toHaveCount(1);
+      await page.keyboard.press('Tab');
+      await expect(field).toBeFocused();
+      await expect(field).toHaveCSS('outline-style', 'solid');
+      await expect(field).toHaveCSS('font-size', '16px');
+      expect(await form.evaluate((el: HTMLFormElement) => el.checkValidity())).toBe(false);
+      await field.fill('preview@example.invalid');
+      // Inspect native serialization locally. No network submission.
+      expect(await form.evaluate((el: HTMLFormElement) => Object.fromEntries(new FormData(el)))).toEqual({
+        email: 'preview@example.invalid',
+        locale: lang,
+        notice: 'wl-2026-12-21',
+        website: '',
+      });
+      await page.keyboard.press('Tab');
+      const submit = form.getByRole('button', {
+        name: lang === 'de' ? 'Bestätigungsmail anfordern' : 'Send confirmation email',
+      });
+      await expect(submit).toBeFocused();
+      const emailBox = (await field.boundingBox())!;
+      const submitBox = (await submit.boundingBox())!;
+      if (width === 320) {
+        expect(submitBox.y).toBeGreaterThan(emailBox.y + emailBox.height);
+        expect(submitBox.width).toBe(emailBox.width);
+      } else {
+        expect(submitBox.y).toBe(emailBox.y);
+        expect(submitBox.x).toBeGreaterThan(emailBox.x + emailBox.width);
+      }
+      await page.keyboard.press('Tab');
+      await expect(form.locator('summary')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(form.locator('details a[href="/privacy"]')).toHaveCount(2);
+      await expect(form.locator('details p').last()).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     });
   }
 
