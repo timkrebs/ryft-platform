@@ -95,7 +95,10 @@ export const landingCopy = {
         'When does RYFT learn my baseline?',
         'Full calibration takes at least 7 nights with HRV and 7 days with a measured resting heart rate in the last 30 days. You may see a Recovery score sooner.',
       ],
-      ['What does the beta cost?', 'The beta is free.'],
+      [
+        'What does the beta cost?',
+        'The beta is free. Your scores, your history and the export of your data stay free after the beta too. If RYFT Plus comes later, it adds features; it never takes away what you already have.',
+      ],
     ],
     privacy: en.home.redesign.privacyTitle,
     privacyItems: [privacy[0], { title: privacy[3].title, body: en.landing.privacyExport }, privacy[2]],
@@ -175,7 +178,10 @@ export const landingCopy = {
         'Ab wann kennt RYFT meine üblichen Werte?',
         'Für die vollständige Kalibrierung braucht RYFT in den letzten 30 Tagen mindestens 7 Nächte mit HRV und 7 Tage mit gemessenem Ruhepuls. Einen Erholungswert kannst du schon vorher sehen.',
       ],
-      ['Was kostet die Beta?', 'Die Teilnahme an der Beta ist kostenlos.'],
+      [
+        'Was kostet die Beta?',
+        'Die Beta ist kostenlos. Deine Werte, dein Verlauf und der Export deiner Daten bleiben auch nach der Beta kostenlos. Wenn später RYFT Plus kommt, kommen Funktionen dazu; was du schon hast, bleibt.',
+      ],
     ],
     privacy: de.beta.privacyLink,
     privacyItems: [{ title: '', body: de.beta.privacy }],
