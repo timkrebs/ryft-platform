@@ -3,7 +3,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 // Frame times through the morning stage (web D33), for the pull request: a measurement, not a guard, so CI skips
 // it. Two ways through the runner in Chromium (4x CPU throttle, with a trace of the main thread's style, layout
 // and paint): a stepped wheel (100 px notches, 120 ms apart) and one smooth scroll. Prints one JSON line per run,
-// prefixed "scroll-moment-perf", and one "scroll-moment-stage" line (pinned or static) per size.
+// prefixed "scroll-moment-perf", and one "scroll-moment-stage" line (position and height) per size.
 // Not WebKit: the marketing CSP's upgrade-insecure-requests makes WebKit fetch the emulator's
 // http://localhost stylesheets over https, so it renders the page unstyled (Chromium exempts localhost). WebKit
 // numbers need the https site.
@@ -128,7 +128,7 @@ async function measure(browser: Browser, baseURL: string) {
       const morning = document.querySelector('.dl-morning')!;
       return {
         position: getComputedStyle(morning).position,
-        run: getComputedStyle(document.querySelector('.dl-how')!).getPropertyValue('--dl-run'),
+        height: morning.getBoundingClientRect().height,
       };
     });
     console.log('scroll-moment-stage ' + JSON.stringify({ width, ...stage }));

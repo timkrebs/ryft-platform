@@ -9,15 +9,19 @@ async function at(page: Page, progress: number) {
     window.scrollTo({ top, behavior: 'instant' });
     for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done));
     const box = (selector: string) => {
-      const el = rail.querySelector(selector)!;
+      const el = document.querySelector(selector)!;
       const { x, y, width, height } = el.getBoundingClientRect();
       return { x, y, width, height, opacity: Number(getComputedStyle(el).opacity) };
     };
     return {
-      phone: box('img'),
+      phone: box('.dl-device img'),
       sheet: box('.dl-sheet'),
       card: box('.dl-card'),
-      label: box('.dl-callout'),
+      face: box('.dl-face'),
+      callout: box('.dl-callout'),
+      label: box('.dl-callout figcaption'),
+      times: box('.dl-times'),
+      balance: box('.dl-balance'),
       scrollWidth: document.documentElement.scrollWidth,
     };
   }, progress);
@@ -27,6 +31,10 @@ for (const [width, height, path] of [
   [320, 568, '/de'],
   [390, 844, '/'],
   [402, 800, '/de'],
+  [760, 920, '/de'],
+  [768, 1024, '/de'],
+  [820, 1180, '/de'],
+  [1024, 768, '/de'],
   [1440, 780, '/de'],
   [1440, 900, '/'],
 ] as const) {
@@ -64,11 +72,36 @@ for (const [width, height, path] of [
     expect(card.x + card.width).toBeLessThan(width);
     expect(card.y + card.height / 2).toBeCloseTo(phone.y + phone.height / 2, 0);
     expect(card.opacity).toBe(1);
-    expect(peak.label.opacity).toBe(1);
+    expect(peak.callout.opacity).toBe(1);
+    expect(peak.face.opacity).toBe(1);
+    expect(peak.face.x).toBeCloseTo(card.x, 0);
+    expect(Math.abs(peak.face.y - card.y)).toBeLessThan(1);
+    expect(peak.face.width).toBeCloseTo(card.width, 0);
+    if (width >= 760) {
+      expect(peak.label.x + peak.label.width).toBeLessThan(card.x);
+      expect(peak.times.x).toBeGreaterThan(card.x + card.width);
+    } else {
+      expect(peak.label.y).toBeGreaterThan(phone.y + phone.height);
+    }
+    const bar = page.locator('.dl-balance');
+    const fill = await bar.evaluate((el) => parseFloat(getComputedStyle(el, '::before').width));
+    expect(fill / peak.balance.width).toBeCloseTo(0.91, 2);
+    const lines = await page
+      .locator('.dl-times :is(dt,dd), .dl-face .dl-timeline span')
+      .evaluateAll((nodes) =>
+        nodes.map((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return range.getClientRects().length;
+        }),
+      );
+    expect(lines).toEqual(Array(8).fill(1));
     const end = await at(page, 1);
+    expect(end.face.opacity).toBe(0);
     expect(end.card.opacity).toBe(0);
     expect(end.sheet.y - end.phone.y).toBeCloseTo(0, 0);
     const back = await at(page, 0.68);
+    expect(back.face.opacity).toBe(1);
     expect(back.card.width).toBeCloseTo(card.width, 0);
     expect(back.card.y).toBeCloseTo(card.y, 0);
   });
@@ -90,6 +123,10 @@ test('keyboard focus brings the faded time links back above the phone', async ({
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/#how$/);
   await expect(page.locator('#how h2').first()).toBeInViewport();
+  await expect(page.locator('.dl-time time').first()).toHaveCSS('opacity', '1');
+  await expect(page.locator('.dl-sky')).toHaveCSS('opacity', '0');
+  await expect(page.locator('.dl-ring-strain .dl-ring-arc')).toHaveCSS('stroke-dashoffset', '41px');
+  await expect(page.locator('#scores legend')).toBeInViewport();
 });
 
 test('reduced motion, short screens and print leave no rail before morning', async ({ page }) => {
@@ -103,11 +140,13 @@ test('reduced motion, short screens and print leave no rail before morning', asy
     await page.emulateMedia({ media, reducedMotion });
     await expect(page.locator('.dl-rail')).toHaveCSS('display', 'contents');
     await expect(page.locator('.dl-layers')).toBeHidden();
-    await expect(page.locator('.dl-callout')).toBeHidden();
+    await expect(page.locator('.dl-face')).toBeHidden();
+    await expect(page.locator('.dl-callout')).toBeVisible();
+    await expect(page.locator('.dl-callout')).toContainText('45 Minuten fehlen');
     const gap = await page.evaluate(
       () =>
         document.querySelector('#how')!.getBoundingClientRect().top -
-        document.querySelector('.dl-device')!.getBoundingClientRect().bottom,
+        document.querySelector('.dl-callout')!.getBoundingClientRect().bottom,
     );
     expect(gap).toBeLessThan(90);
   }

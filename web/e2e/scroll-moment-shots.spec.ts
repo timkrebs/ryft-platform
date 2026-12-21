@@ -46,12 +46,13 @@ for (const locale of ['en', 'de'] as const) {
       const shot = (name: string) => shoot(page, info.outputPath(`${locale}-${size}-${name}.jpg`));
       await jump(page, 0);
       await shot('top');
-      const { top, height, view } = await runnerBox(page);
-      // The screen before the pin engages: the stage's top edge halfway up the screen.
-      await jump(page, top - view / 2);
+      const { top, view } = await runnerBox(page);
+      // Capture the enlarged Sleep card before the morning enters.
+      const rail = (await page.locator('.dl-rail').boundingBox())!;
+      await jump(page, rail.y + (rail.height - view) * 0.68);
       await shot('entry');
       for (const step of steps) {
-        await jump(page, top + (step / 100) * (height - view));
+        await jump(page, top - (1 - step / 100) * view);
         await shot(pad(step));
       }
       await jump(page, 'end');
