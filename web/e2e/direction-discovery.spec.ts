@@ -191,8 +191,12 @@ for (const path of ['/', '/de']) {
         if (mobile) await expect(panel).toBeHidden();
         await expect(page).toHaveURL(path + '#' + id);
         const section = page.locator('#' + id);
+        // With the morning stage pinned (motion on) #how lands on the finished morning: the end of the pin,
+        // as far above the viewport as the runner is taller than it.
+        const runner = (await page.locator('.dl-runner').boundingBox())!.height;
+        const travel = id === 'how' && smooth ? Math.max(0, runner - page.viewportSize()!.height) : 0;
         await expect
-          .poll(async () => Math.abs((await section.boundingBox())!.y - bottom - 16))
+          .poll(async () => Math.abs((await section.boundingBox())!.y - (travel ? -travel : bottom + 16)))
           .toBeLessThan(1);
         expect(await nav.boundingBox()).toEqual(bar);
         await page.screenshot({ path: info.outputPath(id + '-navigation.png') });

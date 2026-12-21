@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { list, parse, type AtRule, type Node } from 'postcss';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { list, parse, type AtRule, type Node, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { Landing } from '../src/components/direction/Landing';
 
 const ROOT = join(import.meta.dirname, '..');
 const STYLES = join(ROOT, 'src/styles');
@@ -98,7 +101,8 @@ describe('Direction motion', () => {
       frames.walkDecls((decl) => {
         if (decl.prop === 'animation-timing-function') return;
         expect(
-          moving.has(decl.prop) || (frames.params.startsWith('dl-') && decl.prop === 'clip-path'),
+          moving.has(decl.prop) ||
+            (frames.params.startsWith('dl-') && ['clip-path', 'stroke-dashoffset'].includes(decl.prop)),
           `${frames.params}: ${decl.prop}`,
         ).toBe(true);
       });
@@ -109,6 +113,48 @@ describe('Direction motion', () => {
         expect(property && (moving.has(property) || property === 'visibility'), decl.toString()).toBe(true);
       }
     });
+  });
+
+  it('pins the morning stage only under the motion guards and leaves its static state unpinned', () => {
+    const pinned: string[] = [];
+    motion().walkDecls((decl) => {
+      const selector = decl.parent?.type === 'rule' ? (decl.parent as Rule).selector : '';
+      const pin =
+        (decl.prop === 'position' && decl.value === 'sticky') ||
+        decl.prop === 'scroll-margin-top' ||
+        (decl.prop === 'height' && selector.includes('.dl-runner'));
+      if (!pin) return;
+      const guards = atRulesAbove(decl).map(({ name, params }) => `${name} ${params}`);
+      expect(guards, decl.toString()).toContain('media (prefers-reduced-motion: no-preference)');
+      expect(guards, decl.toString()).toContain('supports (animation-timeline: view())');
+      pinned.push(decl.prop);
+    });
+    expect([...new Set(pinned)].sort()).toEqual(['height', 'position', 'scroll-margin-top']);
+    // Runner heights stay at or under 300svh.
+    motion().walkDecls('--dl-run', (decl) => {
+      expect(Number.parseFloat(decl.value), decl.toString()).toBeLessThanOrEqual(300);
+    });
+    readCss(join(STYLES, 'direction-landing.css')).walkDecls((decl) => {
+      expect(decl.prop).not.toMatch(/^(?:view-timeline|scroll-margin)/);
+      expect(decl.value).not.toBe('sticky');
+    });
+  });
+
+  it('draws the three sample rings from the page’s own scores and keeps the stage’s extras decorative', () => {
+    for (const locale of ['en', 'de'] as const) {
+      const html = renderToStaticMarkup(createElement<{ locale?: 'en' | 'de' }>(Landing, { locale }));
+      const stage = html.match(/<div class="dl-morning">([\s\S]*?)<fieldset/)?.[1] ?? '';
+      const arcs = [...stage.matchAll(/<circle class="dl-ring-arc"[^>]*stroke-dashoffset="(\d+)"/g)];
+      expect(arcs.map((m) => m[1])).toEqual(['18', '9', '41']);
+      expect(stage.match(/<svg[^>]*aria-hidden="true"/g)).toHaveLength(3);
+      const hours = '<span class="dl-hours" aria-hidden="true"><span>23:38</span><span>03:00</span></span>';
+      expect(stage).toContain(hours);
+      expect(stage.match(/<small>[^<]+<\/small>/g)).toEqual([
+        `<small>${locale === 'en' ? 'Sample data' : 'Beispieldaten'}</small>`,
+      ]);
+      // The stage adds nothing to the tab order.
+      expect(stage).not.toMatch(/<(?:a|button|input|select|textarea|summary)\b|tabindex/i);
+    }
   });
 
   it('guards document motion, holds focused cards still and only moves transform or opacity', () => {
