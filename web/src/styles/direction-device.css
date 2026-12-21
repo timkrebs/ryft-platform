@@ -4,7 +4,7 @@
   display: contents;
 }
 .dl-layers,
-.dl-callout {
+.dl-face {
   display: none;
 }
 
@@ -30,7 +30,7 @@
         display: block;
         grid-row: 3;
         margin-top: calc(20px + var(--dl-phone) * 1963 / 1920 - var(--device-center));
-        height: 186svh;
+        height: 148svh;
         pointer-events: none;
         view-timeline-name: --dl-device;
         view-timeline-inset: 0 calc(100% - 100svh);
@@ -38,6 +38,7 @@
       .dl-pin {
         display: grid;
         grid-template-rows: minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
         place-items: center;
         position: sticky;
         top: 0;
@@ -76,6 +77,7 @@
       .dl-hero .dl-device figcaption {
         color: var(--direction-pure);
         line-height: 20px;
+        margin-inline: -16px;
       }
       @keyframes dl-dock {
         from {
@@ -91,18 +93,22 @@
            The rail shares their first frame, then occupies the screen alone. */
         .dl-main .dl-hero {
           --dl-cover: clamp(690px, max(min(98svh, 88vw), 56vw), min(100svh, 1120px));
-          --card-width: min(54vw, 63svh, 620px);
+          --device-width: min(35vw, 35svh, 380px);
+          --card-width: min(44vw, 63svh, 620px);
           --start-x: calc(50cqi - var(--dl-gutter) - var(--dl-phone) / 2);
           --start-y: calc((var(--dl-cover) - 100svh) / 2 - 38px);
-          min-height: 200svh;
+          min-height: 182svh;
           grid-template-rows:
             minmax(calc(var(--dl-cover) - var(--dl-nav-height) - 120px), max-content)
             auto 1fr;
           view-timeline-name: --dl-device;
           view-timeline-inset: 0 calc(100% - 100svh);
         }
-        .dl-main .dl-hero .dl-stage > picture {
-          height: var(--dl-cover);
+        .dl-stage {
+          position: absolute;
+          display: block;
+          inset: 0;
+          pointer-events: none;
         }
         .dl-rail {
           position: absolute;
@@ -167,7 +173,7 @@
       }
       .dl-window::before,
       .dl-layers::before,
-      .dl-callout {
+      .dl-face {
         mask-image: var(--device-art);
         mask-size: 140% 140%;
         mask-position: center;
@@ -212,6 +218,32 @@
         animation-timeline: --dl-device;
         animation-range: contain 0% contain 100%;
       }
+      /* Draw at final size outside the transformed bitmap, so WebKit never
+         magnifies rasterized text. Match the crop and the caption's 32px
+         footprint. The shared mask keeps the original-only failure state. */
+      .dl-face:not(:focus-within) {
+        display: block;
+        grid-area: 1/1;
+        position: relative;
+        width: var(--card-width);
+        aspect-ratio: 800 / 452;
+        margin-bottom: 32px;
+        animation: dl-focus 1s linear both;
+        animation-timeline: --dl-device;
+        animation-range: contain 0% contain 100%;
+      }
+      @keyframes dl-focus {
+        from,
+        56%,
+        81%,
+        to {
+          opacity: 0;
+        }
+        60%,
+        77% {
+          opacity: 1;
+        }
+      }
       @keyframes dl-lift {
         from,
         35%,
@@ -225,8 +257,8 @@
           opacity: 1;
           transform: scale(1);
         }
-        62%,
-        72% {
+        56%,
+        81% {
           opacity: 1;
           transform: scale(var(--card-scale));
         }
@@ -249,54 +281,36 @@
         to {
           opacity: 0;
         }
-        62%,
-        72% {
+        56%,
+        81% {
           opacity: 0.76;
         }
       }
-      .dl-callout:not(:focus-within) {
-        position: absolute;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        align-items: center;
-        top: calc(var(--device-center) - 26svh);
-        height: 52svh;
-        font-size: clamp(24px, 4.5svh, var(--direction-type-h2-dark-size));
-        font-weight: var(--direction-type-display-weight);
-        line-height: 1;
-        letter-spacing: var(--direction-type-h2-tracking);
-        animation: dl-annotate 1s ease-in-out both;
-        animation-timeline: --dl-device;
-        animation-range: contain 0% contain 100%;
-      }
-      .dl-callout em {
-        font-family: var(--dl-serif);
-        font-weight: var(--direction-type-body-weight);
-      }
-      @media (min-width: 960px) {
-        .dl-callout:not(:focus-within) {
-          flex-direction: row;
-          inset-inline: 0;
-          font-size: min(3.3vw, 6svh);
-        }
-        .dl-callout > * {
-          width: calc((100% - var(--card-width)) / 2);
-          text-align: center;
+      @media (max-width: 759px) {
+        /* Use the space below the docked phone, keeping all text in flow. */
+        .dl-hero .dl-callout {
+          margin-top: min(0px, calc(76px - 14svh));
+          padding-block: 0 24px;
         }
       }
-      @keyframes dl-annotate {
-        from,
-        47%,
-        87%,
-        to {
-          opacity: 0;
-          transform: translateY(12px);
+      @media (min-width: 760px) {
+        .dl-hero .dl-callout:not(:focus-within) {
+          position: sticky;
+          top: 0;
+          height: 100svh;
+          width: min(100%, 1640px);
+          margin-inline: auto;
+          padding: var(--dl-nav-height) 3vw 32px;
+          grid-template-columns: repeat(2, calc((100% - var(--card-width)) / 2 - 2vw));
+          animation: dl-annotate 1s linear both;
+          animation-timeline: --dl-device;
+          animation-range: contain 38% contain 55%;
         }
-        60%,
-        74% {
-          opacity: 1;
-          transform: translateY(0);
+        @keyframes dl-annotate {
+          from {
+            opacity: 0;
+            transform: translateY(12px);
+          }
         }
       }
     }
