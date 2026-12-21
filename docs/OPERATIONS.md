@@ -4022,8 +4022,9 @@ git -C ~/ryft-app-pin switch --detach <sha>                             # a comm
 APP=$HOME/ryft-app-pin
 git -C "$APP" rev-parse HEAD > web/.app-ref
 RYFT_APP_DIR=$APP make web-tokens                       # src/styles/tokens.{css,json}, swatches.css
-# When the app icon or a colour moved (web D22; the icon test fails until both ran; the OG card needs the fonts).
-# They write the touch and manifest icons and the OG card; the tab icon (favicon.svg, favicon-32.png) is the site's own (web D23):
+# When the app icon, the wordmark's R, the onboarding tile or a colour moved (web D22; the icon test fails until both
+# ran; the OG card needs the fonts). icons writes the touch and manifest icons from the app icon and the tab icons
+# (favicon.svg, favicon-16/32/48.png, favicon.ico) from the R of DirectionWordmark.swift; og writes the OG card:
 (cd web && npm run fonts -- --if-missing && RYFT_APP_DIR=$APP npm run icons && RYFT_APP_DIR=$APP npm run og)
 RYFT_APP_DIR=$APP make web-test web-build web-e2e       # the build's prebuild also rewrites the Swift licence snapshot
 git status --short                                      # web/.app-ref and the files the app's change implies
@@ -4036,7 +4037,10 @@ gh pr checks --watch                                    # web-checks green: toke
 **Stop if** `make web-tokens` throws (the app changed a source file's shape: `web/scripts/tokens.mjs`
 needs a change in the same PR), if `npm run icons` or `npm run og` exits 1 (the icon's tile isn't one
 colour or isn't the tokens' background, its word reaches the edge, or the OG card's tile meets the
-copy: the icon's design moved, which is the user's call; web D22), or the diff asks for a design change
+copy: the icon's design moved, which is the user's call; web D22; or the R can't be read from
+`DirectionWordmark.swift` or the tile from `DirectionOnboardingMetrics.swift`: `web/scripts/lib/monogram.mjs`
+needs a change), if the icon test's pinned box of the R fails (another R: look at the new tab icon first),
+or the diff asks for a design change
 beyond the tokens (that's the user's call, in its own PR). To roll back, revert the bump PR: the pin and its outputs go back together.
 
 ### The €20 stop line

@@ -12,8 +12,8 @@ export function rootMetadata(locale: Locale): Metadata {
     title: { default: `${SITE_NAME} — ${t.site.tagline}`, template: `%s · ${SITE_NAME}` },
     description: t.site.description,
     applicationName: SITE_NAME,
-    icons: browserIcons(appIcon.sha256),
-    manifest: '/site.webmanifest' + iconVersion(appIcon.sha256),
+    icons: browserIcons(appIcon.version),
+    manifest: '/site.webmanifest' + iconVersion(appIcon.version),
     formatDetection: { telephone: false, email: false, address: false },
   };
 }

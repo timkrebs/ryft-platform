@@ -87,6 +87,21 @@ test('(a) and (f): one CSP and one Cache-Control per response', async ({ baseURL
   expect.soft(csp, '/%61dmin: CSP headers').toHaveLength(1);
 });
 
+// Browsers ask for /favicon.ico without a link (Safari keeps an old icon while it 404s), and the tab links the SVG.
+test('the tab icons: /favicon.ico and /favicon.svg are served as images for a day', async ({ baseURL }) => {
+  for (const [path, type] of [
+    ['/favicon.ico', /^image\/(?:x-icon|vnd\.microsoft\.icon)$/],
+    ['/favicon.svg', /^image\/svg\+xml(?:; ?charset=utf-8)?$/i],
+  ] as const) {
+    const res = await fetchRaw(origin(baseURL), path);
+    observed(`${path} → ${res.status}, Content-Type ${shown(values(res, 'content-type'))}`);
+    expect.soft(res.status, path).toBe(200);
+    expect.soft(values(res, 'content-type')[0], path).toMatch(type);
+    expect.soft(values(res, 'cache-control'), path).toEqual(['public, max-age=86400']);
+    expect.soft(res.body.equals(readFileSync(`public${path}`)), path).toBe(true);
+  }
+});
+
 test('(b) the AASA: 200, no redirect, application/json from a headers rule', async ({ baseURL }) => {
   const res = await fetchRaw(origin(baseURL), '/.well-known/apple-app-site-association');
   const type = values(res, 'content-type');
