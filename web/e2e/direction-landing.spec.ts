@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.skip(({ isMobile }) => isMobile, 'Viewports are set explicitly.');
 test.use({ reducedMotion: 'reduce' });
@@ -131,4 +131,161 @@ test.describe('mobile LCP image', () => {
       new URL('/studio/dawn-portrait-800.avif', page.url()).href,
     );
   });
+});
+
+// The morning stage (web D33): a tall runner (.dl-runner) with a pinned child (.dl-morning), driven by a view
+// timeline, no script. `p` is 0 where the pin engages and 1 where it lets go. The arcs' final offsets are
+// 100 minus Recovery 82 %, Sleep 91 % and Strain 12.4 of 21.
+const stageSizes = [
+  [1440, 900],
+  [390, 844],
+] as const;
+const finalOffsets = [18, 9, 41];
+
+async function openStage(page: Page, path: string, width: number, height: number) {
+  await page.setViewportSize({ width, height });
+  await page.goto(path);
+  await expect(page.locator('.dl-runner')).toHaveCount(1);
+}
+
+const runnerBox = (page: Page) =>
+  page.evaluate(() => {
+    const rect = document.querySelector('.dl-runner')!.getBoundingClientRect();
+    return { top: rect.top + window.scrollY, height: rect.height, view: window.innerHeight };
+  });
+
+/** Scrolls to a point of the stage (0 to 1), jumping (html is smooth) and waiting two frames. */
+async function scrollToStage(page: Page, p: number) {
+  const { top, height, view } = await runnerBox(page);
+  await page.evaluate(
+    async (y) => {
+      window.scrollTo({ top: y, behavior: 'instant' });
+      for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
+    },
+    top + p * (height - view),
+  );
+}
+
+/** The first Tab stops from the top of the page, as tag, link or id, and text. */
+async function focusOrder(page: Page, path: string, reducedMotion: 'reduce' | 'no-preference') {
+  await page.emulateMedia({ reducedMotion });
+  await page.goto(path);
+  const seen: string[] = [];
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.press('Tab');
+    const stop = await page.evaluate(() => {
+      const el = document.activeElement!;
+      const text = el.textContent?.trim().slice(0, 24);
+      return [el.tagName, el.getAttribute('href') ?? el.id, text].join('|');
+    });
+    seen.push(stop);
+  }
+  return seen;
+}
+
+const stageState = (page: Page) =>
+  page.evaluate(() => {
+    const opacity = (css: string) => +getComputedStyle(document.querySelector(css)!).opacity;
+    const offset = (arc: Element) => parseFloat(getComputedStyle(arc).strokeDashoffset);
+    return {
+      arcs: [...document.querySelectorAll('.dl-ring-arc')].map(offset),
+      sky: opacity('.dl-sky'),
+      hours: Math.max(
+        ...[...document.querySelectorAll('.dl-hours > span')].map((s) => +getComputedStyle(s).opacity),
+      ),
+      heading: opacity('.dl-morning h2'),
+      pin: document.querySelector('.dl-morning')!.getBoundingClientRect().top,
+    };
+  });
+
+test.describe('the morning stage with scroll-driven motion', () => {
+  test.use({ reducedMotion: 'no-preference' });
+  test.skip(({ browserName }) => browserName !== 'chromium', 'Scroll timelines: Chromium.');
+
+  for (const path of ['/', '/de']) {
+    for (const [width, height] of stageSizes) {
+      const where = `${path} at ${width}x${height}`;
+
+      test(`pins ${where}`, async ({ page }) => {
+        await openStage(page, path, width, height);
+        const box = await runnerBox(page);
+        expect(box.height).toBeGreaterThan(box.view);
+        expect(box.height).toBeLessThanOrEqual(3 * box.view);
+        const tops: number[] = [];
+        for (const p of [0.2, 0.5, 0.8]) {
+          await scrollToStage(page, p);
+          tops.push((await stageState(page)).pin);
+        }
+        expect(tops[0]).toBeCloseTo(0, 0);
+        expect(tops[1]).toBeCloseTo(tops[0]!, 0);
+        expect(tops[2]).toBeCloseTo(tops[0]!, 0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      });
+
+      test(`draws the rings in order and lifts the night ${where}`, async ({ page }) => {
+        await openStage(page, path, width, height);
+        await scrollToStage(page, 0);
+        const start = await stageState(page);
+        for (const offset of start.arcs) expect(offset).toBeCloseTo(100, 0);
+        expect(start.sky).toBeCloseTo(1, 1);
+        expect(start.heading).toBeCloseTo(0, 1);
+        await scrollToStage(page, 0.5);
+        const middle = await stageState(page);
+        expect(middle.arcs[0]).toBeCloseTo(finalOffsets[0]!, 0);
+        expect(middle.arcs[1]).toBeGreaterThan(finalOffsets[1]!);
+        expect(middle.arcs[1]).toBeLessThan(100);
+        expect(middle.arcs[2]).toBeCloseTo(100, 0);
+        await scrollToStage(page, 1);
+        const end = await stageState(page);
+        end.arcs.forEach((offset, i) => expect(offset).toBeCloseTo(finalOffsets[i]!, 0));
+        expect(end.sky).toBeCloseTo(0, 1);
+        expect(end.heading).toBeCloseTo(1, 1);
+        expect(end.pin).toBeCloseTo(0, 0);
+      });
+
+      test(`shows dark text only over a light sky and light text only over a dark one ${where}`, async ({
+        page,
+      }) => {
+        await openStage(page, path, width, height);
+        for (let step = 0; step <= 40; step++) {
+          await scrollToStage(page, step / 40);
+          const { heading, hours, sky } = await stageState(page);
+          if (heading > 0.05) expect(sky, `p = ${step / 40}`).toBeLessThan(0.15);
+          if (hours > 0.5) expect(sky, `p = ${step / 40}`).toBeGreaterThan(0.6);
+        }
+      });
+    }
+  }
+
+  test('keeps the tab order and adds nothing focusable to the stage', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const path of ['/', '/de']) {
+      const withMotion = await focusOrder(page, path, 'no-preference');
+      await expect(page.locator('.dl-runner :is(a, button, input, select, summary, [tabindex])')).toHaveCount(
+        0,
+      );
+      expect(await focusOrder(page, path, 'reduce')).toEqual(withMotion);
+    }
+  });
+});
+
+test.describe('the morning stage without scroll-driven motion', () => {
+  for (const path of ['/', '/de']) {
+    for (const [width, height] of stageSizes) {
+      test(`is the static final state ${path} at ${width}x${height}`, async ({ page }) => {
+        await openStage(page, path, width, height);
+        const box = await runnerBox(page);
+        const morning = (await page.locator('.dl-morning').boundingBox())!;
+        expect(box.height).toBeLessThanOrEqual(morning.height + 1);
+        await expect(page.locator('.dl-morning')).toHaveCSS('position', 'static');
+        const state = await stageState(page);
+        state.arcs.forEach((offset, i) => expect(offset).toBeCloseTo(finalOffsets[i]!, 0));
+        expect(state.heading).toBe(1);
+        for (const hidden of ['.dl-sky', '.dl-glow', '.dl-hours'])
+          await expect(page.locator(hidden)).toBeHidden();
+        await expect(page.locator('.dl-ring-text').first()).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      });
+    }
+  }
 });
