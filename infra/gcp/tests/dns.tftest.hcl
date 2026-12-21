@@ -124,11 +124,13 @@ run "microsoft_365_mail" {
         "\"v=spf1 include:secureserver.net -all\"",
         "\"google-site-verification=example-only\"",
         "\"apple-domain-verification=zPCryB0JfylW6C5m\"",
+        "\"apple-domain-verification=WVHK9BZBbKZ4ukAF\"",
       ]) &&
-      length(google_dns_record_set.apex_txt.rrdatas) == 4 &&
-      google_dns_record_set.apex_txt.rrdatas[3] == "\"apple-domain-verification=zPCryB0JfylW6C5m\""
+      length(google_dns_record_set.apex_txt.rrdatas) == 5 &&
+      google_dns_record_set.apex_txt.rrdatas[3] == "\"apple-domain-verification=zPCryB0JfylW6C5m\"" &&
+      google_dns_record_set.apex_txt.rrdatas[4] == "\"apple-domain-verification=WVHK9BZBbKZ4ukAF\""
     )
-    error_message = "the apex TXT set: the tenant's verification, the SPF (one quoted string each), Search Console's value, then Apple Business's"
+    error_message = "the apex TXT set: the tenant's verification, the SPF (one quoted string each), Search Console's value, then Apple Business's two codes (www's first, then ryftlab.de's)"
   }
 
   assert {

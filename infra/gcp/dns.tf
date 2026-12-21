@@ -40,9 +40,14 @@ locals {
     [var.google_site_verification],
     # C1: Firebase Hosting's `hosting-site=` value for the apex (site.tf), once the wizard showed it.
     var.site_apex_txt == "" ? [] : [var.site_apex_txt],
-    # Apple Business domain verification, added 21 Dec 2026 (public, so a literal). The owner set it
-    # by hand with gcloud first; this keeps the next apply from removing it.
-    ["apple-domain-verification=zPCryB0JfylW6C5m"],
+    # Apple Business domain verification, added 21 Dec 2026 (public, so literals). The owner set each
+    # by hand with gcloud first; this keeps the next apply from removing them. The first code was
+    # issued for www (a CNAME, so it can't hold a TXT record) and stays until Apple shows the domain
+    # verified; the second is the one for ryftlab.de.
+    [
+      "apple-domain-verification=zPCryB0JfylW6C5m",
+      "apple-domain-verification=WVHK9BZBbKZ4ukAF",
+    ],
   )
 
   dmarc = "v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;"
