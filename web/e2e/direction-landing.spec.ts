@@ -120,6 +120,19 @@ for (const path of ['/', '/de']) {
 
 test.describe('mobile LCP image', () => {
   test.use({ viewport: { width: 412, height: 823 }, deviceScaleFactor: 1.75 });
+  test('selects a single Today variant at Lighthouse density', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const files = new Set<string>();
+    page.on('request', (request) => {
+      const file = new URL(request.url()).pathname;
+      if (file.startsWith('/studio/today-pro-')) files.add(file);
+    });
+    await page.goto('/');
+    await expect(page.locator('.dl-pin')).toHaveCSS('position', 'sticky');
+    await expect(page.locator('.dl-sheet')).toHaveCSS('background-image', /today-pro-640\.avif/);
+    expect([...files]).toEqual(['/studio/today-pro-640.avif']);
+  });
+
   test('selects the intermediate runner at Lighthouse density', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.dl-device img')).toHaveJSProperty(

@@ -7,9 +7,9 @@
     "path": "Ryft/Direction/Design/Generated/DirectionWordmark.swift",
     "sha256": "81dfcd52b55b4145261a30859e601847009e02fdb0a9c98345e624b1846f09cc",
     "tilePath": "Ryft/Direction/Design/DirectionOnboardingMetrics.swift",
-    "tile": "#151515",
-    "ink": "#d1fa38"
+    "tile": "#d1fa38",
+    "ink": "#151515"
   },
-  "version": "ee0e4713ee6a",
+  "version": "4089f25b8476",
   "ogSha256": "753b67f9063865457421a294b58b965520bf7340a9401c63a19791d6d582ad93"
 }
