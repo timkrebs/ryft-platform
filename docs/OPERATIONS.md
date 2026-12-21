@@ -6680,7 +6680,7 @@ code in `infra/gcp/dns.tf` (public values, no tfvars), next to the CAA records:
 | Record | Name | Value |
 | --- | --- | --- |
 | MX | `ryftlab.de` | `0 ryftlab-de.mail.protection.outlook.com.` |
-| TXT | `ryftlab.de` | `NETORGFT21311797.onmicrosoft.com` (the tenant's verification) and `v=spf1 include:secureserver.net -all`, next to Search Console's `google-site-verification=` and, once set (C1), Firebase Hosting's `hosting-site=` string, then Apple Business's `apple-domain-verification=` string (2026-12-21: the owner added it by hand with `gcloud dns record-sets update`, then it went into `local.apex_txt`; check with `terraform plan -target=google_dns_record_set.apex_txt`) |
+| TXT | `ryftlab.de` | `NETORGFT21311797.onmicrosoft.com` (the tenant's verification) and `v=spf1 include:secureserver.net -all`, next to Search Console's `google-site-verification=` and, once set (C1), Firebase Hosting's `hosting-site=` string, then Apple Business's two `apple-domain-verification=` strings: `zPCryB0JfylW6C5m` (issued for `www`, which is a CNAME and can't hold a TXT record; it stays until Apple shows the domain verified), then `WVHK9BZBbKZ4ukAF` (issued for `ryftlab.de`). 2026-12-21: the owner added each by hand with `gcloud dns record-sets update`, then it went into `local.apex_txt`; check with `terraform plan -target=google_dns_record_set.apex_txt` |
 | TXT | `_dmarc.ryftlab.de` | `v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;` (GoDaddy collects the reports) |
 | CNAME | `selector2._domainkey.ryftlab.de` | `selector2-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft.` (DKIM) |
 | CNAME | `autodiscover.ryftlab.de` | `autodiscover.outlook.com.` |
