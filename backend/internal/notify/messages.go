@@ -130,8 +130,18 @@ func decimal(v float64, lang string) string {
 
 const site = "https://ryftlab.de"
 
-// Morning is MORNING_SCORE: "Recovery 82%" and the readiness sentence for
+// Morning is MORNING_SCORE: "Your recovery is 82%" and the readiness sentence for
 // its state. It expires at the end of the local day.
+//
+// The readiness argument is the stored readiness. The fallback to the recovery
+// when readiness is nil is unreachable at send time: scoring writes both together
+// (scoreRow sets the recovery iff readinessOf sets the readiness, both from
+// rec.Score > 0) and store.UpsertDailyScore is the only writer of the two
+// columns, so a day with a recovery always has a readiness. The tests that hold
+// this: scoring.TestScoreRowSetsRecoveryAndReadinessTogether and
+// scoring.TestStoredMorningHasReadinessWheneverRecovery;
+// notify.TestMorningBodyArgumentIsTheStoredReadiness pins that both senders put
+// the stored readiness in the body and the recovery in the title.
 func Morning(day string, recovery int, readiness *int, state string, loc *time.Location, lang string, brief bool) Message {
 	r := recovery
 	if readiness != nil {
@@ -220,30 +230,30 @@ func Stale(day string, hours int, now time.Time) Message {
 // Localizable.xcstrings (docs/API.md → Push). The server sends only keys and
 // arguments; the catalog pins what each key says and how many arguments it takes.
 var Catalog = map[string][2]string{
-	"MORNING_SCORE_BODY_BRIEF":       {"Your brief for today is ready.", "Dein Briefing für heute ist da."},
-	"COACH_GUARDRAIL_TITLE":          {"Today's plan has changed", "Dein Plan für heute hat sich geändert"},
-	"COACH_GUARDRAIL_BODY":           {"Open RYFT to see what changed and why.", "Öffne RYFT, um zu sehen, was sich geändert hat und warum."},
-	"MORNING_SCORE_TITLE":            {"Recovery %@", "Erholung %@"},
-	"MORNING_NO_NIGHT_TITLE":         {"Your day is in", "Dein Tag ist da"},
-	"MORNING_NO_NIGHT_BODY":          {"No night data yet, so no Recovery for now.", "Noch keine Nachtdaten, daher vorerst keine Erholung."},
-	"ACTIVITY_SCORED_TITLE":          {"Activity scored", "Aktivität ausgewertet"},
-	"ACTIVITY_SCORED_BODY":           {"Strain %@.", "Belastung %@."},
-	"MORNING_SCORE_BODY_BALANCED":    {"Readiness %@. You're ready to perform: a good day to push.", "Bereitschaft %@. Du bist bereit: ein guter Tag für hohe Belastung."},
-	"MORNING_SCORE_BODY_STRAINED":    {"Readiness %@. Keep the load moderate today.", "Bereitschaft %@. Belaste dich heute moderat."},
-	"MORNING_SCORE_BODY_DEPLETED":    {"Readiness %@. Take it easy today and protect tonight's sleep.", "Bereitschaft %@. Geh es heute ruhig an und schütze deinen Schlaf."},
-	"MORNING_SCORE_BODY_CALIBRATING": {"Readiness %@. RYFT is still learning your baselines.", "Bereitschaft %@. RYFT lernt noch deine Ausgangswerte."},
-	"SESSION_SCORED_TITLE":           {"%@ scored", "%@ ausgewertet"},
-	"SESSION_SCORED_TITLE_UNTITLED":  {"Workout scored", "Training ausgewertet"},
-	"SESSION_SCORED_BODY":            {"Strain %@.", "Belastung %@."},
-	"SESSION_SCORED_BODY_PR":         {"Strain %@, 1 new record.", "Belastung %@, 1 neuer Rekord."},
-	"SESSION_SCORED_BODY_PRS":        {"Strain %1$@, %2$@ new records.", "Belastung %1$@, %2$@ neue Rekorde."},
-	"PR_TITLE":                       {"New record: %@", "Neuer Rekord: %@"},
-	"PR_BODY_E1RM":                   {"Estimated one-rep max %@ kg.", "Geschätztes 1RM %@ kg."},
-	"PR_BODY_MAX_WEIGHT":             {"%@ kg, your heaviest set yet.", "%@ kg, dein schwerster Satz bisher."},
-	"PR_BODY_MAX_REPS":               {"%@ reps in one set, your most yet.", "%@ Wiederholungen in einem Satz, so viele wie nie."},
-	"PR_BODY_MAX_VOLUME":             {"%@ kg in one set (reps × kg), your best yet.", "%@ kg in einem Satz (Wdh. × kg), dein Bestwert."},
-	"SYNC_STALE_TITLE":               {"No new data", "Keine neuen Daten"},
-	"SYNC_STALE_BODY":                {"Nothing new from your watch for %@ hours. Open RYFT to sync.", "Seit %@ Stunden nichts Neues von deiner Uhr. Öffne RYFT zum Synchronisieren."},
+	"MORNING_SCORE_BODY_BRIEF":       {"Your daily brief is ready whenever you are.", "Dein Tagesüberblick ist da. Schau rein, wenn du magst."},
+	"COACH_GUARDRAIL_TITLE":          {"Your plan for today has changed", "Dein Tagesplan hat sich geändert"},
+	"COACH_GUARDRAIL_BODY":           {"See what’s changed and why in RYFT.", "In RYFT siehst du, was neu ist und warum."},
+	"MORNING_SCORE_TITLE":            {"Your recovery is %@", "Deine Erholung liegt bei %@"},
+	"MORNING_NO_NIGHT_TITLE":         {"Your daily overview", "Dein Tagesüberblick"},
+	"MORNING_NO_NIGHT_BODY":          {"We need last night’s sleep data before we can show your recovery score.", "Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht."},
+	"ACTIVITY_SCORED_TITLE":          {"Your activity summary", "Deine Aktivität im Überblick"},
+	"ACTIVITY_SCORED_BODY":           {"Your strain was %@. See the details in RYFT.", "Deine Belastung lag bei %@. In RYFT siehst du die Details."},
+	"MORNING_SCORE_BODY_BALANCED":    {"Readiness %@. Feeling good? Try a slightly harder workout today.", "Tagesform %@. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren."},
+	"MORNING_SCORE_BODY_STRAINED":    {"Readiness %@. Keep a steady pace and save a little energy for later.", "Tagesform %@. Ein moderates Training passt heute gut."},
+	"MORNING_SCORE_BODY_DEPLETED":    {"Readiness %@. Take it easy today and give yourself time for a good night’s sleep.", "Tagesform %@. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht."},
+	"MORNING_SCORE_BODY_CALIBRATING": {"Readiness %@. RYFT is still learning what’s typical for you.", "Tagesform %@. RYFT lernt noch, welche Werte für dich typisch sind."},
+	"SESSION_SCORED_TITLE":           {"%@ · Workout summary", "%@ · Trainingsübersicht"},
+	"SESSION_SCORED_TITLE_UNTITLED":  {"Your workout summary", "Dein Training im Überblick"},
+	"SESSION_SCORED_BODY":            {"Nice work! Your strain was %@.", "Gut gemacht! Deine Belastung lag bei %@."},
+	"SESSION_SCORED_BODY_PR":         {"You set a new personal record! Your strain was %@.", "Du hast eine neue Bestleistung aufgestellt! Deine Belastung lag bei %@."},
+	"SESSION_SCORED_BODY_PRS":        {"You set %2$@ new personal records! Your strain was %1$@.", "Du hast %2$@ neue Bestleistungen aufgestellt! Deine Belastung lag bei %1$@."},
+	"PR_TITLE":                       {"New personal record · %@", "Neue Bestleistung · %@"},
+	"PR_BODY_E1RM":                   {"Your estimated one-rep max is now %@ kg.", "Dein geschätztes Maximalgewicht für eine Wiederholung liegt jetzt bei %@ kg."},
+	"PR_BODY_MAX_WEIGHT":             {"%@ kg! That’s your heaviest set yet.", "%@ kg! Das ist dein bisher schwerster Satz."},
+	"PR_BODY_MAX_REPS":               {"You’ve set a new single-set rep record of %@!", "Dein neuer Rekord für Wiederholungen in einem Satz liegt bei %@!"},
+	"PR_BODY_MAX_VOLUME":             {"%@ kg of volume in one set! That’s a new personal best.", "%@ kg Trainingsvolumen in einem Satz! Das ist deine neue Bestleistung."},
+	"SYNC_STALE_TITLE":               {"Time to sync", "Daten aktualisieren"},
+	"SYNC_STALE_BODY":                {"No new data has come through for %@ hours. Open RYFT to sync.", "Seit %@ Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync."},
 }
 
 // Render fills a key's text the way iOS does (%@ and %n$@), for tests and docs.
