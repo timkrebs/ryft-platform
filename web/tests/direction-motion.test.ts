@@ -90,23 +90,40 @@ describe('Direction motion', () => {
     });
   });
   it('guards scroll effects, with full bars and photos at rest', () => {
-    motion().walkDecls(/^(animation-timeline|view-timeline-name|animation-range)$/, expectGuards);
+    const scroll = /^(animation-timeline|view-timeline-name|animation-range|timeline-scope)$/;
+    motion().walkDecls(scroll, expectGuards);
     expect(motion().toString()).toContain('.dl-stages');
     expect(motion().toString()).toContain('.dl-photo');
   });
 
   it('only animates the properties allowed by the films', () => {
     const css = motion();
+    const inkSteps: string[] = [];
+    const skySteps: string[] = [];
     css.walkAtRules(motionAtRule, (frames) => {
+      const ink = frames.name === 'keyframes' && frames.params === 'dl-ink';
+      const sky = frames.name === 'keyframes' && frames.params === 'dl-sky';
+      const glass = frames.name === 'keyframes' && frames.params === 'dl-glass';
       frames.walkDecls((decl) => {
-        if (decl.prop === 'animation-timing-function') return;
+        if (decl.prop === 'animation-timing-function') {
+          if (decl.parent?.type === 'rule') {
+            const step = `${decl.parent.selector} ${decl.value}`;
+            if (ink) inkSteps.push(step);
+            if (sky) skySteps.push(step);
+          }
+          return;
+        }
         expect(
           moving.has(decl.prop) ||
+            (ink && decl.prop === 'color') ||
+            (glass && ['backdrop-filter', '-webkit-backdrop-filter'].includes(decl.prop)) ||
             (frames.params.startsWith('dl-') && ['clip-path', 'stroke-dashoffset'].includes(decl.prop)),
           `${frames.params}: ${decl.prop}`,
         ).toBe(true);
       });
     });
+    expect(inkSteps).toEqual(['45.8% step-start']);
+    expect(skySteps).toEqual(inkSteps);
     css.walkDecls(/^(?:-webkit-)?transition(?:-property)?$/, (decl) => {
       for (const value of list.comma(decl.value)) {
         const [property] = list.space(value);
