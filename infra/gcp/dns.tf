@@ -40,6 +40,9 @@ locals {
     [var.google_site_verification],
     # C1: Firebase Hosting's `hosting-site=` value for the apex (site.tf), once the wizard showed it.
     var.site_apex_txt == "" ? [] : [var.site_apex_txt],
+    # Apple Business domain verification, added 21 Dec 2026 (public, so a literal). The owner set it
+    # by hand with gcloud first; this keeps the next apply from removing it.
+    ["apple-domain-verification=zPCryB0JfylW6C5m"],
   )
 
   dmarc = "v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;"
