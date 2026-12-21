@@ -237,15 +237,8 @@
         animation-timeline: view();
         animation-range: cover 0% cover 45%;
       }
-      .dl-main
-        :is(
-          .dl-training > picture,
-          .dl-log,
-          .dl-stages,
-          .dl-how > div,
-          .dl-science > div,
-          .dl-beta > div
-        ):not(:focus-within) {
+      .dl-main :is(.dl-training > picture, .dl-log, .dl-stages):not(:focus-within),
+      .dl-main :is(.dl-science > div, .dl-beta > div):not(:focus-within) {
         animation: dl-rise 1s var(--dx-ease-move) both;
         animation-timeline: view();
         animation-range: cover 0% cover 38%;
@@ -265,6 +258,218 @@
       .dl-how .dl-hrv rect:not(:focus-within) {
         animation-name: dl-sprout;
         transform-origin: bottom;
+      }
+    }
+
+    /* The morning stage (web D33): scrolling carries the visitor from night into morning. No script: a tall
+       runner (.dl-runner) carries a view timeline, its child (.dl-morning) is the pin (sticky, 100svh, full
+       bleed), and every beat is an animation-range window of `contain 0%` to `contain 100%`, that is p = 0
+       when the pin engages (the hero above ends in carbon, so the night layer joins it) and p = 1 when it lets
+       go (the sky is the page's Cloud, so the score selector below follows with no band).
+
+         window      what moves
+         15 - 75 %   the night layer (Carbon) fades out over Cloud
+         0 - 100 %   a soft light rises at the horizon (to 45 %) and is gone again at p = 1
+         0 - 25 %    23:38 (light text, decorative copy), fading out from 15 %
+         20 - 44 %   03:00 (light text, decorative copy), gone while the sky is still dark
+         55 - 100 %  07:10, the real chapter time (dark text), fades in
+         15 - 45 %   the Recovery ring draws (82 %)
+         35 - 65 %   the Sleep ring draws (91 %)
+         55 - 85 %   the Strain ring draws (12.4 of 21)
+         60 - 85 %   the heading, the body, the ring labels and the caption fade in (dark on light)
+
+       Runner: 260svh from 760px wide, 200svh below (the pin is 100svh, so p runs over 160svh / 100svh of
+       scrolling). Only opacity, transform and stroke-dashoffset move. Anywhere else (reduced motion, no scroll
+       timelines, a viewport under 520px high) none of this applies: no pin, no extra height, and the stage's
+       static final state in direction-landing.css. #how's scroll margin is negative so the "Morning" link of
+       the chapter track lands on the finished morning (p = 1), not on 23:38. */
+    @keyframes dl-sky {
+      from {
+        opacity: 1;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes dl-glow {
+      from {
+        opacity: 0;
+      }
+      45% {
+        opacity: 1;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes dl-hour-night {
+      from,
+      60% {
+        opacity: 1;
+      }
+      to {
+        opacity: 0;
+      }
+    }
+    @keyframes dl-hour-small {
+      from,
+      to {
+        opacity: 0;
+      }
+      20%,
+      70% {
+        opacity: 1;
+      }
+    }
+    @keyframes dl-hour-morning {
+      from {
+        opacity: 0;
+      }
+      35%,
+      to {
+        opacity: 1;
+      }
+    }
+    @keyframes dl-ring {
+      from {
+        stroke-dashoffset: 100;
+      }
+    }
+    @keyframes dl-copy {
+      from {
+        opacity: 0;
+        transform: translateY(var(--dx-copy-rise));
+      }
+    }
+    @media (min-height: 520px) {
+      .dl-main > .dl-how {
+        --dl-run: 200svh;
+        margin-top: 0;
+        scroll-margin-top: calc(-1 * (var(--dl-run) - 100svh + var(--dl-nav-height) + 16px));
+      }
+      @media (min-width: 760px) {
+        .dl-main > .dl-how {
+          --dl-run: 260svh;
+        }
+      }
+      .dl-runner {
+        height: var(--dl-run);
+        margin-inline: calc(-1 * var(--dl-gutter));
+        view-timeline-name: --dl-stage;
+        view-timeline-inset: 0;
+      }
+      .dl-runner > .dl-morning {
+        position: sticky;
+        top: 0;
+        isolation: isolate;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: safe center;
+        height: 100svh;
+        padding: calc(var(--dl-nav-height) + 16px) var(--dl-gutter) clamp(16px, 4svh, 48px);
+      }
+      @media (min-width: 760px) {
+        .dl-runner > .dl-morning {
+          grid-template-columns: 48% 44%;
+        }
+      }
+      .dl-morning > :is(.dl-sky, .dl-glow) {
+        display: block;
+        position: absolute;
+        inset: 0;
+        /* With a collapsed toolbar (iOS) the screen is 100lvh, taller than the 100svh pin: the sky reaches it. */
+        bottom: calc(100svh - 100lvh);
+        z-index: -1;
+        pointer-events: none;
+      }
+      /* On phones the hero ends on Cloud under the Today picture, so the night starts on the section's edge. A
+         soft edge on the pin would stay at the top of the screen for the whole night. */
+      .dl-sky {
+        background: var(--direction-carbon);
+      }
+      .dl-glow {
+        background: radial-gradient(
+          ellipse 90% 55% at 50% 100%,
+          color-mix(in srgb, var(--direction-pure) 34%, transparent),
+          transparent
+        );
+      }
+      .dl-morning .dl-time {
+        margin-bottom: clamp(12px, 3svh, 32px);
+      }
+      .dl-morning .dl-hours {
+        display: grid;
+        position: absolute;
+        color: var(--direction-pure);
+      }
+      .dl-morning .dl-hours > span {
+        grid-area: 1/1;
+      }
+      .dl-morning .dl-rings {
+        margin-top: clamp(16px, 4svh, 40px);
+      }
+      .dl-morning .dl-ring svg {
+        width: min(100%, 150px, 17svh);
+      }
+      /* Short screens (a 320 x 568 phone) keep the whole stage in the pin with a little less type. */
+      @media (max-width: 759px) and (max-height: 640px) {
+        .dl-main .dl-morning h2 {
+          font-size: calc(var(--direction-type-h2-size-mobile) * 0.85);
+        }
+        .dl-main .dl-morning > p {
+          font-size: var(--dx-body-size);
+        }
+      }
+
+      .dl-morning .dl-sky:not(:focus-within) {
+        animation: dl-sky 1s ease-in-out both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 15% contain 75%;
+      }
+      .dl-morning .dl-glow:not(:focus-within) {
+        animation: dl-glow 1s ease-in-out both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 0% contain 100%;
+      }
+      .dl-morning .dl-hours > span:first-child:not(:focus-within) {
+        animation: dl-hour-night 1s linear both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 0% contain 25%;
+      }
+      .dl-morning .dl-hours > span:last-child:not(:focus-within) {
+        animation: dl-hour-small 1s linear both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 20% contain 44%;
+      }
+      .dl-morning .dl-time > time:not(:focus-within) {
+        animation: dl-hour-morning 1s linear both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 55% contain 100%;
+      }
+      .dl-ring-recovery {
+        --dl-from: 15%;
+        --dl-to: 45%;
+      }
+      .dl-ring-sleep {
+        --dl-from: 35%;
+        --dl-to: 65%;
+      }
+      .dl-ring-strain {
+        --dl-from: 55%;
+        --dl-to: 85%;
+      }
+      .dl-ring .dl-ring-arc:not(:focus-within) {
+        animation: dl-ring 1s var(--dx-ease-move) both;
+        animation-timeline: --dl-stage;
+        animation-range: contain var(--dl-from) contain var(--dl-to);
+      }
+      .dl-morning > :is(h2, p):not(:focus-within),
+      .dl-morning .dl-time > span:not(.dl-hours):not(:focus-within),
+      .dl-morning .dl-ring-text:not(:focus-within),
+      .dl-morning .dl-rings > small:not(:focus-within) {
+        animation: dl-copy 1s var(--dx-ease-move) both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 60% contain 85%;
       }
     }
   }

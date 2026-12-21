@@ -48,9 +48,15 @@ describe.skipIf(!built)('built site', () => {
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
 
   it('exports the current app icons on every page, including both 404s', () => {
-    const version = '?v=' + appIcon.sha256.slice(0, 12);
-    const tabs = [16, 32, 48].map((size) => `/favicon-${size}.png${version}`);
+    const version = '?v=' + appIcon.version;
+    const tabs = [...[16, 32, 48].map((size) => `/favicon-${size}.png${version}`), `/favicon.svg${version}`];
     const touch = '/apple-touch-icon.png' + version;
+    // Not linked, asked for by browsers on their own: at the root of both exports, so it never 404s.
+    for (const dir of [OUT, join(OUT, 'science/docs')]) {
+      expect(readFileSync(join(dir, 'favicon.ico')).equals(readFileSync('public/favicon.ico')), dir).toBe(
+        true,
+      );
+    }
     const manifest = '/site.webmanifest' + version;
     expect(html).toEqual(expect.arrayContaining(['out/404.html', 'out/science/docs/404.html']));
     for (const dir of [OUT, join(OUT, 'science/docs')]) {
@@ -65,6 +71,10 @@ describe.skipIf(!built)('built site', () => {
       const hrefs = (rel: string) =>
         links.filter((link) => link.attribs.rel === rel).map((link) => link.attribs.href);
       expect(hrefs('icon'), file).toEqual(tabs);
+      const svg = links.find(
+        (link) => link.attribs.rel === 'icon' && link.attribs.href.startsWith('/favicon.svg'),
+      );
+      expect(svg?.attribs.type, file).toBe('image/svg+xml');
       expect(hrefs('apple-touch-icon'), file).toEqual([touch]);
       if (!file.startsWith('out/science/docs/') && !isAdminPage(file)) {
         expect(hrefs('manifest'), file).toEqual([manifest]);

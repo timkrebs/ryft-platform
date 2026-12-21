@@ -137,7 +137,7 @@ npm run typecheck && npm run lint && npm test && npm run build
 | --- | --- |
 | `npm run tokens` | A colour set, `Theme.swift` metrics, the type scale or the label style changed (from the app at the commit in `.app-ref`) |
 | `npm run screenshots` | New captures in `../../app/docs/screenshots` |
-| `npm run icons` | The app's icon or the tokens changed (favicons, Apple touch icon, manifest icons, `site.webmanifest` and `config/app-icon.json` from the default iOS icon in `AppIcon.appiconset`) |
+| `npm run icons` | The app's icon, its wordmark's R, the onboarding tile or the tokens changed (Apple touch icon, manifest icons and `site.webmanifest` from the default iOS icon in `AppIcon.appiconset`; the tab icons `favicon.svg`, `favicon-{16,32,48}.png` and `favicon.ico` from the R of `DirectionWordmark.swift`; `config/app-icon.json`) |
 | `npm run og` | The OG image's copy, the tokens or the app's icon changed (needs Playwright's Chromium) |
 | `npm run licenses -- --sync` | The app's Swift packages changed |
 | `npm run brand:report` | Refresh `docs/BRAND_CHECK.md` for the app, this repository outside `web/`, and the shared docs |
