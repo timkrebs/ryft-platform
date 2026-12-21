@@ -15,10 +15,11 @@ import (
 const (
 	tenant  = "11111111-1111-1111-1111-111111111111"
 	appID   = "22222222-2222-2222-2222-222222222222"
+	sender  = "aBcd1234-5678-90ab-cdef-0123456789AB"
 	address = "preview@example.invalid"
 	flight  = "https://testflight.apple.com/join/Example1"
 	login   = "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/token"
-	graph   = "https://graph.microsoft.com/v1.0/users/no-reply@ryftlab.de/sendMail"
+	graph   = "https://graph.microsoft.com/v1.0/users/" + sender + "/sendMail"
 	grant   = `{"token_type":"Bearer","access_token":"synthetic","expires_in":3600}`
 )
 
@@ -34,7 +35,7 @@ func (f transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func fakeClient(t *testing.T, f transport) *Client {
 	t.Helper()
-	c, err := New(tenant, appID, "fake+&=")
+	c, err := New(tenant, appID, "fake+&=", sender)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,9 +141,25 @@ func checkLinks(t *testing.T, body string, urls ...string) {
 	}
 }
 
+func TestInvalidSenderObjectID(t *testing.T) {
+	const directory = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	const application = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	for _, id := range []string{
+		"", address, "00000000-0000-0000-0000-000000000000",
+		strings.ToUpper(directory), strings.ToUpper(application),
+		" " + sender, sender + "\n", "{" + sender + "}", strings.ReplaceAll(sender, "-", ""),
+		sender + "/../me", sender + "%2F", sender + "?x", sender + "#x", "g" + sender[1:],
+	} {
+		c, err := New(directory, application, "synthetic", id)
+		if c != nil || err == nil || err.Error() != "waitlistmail: invalid configuration" {
+			t.Fatal("expected opaque sender configuration failure")
+		}
+	}
+}
+
 func TestInvalidInputNeverLeavesProcess(t *testing.T) {
 	for _, args := range [][3]string{{"common", appID, "x"}, {tenant + "/../", appID, "x"}, {tenant, "", "x"}, {tenant, appID, "  "}} {
-		if _, err := New(args[0], args[1], args[2]); err == nil {
+		if _, err := New(args[0], args[1], args[2], sender); err == nil {
 			t.Fatal("accepted invalid configuration")
 		}
 	}
@@ -190,7 +207,7 @@ func TestFailureIsOpaqueAndNeverReplayed(t *testing.T) {
 			if Retryable(err) != (stage == login) {
 				t.Fatal("wrong submission boundary")
 			}
-			if err == nil || strings.Contains(err.Error(), address) || errors.Unwrap(err) != nil {
+			if err == nil || strings.Contains(err.Error(), address) || strings.Contains(err.Error(), sender) || errors.Unwrap(err) != nil {
 				t.Fatal("expected sanitized failure")
 			}
 			if calls != map[string]int{login: 1, graph: 2}[stage] {

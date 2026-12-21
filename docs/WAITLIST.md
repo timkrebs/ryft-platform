@@ -11,8 +11,10 @@ Expiry and withdrawal remain available even with no mail configuration.
    processors, retention and launch date. Check provider log retention and the actual database backup policy.
    Do not use the app consent or change its privacy version.
 2. Follow [mail provisioning](WAITLIST-MAIL.md) and [deployment preflight](WAITLIST-DEPLOY.md).
-   Map pinned Secret Manager versions for `WAITLIST_TENANT_ID`, `WAITLIST_CLIENT_ID` and
-   `WAITLIST_CLIENT_SECRET` to the API service only. Keep values out of the web build, shell history,
+   Pin Secret Manager versions for `WAITLIST_TENANT_ID`, `WAITLIST_CLIENT_ID`, `WAITLIST_CLIENT_SECRET`
+   and `WAITLIST_SENDER_OBJECT_ID` to the API only in `collect` and `launch`. The sender ID must match
+   the Exchange scope's shared mailbox `ExternalDirectoryObjectId`. Keep the enterprise application
+   object ID separate. Keep values out of the web build, shell history,
    logs and source control. The default manifest requires none of them. A missing referenced secret
    can block a Cloud Run revision before Go starts. Verify access before adding pins.
 3. Ship approved revisions through the existing reviewed main deployment workflow only. Verify migration
@@ -29,10 +31,14 @@ Expiry and withdrawal remain available even with no mail configuration.
 
 | `WAITLIST_MODE` | Behavior |
 | --- | --- |
-| Unset, `off`, `cleanup`, unknown mode or invalid credentials format | Only removal and scheduled purge. No signup or confirmation route. |
+| Unset, `off`, `cleanup`, unknown mode or invalid mail configuration | Only removal and scheduled purge. No signup or confirmation route. |
 | `collect` with provisioned mail | Accept signup, send confirmation, accept confirmation and withdrawal, purge expired entries. |
 | `launch` with provisioned mail and valid link | Close signup, honor still-valid confirmation and removal links, dispatch confirmed entries and purge. An invalid link falls back to cleanup. |
 
+- Both sending modes require a nonzero sender GUID in 8-4-4-4-12 hexadecimal form, either case,
+  without whitespace and distinct from the tenant and client IDs. Missing or malformed values
+  leave only withdrawal and purge enabled. Verify the mailbox during provisioning because the API
+  performs no directory lookup.
 - Launch requires a separate owner decision after verifying the public beta is open and its TestFlight invite works.
   Set `WAITLIST_TESTFLIGHT_URL` to the same public link as the site. Its exact form is
   `https://testflight.apple.com/join/` followed by 1–64 ASCII letters or digits. No port, query, fragment,

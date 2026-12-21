@@ -39,7 +39,7 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     fake provider's CONNECT_FAKE* never in a template or config.env (compose only); the consent cutoff
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
-  - optional waitlist rows (D450) in api only: all three pins only while collecting or launching,
+  - optional waitlist rows (D450) in api only: all four pins only while collecting or launching,
     the public TestFlight link only while launching (docs/WAITLIST-DEPLOY.md);
   - the env exactly as ticket-b.md's tables (names and the values the renderer builds; api may add the
     pin of posthog-project-key, D231; api and ingest may add the ring's pin and carry BETA_GATE, D238,
@@ -152,7 +152,8 @@ GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garm
 APPSTORE_KEY_ENV, APPSTORE_SECRET = "APPSTORE_KEY_P8", "appstore-key-p8"
 APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
 WAITLIST_SECRETS = {"WAITLIST_TENANT_ID": "waitlist-tenant-id", "WAITLIST_CLIENT_ID": "waitlist-client-id",
-                    "WAITLIST_CLIENT_SECRET": "waitlist-client-secret"}
+                    "WAITLIST_CLIENT_SECRET": "waitlist-client-secret",
+                    "WAITLIST_SENDER_OBJECT_ID": "waitlist-sender-object-id"}
 WAITLIST_MODE, WAITLIST_URL = "WAITLIST_MODE", "WAITLIST_TESTFLIGHT_URL"
 # Same full match as cmd/api/waitlist.go and internal/waitlistmail/client.go.
 TESTFLIGHT = re.compile(r"https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}")
