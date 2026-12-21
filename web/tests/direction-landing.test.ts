@@ -95,6 +95,24 @@ describe('Direction studio', () => {
       if (d.prop === 'color') expect(d.value).toMatch(/^var\(--direction-(carbon|pure|muted)\)$/);
     });
   });
+  // direction-device.test.ts covers the pin, timeline guards and animated properties.
+  it('loads the phone stylesheet once on the shared home and leaves the next stage independent', () => {
+    const home = ['Home', 'Landing']
+      .map((file) => read('src/components/direction/' + file + '.tsx'))
+      .join('\n');
+    expect(home.match(/import ['"][^'"]*direction-device\.css['"]/g)).toHaveLength(1);
+    const css = parse(read('src/styles/direction-device.css'));
+    css.walkRules((rule) => {
+      expect(rule.selector).not.toMatch(/\.dl-(?:runner|morning)\b|#how\b/);
+    });
+    css.walkDecls((decl) => {
+      expect(decl.value).not.toMatch(/#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/i);
+      if (decl.prop === 'letter-spacing') expect(decl.value).toContain('var(--direction-type-');
+      expect(decl.prop).not.toMatch(/^(?:-webkit-)?transition(?:-|$)/);
+      if (/^(?:-webkit-)?animation(?:-|$)/.test(decl.prop)) expect(decl.value).not.toContain('infinite');
+    });
+  });
+
   it('tracks the science model and its neutral target band', () => {
     const scoring = read('../docs/SCORING.md');
     expect(scoring.match(/ModelVersion = "([^"]+)"/)![1]).toBe(

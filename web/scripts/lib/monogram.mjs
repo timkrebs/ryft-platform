@@ -1,9 +1,9 @@
-// The tab icon: the "R" monogram of the app's onboarding tile (the owner's choice, 2026-12-21), a Volt R on a Carbon
+// The tab icon: the "R" monogram of the app's onboarding tile (the owner's choice, 2026-12-21), a Carbon R on a Volt
 // tile with the tile's corner radius. Everything it is drawn from is read from the app at web/.app-ref, never typed here:
 //   the R        the first glyph of Ryft/Direction/Design/Generated/DirectionWordmark.swift (the Figma export's
 //                vector wordmark, a SwiftUI Shape), so it stays a vector at every size
 //   the tile     DirectionOnboardingMetrics.deviceTile and .deviceRadius (60 pt, radius 19)
-//   the colours  DirectionColor.swift's carbon (tile) and volt (R), through scripts/lib/direction-colors.mjs
+//   the colours  DirectionColor.swift's volt (tile) and carbon (R), through scripts/lib/direction-colors.mjs
 // The only number chosen here is MONOGRAM_INK, the R's height in the tile. scripts/icons.mjs writes favicon.svg,
 // favicon-{16,32,48}.png (each rendered from the vector at its size) and favicon.ico from it;
 // tests/app-icon.test.ts redraws them from the app and compares.
@@ -18,8 +18,8 @@ export const MONOGRAM_SOURCE = 'Ryft/Direction/Design/Generated/DirectionWordmar
 export const MONOGRAM_TILE_SOURCE = 'Ryft/Direction/Design/DirectionOnboardingMetrics.swift';
 
 /** The tile's colour and the R's, as Direction token names. */
-export const MONOGRAM_TILE_COLOR = 'carbon';
-export const MONOGRAM_INK_COLOR = 'volt';
+export const MONOGRAM_TILE_COLOR = 'volt';
+export const MONOGRAM_INK_COLOR = 'carbon';
 
 /**
  * The R's height as a share of the tile's side. The app's tile sets the R in a title style (about a third of

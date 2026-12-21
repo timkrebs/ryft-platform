@@ -1353,3 +1353,23 @@ only when the reader allows motion. Both pages use the existing Lighthouse budge
 The owner-approved Pexels credit replaces only the last sentence of each imprint and appears in both
 languages on Licences. The registry and effective date changes belong to #441, which must land first.
 The German draft status, privacy version and beta configuration stay unchanged.
+
+## D41 — A closer look at Sleep on both homes and a Volt tab icon (2026-12-21)
+
+The Today image in the runner remains the single accessible phone. On supported screens, scrolling
+centers it and moves the contents between the fixed status and tab bars. A crop of the Sleep card
+moves with the screen, grows beyond the frame, then returns. The crop and the screen use the same
+local Today artwork. Both are decorative. The original picture and its caption remain available
+while the crop loads or if it fails. On phones up to 2× density, the crop uses the 640px asset.
+At the mobile Lighthouse viewport the screen, masks and original picture use the same variant.
+This keeps the larger artwork out of the runner's loading path. Denser phones and desktop layouts use 960px for the crop.
+
+The shared home imports `direction-device.css` after the landing and motion styles. A named view
+timeline inside the hero controls the phone independently of the following morning sequence. This
+keeps the existing chapter links and lets the reader reverse the motion by scrolling back. Print,
+reduced motion, unsupported browsers and screens too short for the sequence retain the original
+layout. Public pages keep their script-free policy.
+
+Browser tabs use the app's Carbon R on Volt at every size. The generator reads the glyph and colors
+at `web/.app-ref`. Its content hash updates the icon and manifest URLs across both exports. The
+Apple touch and install icons keep the full wordmark.
