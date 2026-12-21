@@ -1125,14 +1125,23 @@ the Today screen has the reason within a pass of the deploy. Older days keep `nu
 variation. A has low HRV (around 20 ms). B has only sleep and resting HR. C usually sleeps from 02:00
 to 10:00. B stays calibrating by design because the source supplies no HRV (`no_hrv` after seven nights).
 For B the test starts counting once the resting-HR baseline has seven readings. For A and C it starts
-when calibration ends.
+when calibration ends. Each person's time asleep varies around the default base of 460 minutes
+(standard deviation 45 minutes, limited to 300–600 minutes), with another 15–30 minutes awake in bed.
 
 Every day counted must have a Recovery. At most 10% may be low (1–33), with fewer than five low days
-in any seven consecutive days. HRV, resting HR and breathing rate are compared with personal baselines,
-so a usual reading scores near 50 even when the absolute HRV is low. With a normal night's sleep, several
-signals generally have to move about one standard deviation in the adverse direction together to reach red.
-The 10% limit allows for occasional noise. The seven-day check catches a bad week even when the overall
-share is small.
+in any seven consecutive days. The 10% limit allows for occasional noise. The seven-day check catches
+a bad week even when the overall share is small. It counts only days after calibration as defined above.
+The [operations query](OPERATIONS.md#recovery-stuck-low-rl-d2) also counts lows during calibration for `low_5_of_7`.
+
+HRV, resting HR and breathing rate are compared with personal baselines, so a usual reading scores near
+50 even when absolute HRV is low. With usual sleep, red generally takes several signals well over one
+standard deviation worse together. For A and C at 90% sleep performance, moving all three signals one
+standard deviation in the adverse direction gives Recovery 40. At 1.6 standard deviations each scores
+about 13 (`logistic(-1.6)`), bringing Recovery to 32.
+
+For B, resting HR and sleep carry equal weight. Even a resting HR component near zero leaves Recovery
+at 34 or higher when sleep performance is at least 67%. B needs both a short night and high resting HR
+to reach red. That follows from the weights regardless of the random draw.
 
 ## Nutrition-to-Recovery
 

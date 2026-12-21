@@ -11,10 +11,11 @@ import (
 )
 
 // Recovery z-scores overnight signals against this person's own baseline.
-// Usual readings give about 50 per signal. With a normal night's sleep, red
-// generally takes several signals about one SD worse together. Expect a few
-// percent from noise alone. Allow 10%, but never five reds in seven calendar
-// days (the RL D.2 diagnostic), so a persistently low score cannot pass.
+// Usual readings give about 50 per signal. With usual sleep, red generally
+// takes several signals well over one SD worse together (logistic(-1.6) ≈ 13).
+// B weights resting HR and sleep equally, so red needs both high resting HR
+// and a short night. Allow 10% low days for noise, but never five in seven
+// after calibration. The RL D.2 SQL includes days still calibrating too.
 func TestLowBandPersonas(t *testing.T) {
 	loc, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
@@ -36,22 +37,33 @@ func TestLowBandPersonas(t *testing.T) {
 			jitter := func() time.Duration { return time.Duration(rng.IntN(51)-25) * time.Minute }
 			// loadNight rounds the overnight means and the latest resting HR to tenths.
 			tenth := func(v float64) *float64 { return new(math.Round(v*10) / 10) }
-			night := func(d time.Time) model.SleepSegment {
-				wake := d.Add(time.Duration(p.wakeHour) * time.Hour)
-				return model.SleepSegment{Start: wake.Add(-8*time.Hour + jitter()), End: wake.Add(jitter()),
-					Stage: model.SleepAsleep, Source: "synthetic"}
+			night := func(d time.Time) []model.SleepSegment {
+				// The default base is 460 min, also where the weekly learned
+				// base settles when that is the person's usual qualifying sleep.
+				asleep := int(math.Round(clamp(460+45*rng.NormFloat64(), 300, 600)))
+				awake := 15 + rng.IntN(16)
+				// Jitter both clocks together and split the duration change
+				// between bedtime and wake time around the usual midpoint.
+				mid := d.Add(time.Duration(p.wakeHour-4)*time.Hour + jitter())
+				bed := mid.Add(-time.Duration((asleep+awake)/2) * time.Minute)
+				latency := seg("synthetic", model.SleepAwake, bed, awake)
+				return []model.SleepSegment{latency, seg("synthetic", model.SleepAsleep, latency.End, asleep)}
 			}
 
 			prev := night(start.AddDate(0, 0, -1))
 			var hist []store.History
 			var days, run, longest, sum int
+			minScore := 100
 			var lowDates []int
 			for i := range 60 {
 				d := start.AddDate(0, 0, i)
 				day := d.Format(dayLayout)
 				curr := night(d)
-				n := splitSleep([]model.SleepSegment{prev, curr}, d)
+				n := splitSleep(append(prev, curr...), d)
 				prev = curr
+				if extra := InBedMinutes(n.sleep) - n.sleep.AsleepMin; extra < 15 || extra > 30 || n.sleep.InBedOnly {
+					t.Fatalf("%s: want measured sleep with 15–30 extra minutes in bed", day)
+				}
 				n.rhr = tenth(p.rhr + 2.5*rng.NormFloat64())
 				if p.hrv != 0 {
 					n.hrv = tenth(p.hrv * math.Exp(0.15*rng.NormFloat64()))
@@ -95,6 +107,7 @@ func TestLowBandPersonas(t *testing.T) {
 				}
 				days++
 				sum += rec.Score
+				minScore = min(minScore, rec.Score)
 				if rec.Score < 34 {
 					run++
 					longest = max(longest, run)
@@ -111,8 +124,8 @@ func TestLowBandPersonas(t *testing.T) {
 				t.Fatalf("got %d days after calibration, want %d", days, 60-MinBaselineDays)
 			}
 			lows := len(lowDates)
-			t.Logf("days after calibration=%d low days=%d share=%.2f%% longest low run=%d mean=%.2f",
-				days, lows, 100*float64(lows)/float64(days), longest, float64(sum)/float64(days))
+			t.Logf("days after calibration=%d low days=%d share=%.2f%% longest low run=%d mean=%.2f min=%d",
+				days, lows, 100*float64(lows)/float64(days), longest, float64(sum)/float64(days), minScore)
 			if lows*10 > days {
 				t.Errorf("%d of %d days low, exceeds 10%%", lows, days)
 			}

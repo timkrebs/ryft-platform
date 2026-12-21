@@ -31,8 +31,10 @@ WITH days AS (
 SELECT w.day,
        count(*) FILTER (WHERE w.scored_today) AS scored,
        count(*) FILTER (WHERE w.low_days >= 5) AS low_5_of_7,
-       (SELECT count(*) FROM history h
-        WHERE h.seventh <= w.day AND (h.first_exit IS NULL OR h.first_exit > w.day)) AS never_left_low
+       count(*) FILTER (WHERE h.seventh <= w.day
+                         AND (h.first_exit IS NULL OR h.first_exit > w.day)) AS never_left_low
 FROM weeks w
+-- Only accounts with a score in the trailing week can match their lifetime history.
+LEFT JOIN history h ON h.user_id = w.user_id
 GROUP BY w.day
 ORDER BY w.day;
