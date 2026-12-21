@@ -40,9 +40,10 @@ describe('what the site says about price', () => {
   });
 });
 
-// The built site (out/), when there is one: every page outside the legal texts.
+// The built site (out/), every page. Skipped before a build unless REQUIRE_OUT=1 (CI's "Tests on the built site").
 const OUT = 'out';
 const built = existsSync(join(OUT, 'index.html'));
+if (!built && process.env.REQUIRE_OUT) throw new Error('out/ is missing: run `npm run build` first');
 
 function* pages(dir: string): Generator<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
