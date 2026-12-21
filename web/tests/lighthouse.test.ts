@@ -53,6 +53,9 @@ const assertRuns = (runs: Run[]) =>
 
 describe('lighthouserc.json', () => {
   it('runs every page 3 times', () => {
+    expect(rc.ci.collect.url).toEqual(
+      expect.arrayContaining(['http://localhost:8080/about', 'http://localhost:8080/de/about']),
+    );
     expect(rc.ci.collect.numberOfRuns).toBe(3);
   });
 
@@ -76,7 +79,7 @@ describe('lighthouserc.json', () => {
       },
       {
         // The German home joined the indexable pages at the switch (web D38).
-        matchingUrlPattern: '^http://localhost:8080/(science|beta|de|de/beta)?$',
+        matchingUrlPattern: '^http://localhost:8080/(science|about|beta|de|de/about|de/beta)?$',
         assertions: { 'categories:seo': ['error', { minScore: 0.9 }] },
       },
     ]);

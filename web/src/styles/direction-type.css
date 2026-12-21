@@ -113,6 +113,7 @@
   --direction-type-body-weight: 400;
   --direction-type-button-line: 24px;
   --direction-type-link-line: 22px;
+  --direction-type-nav-link-line: max(var(--direction-type-link-line), 1.3em);
   --direction-type-label-line: 20px;
   --direction-type-caption-weight: 400;
   --direction-type-caption-line: 18px;

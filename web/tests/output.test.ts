@@ -10,9 +10,9 @@ import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
 import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
-import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import { WAITLIST_RULE, marketingRule, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
-import { isBetaOpen } from '../src/lib/site';
+import { isBetaOpen, WAITLIST_OPEN } from '../src/lib/site';
 import en from '../messages/en.json';
 import tokens from '../src/styles/tokens.json';
 
@@ -41,16 +41,22 @@ function builtCsp(regex: string): string {
   const rule = builtRules().find((r) => r.regex === regex);
   return rule?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? '';
 }
-const MARKETING_RULE = `^/${allExcept('admin')}$`;
+const MARKETING_RULE = marketingRule(WAITLIST_OPEN);
 const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
 
   it('exports the current app icons on every page, including both 404s', () => {
-    const version = '?v=' + appIcon.sha256.slice(0, 12);
-    const tabs = [16, 32, 48].map((size) => `/favicon-${size}.png${version}`);
+    const version = '?v=' + appIcon.version;
+    const tabs = [...[16, 32, 48].map((size) => `/favicon-${size}.png${version}`), `/favicon.svg${version}`];
     const touch = '/apple-touch-icon.png' + version;
+    // Not linked, asked for by browsers on their own: at the root of both exports, so it never 404s.
+    for (const dir of [OUT, join(OUT, 'science/docs')]) {
+      expect(readFileSync(join(dir, 'favicon.ico')).equals(readFileSync('public/favicon.ico')), dir).toBe(
+        true,
+      );
+    }
     const manifest = '/site.webmanifest' + version;
     expect(html).toEqual(expect.arrayContaining(['out/404.html', 'out/science/docs/404.html']));
     for (const dir of [OUT, join(OUT, 'science/docs')]) {
@@ -65,6 +71,10 @@ describe.skipIf(!built)('built site', () => {
       const hrefs = (rel: string) =>
         links.filter((link) => link.attribs.rel === rel).map((link) => link.attribs.href);
       expect(hrefs('icon'), file).toEqual(tabs);
+      const svg = links.find(
+        (link) => link.attribs.rel === 'icon' && link.attribs.href.startsWith('/favicon.svg'),
+      );
+      expect(svg?.attribs.type, file).toBe('image/svg+xml');
       expect(hrefs('apple-touch-icon'), file).toEqual([touch]);
       if (!file.startsWith('out/science/docs/') && !isAdminPage(file)) {
         expect(hrefs('manifest'), file).toEqual([manifest]);
@@ -244,6 +254,17 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
+  it('only exports subscription details on the two collecting pages', () => {
+    for (const file of html) {
+      const expected = WAITLIST_OPEN && ['out/beta.html', 'out/de/beta.html'].includes(file);
+      const page = readFileSync(file, 'utf8');
+      expect(page.includes('https://api.ryftlab.de/waitlist/subscribe'), file).toBe(expected);
+      expect(page.includes('wl-2026-12-21'), file).toBe(expected);
+      if (!isAdminPage(file)) expect(/<form\b/i.test(page), file).toBe(expected);
+      if (!WAITLIST_OPEN || isAdminPage(file)) expect(page, file).not.toContain('#waitlist');
+    }
+  });
+
   it("pins the marketing CSP: script-src 'none' (web D20)", () => {
     // scripts/firebase-json.mjs hashes every inline script it finds, so a new script on any page
     // (or the admin bundle leaking into this policy) would widen it; this fails instead.
@@ -299,15 +320,20 @@ describe.skipIf(!built)('built site', () => {
   });
 
   // What Firebase Hosting serves by (web D19): written by firebase-json.mjs from this export, with
-  // exactly two policies, the marketing one (no script, web D20) and the admin page's (one hash).
-  it('writes firebase.json from the built hashes, with exactly the two policies', () => {
+  // a separate policy for /admin and, while collecting, the two beta pages.
+  it('writes firebase.json from the built hashes, with the expected policies', () => {
     const json = JSON.parse(readFileSync('firebase.json', 'utf8'));
     const { hashes, adminHashes } = builtHashes(OUT);
-    expect(json).toEqual(firebaseJson({ hashes, adminHashes, config: adminConfig }));
+    expect(json).toEqual(firebaseJson({ hashes, adminHashes, config: adminConfig, waitlist: WAITLIST_OPEN }));
     expect(hashes).toEqual([]);
     expect(adminHashes).toHaveLength(1);
     const rules = builtRules().filter((r) => r.headers.some((h) => h.key === 'Content-Security-Policy'));
-    expect(rules.map((r) => r.regex)).toEqual([MARKETING_RULE, ADMIN_RULE]);
+    expect(rules.map((r) => r.regex)).toEqual([
+      MARKETING_RULE,
+      ...(WAITLIST_OPEN ? [WAITLIST_RULE] : []),
+      ADMIN_RULE,
+    ]);
+    expect(builtCsp(WAITLIST_RULE)).toBe(WAITLIST_OPEN ? policy([], true) : '');
     expect([builtCsp(MARKETING_RULE), builtCsp(ADMIN_RULE)]).toEqual([
       policy([]),
       adminPolicy(adminHashes, adminConfig),
@@ -348,6 +374,7 @@ describe.skipIf(!built)('built site', () => {
   // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
   // the aliases and permalinks come out of the export either way, the links only once published.
   const GERMAN = [
+    'about',
     'beta',
     'privacy',
     'privacy/2026-12-08',
@@ -390,7 +417,11 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain('<html lang="de"');
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
-      expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
+      expect(de, path).toContain(
+        'property="og:image" content="https://ryftlab.de/og/' +
+          (path === 'about' ? 'about-de' : 'en') +
+          '.png"',
+      );
       // The language link in the navigation: EN on the German page, DE on the English one once published.
       expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>EN</a>`));
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>DE</a>`);
@@ -408,6 +439,42 @@ describe.skipIf(!built)('built site', () => {
         expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${english}</loc>`);
         // A draft is not what the app asks consent to.
         expect(de, path).not.toContain('die App bittet dich um deine Einwilligung in diese Version');
+      }
+    }
+    expect(isPublishedGerman('about')).toBe(true);
+    for (const [path, lang, og] of [
+      ['about', 'en', 'en_GB'],
+      ['de/about', 'de', 'de_DE'],
+    ]) {
+      const page = readFileSync(join(OUT, path + '.html'), 'utf8');
+      const url = 'https://ryftlab.de/' + path;
+      expect(page).toContain('<html lang="' + lang + '"');
+      expect(page).toContain('rel="canonical" href="' + url + '"');
+      expect(page).toContain('property="og:url" content="' + url + '"');
+      expect(page).toContain('property="og:locale" content="' + og + '"');
+      const image = 'https://ryftlab.de/og/about-' + lang + '.png';
+      expect(page).toContain('property="og:image" content="' + image + '"');
+      expect(page).toContain('name="twitter:image" content="' + image + '"');
+      const alt =
+        lang === 'de'
+          ? 'Über RYFT – Zwei Laufende werfen lange Schatten.'
+          : 'About RYFT – Two runners cast long shadows.';
+      expect(page).toContain('property="og:image:alt" content="' + alt + '"');
+      expect(page).toContain('name="twitter:image:alt" content="' + alt + '"');
+      expect(existsSync(join(OUT, 'og/about-' + lang + '.png'))).toBe(true);
+      expect(page).not.toContain('content="noindex');
+      expect(sitemap).toContain('<loc>' + url + '</loc>');
+      for (const [locale, target] of [
+        ['en', 'about'],
+        ['de', 'de/about'],
+        ['x-default', 'about'],
+      ]) {
+        expect(page).toMatch(
+          new RegExp(
+            '<link rel="alternate" hreflang="' + locale + '" href="https://ryftlab.de/' + target + '"',
+            'i',
+          ),
+        );
       }
     }
     expect(isPublishedGerman('beta')).toBe(true);
@@ -521,12 +588,14 @@ describe.skipIf(!built)('built site', () => {
 
   it('discloses the photograph provenance in English and German on /licenses', () => {
     const page = readFileSync(join(OUT, 'licenses.html'), 'utf8');
-    expect(page).toContain(
-      '>The photographs on this website are generated with AI and show no real people.</p>',
+    expect(readFileSync(join(OUT, 'impressum.html'), 'utf8')).toContain(
+      'We use photographs from Pexels, among other sources.',
     );
-    expect(page).toContain(
-      'lang="de">Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.</p>',
+    expect(readFileSync(join(OUT, 'de/impressum.html'), 'utf8')).toContain(
+      'Wir verwenden unter anderem Fotos von Pexels.',
     );
+    expect(page).toContain('>We use photographs from Pexels, among other sources.</p>');
+    expect(page).toContain('lang="de">Wir verwenden unter anderem Fotos von Pexels.</p>');
   });
 
   it('labels the home’s beta link for the enrollment state', () => {
@@ -535,7 +604,8 @@ describe.skipIf(!built)('built site', () => {
       process.env.NEXT_PUBLIC_BETA_OPEN,
       process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim(),
     );
-    expect(page).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
+    if (WAITLIST_OPEN) expect(page).toContain('href="/beta#waitlist">Join waitlist');
+    else expect(page).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {

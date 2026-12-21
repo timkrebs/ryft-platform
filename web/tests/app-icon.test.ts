@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
@@ -14,6 +14,23 @@ import {
   tileProblem,
 } from '../scripts/lib/app-icon.mjs';
 import { directionColors, parseDirectionColors } from '../scripts/lib/direction-colors.mjs';
+import {
+  bounds,
+  firstGlyph,
+  icoFile,
+  iconFilesVersion,
+  MONOGRAM_INK,
+  MONOGRAM_INK_COLOR,
+  MONOGRAM_SOURCE,
+  MONOGRAM_TILE_COLOR,
+  MONOGRAM_TILE_SOURCE,
+  monogramSource,
+  monogramSvg,
+  parseIco,
+  parseShapePath,
+  parseTile,
+} from '../scripts/lib/monogram.mjs';
+import { favicons, versionedIcons } from '../src/lib/icon-links.mjs';
 
 // Browser, touch, install and OG artwork share the app source recorded in config/app-icon.json.
 
@@ -141,10 +158,8 @@ describe('tileProblem() holds the icon’s tile to the app’s volt (web D34)', 
 });
 
 describe('the icons in public/', () => {
+  // The tab icons are the R monogram (below); these stay the app's icon.
   const fullBleed = [
-    ['favicon-16.png', 16],
-    ['favicon-32.png', 32],
-    ['favicon-48.png', 48],
     ['apple-touch-icon.png', 180],
     ['icon-192.png', 192],
     ['icon-512.png', 512],
@@ -166,14 +181,9 @@ describe('the icons in public/', () => {
     }
   });
 
-  it('keeps the legacy SVG URL on the same artwork', () => {
-    const svg = readFileSync('public/favicon.svg', 'utf8');
-    expect(svg).toContain(readFileSync('public/favicon-48.png').toString('base64'));
-  });
-
   it('lists the versioned install icons generated from the same app icon', () => {
     const manifest = JSON.parse(readFileSync('public/site.webmanifest', 'utf8'));
-    const version = '?v=' + readRecord().sha256.slice(0, 12);
+    const version = '?v=' + readRecord().version;
     expect(manifest.icons).toEqual([
       { src: '/icon-192.png' + version, sizes: '192x192', type: 'image/png' },
       { src: '/icon-512.png' + version, sizes: '512x512', type: 'image/png' },
@@ -205,6 +215,207 @@ describe('the icons in public/', () => {
     const fix = 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref';
     expect(manifest.background_color, fix).toBe(tokens.colors.background.dark);
     expect(manifest.theme_color, fix).toBe(tokens.colors.background.dark);
+  });
+});
+
+// The generated Shape's form (app Ryft/Direction/Design/Generated/DirectionWordmark.swift), cut to an R-like glyph
+// of two subpaths and the next glyph's first subpath.
+const shape = `struct DirectionWordmark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 1, y: 4))
+        path.addLine(to: CGPoint(x: 9, y: 4))
+        path.addQuadCurve(to: CGPoint(x: 13, y: 8), control: CGPoint(x: 13, y: 4))
+        path.addLine(to: CGPoint(x: 1, y: 17))
+        path.closeSubpath()
+        path.move(to: CGPoint(x: 5.5, y: 11))
+        path.addLine(to: CGPoint(x: 14, y: 17))
+        path.closeSubpath()
+        path.move(to: CGPoint(x: 19.5, y: 17))
+        path.addCurve(to: CGPoint(x: 23, y: 10), control1: CGPoint(x: 20, y: 12), control2: CGPoint(x: 22, y: 11))
+        path.closeSubpath()
+        let transform = CGAffineTransform(a: rect.width / 56.08, b: 0, c: 0, d: rect.height / 21.08,
+                                          tx: rect.minX, ty: rect.minY)
+        return path.applying(transform)
+    }
+}
+`;
+
+describe('the R monogram (scripts/lib/monogram.mjs)', () => {
+  it('reads the Shape’s subpaths, lines and curves with their control points', () => {
+    const subpaths = parseShapePath(shape);
+    expect(subpaths).toHaveLength(3);
+    expect(subpaths[0].start).toEqual([1, 4]);
+    expect(subpaths[0].segments[1]).toEqual({ op: 'Q', to: [13, 8], controls: [[13, 4]] });
+    expect(subpaths[2].segments[0]).toEqual({
+      op: 'C',
+      to: [23, 10],
+      controls: [
+        [20, 12],
+        [22, 11],
+      ],
+    });
+  });
+
+  it('fails on a path call it doesn’t know, never skipping it', () => {
+    expect(() => parseShapePath(shape.replace('path.closeSubpath()', 'path.addArc(center: .zero)'))).toThrow(
+      /path\.addArc is not supported/,
+    );
+    expect(() => parseShapePath('struct S {}')).toThrow(/no path\. calls/);
+    const wrapped = shape.replace(
+      'path.addLine(to: CGPoint(x: 14, y: 17))',
+      'path.addLine(\n            to: CGPoint(x: 14, y: 17))',
+    );
+    expect(() => parseShapePath(wrapped)).toThrow(/1 path\. call\(s\) not on one line/);
+  });
+
+  it('takes the first glyph: the first subpath and those starting inside its box', () => {
+    const glyph = firstGlyph(parseShapePath(shape));
+    expect(glyph.map((s) => s.start)).toEqual([
+      [1, 4],
+      [5.5, 11],
+    ]);
+    expect(bounds(glyph)).toEqual([1, 4, 14, 17]);
+  });
+
+  it('reads the tile’s side and radius, and fails without them', () => {
+    const metrics = 'static let deviceTile: CGFloat = 60\n    static let deviceRadius: CGFloat = 19\n';
+    expect(parseTile(metrics)).toEqual({ side: 60, radius: 19 });
+    expect(() => parseTile('static let deviceTile: CGFloat = 60')).toThrow(/deviceRadius not found/);
+    expect(() => parseTile(metrics.replace('= 19', '= 31'))).toThrow(/not a rounded square/);
+  });
+
+  it('draws the glyph MONOGRAM_INK of the side high, its box on whole units, in the tile', () => {
+    const glyph = firstGlyph(parseShapePath(shape));
+    const svg = monogramSvg({ glyph, side: 16, radius: 19 / 60, tile: '#d1fa38', ink: '#151515' });
+    expect(svg).toContain('viewBox="0 0 16 16"');
+    expect(svg).toContain('<rect width="16" height="16" rx="5.067" fill="#d1fa38"/>');
+    // 13 units high → 10 px; 13 wide → 10 px; both centred at 3.
+    expect(MONOGRAM_INK * 16).toBe(10);
+    expect(svg).toContain(
+      '<path fill="#151515" d="M3 3L9.154 3Q12.231 3 12.231 6.077L3 13ZM6.462 8.385L13 13Z"/>',
+    );
+  });
+
+  it('writes an ICO of PNG entries that reads back byte for byte', () => {
+    const images = [16, 32, 256].map((size) => ({ size, bytes: Buffer.from(`png ${size}`) }));
+    const entries = parseIco(icoFile(images));
+    expect(entries.map(({ size, bits }) => [size, bits])).toEqual([
+      [16, 32],
+      [32, 32],
+      [256, 32],
+    ]);
+    entries.forEach(({ bytes }, i) => expect(bytes.equals(images[i].bytes)).toBe(true));
+    expect(() => icoFile([{ size: 512, bytes: Buffer.from('x') }])).toThrow(/can't be 512 px/);
+  });
+
+  it('versions the icon URLs by every file: one changed byte gives another ?v=', () => {
+    const files = [Buffer.from('a'), Buffer.from('b')];
+    expect(iconFilesVersion(files)).toMatch(/^[0-9a-f]{12}$/);
+    expect(iconFilesVersion([Buffer.from('a'), Buffer.from('c')])).not.toBe(iconFilesVersion(files));
+  });
+});
+
+/** The RGBA pixels of a PNG. */
+const rgba = async (input: Buffer | string) =>
+  sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+const hexAt = (data: Buffer, i: number) =>
+  `#${[...data.subarray(i, i + 3)].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+
+describe('the tab icons: the R monogram', () => {
+  const record = readRecord();
+
+  it('uses a Carbon R on a Volt tile', () => {
+    expect(MONOGRAM_TILE_COLOR).toBe('volt');
+    expect(MONOGRAM_INK_COLOR).toBe('carbon');
+    expect(record.monogram).toMatchObject({ tile: '#d1fa38', ink: '#151515' });
+  });
+
+  it.each([16, 32, 48])(
+    'favicon-%i.png is square, transparent outside the rounded tile, the R on the tile',
+    async (size) => {
+      const { data, info } = await rgba(`public/favicon-${size}.png`);
+      expect([info.width, info.height]).toEqual([size, size]);
+      expect(data[3], 'the top-left corner').toBe(0);
+      // Above the R, in the middle of the top edge: the tile, opaque.
+      const top = (1 * size + size / 2) * 4;
+      expect(hexAt(data, top)).toBe(record.monogram.tile);
+      expect(data[top + 3]).toBe(255);
+      let ink = 0;
+      for (let i = 0; i < data.length; i += 4)
+        if (hexAt(data, i) === record.monogram.ink && data[i + 3] === 255) ink++;
+      expect(ink / (size * size), 'the share of R pixels').toBeGreaterThan(0.1);
+    },
+  );
+
+  it('favicon.svg is a vector: a path, no embedded raster', () => {
+    const svg = readFileSync('public/favicon.svg', 'utf8');
+    expect(svg).toMatch(
+      /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*><rect [^>]*\/><path [^>]*\/><\/svg>\n$/,
+    );
+    expect(svg).not.toMatch(/<image|data:/);
+    expect(svg).toMatch(/<rect [^>]*fill="#d1fa38"/);
+    expect(svg).toMatch(/<path [^>]*fill="#151515"/);
+  });
+
+  it('favicon.ico holds favicon-16, -32 and -48.png byte for byte', () => {
+    const entries = parseIco(readFileSync('public/favicon.ico'));
+    expect(entries.map(({ size }) => size)).toEqual(favicons.map(({ size }) => size));
+    for (const [i, { name }] of favicons.entries()) {
+      expect(entries[i].bytes.equals(readFileSync(join('public', name))), name).toBe(true);
+    }
+  });
+
+  it('every icon URL’s ?v= is the hash of the icon files as committed', () => {
+    const files = versionedIcons.map((name) => readFileSync(join('public', name)));
+    expect(record.version, 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref').toBe(
+      iconFilesVersion(files),
+    );
+  });
+
+  // The drift check for the R: the app's glyph, tile and colours redraw the committed files.
+  const dir = appDir(process.env, []);
+  const present = existsSync(join(dir, MONOGRAM_SOURCE));
+  if (!present && process.env.CI) {
+    it('finds the app’s R', () => {
+      throw new Error(`${join(dir, MONOGRAM_SOURCE)} not found (set RYFT_APP_DIR).`);
+    });
+    return;
+  }
+  const fix = 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref';
+  it.skipIf(!present)('records the app’s R, its tile and its colours', () => {
+    const source = monogramSource(directionColors(dir), dir);
+    expect(record.monogram, fix).toEqual({
+      path: MONOGRAM_SOURCE,
+      sha256: source.sha256,
+      tilePath: MONOGRAM_TILE_SOURCE,
+      tile: source.tile,
+      ink: source.ink,
+    });
+    expect(source.glyph, 'the R and its leg').toHaveLength(2);
+    // The R's box at the pin, where its control points lie on the outline's extremes, so centring by them is
+    // exact. Another box means another R: look at the new tab icon before moving these.
+    expect(bounds(source.glyph), fix).toEqual([1.18321, 4.165, 14.0555656, 16.915]);
+  });
+
+  it.skipIf(!present)('favicon.svg and the PNGs are the app’s R, drawn at each size', async () => {
+    const source = monogramSource(directionColors(dir), dir);
+    expect(readFileSync('public/favicon.svg', 'utf8'), fix).toBe(
+      monogramSvg({ ...source, side: source.tileSide }),
+    );
+    for (const { name, size } of favicons) {
+      const expected = await rgba(Buffer.from(monogramSvg({ ...source, side: size })));
+      const actual = await rgba(join('public', name));
+      // librsvg's anti-aliasing may differ by a step between machines; the shape may not. Compared premultiplied:
+      // at a low alpha the straight colour of an edge pixel means little and may differ a lot.
+      const premultiplied = (data: Buffer, i: number) =>
+        i % 4 === 3 ? data[i] : (data[i] * data[i - (i % 4) + 3]) / 255;
+      let worst = 0;
+      for (let i = 0; i < actual.data.length; i++) {
+        worst = Math.max(worst, Math.abs(premultiplied(actual.data, i) - premultiplied(expected.data, i)));
+      }
+      expect(worst, `${name}: ${fix}`).toBeLessThanOrEqual(8);
+    }
   });
 });
 

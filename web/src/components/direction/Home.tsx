@@ -4,6 +4,7 @@ import { Landing } from './Landing';
 import { DirectionFooter, DirectionNav } from './Shell';
 import '@/styles/direction-landing.css';
 import '@/styles/direction-motion.css';
+import '@/styles/direction-device.css';
 
 export function DirectionHome({ locale }: { locale: Locale }) {
   return (

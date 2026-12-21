@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { list, parse, type AtRule, type Node } from 'postcss';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { list, parse, type AtRule, type Node, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { Landing } from '../src/components/direction/Landing';
 
 const ROOT = join(import.meta.dirname, '..');
 const STYLES = join(ROOT, 'src/styles');
@@ -87,28 +90,85 @@ describe('Direction motion', () => {
     });
   });
   it('guards scroll effects, with full bars and photos at rest', () => {
-    motion().walkDecls(/^(animation-timeline|view-timeline-name|animation-range)$/, expectGuards);
+    const scroll = /^(animation-timeline|view-timeline-name|animation-range|timeline-scope)$/;
+    motion().walkDecls(scroll, expectGuards);
     expect(motion().toString()).toContain('.dl-stages');
     expect(motion().toString()).toContain('.dl-photo');
   });
 
   it('only animates the properties allowed by the films', () => {
     const css = motion();
+    const inkSteps: string[] = [];
+    const skySteps: string[] = [];
     css.walkAtRules(motionAtRule, (frames) => {
+      const ink = frames.name === 'keyframes' && frames.params === 'dl-ink';
+      const sky = frames.name === 'keyframes' && frames.params === 'dl-sky';
+      const glass = frames.name === 'keyframes' && frames.params === 'dl-glass';
       frames.walkDecls((decl) => {
-        if (decl.prop === 'animation-timing-function') return;
+        if (decl.prop === 'animation-timing-function') {
+          if (decl.parent?.type === 'rule') {
+            const step = `${decl.parent.selector} ${decl.value}`;
+            if (ink) inkSteps.push(step);
+            if (sky) skySteps.push(step);
+          }
+          return;
+        }
         expect(
-          moving.has(decl.prop) || (frames.params.startsWith('dl-') && decl.prop === 'clip-path'),
+          moving.has(decl.prop) ||
+            (ink && decl.prop === 'color') ||
+            (glass && ['backdrop-filter', '-webkit-backdrop-filter'].includes(decl.prop)) ||
+            (frames.params.startsWith('dl-') && ['clip-path', 'stroke-dashoffset'].includes(decl.prop)),
           `${frames.params}: ${decl.prop}`,
         ).toBe(true);
       });
     });
+    expect(inkSteps).toEqual(['45.8% step-start']);
+    expect(skySteps).toEqual(inkSteps);
     css.walkDecls(/^(?:-webkit-)?transition(?:-property)?$/, (decl) => {
       for (const value of list.comma(decl.value)) {
         const [property] = list.space(value);
         expect(property && (moving.has(property) || property === 'visibility'), decl.toString()).toBe(true);
       }
     });
+  });
+
+  it('never pins the morning or reserves extra scroll travel', () => {
+    const pinned: string[] = [];
+    motion().walkDecls((decl) => {
+      const selector = decl.parent?.type === 'rule' ? (decl.parent as Rule).selector : '';
+      const pin =
+        (decl.prop === 'position' && decl.value === 'sticky') ||
+        decl.prop === 'scroll-margin-top' ||
+        (decl.prop === 'height' && selector.includes('.dl-runner'));
+      if (!pin) return;
+      const guards = atRulesAbove(decl).map(({ name, params }) => `${name} ${params}`);
+      expect(guards, decl.toString()).toContain('media (prefers-reduced-motion: no-preference)');
+      expect(guards, decl.toString()).toContain('supports (animation-timeline: view())');
+      pinned.push(decl.prop);
+    });
+    expect(pinned).toEqual([]);
+    expect(motion().toString()).not.toContain('--dl-run:');
+    readCss(join(STYLES, 'direction-landing.css')).walkDecls((decl) => {
+      expect(decl.prop).not.toMatch(/^(?:view-timeline|scroll-margin)/);
+      expect(decl.value).not.toBe('sticky');
+    });
+  });
+
+  it('draws the three sample rings from the page’s own scores and keeps the stage’s extras decorative', () => {
+    for (const locale of ['en', 'de'] as const) {
+      const html = renderToStaticMarkup(createElement<{ locale?: 'en' | 'de' }>(Landing, { locale }));
+      const stage = html.match(/<div class="dl-morning">([\s\S]*?)<fieldset/)?.[1] ?? '';
+      const arcs = [...stage.matchAll(/<circle class="dl-ring-arc"[^>]*stroke-dashoffset="(\d+)"/g)];
+      expect(arcs.map((m) => m[1])).toEqual(['18', '9', '41']);
+      expect(stage.match(/<svg[^>]*aria-hidden="true"/g)).toHaveLength(3);
+      const hours = '<span class="dl-hours" aria-hidden="true"><span>23:38</span><span>03:00</span></span>';
+      expect(stage).toContain(hours);
+      expect(stage.match(/<small>[^<]+<\/small>/g)).toEqual([
+        `<small>${locale === 'en' ? 'Sample data' : 'Beispieldaten'}</small>`,
+      ]);
+      // The stage adds nothing to the tab order.
+      expect(stage).not.toMatch(/<(?:a|button|input|select|textarea|summary)\b|tabindex/i);
+    }
   });
 
   it('guards document motion, holds focused cards still and only moves transform or opacity', () => {
@@ -128,13 +188,40 @@ describe('Direction motion', () => {
     const direction = readdirSync(STYLES)
       .filter(
         (name) =>
-          name.startsWith('direction') && name.endsWith('.css') && ![MOTION, DOCUMENTS].includes(name),
+          name.startsWith('direction') &&
+          name.endsWith('.css') &&
+          ![MOTION, DOCUMENTS, 'direction-device.css'].includes(name),
       )
       .map((name) => join(STYLES, name));
     const modules = moduleStyles();
     // direction-pages.css (step 9) moves on its own, guarded; tests/direction-pages.test.ts holds it.
     for (const path of [...direction.filter((p) => !p.endsWith('/direction-pages.css')), ...modules]) {
       const css = readCss(path);
+      // D40 limits About motion to the heading and photograph, with no hidden text.
+      if (path.endsWith('/direction-about.css')) {
+        const frames: string[] = [];
+        css.walkAtRules(motionAtRule, (rule) => {
+          expectGuards(rule);
+          expect(rule.name).toBe('keyframes');
+          frames.push(rule.params);
+          rule.walkDecls((decl) => expect(decl.prop).toBe('transform'));
+          rule.remove();
+        });
+        expect(frames).toEqual(['da-lift', 'da-settle']);
+        const effects: string[] = [];
+        css.walkDecls(animation, (decl) => {
+          expectGuards(decl);
+          if (decl.parent?.type !== 'rule') throw new Error(decl.toString());
+          effects.push(decl.parent.selector + ' ' + decl.toString());
+          decl.remove();
+        });
+        expect(effects).toEqual([
+          '.da-cover h1 animation: da-lift 1s cubic-bezier(0.16, 1, 0.3, 1)',
+          '.da-story img animation: da-settle linear both',
+          '.da-story img animation-timeline: view()',
+          '.da-story img animation-range: entry 0% cover 65%',
+        ]);
+      }
       // D39 permits just the mobile menu fade. Check its guard before testing the remaining sheet.
       if (path.endsWith('/direction.css')) {
         css.walkAtRules('media', (rule) => {

@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { BETA_OPEN, TESTFLIGHT_URL } from '../src/lib/site';
 
 // The 404 page is the document of any unknown path (web D38): a 404, never indexed but followed.
 const pages = [
@@ -77,7 +78,11 @@ for (const viewport of viewports) {
           await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
           await expect(page.getByRole('link', { name: 'About RYFT' })).toHaveAttribute('href', '/');
         }
-        if (name === 'open') await expect(page.getByRole('link', { name: /TestFlight/i })).toHaveCount(0);
+        if (name === 'open') {
+          const testflight = page.getByRole('link', { name: /TestFlight/i });
+          await expect(testflight).toHaveCount(BETA_OPEN ? 1 : 0);
+          if (BETA_OPEN) await expect(testflight).toHaveAttribute('href', TESTFLIGHT_URL!);
+        }
         if (name === 'sticker') await expect(page.locator('section[lang="de"]')).toBeVisible();
 
         // Expand disclosures so the tab walk also covers the links in their closed content.

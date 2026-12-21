@@ -300,14 +300,12 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  // The company is in the commercial register since December 2026 (HRB 36005): the imprint names it without
-  // "i. G.". Privacy 2026-12-17, the text in force, keeps the name it was published with.
+  // The imprint and the December 17 privacy policy use the registered company name.
   const company = 'RYFT Lab UG (haftungsbeschränkt)';
-  const companyInFormation = `${company} i. G.`;
   const register = en
     ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
     : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
-  const { content: draft } = read(locale, 'privacy/2026-12-17.mdx');
+  const { content: draft, orig } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
   it('identifies the registered provider and credits the photographs in the December 20 imprint', () => {
@@ -329,8 +327,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
       'Tim Krebs',
       '+49 151 45053771',
       en
-        ? 'The photographs on this website are generated with AI and show no real people.'
-        : 'Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.',
+        ? 'We use photographs from Pexels, among other sources.'
+        : 'Wir verwenden unter anderem Fotos von Pexels.',
     ]) {
       expect(content).toContain(detail);
     }
@@ -341,7 +339,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('names the controller and discloses the absence of a data protection officer', () => {
     const controller = section(draft, 1);
-    expect(controller).toContain(companyInFormation);
+    expect(controller).toContain(`${company}, `);
+    expect(orig.toString()).not.toContain('i. G');
     expect(controller).toContain(
       en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
     );
@@ -410,7 +409,7 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     const note = section(draft, 13)
       .split('\n\n')
       .find((p) => p.startsWith(prefix));
-    expect(note).toContain(companyInFormation);
+    expect(note).toContain(`${company}. `);
     expect(note).toContain('Art. 19');
     expect(note).toContain('Art. 21');
   });

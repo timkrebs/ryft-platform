@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import { BETA_OPEN } from '../src/lib/site';
+import { BETA_OPEN, WAITLIST_OPEN } from '../src/lib/site';
 
 // /parts at the two widths of the design (1440 and 390), as Hosting serves it (web D33 step 3, D36, D38):
 // renders under the marketing CSP, no script, request or storage, no serious axe finding, a visible focus
@@ -73,7 +73,9 @@ for (const { width, height, desktop } of WIDTHS) {
         const nav = page.getByRole('navigation', { name: 'Main' });
         await expect(nav.getByRole('link', { name: 'RYFT' })).toBeVisible();
         await expect(
-          nav.getByRole('link', { name: BETA_OPEN ? 'Join the beta' : 'Beta details' }),
+          nav.getByRole('link', {
+            name: WAITLIST_OPEN ? 'Join waitlist' : BETA_OPEN ? 'Join the beta' : 'Beta details',
+          }),
         ).toBeVisible();
         for (const name of ['How it works', 'Science']) {
           const link = nav.getByRole('link', { name, exact: true });

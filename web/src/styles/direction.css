@@ -252,10 +252,9 @@
 
 .dx-nav-links {
   display: flex;
-  position: absolute;
-  inset-inline: 0;
-  width: fit-content;
-  margin: 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -281,8 +280,17 @@
 
 @media (min-width: 960px) {
   .dx-nav {
-    gap: clamp(4px, 1vw, 16px);
-    padding-inline: 28px 10px;
+    padding-inline: 10px;
+  }
+
+  .dx-nav-home {
+    justify-self: start;
+    margin-left: 18px;
+  }
+
+  .dx-nav-panel {
+    /* Native popovers otherwise inherit CanvasText even when displayed inline. */
+    color: inherit;
   }
 
   .dx-nav-mark {
@@ -290,8 +298,18 @@
   }
 
   .dx-nav-links {
-    display: flex;
-    gap: 8px;
+    gap: clamp(4px, 8vw - 80px, 22px);
+    text-align: center;
+  }
+
+  .dx-nav-links a {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    min-height: 44px;
+    /* Leave room for descenders when enlarged labels wrap onto two lines. */
+    line-height: var(--direction-type-nav-link-line);
+    padding: 2px clamp(4px, 4vw - 36px, 16px);
   }
 }
 
@@ -899,20 +917,8 @@
   padding-inline: clamp(10px, 7vw - 10px, 20px);
 }
 
-.dl-page .dx-nav-links {
-  align-items: center;
-  justify-content: center;
-  gap: clamp(0px, 7vw - 56px, 22px);
-}
-
 .dl-page .dx-nav-links a {
-  display: grid;
-  place-items: center;
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 clamp(8px, 4vw - 22px, 16px);
   color: inherit;
-  text-align: center;
 }
 
 .dl-page .dx-language {
@@ -945,30 +951,27 @@
 
   /* Equal side columns keep the links centered. The language and beta controls
      share the right side, with the language target aligned to the button. */
+  .dx-nav,
   .dl-page .dx-nav {
     display: grid;
-    grid-template-columns: 31% 38% 1fr auto;
+    grid-template-columns: 27% 46% 1fr auto;
     gap: 0;
   }
 
-  .dl-page .dx-nav-links {
-    position: static;
-    width: 100%;
-    gap: clamp(4px, 8vw - 80px, 22px);
-  }
-
-  .dl-page .dx-nav-links a {
-    padding-inline: clamp(6px, 4vw - 34px, 16px);
-  }
-
-  .dl-page .dx-language {
+  .dx-language {
     justify-self: end;
-    margin-right: 12px;
+    margin-right: clamp(6px, 5vw - 42px, 12px);
+  }
+
+  .dx-nav .dx-button-small,
+  .dl-page .dx-nav .dx-button-small {
+    /* Keep the same track when a language switch is absent. */
+    grid-column: 4;
+    padding-inline: clamp(10px, 8vw - 67px, 22px);
   }
 
   .dl-page .dx-nav .dx-button-small {
     height: 48px;
-    padding-inline: clamp(10px, 7vw - 43px, 22px);
   }
 }
 
@@ -1142,6 +1145,25 @@
     padding-inline: 18px 6px;
   }
 
+  /* Leave room for both 44px controls and the two gaps on narrow subpages. */
+  .dx-nav:has(button) .dx-nav-home {
+    min-width: 44px;
+  }
+
+  .dx-nav:has(button) .dx-nav-mark {
+    min-width: 0;
+  }
+
+  .dx-nav:has(button) .dx-button-small {
+    flex: none;
+    max-width: calc(100% - 96px);
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+    text-align: center;
+    line-height: var(--direction-type-link-line);
+  }
+
   .dx-nav:has(button)::before {
     background: var(--direction-carbon);
   }
@@ -1199,9 +1221,9 @@
 }
 
 @media (960px <= width < 1200px) {
-  .dl-page .dx-nav,
-  .dl-page .dx-nav-links a,
-  .dl-page .dx-nav .dx-button-small {
+  .dx-nav,
+  .dx-nav-links a,
+  .dx-nav .dx-button-small {
     font-size: var(--direction-type-label-size);
   }
 }

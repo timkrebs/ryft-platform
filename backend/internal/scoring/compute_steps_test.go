@@ -310,6 +310,51 @@ func TestScoreRow(t *testing.T) {
 	}
 }
 
+// The invariant behind notify.Morning's argument: scoreRow stores a recovery iff it stores a readiness, so a day
+// the morning alert can be sent for (it has a recovery) always has the readiness its body quotes. Both come from
+// rec.Score > 0 (scoreRow, readinessOf); store.UpsertDailyScore is the only writer of the two columns.
+func TestScoreRowSetsRecoveryAndReadinessTogether(t *testing.T) {
+	loc := berlin
+	night := SleepTotals{Start: wall(t, loc, "2026-10-13 23:00"), End: wall(t, loc, "2026-10-14 07:00"),
+		AsleepMin: 480, InBedMin: 480, CoreMin: 480}
+	inBedOnly := SleepTotals{Start: wall(t, loc, "2026-10-13 23:00"), End: wall(t, loc, "2026-10-14 07:00"),
+		AsleepMin: 427, InBedMin: 475, InBedOnly: true}
+	hrv := 64.0
+	for _, c := range []struct {
+		name string
+		p    dayScore
+		set  bool
+	}{
+		{"no night", dayScore{day: "2026-10-14", loc: loc}, false},
+		{"a night with full data", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: night, hrv: &hrv},
+			sleep: sleepScores{performance: ptrTo(92)}, rec: RecoveryResult{Score: 78}}, true},
+		{"an in-bed-only night", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: inBedOnly},
+			sleep: sleepScores{performance: ptrTo(89)}, rec: RecoveryResult{Score: 50}}, true},
+		{"no sleep performance", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: night, hrv: &hrv},
+			rec: RecoveryResult{Score: 61}}, true},
+		{"yesterday's strain 21 on a low recovery", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: night, hrv: &hrv},
+			base: baselineSet{yesterdayStrain: 21}, sleep: sleepScores{performance: ptrTo(5)}, rec: RecoveryResult{Score: 5}}, true},
+		{"calibrating", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: night, hrv: &hrv},
+			sleep: sleepScores{performance: ptrTo(80)}, rec: RecoveryResult{Score: 55, Calibrating: true}}, true},
+		{"calibrating without a night", dayScore{day: "2026-10-14", loc: loc, rec: RecoveryResult{Calibrating: true}}, false},
+		{"a recovery of 1", dayScore{day: "2026-10-14", loc: loc, night: overnight{sleep: night, hrv: &hrv},
+			base: baselineSet{yesterdayStrain: 21}, sleep: sleepScores{performance: ptrTo(1)}, rec: RecoveryResult{Score: 1}}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := scoreRow(c.p).DailyScore
+			if (d.Recovery == nil) != (d.Readiness == nil) {
+				t.Fatalf("recovery %v, readiness %v: one is set without the other", d.Recovery, d.Readiness)
+			}
+			if (d.Recovery != nil) != c.set {
+				t.Fatalf("recovery set = %t, want %t", d.Recovery != nil, c.set)
+			}
+			if d.Readiness != nil && (*d.Readiness < 1 || *d.Readiness > 100) {
+				t.Fatalf("readiness %d outside 1-100", *d.Readiness)
+			}
+		})
+	}
+}
+
 func TestDayDetailsRestingHRProvenance(t *testing.T) {
 	for _, carried := range []bool{false, true} {
 		row := scoreRow(dayScore{night: overnight{rhr: ptrTo(70.0), rhrCarried: carried}})

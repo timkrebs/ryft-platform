@@ -1784,8 +1784,8 @@ on that team. Use a second address of yours that isn't, written here as `<the te
    copy it: it is a live token. It must start with `https://<ref>.supabase.co/auth/v1/verify?` and carry
    `redirect_to=ryft://auth/callback`. Then tap it once: the app opens on Set new password. Set one.
 4. Open the mail's original (its headers). They show `SPF: PASS`, `DKIM: PASS` with `d=ryftlab.de`, and
-   `DMARC: PASS`. If DKIM fails and names `selector1`, the `selector1` line of **Mail for ryftlab.de** is
-   due. DMARC is `p=quarantine`, so such mail lands in spam.
+   `DMARC: PASS`. If DKIM fails, check the signing selector against the CNAMEs in
+   **Mail for ryftlab.de**.
 5. Sign in to Outlook on the web as `no-reply@` and open **Sent Items**. It holds a copy: Exchange keeps
    every SMTP AUTH submission there
    ([Learn: SMTP Authenticated Submission](https://learn.microsoft.com/en-us/troubleshoot/exchange/send-emails/smtp-submission-improvements),
@@ -4022,8 +4022,9 @@ git -C ~/ryft-app-pin switch --detach <sha>                             # a comm
 APP=$HOME/ryft-app-pin
 git -C "$APP" rev-parse HEAD > web/.app-ref
 RYFT_APP_DIR=$APP make web-tokens                       # src/styles/tokens.{css,json}, swatches.css
-# When the app icon or a colour moved (web D22; the icon test fails until both ran; the OG card needs the fonts).
-# They write the touch and manifest icons and the OG card; the tab icon (favicon.svg, favicon-32.png) is the site's own (web D23):
+# When the app icon, the wordmark's R, the onboarding tile or a colour moved (web D22; the icon test fails until both
+# ran; the OG card needs the fonts). icons writes the touch and manifest icons from the app icon and the tab icons
+# (favicon.svg, favicon-16/32/48.png, favicon.ico) from the R of DirectionWordmark.swift; og writes the OG card:
 (cd web && npm run fonts -- --if-missing && RYFT_APP_DIR=$APP npm run icons && RYFT_APP_DIR=$APP npm run og)
 RYFT_APP_DIR=$APP make web-test web-build web-e2e       # the build's prebuild also rewrites the Swift licence snapshot
 git status --short                                      # web/.app-ref and the files the app's change implies
@@ -4036,7 +4037,10 @@ gh pr checks --watch                                    # web-checks green: toke
 **Stop if** `make web-tokens` throws (the app changed a source file's shape: `web/scripts/tokens.mjs`
 needs a change in the same PR), if `npm run icons` or `npm run og` exits 1 (the icon's tile isn't one
 colour or isn't the tokens' background, its word reaches the edge, or the OG card's tile meets the
-copy: the icon's design moved, which is the user's call; web D22), or the diff asks for a design change
+copy: the icon's design moved, which is the user's call; web D22; or the R can't be read from
+`DirectionWordmark.swift` or the tile from `DirectionOnboardingMetrics.swift`: `web/scripts/lib/monogram.mjs`
+needs a change), if the icon test's pinned box of the R fails (another R: look at the new tab icon first),
+or the diff asks for a design change
 beyond the tokens (that's the user's call, in its own PR). To roll back, revert the bump PR: the pin and its outputs go back together.
 
 ### The €20 stop line
@@ -6680,8 +6684,9 @@ code in `infra/gcp/dns.tf` (public values, no tfvars), next to the CAA records:
 | Record | Name | Value |
 | --- | --- | --- |
 | MX | `ryftlab.de` | `0 ryftlab-de.mail.protection.outlook.com.` |
-| TXT | `ryftlab.de` | `NETORGFT21311797.onmicrosoft.com` (the tenant's verification) and `v=spf1 include:secureserver.net -all`, next to Search Console's `google-site-verification=` and, once set (C1), Firebase Hosting's `hosting-site=` string |
+| TXT | `ryftlab.de` | `NETORGFT21311797.onmicrosoft.com` (the tenant's verification) and `v=spf1 include:secureserver.net -all`, next to Search Console's `google-site-verification=` and, once set (C1), Firebase Hosting's `hosting-site=` string, then Apple Business's two `apple-domain-verification=` strings: `zPCryB0JfylW6C5m` (issued for `www`, which is a CNAME and can't hold a TXT record; it stays until Apple shows the domain verified), then `WVHK9BZBbKZ4ukAF` (issued for `ryftlab.de`). 2026-12-21: the owner added each by hand with `gcloud dns record-sets update`, then it went into `local.apex_txt`; check with `terraform plan -target=google_dns_record_set.apex_txt` |
 | TXT | `_dmarc.ryftlab.de` | `v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;` (GoDaddy collects the reports) |
+| CNAME | `selector1._domainkey.ryftlab.de` | `selector1-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft.` (DKIM) |
 | CNAME | `selector2._domainkey.ryftlab.de` | `selector2-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft.` (DKIM) |
 | CNAME | `autodiscover.ryftlab.de` | `autodiscover.outlook.com.` |
 | CNAME | `email.ryftlab.de` | `email.secureserver.net.` (GoDaddy's webmail) |
@@ -6690,11 +6695,8 @@ code in `infra/gcp/dns.tf` (public values, no tfvars), next to the CAA records:
 | SRV | `_sip._tls.ryftlab.de` | `100 1 443 sipdir.online.lync.com.` |
 | SRV | `_sipfederationtls._tcp.ryftlab.de` | `100 1 5061 sipfed.online.lync.com.` |
 
-Not published: GoDaddy's parking A records on the apex (the apex and `www` point at Firebase Hosting,
-`infra/gcp/site.tf`, C1), and `selector1._domainkey`, which did not resolve on 2026-11-14. Once GoDaddy
-shows a `selector1` value that resolves, add its line to `mail_cnames` in `dns.tf` (with GoDaddy's
-exact value), plan (`1 to add`), apply. Microsoft signs with one selector at a time and rotates between
-the two, so DKIM fails on the day it signs with a selector that is not published.
+The apex and `www` point at Firebase Hosting (`infra/gcp/site.tf`, C1). GoDaddy's parking A records
+stay out of the zone. Keep both DKIM CNAMEs in place because Microsoft rotates between selectors.
 
 **Check every record** against one of the zone's own nameservers (works before the delegation),
 then once more against a public resolver after it:
@@ -6702,7 +6704,7 @@ then once more against a public resolver after it:
 ns=$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')
 d() { printf '%-5s %-38s ' "$1" "$2"; dig +short +norecurse "$1" "$2" @"$ns" | tr '\n' ' '; echo; }
 d MX ryftlab.de; d TXT ryftlab.de; d TXT _dmarc.ryftlab.de; d CAA ryftlab.de; d CAA nothing-here.ryftlab.de
-for n in selector2._domainkey autodiscover email lyncdiscover sip msoid; do d CNAME "$n.ryftlab.de"; done
+for n in selector1._domainkey selector2._domainkey autodiscover email lyncdiscover sip msoid; do d CNAME "$n.ryftlab.de"; done
 d SRV _sip._tls.ryftlab.de; d SRV _sipfederationtls._tcp.ryftlab.de
 ```
 Every line prints the table's value (CAA at the apex: `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`
@@ -6710,7 +6712,8 @@ and `0 issuewild "letsencrypt.org"`; `nothing-here.ryftlab.de` prints nothing, s
 There is no `*.` CAA set on purpose: it would answer for every name that does not exist, RFC 8659).
 For the public check, set `ns=1.1.1.1` and drop `+norecurse`. Then send a mail from an outside account to
 `support@ryftlab.de` and one back, and check "Show original" for `SPF: PASS`, `DKIM: PASS`,
-`DMARC: PASS`; a DKIM failure that names `selector1` means the line above is due.
+`DMARC: PASS`. If DKIM fails, compare the signing selector’s CNAME with the target from
+`Get-DkimSigningConfig` for `ryftlab.de`.
 
 **Who processes the mail:** Microsoft (with GoDaddy as the reseller) receives and stores what is sent
 to `support@ryftlab.de`, and GoDaddy receives the DMARC aggregate reports. The privacy policy in force

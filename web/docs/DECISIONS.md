@@ -1043,6 +1043,44 @@ after applying the live German link rules. The shared footer continues to link t
 the shell is next touched (#420 changes the shell). The licences page keeps the Satoshi and photograph lines
 until the switch, when the owner decides whether to remove them.
 
+**Settled for the scroll moment (2026-12-21, by the lead; the owner's "ja" to the head architect's proposal).**
+The homes get one pinned scroll moment, night into morning, at the top of `#how` (`.dl-runner` with the sticky
+`.dl-morning`; plan in `docs/work/2026-12-21-scroll-moment/`).
+1. *CSS scroll timelines, not a script.* The brief asked for a small client component with one
+   `requestAnimationFrame` loop; the site runs no script on any public page (D2, D20, `script-src 'none'`, the
+   postbuild's check), and opening the marketing CSP for motion is the owner's call, not a side effect. A view
+   timeline on the runner drives every beat as an `animation-range` window of `contain 0%`–`contain 100%`, as the
+   rest of the Direction motion does; the browser runs it off the main thread.
+2. *Only opacity, transform and `stroke-dashoffset` move* (the last one only in `dl-` keyframes, for the rings, as
+   step 5 named it). The pin, the runner's height (260svh from 760px, 200svh below) and `#how`'s negative scroll
+   margin (so the chapter track's "Morning" lands on the finished morning) sit inside both guards. Anywhere else
+   (reduced motion, no scroll timelines, a screen under 520px high) the page is the static final state: today's
+   text plus the three rings drawn to the sample values, no pin, no extra height.
+3. *No new words or numbers.* 23:38 and 03:00 come from the sleep chart's axis, the rings from the score panels
+   (Recovery 82 %, Sleep 91 %, Strain 12.4 of 21) under the page's "Sample data".
+4. *Light text only over the night, dark text only over the light*, tested both ways in
+   `e2e/direction-landing.spec.ts`; the light at the horizon is white, not the accent.
+
+**Tightened (2026-12-21, by the lead; the owner's finding after #444: "much too far apart, and not smooth").**
+Plan, shots and measurements in `docs/work/2026-12-21-scroll-moment-tighten/`. Amends points 2 and 4.
+1. *Shorter, and no empty screen.* The runner is 170svh from 760px and 140svh below (p now runs over 70svh / 40svh).
+   The heading and body are on the stage from its first frame; on desktop the time row spans, heading and body
+   stack on the left and the rings sit on the right, one block. The static state is unchanged.
+2. *One ink step instead of a late fade.* The stage's text is Pure over the night and Carbon over the morning and
+   switches in one step at p ≈ 47.5 %. Two fixed inks can't both reach 4.5:1 at one sky (4.27:1 at the crossover),
+   so the sky steps across the gap at the same moment (Carbon at 56.5 % to 51.5 %), and the horizon light starts
+   only after the step. `color` is allowed in the `dl-ink` keyframes only; the e2e test checks every visible text
+   on the stage against the composited sky at every 1/40 of p (≥ 4.5:1).
+3. *Linear, overlapping windows.* Every beat on the stage is linear: the film's ease-move has a slope of about 6 at
+   its start, so on a scroll timeline one wheel notch drew most of a ring. The rings overlap (10–50, 25–65,
+   40–80 %); p 80–100 % holds the finished morning.
+4. *`stroke-dashoffset` stays.* The only CSS-only alternatives that composite (rotating half-ring masks) need new
+   markup per ring; three 150 px arcs cost little paint (the trace in the work folder).
+5. *The bar drops its blur over the stage.* `timeline-scope: --dl-stage` on `.dl-page` lets the bar take the
+   runner's timeline: while the stage is pinned (`contain 0%`–`contain 100%`, only the sky is under the bar) it has
+   no `backdrop-filter` (allowed in `dl-glass` only) and keeps its tint, so its colour does not change. Without
+   `timeline-scope` the bar keeps its glass; the e2e test checks both states.
+
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 
 The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon
@@ -1293,3 +1331,59 @@ The browser icons now come from the default iOS artwork in
 icons. The source at app commit `6bd70fbb` matches the recorded source at the web pin. The site and
 science guide use the 16, 32 and 48px PNGs and the 180px touch icon. The artwork hash versions icon URLs
 so browsers can replace the old mark. The generator and export tests cover the references and assets.
+
+## D40 — About RYFT and technology enquiries (2026-12-20)
+
+About is a static Direction page in English at `/about` and German at `/de/about`. Both appear in
+the sitemap and have their own canonical URL, reciprocal language links and localized social cards.
+English is the default. The German path registry serves About directly and keeps draft legal aliases
+pointing to English. Beta links to the localized `#partnerships` section. Current Apple Health data
+sharing and planned direct connections are described separately. The contact is a mail link.
+
+The fourth destination shares the same desktop grid on homes and subpages. At 960px and above the
+link group stays centered while the language control and beta button have their own columns. This
+prevents enlarged German text from intercepting a click on the language switch. Smaller screens
+keep the home fragment menu and the native subpage popover from D39.
+
+The cover uses Pexels 5036843 and the strength photograph uses Pexels 841131. The mobile cover has
+a separate crop. Both photographs use local AVIF and WebP files. Run `node scripts/about-og.mjs`
+from `web/` to regenerate the two About cards. Only the heading and strength photograph move, and
+only when the reader allows motion. Both pages use the existing Lighthouse budgets and marketing CSP.
+
+The owner-approved Pexels credit replaces only the last sentence of each imprint and appears in both
+languages on Licences. The registry and effective date changes belong to #441, which must land first.
+The German draft status, privacy version and beta configuration stay unchanged.
+
+## D41 — A closer look at Sleep on both homes and a Volt tab icon (2026-12-21)
+
+The Today image in the runner remains the single accessible phone. On supported screens, scrolling
+centers it and moves the contents between the fixed status and tab bars. A crop of the Sleep card
+moves with the screen, grows beyond the frame, then returns. The crop and the screen use the same
+local Today artwork. Both are decorative. The original picture and its caption remain available
+while the crop loads or if it fails. On phones up to 2× density, the crop uses the 640px asset.
+At the mobile Lighthouse viewport the screen, masks and original picture use the same variant.
+This keeps the larger artwork out of the runner's loading path. Denser phones and desktop layouts use 960px for the crop.
+
+The shared home imports `direction-device.css` after the landing and motion styles. A named view
+timeline inside the hero controls the phone independently of the following morning sequence. This
+keeps the existing chapter links and lets the reader reverse the motion by scrolling back. Print,
+reduced motion, unsupported browsers and screens too short for the sequence retain the original
+layout. Public pages keep their script-free policy.
+
+Browser tabs use the app's Carbon R on Volt at every size. The generator reads the glyph and colors
+at `web/.app-ref`. Its content hash updates the icon and manifest URLs across both exports. The
+Apple touch and install icons keep the full wordmark.
+
+## D45 — Allow a native launch notification request on two beta pages (2026-12-21)
+
+The owner requested an optional launch notification (platform D450). While the waitlist build
+switch is exactly `1` and the beta is closed, only `/beta` and `/de/beta` can submit one form.
+Both use the exact HTTPS action `https://api.ryftlab.de/waitlist/subscribe`. Postbuild checks the
+method, destination, input names, locale and draft notice identifier. The web and API switches are
+independent. Opening TestFlight takes precedence and removes the form and both header exceptions.
+
+The RE2 rules are disjoint so each response has one CSP. The beta pages still forbid scripts and
+connections. During collection only, they use `Referrer-Policy: strict-origin`. With
+`no-referrer`, Chromium and WebKit send a null Origin on this cross-origin POST. Sending only
+the origin lets the API enforce its allowlist without disclosing paths or query strings.
+Other pages keep `no-referrer` and `form-action 'none'`, including the separate admin document.

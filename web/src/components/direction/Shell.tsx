@@ -31,7 +31,7 @@ export function DirectionNav({
 }) {
   const t = messages(locale);
   const other = locale === 'en' ? 'de' : 'en';
-  const cta = betaCopy(open, locale).hero;
+  const cta = betaCopy(open, locale);
   // A native popover stays open across fragment navigation. On the homes,
   // #menu, #how and #faq instead compete for the same document target.
   const local = how?.startsWith('#');
@@ -69,6 +69,9 @@ export function DirectionNav({
                 <a href={faq}>{t.direction.faq}</a>
               </li>
             )}
+            <li>
+              <a href={localePath(locale, '/about')}>{t.nav.about}</a>
+            </li>
           </ul>
           {alternate && (
             <a
@@ -83,8 +86,8 @@ export function DirectionNav({
             </a>
           )}
         </div>
-        <Button href={ownPath(locale, '/beta')} small>
-          {cta}
+        <Button href={cta.href} small>
+          {cta.hero}
         </Button>
         <a className="dx-menu-toggle" id="navigation" href="#menu" aria-label={menuName}>
           {menuIcon}
@@ -117,6 +120,7 @@ const groups = (locale: Locale, how: string) => {
         [t.nav.how, how],
         [t.nav.science, '/science'],
         [t.nav.beta, ownPath(locale, '/beta')],
+        [t.nav.about, to('/about')],
       ],
     },
     {

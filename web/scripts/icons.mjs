@@ -1,24 +1,46 @@
 #!/usr/bin/env node
-// The browser, touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
+// The touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
 // AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. Since
 // app #234 that raster is the Figma export of the RYFT wordmark in Carbon on a Volt tile; the site
 // doesn't redraw it. The tile must be one colour, the app's Direction `volt`, read from the app's
 // DirectionColor.swift (scripts/lib/direction-colors.mjs, D34): never a hex typed here.
-//   public/favicon-{16,32,48}.png and the legacy favicon.svg wrapper
+// The tab icons are the "R" monogram instead (the owner, 2026-12-21: four letters blur at 16 px), drawn
+// from the app's vector R (scripts/lib/monogram.mjs), never from the raster:
+//   public/favicon.svg            the vector, the app's 60 pt tile
+//   public/favicon-{16,32,48}.png the vector rendered at each size, transparent outside the rounded tile
+//   public/favicon.ico            the three PNGs in one file (browsers ask for /favicon.ico on their own)
 //   public/apple-touch-icon.png   180 × 180, full bleed (iOS rounds the corners)
 //   public/icon-{192,512}.png     full bleed
 //   public/icon-maskable-512.png  the word's ink inside the 80 % safe circle: the full-bleed icon
 //                                 when it already is (measured and printed), padded with the tile
 //                                 colour when it isn't
 //   public/site.webmanifest       background and theme colour: the tokens' background (D34 keeps it)
-//   config/app-icon.json          the source's path, SHA-256 and tile (tests/app-icon.test.ts, the drift check)
-// Regenerate with RYFT_APP_DIR at web/.app-ref when the icon or tokens change, then run npm run og.
+//   config/app-icon.json          the sources' paths and SHA-256, the tiles, and the icon URLs' version
+//                                 (a hash of the icon files) (tests/app-icon.test.ts, the drift check)
+// Regenerate with RYFT_APP_DIR at web/.app-ref when the icon, the R or the tokens change, then run npm run og.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
-import { favicons, iconVersion, touchIcon } from '../src/lib/icon-links.mjs';
+import {
+  favicons,
+  icoIcon,
+  iconVersion,
+  installIcons,
+  svgIcon,
+  touchIcon,
+  versionedIcons,
+} from '../src/lib/icon-links.mjs';
 import { appIconOrExit, TILE_COLOR, tileProblem, writeRecord } from './lib/app-icon.mjs';
 import { directionColors } from './lib/direction-colors.mjs';
+import {
+  icoFile,
+  iconFilesVersion,
+  MONOGRAM_INK,
+  MONOGRAM_SOURCE,
+  MONOGRAM_TILE_SOURCE,
+  monogramSource,
+  monogramSvg,
+} from './lib/monogram.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const PUBLIC = join(ROOT, 'public');
@@ -104,22 +126,43 @@ const png = (input, size) =>
     .png({ compressionLevel: 9 })
     .toBuffer();
 
+const [icon192, icon512, maskable512] = installIcons;
 const outputs = [
-  ...[...favicons, touchIcon].map(({ name, size }) => [name, icon.bytes, size]),
-  ['icon-192.png', icon.bytes, 192],
-  ['icon-512.png', icon.bytes, 512],
-  ['icon-maskable-512.png', maskable, 512],
+  [touchIcon.name, icon.bytes, touchIcon.size],
+  [icon192, icon.bytes, 192],
+  [icon512, icon.bytes, 512],
+  [maskable512, maskable, 512],
 ];
 for (const [name, input, size] of outputs) writeFileSync(join(PUBLIC, name), await png(input, size));
 
-// Preserve the old SVG URL for cached pages. New pages link the PNGs directly.
-const legacy = readFileSync(join(PUBLIC, 'favicon-48.png')).toString('base64');
-writeFileSync(
-  join(PUBLIC, 'favicon.svg'),
-  `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><image width="48" height="48" href="data:image/png;base64,${legacy}"/></svg>\n`,
+// The tab icons: the R monogram (scripts/lib/monogram.mjs), a vector, each PNG drawn from it at its own size
+// (the R's box on whole pixels there), and favicon.ico holding the three PNGs.
+let monogram;
+try {
+  monogram = monogramSource(colors);
+} catch (error) {
+  fail(error.message.replace(/^monogram: /, ''));
+}
+const tab = (side) => monogramSvg({ ...monogram, side });
+writeFileSync(join(PUBLIC, svgIcon.name), tab(monogram.tileSide));
+const tabPngs = [];
+for (const { name, size } of favicons) {
+  const bytes = await sharp(Buffer.from(tab(size)))
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  const { width, height } = await sharp(bytes).metadata();
+  if (width !== size || height !== size)
+    fail(`${name} rendered at ${width} × ${height}, not ${size} × ${size}.`);
+  writeFileSync(join(PUBLIC, name), bytes);
+  tabPngs.push({ size, bytes });
+}
+writeFileSync(join(PUBLIC, icoIcon.name), icoFile(tabPngs));
+console.log(
+  `icons: tab icon: the first glyph of ${MONOGRAM_SOURCE} (sha256 ${monogram.sha256.slice(0, 12)}…, ${monogram.glyph.length} subpaths) in ${monogram.ink} on a ${monogram.tile} tile, radius ${(monogram.radius * monogram.tileSide).toFixed(0)}/${monogram.tileSide}, ${MONOGRAM_INK * 100} % high.`,
 );
 
-const version = iconVersion(icon.sha256);
+const iconFiles = iconFilesVersion(versionedIcons.map((name) => readFileSync(join(PUBLIC, name))));
+const version = iconVersion(iconFiles);
 const manifest = {
   name: 'ryft',
   short_name: 'ryft',
@@ -136,9 +179,21 @@ const manifest = {
   ],
 };
 writeFileSync(join(PUBLIC, 'site.webmanifest'), `${JSON.stringify(manifest, null, 2)}\n`);
-writeRecord({ path: icon.path, sha256: icon.sha256, tile: hex });
+writeRecord({
+  path: icon.path,
+  sha256: icon.sha256,
+  tile: hex,
+  monogram: {
+    path: MONOGRAM_SOURCE,
+    sha256: monogram.sha256,
+    tilePath: MONOGRAM_TILE_SOURCE,
+    tile: monogram.tile,
+    ink: monogram.ink,
+  },
+  version: iconFiles,
+});
 console.log(
-  `icons: ${outputs.map(([name]) => name).join(', ')}, site.webmanifest in public/; config/app-icon.json.`,
+  `icons: ${versionedIcons.join(', ')}, site.webmanifest in public/ (?v=${iconFiles}); config/app-icon.json.`,
 );
 
 function fail(message) {

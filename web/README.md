@@ -104,16 +104,32 @@ variable `SITE_DEPLOY` is `on`); never `firebase deploy` by hand. `check:hosting
 repository root too (`node web/scripts/check-hosting.mjs`, Node built-ins only). There is no
 container image: Hosting serves `out/` itself (D25).
 
-Build-time settings (public, baked into the HTML; both may be empty):
+Build-time settings (public, baked into the HTML):
 
 | Variable | Effect |
 | --- | --- |
 | `NEXT_PUBLIC_TESTFLIGHT_URL` | The TestFlight link. On its own it shows nothing: the TestFlight buttons on the beta pages and on `/open` (the app-link fallback) need `NEXT_PUBLIC_BETA_OPEN` too. |
-| `NEXT_PUBLIC_BETA_OPEN` | Exactly `1`, together with `NEXT_PUBLIC_TESTFLIGHT_URL`, switches the beta pages from the pre-launch text (the 1 January 2027 opening date, no join steps) to the launch text (join steps, Apple Health steps, consent, the TestFlight button), and shows the TestFlight button on `/open`. Either alone leaves the pre-launch text and no button anywhere. |
+| `NEXT_PUBLIC_BETA_OPEN` | Exactly `1`, together with `NEXT_PUBLIC_TESTFLIGHT_URL`, switches the beta pages from the pre-launch text (the planned January 2027 opening, no join steps) to the launch text (join steps, Apple Health steps, consent, the TestFlight button), and shows the TestFlight button on `/open`. Either alone leaves the pre-launch text and no button anywhere. |
+| `NEXT_PUBLIC_WAITLIST_OPEN` | Exactly `1` enables the optional launch notification on the two beta pages until the beta opens. Unset by default. |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | The contact `mailto:` links. The beta pages default to `support@ryftlab.de`. |
 
 Pass them to `npm run build` from the environment. In CI they come from the repository variables
-`TESTFLIGHT_URL`, `BETA_OPEN` and `SUPPORT_EMAIL`.
+`TESTFLIGHT_URL`, `BETA_OPEN`, `WAITLIST_OPEN` and `SUPPORT_EMAIL`.
+
+Keep `WAITLIST_OPEN` unset until the owner approves the notice, the [API and mail setup](../docs/WAITLIST.md)
+is ready and the [deployment preflight](../docs/WAITLIST-DEPLOY.md) passes. The switches are independent. After approval, the owner sets `WAITLIST_OPEN=1` for collection.
+For any flag-only change, including closure or switching to TestFlight, the owner must manually run
+`gh workflow run deploy.yml --ref main` with the default inputs. A push can skip publication when
+`web/` is unchanged. Normal dispatch publishes from green main even without a web diff, provided
+`GCP_DEPLOY=on`, `SITE_DEPLOY=on` and the existing hold checks pass. It can also roll services.
+A migration-only dispatch skips the site. Verify both beta pages and the live Hosting check.
+A cached beta page can remain visible for five minutes after the switch, so close API intake separately.
+
+For a local review, use `NEXT_PUBLIC_WAITLIST_OPEN=1 make web-e2e` at the repository root with the
+beta switch unset. Keep the same environment for any separate Hosting checks. The action points
+to the public API even in a preview. Intercept requests locally before any synthetic submission.
+TestFlight takes precedence with `NEXT_PUBLIC_BETA_OPEN=1` and a configured TestFlight link.
+A plain `make web-build` with the switches unset restores the default export.
 
 ## Checks
 
@@ -137,7 +153,7 @@ npm run typecheck && npm run lint && npm test && npm run build
 | --- | --- |
 | `npm run tokens` | A colour set, `Theme.swift` metrics, the type scale or the label style changed (from the app at the commit in `.app-ref`) |
 | `npm run screenshots` | New captures in `../../app/docs/screenshots` |
-| `npm run icons` | The app's icon or the tokens changed (favicons, Apple touch icon, manifest icons, `site.webmanifest` and `config/app-icon.json` from the default iOS icon in `AppIcon.appiconset`) |
+| `npm run icons` | The app's icon, its wordmark's R, the onboarding tile or the tokens changed (Apple touch icon, manifest icons and `site.webmanifest` from the default iOS icon in `AppIcon.appiconset`; the tab icons `favicon.svg`, `favicon-{16,32,48}.png` and `favicon.ico` from the R of `DirectionWordmark.swift`; `config/app-icon.json`) |
 | `npm run og` | The OG image's copy, the tokens or the app's icon changed (needs Playwright's Chromium) |
 | `npm run licenses -- --sync` | The app's Swift packages changed |
 | `npm run brand:report` | Refresh `docs/BRAND_CHECK.md` for the app, this repository outside `web/`, and the shared docs |

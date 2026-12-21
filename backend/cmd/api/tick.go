@@ -23,6 +23,7 @@ const tickBudget = 45 * time.Second
 // timer goroutine of every pod before; all are idempotent, so one instance per tick is
 // enough.
 type tickSteps struct {
+	waitlist           *waitlist
 	ping               func(context.Context) error // db.Ping: ryft_db_up, ryft_db_ping_failures_total
 	sweep              func(context.Context) error // the outbox's Sweep: what the inline flushes left, and the gauges
 	reconcile          func(context.Context)       // accounts.reconcile: it logs its own errors
@@ -57,6 +58,9 @@ func (s tickSteps) ticks() []eventbus.Tick {
 		{Name: "invite settings", Run: func(ctx context.Context) error { s.settings(ctx); return nil }},
 		{Name: "invite email purge", Run: s.purge},
 		{Name: "app attest purge", Run: s.attest},
+	}
+	if s.waitlist != nil {
+		steps = append(steps, eventbus.Tick{Name: "waitlist purge", Run: s.waitlist.purge})
 	}
 	if s.recognitionCleanup != nil {
 		steps = append(steps, eventbus.Tick{Name: "meal recognition cleanup", Run: func(ctx context.Context) error {
@@ -103,7 +107,12 @@ func (s tickSteps) ticks() []eventbus.Tick {
 	// Plus last: its reconcile waits on Apple, so it must never take the connect steps' time (the daily notices
 	// in the 06:00 tick); it has its own deadline too (B2 review CR2).
 	steps = append(steps, s.connect...)
-	return append(steps, s.plus...)
+	steps = append(steps, s.plus...)
+	// Mail only uses the remaining budget after the app's scheduled work.
+	if s.waitlist != nil && s.waitlist.flight != "" {
+		steps = append(steps, eventbus.Tick{Name: "waitlist launch", Run: s.waitlist.launch})
+	}
+	return steps
 }
 
 // plusReconcileBatch is how many purchases one tick asks Apple about: 96 ticks a day check up to 1,920 purchases

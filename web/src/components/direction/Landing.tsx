@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
-import { localePath, ownPath, type Locale } from '@/lib/i18n';
-import { BETA_OPEN } from '@/lib/site';
+import { localePath, type Locale } from '@/lib/i18n';
+import { BETA_OPEN, WAITLIST_OPEN } from '@/lib/site';
 import photos from '../../../config/direction-landing.json';
 import { brand } from './copy';
 import { Icon } from './Icon';
@@ -17,7 +17,7 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
   const srcSet = (ext: string) => widths.map((w) => `/studio/${id}-${w}.${ext} ${w}w`).join(', ');
   return (
     <picture>
-      {id === 'dawn' &&
+      {(id === 'dawn' || (id === 'stride' && WAITLIST_OPEN)) &&
         (['avif', 'webp'] as const).map((ext) => (
           <source
             key={ext}
@@ -26,8 +26,8 @@ function Photo({ id, alt, sizes }: { id: keyof typeof images; alt: string; sizes
             width={1200}
             height={1500}
             type={'image/' + ext}
-            srcSet={photos['dawn-portrait'].widths
-              .map((w) => `/studio/dawn-portrait-${w}.${ext} ${w}w`)
+            srcSet={photos[`${id}-portrait`].widths
+              .map((w) => `/studio/${id}-portrait-${w}.${ext} ${w}w`)
               .join(', ')}
           />
         ))}
@@ -82,6 +82,43 @@ function PulseBars() {
   );
 }
 
+function SleepChart({ copy: c }: Content) {
+  return (
+    <>
+      <div className="dl-timeline">
+        <div>
+          {c.stages.map((name) => (
+            <span key={name}>{name}</span>
+          ))}
+        </div>
+        <svg viewBox="0 0 264 100" preserveAspectRatio="none" aria-hidden="true">
+          {segments.map(([row, x, w], i) => (
+            <g key={x}>
+              {i > 0 && (
+                <path
+                  d={`M${3 * x},${12 + 25 * segments[i - 1][0]} V${12 + 25 * row}`}
+                  strokeDasharray="2 2"
+                />
+              )}
+              <rect
+                className={'dl-phase-' + row}
+                x={x * 3}
+                y={9 + 25 * row}
+                width={w * 3}
+                height={6}
+                rx={3}
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+      <div className="dl-axis">
+        23:38 <span>03:00</span> 07:10
+      </div>
+    </>
+  );
+}
+
 function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }) {
   const [label, value] = c.scores[id];
   return (
@@ -107,36 +144,7 @@ function ScoreArt({ id, copy: c }: Content & { id: keyof LandingCopy['scores'] }
       ) : (
         <>
           <span>{c.duration}</span>
-          <div className="dl-timeline">
-            <div>
-              {c.stages.map((name) => (
-                <span key={name}>{name}</span>
-              ))}
-            </div>
-            <svg viewBox="0 0 264 100" preserveAspectRatio="none" aria-hidden="true">
-              {segments.map(([row, x, w], i) => (
-                <g key={x}>
-                  {i > 0 && (
-                    <path
-                      d={`M${3 * x},${12 + 25 * segments[i - 1][0]} V${12 + 25 * row}`}
-                      strokeDasharray="2 2"
-                    />
-                  )}
-                  <rect
-                    className={'dl-phase-' + row}
-                    x={x * 3}
-                    y={9 + 25 * row}
-                    width={w * 3}
-                    height={6}
-                    rx={3}
-                  />
-                </g>
-              ))}
-            </svg>
-          </div>
-          <div className="dl-axis">
-            23:38 <span>03:00</span> 07:10
-          </div>
+          <SleepChart copy={c} />
         </>
       )}
     </div>
@@ -150,12 +158,69 @@ const chapters = [
   ['night', '23:38'],
 ] as const;
 
-function Chapter({ copy, index }: { copy: LandingCopy; index: 0 | 1 | 2 | 3 }) {
+// `hours` are decorative copies of times the page already shows (the sleep chart's axis). The morning stage
+// crosses them with the real time while it scrolls; without scroll-driven animation they are not shown.
+function Chapter({
+  copy,
+  index,
+  hours,
+}: {
+  copy: LandingCopy;
+  index: 0 | 1 | 2 | 3;
+  hours?: readonly string[];
+}) {
   const time = chapters[index][1];
   return (
     <div className="dl-time">
       <time dateTime={time}>{time}</time>
+      {hours && (
+        <span className="dl-hours" aria-hidden="true">
+          {hours.map((hour) => (
+            <span key={hour}>{hour}</span>
+          ))}
+        </span>
+      )}
       <span>{copy.chapters[index]}</span>
+    </div>
+  );
+}
+
+// The morning's three sample rings, drawn from 12 o'clock. The offset of each arc (pathLength 100) is 100 minus
+// the share it shows: Recovery 82 %, Sleep 91 %, Strain 12.4 of the 0–21 scale (59 %). Labels and values are the
+// page's own, `scores`.
+const nightHours = ['23:38', '03:00'] as const;
+const rings = [
+  ['recovery', 18],
+  ['sleep', 9],
+  ['strain', 41],
+] as const;
+
+function MorningRings({ copy: c }: Content) {
+  return (
+    <div className="dl-rings">
+      {rings.map(([id, offset]) => (
+        <div key={id} className={'dl-ring dl-ring-' + id}>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <g transform="rotate(-90 50 50)">
+              <circle className="dl-ring-track" cx="50" cy="50" r="42" />
+              <circle
+                className="dl-ring-arc"
+                cx="50"
+                cy="50"
+                r="42"
+                pathLength="100"
+                strokeDasharray="100"
+                strokeDashoffset={offset}
+              />
+            </g>
+          </svg>
+          <div className="dl-ring-text">
+            <span>{c.scores[id][0]}</span>
+            <b>{c.scores[id][1]}</b>
+          </div>
+        </div>
+      ))}
+      <small>{c.sample}</small>
     </div>
   );
 }
@@ -164,10 +229,15 @@ function Scores({ copy: c }: Content) {
   const scores = Object.keys(c.scores) as (keyof typeof c.scores)[];
   return (
     <section id="how" className="dl-how">
-      <div className="dl-morning">
-        <Chapter index={0} copy={c} />
-        <h2>{c.how}</h2>
-        <p>{c.howBody}</p>
+      <div className="dl-runner">
+        <div className="dl-morning">
+          <div className="dl-sky" aria-hidden="true" />
+          <div className="dl-glow" aria-hidden="true" />
+          <Chapter index={0} copy={c} hours={nightHours} />
+          <h2>{c.how}</h2>
+          <p>{c.howBody}</p>
+          <MorningRings copy={c} />
+        </div>
       </div>
       <fieldset id="scores">
         <legend>{c.choose}</legend>
@@ -210,12 +280,18 @@ function Day({ copy: c }: Content) {
           <Chapter copy={c} index={1} />
           <h2>{c.journal}</h2>
           <p>{c.patterns}</p>
-          <div className="dl-log">
-            <span>{c.log[1]}</span>
-            <b>{c.log[2]}</b>
-            <Icon name="check" />
-            {c.log[3]}
-          </div>
+          <figure className="dl-log">
+            {c.groups.map((group) => (
+              <div key={group} className="dl-days">
+                <span>{group}</span>
+                {Array.from({ length: 5 }, (_, i) => (
+                  <i key={i} aria-hidden="true" />
+                ))}
+                <b>{c.days}</b>
+              </div>
+            ))}
+            <figcaption>{c.compare}</figcaption>
+          </figure>
         </div>
       </section>
       <section id="workout" className="dl-lift">
@@ -229,6 +305,18 @@ function Day({ copy: c }: Content) {
           <Chapter copy={c} index={2} />
           <h2>{c.strength}</h2>
           <p>{c.lift}</p>
+          <figure className="dl-effort">
+            <figcaption>
+              {c.after} <b>{c.scores.strain[1]}</b>
+            </figcaption>
+            <div className="dl-scale" aria-hidden="true">
+              <span />
+              <i />
+            </div>
+            <div className="dl-axis">
+              0 <b>{c.target}</b> 21
+            </div>
+          </figure>
         </div>
       </section>
       <section id="night" className="dl-night">
@@ -276,13 +364,54 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
         </div>
         <div className="dl-stage">
           <Photo id="dawn" alt={c.dawn} sizes="100vw" />
-          <figure className="dl-device">
-            <Photo
-              id="today-pro"
-              alt={c.todayAlt}
-              sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(173px, min(21vw, 33svh), 312px)"
-            />
-            <figcaption>{c.previewCaption}</figcaption>
+          <div className="dl-rail">
+            <div className="dl-pin">
+              <figure className="dl-device">
+                <div className="dl-layers" aria-hidden="true">
+                  <div className="dl-window">
+                    <div className="dl-sheet" />
+                  </div>
+                  <div className="dl-offset">
+                    <div className="dl-card" />
+                  </div>
+                </div>
+                <Photo
+                  id="today-pro"
+                  alt={c.todayAlt}
+                  sizes="(max-width: 759px) clamp(244px, 71vw, 300px), clamp(173px, min(21vw, 33svh), 312px)"
+                />
+                <figcaption>{c.previewCaption}</figcaption>
+              </figure>
+              <div className="dl-face" aria-hidden="true">
+                <div className="dl-axis">
+                  <b>{c.scores.sleep[0]}</b>
+                  {c.bedBy}
+                </div>
+                <div>
+                  <strong>91</strong> <b>%</b> {c.duration}
+                </div>
+                <SleepChart copy={c} />
+              </div>
+            </div>
+          </div>
+          <figure className="dl-callout">
+            <figcaption>
+              <strong>{c.share}</strong> {c.need}
+            </figcaption>
+            <div>
+              <dl className="dl-times">
+                <div>
+                  <dt>{c.scores.sleep[0]}</dt>
+                  <dd>{c.duration}</dd>
+                </div>
+                <div>
+                  <dt>{c.needLabel}</dt>
+                  <dd>{c.needed}</dd>
+                </div>
+              </dl>
+              <div className="dl-balance" aria-hidden="true" />
+              <em>{c.shortfall}</em>
+            </div>
           </figure>
         </div>
         <nav className="dl-track" aria-label={c.track}>
@@ -361,7 +490,7 @@ export function Landing({ locale = 'en' }: { locale?: Locale } = {}) {
           <h2>{c.invitation}</h2>
           <p>{beta.label}</p>
           <p>{beta.lead}</p>
-          <Button href={ownPath(locale, '/beta')} arrow>
+          <Button href={beta.href} arrow>
             {beta.card}
           </Button>
         </div>

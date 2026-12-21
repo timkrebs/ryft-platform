@@ -25,7 +25,7 @@ const versions = (doc: 'privacy' | 'terms') =>
 
 const pages: [path: string, lang: 'en' | 'de', cache: string][] = [
   ['/', 'en', PAGES],
-  ...['/beta', '/faq', '/science', '/open', '/support', '/impressum', '/licenses', '/terms'].map(
+  ...['/about', '/beta', '/faq', '/science', '/open', '/support', '/impressum', '/licenses', '/terms'].map(
     (path): [string, 'en', string] => [path, 'en', PAGES],
   ),
   // /privacy shows the text in force: revalidated; the app-link fallbacks are never stored.
@@ -61,6 +61,8 @@ const redirects: [from: string, to: string][] = [
   ['/preview/privacy/' + versions('privacy')[0], '/privacy/' + versions('privacy')[0]],
   ['/preview/parts', '/parts'],
   ['/preview/de', '/de'],
+  ['/preview/about', '/about'],
+  ['/preview/de/about', '/de/about'],
   ['/preview/de/beta', '/de/beta'],
   // Bare /de is a page now (its former 301 to / is gone); /de/<other> stays a 301 to English.
   ['/de/', '/de'],

@@ -15,7 +15,7 @@ import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
 import { PICTURES } from '../src/components/direction/Picture';
 import { localePath, ownPath } from '../src/lib/i18n';
-import { BETA_OPEN } from '../src/lib/site';
+import { BETA_OPEN, WAITLIST_OPEN } from '../src/lib/site';
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 describe('the app pictures', () => {
@@ -95,6 +95,24 @@ describe('Direction studio', () => {
       if (d.prop === 'color') expect(d.value).toMatch(/^var\(--direction-(carbon|pure|muted)\)$/);
     });
   });
+  // direction-device.test.ts covers the pin, timeline guards and animated properties.
+  it('loads the phone stylesheet once on the shared home and leaves the next stage independent', () => {
+    const home = ['Home', 'Landing']
+      .map((file) => read('src/components/direction/' + file + '.tsx'))
+      .join('\n');
+    expect(home.match(/import ['"][^'"]*direction-device\.css['"]/g)).toHaveLength(1);
+    const css = parse(read('src/styles/direction-device.css'));
+    css.walkRules((rule) => {
+      expect(rule.selector).not.toMatch(/\.dl-(?:runner|morning)\b|#how\b/);
+    });
+    css.walkDecls((decl) => {
+      expect(decl.value).not.toMatch(/#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/i);
+      if (decl.prop === 'letter-spacing') expect(decl.value).toContain('var(--direction-type-');
+      expect(decl.prop).not.toMatch(/^(?:-webkit-)?transition(?:-|$)/);
+      if (/^(?:-webkit-)?animation(?:-|$)/.test(decl.prop)) expect(decl.value).not.toContain('infinite');
+    });
+  });
+
   it('tracks the science model and its neutral target band', () => {
     const scoring = read('../docs/SCORING.md');
     expect(scoring.match(/ModelVersion = "([^"]+)"/)![1]).toBe(
@@ -152,7 +170,8 @@ describe('Direction studio', () => {
       for (const anchor of ['scores', 'how', 'beta']) expect(html).toContain('id="' + anchor + '"');
       for (const term of english
         ? [
-            '7h 32m of the 8h 17m',
+            '7h 32m',
+            '8h 17m',
             '91% of your sleep need',
             '7 nights with HRV',
             '7 days with a measured resting heart rate',
@@ -166,16 +185,29 @@ describe('Direction studio', () => {
             '7 Nächte mit HRV',
             '7 Tage mit gemessenem Ruhepuls',
             'Heute mit Koffein?',
-            'je fünf Tage mit und ohne Koffein',
+            'mindestens fünf Tage mit und fünf ohne Koffein',
           ])
         expect(text).toContain(term);
+      const journal = html.split('id="journal"')[1]!.split('id="workout"')[0]!;
+      expect(journal.match(/class="dl-days"/g)).toHaveLength(2);
+      for (const row of journal.split('class="dl-days"').slice(1)) {
+        expect(row.split('</div>')[0]!.match(/<i /g)).toHaveLength(5);
+      }
+      expect(journal).toContain(english ? 'next morning' : 'nächsten Morgen');
+      expect(journal).toContain(english ? 'averages the Recovery scores' : 'Mittelwert der Erholungswerte');
+      expect(journal).toContain(english ? 'can’t tell you the cause' : 'erklärt noch nicht die Ursache');
+      const workout = html.split('id="workout"')[1]!.split('id="night"')[0]!;
+      expect(workout).toContain(english ? 'after your run and lifts' : 'nach Lauf und Krafttraining');
+      expect(workout).toContain(english ? 'rest timer' : 'Pausentimer');
+      expect(workout).toContain(english ? '12.4' : '12,4');
+      expect(workout).toContain(english ? '12.2–16.2' : '12,2–16,2');
       expect(text).not.toMatch(/Readiness|Fuel|Strain\s*\d+%/);
       for (const term of [
         '82%',
         'HRV',
         '68 ms',
         english ? '0–21' : '0 bis 21',
-        english ? '12.2–16.2' : '12,2 bis 16,2',
+        english ? '12.2–16.2' : '12,2–16,2',
       ])
         expect(text).toContain(term);
       expect(html.match(/type="radio"/g)).toHaveLength(3);
@@ -183,7 +215,7 @@ describe('Direction studio', () => {
       expect(html).not.toMatch(/<(?:form|script|style|button)\b|\sstyle=/);
       for (const score of ['recovery', 'strain', 'sleep'])
         expect(html).toContain('href="/science#' + score + '"');
-      expect(html).toContain('href="' + ownPath(locale, '/beta') + '"');
+      expect(html).toContain('href="' + ownPath(locale, WAITLIST_OPEN ? '/beta#waitlist' : '/beta') + '"');
       expect(html).toContain('href="' + localePath(locale, '/privacy') + '"');
 
       expect(text).toContain(english ? 'missing signal' : 'Fehlt ein Signal');
