@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Screenshots of the morning stage for the pull request (web D33): a deliverable, not a guard, so CI skips it.
-// Each file is named locale-size-scheme-step, for example en-desktop-light-045.png, de-phone-dark-end.png and
-// en-desktop-reduced-stage.png. They are viewport shots, not full pages.
+// Each file is named locale-size-step, for example en-desktop-050.jpg, de-phone-top.jpg and
+// en-desktop-reduced-stage.jpg: viewport shots at p = 0, 25, 50, 75 and 100 %, the top of the page, the page's
+// end, and the static stage with reduced motion. The Direction palette has no dark scheme, so there is one set.
 test.skip(!!process.env.CI, 'A deliverable for the pull request, not a guard.');
 test.skip(({ browserName }) => browserName !== 'chromium', 'Scroll timelines: Chromium.');
 test.skip(({ isMobile }) => isMobile, 'Viewports are set explicitly.');
@@ -11,7 +12,7 @@ const sizes = {
   desktop: { width: 1440, height: 900 },
   phone: { width: 390, height: 844 },
 } as const;
-const steps = [0, 15, 30, 45, 60, 80, 100];
+const steps = [0, 25, 50, 75, 100];
 const pad = (n: number) => String(n).padStart(3, '0');
 
 async function open(page: Page, path: string, size: keyof typeof sizes) {
@@ -34,39 +35,36 @@ const runnerBox = (page: Page) =>
     return { top: rect.top + window.scrollY, height: rect.height, view: window.innerHeight };
   });
 
+const shoot = (page: Page, path: string) => page.screenshot({ path, type: 'jpeg', quality: 82 });
+
 for (const locale of ['en', 'de'] as const) {
   const path = locale === 'en' ? '/' : '/de';
   for (const size of Object.keys(sizes) as (keyof typeof sizes)[]) {
-    for (const scheme of ['light', 'dark'] as const) {
-      test(`${locale} ${size} ${scheme}, motion on`, async ({ page }, info) => {
-        await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'no-preference' });
-        await open(page, path, size);
-        const shot = (name: string) =>
-          page.screenshot({ path: info.outputPath(`${locale}-${size}-${scheme}-${name}.png`) });
-        await jump(page, 0);
-        await shot('top');
-        const { top, height, view } = await runnerBox(page);
-        for (const step of steps) {
-          await jump(page, top + (step / 100) * (height - view));
-          await shot(pad(step));
-        }
-        await jump(page, 'end');
-        await shot('end');
-      });
-    }
-
-    test(`${locale} ${size}, reduced motion`, async ({ page }, info) => {
-      await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    test(`${locale} ${size}, motion on`, async ({ page }, info) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await open(page, path, size);
-      const shot = (name: string) =>
-        page.screenshot({ path: info.outputPath(`${locale}-${size}-reduced-${name}.png`) });
+      const shot = (name: string) => shoot(page, info.outputPath(`${locale}-${size}-${name}.jpg`));
       await jump(page, 0);
       await shot('top');
+      const { top, height, view } = await runnerBox(page);
+      // The screen before the pin engages: the stage's top edge halfway up the screen.
+      await jump(page, top - view / 2);
+      await shot('entry');
+      for (const step of steps) {
+        await jump(page, top + (step / 100) * (height - view));
+        await shot(pad(step));
+      }
+      await jump(page, 'end');
+      await shot('end');
+    });
+
+    test(`${locale} ${size}, reduced motion`, async ({ page }, info) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await open(page, path, size);
+      const shot = (name: string) => shoot(page, info.outputPath(`${locale}-${size}-reduced-${name}.jpg`));
       const { top } = await runnerBox(page);
       await jump(page, top - 96);
       await shot('stage');
-      await jump(page, 'end');
-      await shot('end');
     });
   }
 }

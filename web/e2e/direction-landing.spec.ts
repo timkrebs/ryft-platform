@@ -167,16 +167,17 @@ const runnerBox = (page: Page) =>
     return { top: rect.top + window.scrollY, height: rect.height, view: window.innerHeight };
   });
 
-/** Scrolls to a point of the stage (0 to 1), jumping (html is smooth) and waiting two frames. */
+/** Jump past smooth scrolling and wait two frames for scroll-linked styles. */
+async function scrollToY(page: Page, y: number) {
+  await page.evaluate(async (top) => {
+    window.scrollTo({ top, behavior: 'instant' });
+    for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
+  }, y);
+}
+
 async function scrollToStage(page: Page, p: number) {
   const { top, height, view } = await runnerBox(page);
-  await page.evaluate(
-    async (y) => {
-      window.scrollTo({ top: y, behavior: 'instant' });
-      for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
-    },
-    top + p * (height - view),
-  );
+  await scrollToY(page, top + p * (height - view));
 }
 
 /** The first Tab stops from the top of the page, as tag, link or id, and text. */
@@ -198,7 +199,27 @@ async function focusOrder(page: Page, path: string, reducedMotion: 'reduce' | 'n
 
 const stageState = (page: Page) =>
   page.evaluate(() => {
+    const morning = document.querySelector('.dl-morning')!;
     const opacity = (css: string) => +getComputedStyle(document.querySelector(css)!).opacity;
+    const text = morning.querySelectorAll(
+      'h2, :scope > p, .dl-ring-text span, .dl-ring-text b, .dl-rings > small, ' +
+        '.dl-time > time, .dl-time > span:not(.dl-hours), .dl-hours > span',
+    );
+    const ink = [...text].map((el) => {
+      let alpha = +getComputedStyle(el).opacity;
+      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+        alpha *= +getComputedStyle(parent).opacity;
+        if (parent === morning) break;
+      }
+      const { top, bottom } = el.getBoundingClientRect();
+      return {
+        tag: el.localName,
+        label: el.textContent,
+        rgb: getComputedStyle(el).color.match(/\d+/g)!.map(Number),
+        opacity: alpha,
+        inView: top >= 0 && bottom > top && bottom <= window.innerHeight,
+      };
+    });
     const offset = (arc: Element) => parseFloat(getComputedStyle(arc).strokeDashoffset);
     return {
       arcs: [...document.querySelectorAll('.dl-ring-arc')].map(offset),
@@ -207,9 +228,19 @@ const stageState = (page: Page) =>
         ...[...document.querySelectorAll('.dl-hours > span')].map((s) => +getComputedStyle(s).opacity),
       ),
       heading: opacity('.dl-morning h2'),
-      pin: document.querySelector('.dl-morning')!.getBoundingClientRect().top,
+      ink,
+      pin: morning.getBoundingClientRect().top,
     };
   });
+
+// WCAG relative luminance from sRGB channels in the range 0–255.
+function luminance(rgb: number[]) {
+  const [r, g, b] = rgb.map((channel) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 test.describe('the morning stage with scroll-driven motion', () => {
   test.use({ reducedMotion: 'no-preference' });
@@ -224,15 +255,24 @@ test.describe('the morning stage with scroll-driven motion', () => {
         const box = await runnerBox(page);
         expect(box.height).toBeGreaterThan(box.view);
         expect(box.height).toBeLessThanOrEqual(3 * box.view);
+        const filters = () =>
+          page.locator('.dx-nav').evaluate((nav) => ({
+            bar: getComputedStyle(nav).backdropFilter,
+            tint: getComputedStyle(nav, '::before').backdropFilter,
+          }));
         const tops: number[] = [];
         for (const p of [0.2, 0.5, 0.8]) {
           await scrollToStage(page, p);
           tops.push((await stageState(page)).pin);
+          if (p === 0.5) expect(await filters()).toEqual({ bar: 'none', tint: 'none' });
         }
         expect(tops[0]).toBeCloseTo(0, 0);
         expect(tops[1]).toBeCloseTo(tops[0]!, 0);
         expect(tops[2]).toBeCloseTo(tops[0]!, 0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        await scrollToY(page, 0);
+        const { bar, tint } = await filters();
+        expect(width >= 960 ? bar : tint).not.toBe('none');
       });
 
       test(`draws the rings in order and lifts the night ${where}`, async ({ page }) => {
@@ -241,13 +281,15 @@ test.describe('the morning stage with scroll-driven motion', () => {
         const start = await stageState(page);
         for (const offset of start.arcs) expect(offset).toBeCloseTo(100, 0);
         expect(start.sky).toBeCloseTo(1, 1);
-        expect(start.heading).toBeCloseTo(0, 1);
         await scrollToStage(page, 0.5);
         const middle = await stageState(page);
         expect(middle.arcs[0]).toBeCloseTo(finalOffsets[0]!, 0);
-        expect(middle.arcs[1]).toBeGreaterThan(finalOffsets[1]!);
-        expect(middle.arcs[1]).toBeLessThan(100);
-        expect(middle.arcs[2]).toBeCloseTo(100, 0);
+        for (const i of [1, 2]) {
+          expect(middle.arcs[i]).toBeGreaterThan(finalOffsets[i]!);
+          expect(middle.arcs[i]).toBeLessThan(100);
+        }
+        const drawn = (i: number) => (100 - middle.arcs[i]!) / (100 - finalOffsets[i]!);
+        expect(drawn(1)).toBeGreaterThan(drawn(2));
         await scrollToStage(page, 1);
         const end = await stageState(page);
         end.arcs.forEach((offset, i) => expect(offset).toBeCloseTo(finalOffsets[i]!, 0));
@@ -256,15 +298,29 @@ test.describe('the morning stage with scroll-driven motion', () => {
         expect(end.pin).toBeCloseTo(0, 0);
       });
 
-      test(`shows dark text only over a light sky and light text only over a dark one ${where}`, async ({
-        page,
-      }) => {
+      test(`keeps the stage text legible as the sky fades ${where}`, async ({ page }) => {
         await openStage(page, path, width, height);
+        const carbon = [21, 21, 21];
+        const cloud = [242, 242, 244];
         for (let step = 0; step <= 40; step++) {
-          await scrollToStage(page, step / 40);
-          const { heading, hours, sky } = await stageState(page);
-          if (heading > 0.05) expect(sky, `p = ${step / 40}`).toBeLessThan(0.15);
-          if (hours > 0.5) expect(sky, `p = ${step / 40}`).toBeGreaterThan(0.6);
+          const p = step / 40;
+          await scrollToStage(page, p);
+          const { ink, hours, sky } = await stageState(page);
+          if (step === 0) {
+            for (const tag of ['h2', 'p']) {
+              const copy = ink.find((el) => el.tag === tag);
+              expect(copy, tag).toMatchObject({ opacity: 1, inView: true });
+            }
+          }
+          // The glow only appears behind dark ink, where it increases contrast.
+          const bg = luminance(carbon.map((c, i) => sky * c + (1 - sky) * cloud[i]!));
+          for (const { label, rgb, opacity } of ink) {
+            if (opacity < 0.5) continue;
+            const fg = luminance(rgb);
+            const contrast = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+            expect(contrast, `${label} at p = ${p}`).toBeGreaterThanOrEqual(4.5);
+          }
+          if (hours > 0.5) expect(sky, `p = ${p}`).toBeGreaterThan(0.6);
         }
       });
     }

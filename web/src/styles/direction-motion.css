@@ -268,27 +268,54 @@
        go (the sky is the page's Cloud, so the score selector below follows with no band).
 
          window      what moves
-         15 - 75 %   the night layer (Carbon) fades out over Cloud
-         0 - 100 %   a soft light rises at the horizon (to 45 %) and is gone again at p = 1
-         0 - 25 %    23:38 (light text, decorative copy), fading out from 15 %
-         20 - 44 %   03:00 (light text, decorative copy), gone while the sky is still dark
-         55 - 100 %  07:10, the real chapter time (dark text), fades in
-         15 - 45 %   the Recovery ring draws (82 %)
-         35 - 65 %   the Sleep ring draws (91 %)
-         55 - 85 %   the Strain ring draws (12.4 of 21)
-         60 - 85 %   the heading, the body, the ring labels and the caption fade in (dark on light)
+         20 - 80 %   the night layer (Carbon) fades out over Cloud
+         48 - 100 %  the horizon light rises after the ink flips, peaking 45 % into its window
+          0 - 30 %   23:38 fades out from 15 %
+         14 - 44 %   03:00 appears and leaves while the sky is still dark
+             47.5 %  the sky steps as the ink turns Carbon, with heading and body visible throughout
+         48 - 78 %   07:10 and the chapter word fade in together
+         10 - 50 %   the Recovery ring draws (82 %)
+         25 - 65 %   the Sleep ring draws (91 %)
+         40 - 80 %   the Strain ring draws (12.4 of 21)
+         10 - 25 %   the sample caption rises with the Recovery label
+         25 - 40 %   the Sleep label rises
+         40 - 55 %   the Strain label rises
+         80 - 100 %  the finished morning holds as the glow fades
 
-       Runner: 260svh from 760px wide, 200svh below (the pin is 100svh, so p runs over 160svh / 100svh of
-       scrolling). Only opacity, transform and stroke-dashoffset move. Anywhere else (reduced motion, no scroll
-       timelines, a viewport under 520px high) none of this applies: no pin, no extra height, and the stage's
-       static final state in direction-landing.css. #how's scroll margin is negative so the "Morning" link of
-       the chapter track lands on the finished morning (p = 1), not on 23:38. */
+       The runner is 170svh from 760px wide and 140svh below, giving the 100svh pin 70svh or 40svh of travel.
+       Linear timing keeps a steep ease from turning one wheel notch into most of a scroll-linked beat.
+       With reduced motion, no scroll timelines or a viewport under 520px high, direction-landing.css supplies
+       the static final state without a pin or extra height. The negative scroll margin on #how lands the
+       chapter track's "Morning" link on the finished morning (p = 1). */
+    /* For 4.5:1 over Carbon at opacity s on Cloud, Pure needs luminance ≤ 0.183 (s ≳ 0.558) and Carbon
+       needs ≥ 0.209 (s ≲ 0.525). Jumping from 0.565 to 0.515 gives each ink about 4.6:1 on its side. */
     @keyframes dl-sky {
       from {
         opacity: 1;
       }
+      45.8% {
+        opacity: 0.565;
+        animation-timing-function: step-start;
+      }
+      45.81% {
+        opacity: 0.515;
+      }
       to {
         opacity: 0;
+      }
+    }
+    /* A continuous fade would give both inks just 4.27:1 at the crossover. Step the ink and sky together
+       45.8 % into their shared 20–80 % range (p ≈ 47.5 %) to skip that gap. */
+    @keyframes dl-ink {
+      from {
+        color: var(--direction-pure);
+      }
+      45.8% {
+        color: var(--direction-pure);
+        animation-timing-function: step-start;
+      }
+      to {
+        color: var(--direction-carbon);
       }
     }
     @keyframes dl-glow {
@@ -304,7 +331,7 @@
     }
     @keyframes dl-hour-night {
       from,
-      60% {
+      50% {
         opacity: 1;
       }
       to {
@@ -316,8 +343,8 @@
       to {
         opacity: 0;
       }
-      20%,
-      70% {
+      25%,
+      65% {
         opacity: 1;
       }
     }
@@ -342,15 +369,29 @@
       }
     }
     @media (min-height: 520px) {
+      /* While pinned, only the changing sky sits under the bar, so skip the live blur and keep the tint.
+         Before and after the pin, the glass blurs content as it slides under the bar. */
+      .dl-page {
+        timeline-scope: --dl-stage;
+      }
+      @keyframes dl-glass {
+        from,
+        to {
+          -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+        }
+      }
+      .dl-page .dx-nav:not(:focus-within),
+      .dl-page .dx-nav:not(:focus-within)::before {
+        animation: dl-glass 1s linear;
+        animation-timeline: --dl-stage;
+        animation-range: contain 0% contain 100%;
+      }
+
       .dl-main > .dl-how {
-        --dl-run: 200svh;
+        --dl-run: 140svh;
         margin-top: 0;
         scroll-margin-top: calc(-1 * (var(--dl-run) - 100svh + var(--dl-nav-height) + 16px));
-      }
-      @media (min-width: 760px) {
-        .dl-main > .dl-how {
-          --dl-run: 260svh;
-        }
       }
       .dl-runner {
         height: var(--dl-run);
@@ -364,14 +405,10 @@
         isolation: isolate;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
+        align-items: start;
         align-content: safe center;
         height: 100svh;
-        padding: calc(var(--dl-nav-height) + 16px) var(--dl-gutter) clamp(16px, 4svh, 48px);
-      }
-      @media (min-width: 760px) {
-        .dl-runner > .dl-morning {
-          grid-template-columns: 48% 44%;
-        }
+        padding: calc(var(--dl-nav-height) + 16px) var(--dl-gutter) clamp(32px, 14svh, 144px);
       }
       .dl-morning > :is(.dl-sky, .dl-glow) {
         display: block;
@@ -394,8 +431,8 @@
           transparent
         );
       }
-      .dl-morning .dl-time {
-        margin-bottom: clamp(12px, 3svh, 32px);
+      .dl-runner > .dl-morning .dl-time {
+        margin-bottom: clamp(12px, 2.5svh, 28px);
       }
       .dl-morning .dl-hours {
         display: grid;
@@ -405,14 +442,53 @@
       .dl-morning .dl-hours > span {
         grid-area: 1/1;
       }
-      .dl-morning .dl-rings {
-        margin-top: clamp(16px, 4svh, 40px);
+      .dl-runner > .dl-morning h2 + p {
+        margin-top: 0.8em;
+      }
+      .dl-runner > .dl-morning > .dl-rings {
+        margin-top: clamp(16px, 3svh, 32px);
       }
       .dl-morning .dl-ring svg {
         width: min(100%, 150px, 17svh);
       }
+      .dl-morning .dl-ring-track {
+        stroke: color-mix(in srgb, currentColor 14%, transparent);
+      }
+      @media (min-width: 760px) {
+        .dl-main > .dl-how {
+          --dl-run: 170svh;
+        }
+        .dl-runner > .dl-morning {
+          grid-template-columns: 48% 44%;
+          /* The two 1fr rows centre the text. The rings span the bottom flexible row, so only it takes
+             their extra height (CSS Grid §12.5, step 4). The heading and body keep their own heights. */
+          grid-template-rows: 1fr auto auto auto 1fr;
+        }
+        .dl-runner > .dl-morning .dl-time {
+          grid-column: 1/-1;
+          grid-row: 2;
+        }
+        .dl-runner > .dl-morning h2 {
+          grid-column: 1;
+          grid-row: 3;
+        }
+        .dl-runner > .dl-morning > p {
+          grid-column: 1;
+          grid-row: 4;
+          align-self: start;
+        }
+        .dl-runner > .dl-morning > .dl-rings {
+          grid-column: 2;
+          grid-row: 3 / span 3;
+          align-self: start;
+          margin-top: 0;
+        }
+      }
       /* Short screens (a 320 x 568 phone) keep the whole stage in the pin with a little less type. */
       @media (max-width: 759px) and (max-height: 640px) {
+        .dl-runner > .dl-morning {
+          padding-bottom: clamp(16px, 4svh, 48px);
+        }
         .dl-main .dl-morning h2 {
           font-size: calc(var(--direction-type-h2-size-mobile) * 0.85);
         }
@@ -421,55 +497,63 @@
         }
       }
 
-      .dl-morning .dl-sky:not(:focus-within) {
-        animation: dl-sky 1s ease-in-out both;
+      .dl-runner > .dl-morning:not(:focus-within) {
+        animation: dl-ink 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 15% contain 75%;
+        animation-range: contain 20% contain 80%;
+      }
+      .dl-morning .dl-sky:not(:focus-within) {
+        animation: dl-sky 1s linear both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 20% contain 80%;
       }
       .dl-morning .dl-glow:not(:focus-within) {
-        animation: dl-glow 1s ease-in-out both;
+        animation: dl-glow 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 0% contain 100%;
+        animation-range: contain 48% contain 100%;
       }
       .dl-morning .dl-hours > span:first-child:not(:focus-within) {
         animation: dl-hour-night 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 0% contain 25%;
+        animation-range: contain 0% contain 30%;
       }
       .dl-morning .dl-hours > span:last-child:not(:focus-within) {
         animation: dl-hour-small 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 20% contain 44%;
+        animation-range: contain 14% contain 44%;
       }
-      .dl-morning .dl-time > time:not(:focus-within) {
+      .dl-morning .dl-time > time:not(:focus-within),
+      .dl-morning .dl-time > span:not(.dl-hours):not(:focus-within) {
         animation: dl-hour-morning 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 55% contain 100%;
+        animation-range: contain 48% contain 78%;
       }
       .dl-ring-recovery {
-        --dl-from: 15%;
-        --dl-to: 45%;
+        --dl-from: 10%;
+        --dl-to: 50%;
       }
       .dl-ring-sleep {
-        --dl-from: 35%;
+        --dl-from: 25%;
         --dl-to: 65%;
       }
       .dl-ring-strain {
-        --dl-from: 55%;
-        --dl-to: 85%;
+        --dl-from: 40%;
+        --dl-to: 80%;
       }
       .dl-ring .dl-ring-arc:not(:focus-within) {
-        animation: dl-ring 1s var(--dx-ease-move) both;
+        animation: dl-ring 1s linear both;
         animation-timeline: --dl-stage;
         animation-range: contain var(--dl-from) contain var(--dl-to);
       }
-      .dl-morning > :is(h2, p):not(:focus-within),
-      .dl-morning .dl-time > span:not(.dl-hours):not(:focus-within),
-      .dl-morning .dl-ring-text:not(:focus-within),
-      .dl-morning .dl-rings > small:not(:focus-within) {
-        animation: dl-copy 1s var(--dx-ease-move) both;
+      .dl-morning .dl-ring-text:not(:focus-within) {
+        animation: dl-copy 1s linear both;
         animation-timeline: --dl-stage;
-        animation-range: contain 60% contain 85%;
+        animation-range: contain var(--dl-from) contain calc(var(--dl-from) + 15%);
+      }
+      .dl-morning .dl-rings > small:not(:focus-within) {
+        animation: dl-copy 1s linear both;
+        animation-timeline: --dl-stage;
+        animation-range: contain 10% contain 25%;
       }
     }
   }

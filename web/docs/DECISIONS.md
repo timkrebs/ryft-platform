@@ -1061,6 +1061,26 @@ The homes get one pinned scroll moment, night into morning, at the top of `#how`
 4. *Light text only over the night, dark text only over the light*, tested both ways in
    `e2e/direction-landing.spec.ts`; the light at the horizon is white, not the accent.
 
+**Tightened (2026-12-21, by the lead; the owner's finding after #444: "much too far apart, and not smooth").**
+Plan, shots and measurements in `docs/work/2026-12-21-scroll-moment-tighten/`. Amends points 2 and 4.
+1. *Shorter, and no empty screen.* The runner is 170svh from 760px and 140svh below (p now runs over 70svh / 40svh).
+   The heading and body are on the stage from its first frame; on desktop the time row spans, heading and body
+   stack on the left and the rings sit on the right, one block. The static state is unchanged.
+2. *One ink step instead of a late fade.* The stage's text is Pure over the night and Carbon over the morning and
+   switches in one step at p ≈ 47.5 %. Two fixed inks can't both reach 4.5:1 at one sky (4.27:1 at the crossover),
+   so the sky steps across the gap at the same moment (Carbon at 56.5 % to 51.5 %), and the horizon light starts
+   only after the step. `color` is allowed in the `dl-ink` keyframes only; the e2e test checks every visible text
+   on the stage against the composited sky at every 1/40 of p (≥ 4.5:1).
+3. *Linear, overlapping windows.* Every beat on the stage is linear: the film's ease-move has a slope of about 6 at
+   its start, so on a scroll timeline one wheel notch drew most of a ring. The rings overlap (10–50, 25–65,
+   40–80 %); p 80–100 % holds the finished morning.
+4. *`stroke-dashoffset` stays.* The only CSS-only alternatives that composite (rotating half-ring masks) need new
+   markup per ring; three 150 px arcs cost little paint (the trace in the work folder).
+5. *The bar drops its blur over the stage.* `timeline-scope: --dl-stage` on `.dl-page` lets the bar take the
+   runner's timeline: while the stage is pinned (`contain 0%`–`contain 100%`, only the sky is under the bar) it has
+   no `backdrop-filter` (allowed in `dl-glass` only) and keeps its tint, so its colour does not change. Without
+   `timeline-scope` the bar keeps its glass; the e2e test checks both states.
+
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 
 The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon
