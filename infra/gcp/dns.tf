@@ -54,8 +54,8 @@ locals {
 
   # Label below the domain => target.
   mail_cnames = {
-    "autodiscover" = "autodiscover.outlook.com."
-    # selector1 did not resolve on 2026-11-14 (nor in Route 53's zone). Once it does, one line here.
+    "autodiscover"         = "autodiscover.outlook.com."
+    "selector1._domainkey" = "selector1-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."
     "selector2._domainkey" = "selector2-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."
     "email"                = "email.secureserver.net."
     "lyncdiscover"         = "webdir.online.lync.com."

@@ -1,5 +1,5 @@
 # The Cloud DNS zone carries every record the Route 53 zone held (D214), with the same values and TTLs, plus
-# exactly CAA's pki.goog and Search Console's string. Plan-only, mocked. rrdatas is a list, so the
+# later additions including Microsoft's selector1. Plan-only, mocked. rrdatas is a list, so the
 # literals are tolist([...]): a list never equals a tuple.
 mock_provider "google" {
   mock_data "google_logging_sink" {
@@ -144,9 +144,11 @@ run "microsoft_365_mail" {
 
   assert {
     condition = (
-      length(google_dns_record_set.mail_cname) == 6 &&
+      length(google_dns_record_set.mail_cname) == 7 &&
       alltrue([for r in google_dns_record_set.mail_cname : r.type == "CNAME"]) &&
       google_dns_record_set.mail_cname["autodiscover"].rrdatas == tolist(["autodiscover.outlook.com."]) &&
+      google_dns_record_set.mail_cname["selector1._domainkey"].name == "selector1._domainkey.ryftlab.de." &&
+      google_dns_record_set.mail_cname["selector1._domainkey"].rrdatas == tolist(["selector1-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."]) &&
       google_dns_record_set.mail_cname["selector2._domainkey"].name == "selector2._domainkey.ryftlab.de." &&
       google_dns_record_set.mail_cname["selector2._domainkey"].rrdatas == tolist(["selector2-ryftlab-de._domainkey.netorgft21311797.d-v1.dkim.mail.microsoft."]) &&
       google_dns_record_set.mail_cname["email"].rrdatas == tolist(["email.secureserver.net."]) &&
@@ -154,12 +156,7 @@ run "microsoft_365_mail" {
       google_dns_record_set.mail_cname["sip"].rrdatas == tolist(["sipdir.online.lync.com."]) &&
       google_dns_record_set.mail_cname["msoid"].rrdatas == tolist(["clientconfig.microsoftonline-p.net."])
     )
-    error_message = "the six CNAMEs as GoDaddy shows them"
-  }
-
-  assert {
-    condition     = !contains(keys(google_dns_record_set.mail_cname), "selector1._domainkey")
-    error_message = "selector1 is not published until it resolves"
+    error_message = "the seven mail CNAMEs must include both Microsoft DKIM selectors"
   }
 
   assert {
