@@ -4811,6 +4811,26 @@ gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
 
 Use `-user` only for a local run. A local scoped run can print the date and count of each group.
 
+## Recovery stuck low (RL D.2)
+
+Run [low_recovery_counts.sql](../scripts/sql/low_recovery_counts.sql) in the Supabase SQL editor.
+The read-only query returns counts by date only (class 8). It excludes deleted accounts and the smoke
+account. No account identifiers or individual scores leave the query.
+
+| Column | Meaning |
+| --- | --- |
+| `day` | One of the last 28 dates through `current_date`, using each account's local score date. |
+| `scored` | Accounts with Recovery of at least 1 that day. A missing or zero score never counts. |
+| `low_5_of_7` | Accounts with Recovery of 1–33 on at least five of the seven calendar days ending that day, including days still calibrating. |
+| `never_left_low` | Accounts with at least seven calibrated scored days in their entire history through that date, all of them below 34. |
+
+For the last column, count days out of calibration and days marked `no_hrv` or `no_rhr`. Waiting alone
+cannot fill those gaps. Both low counts can include an account with no score on the report date.
+
+If `never_left_low` is non-zero, investigate with the owner. For an account identified separately, run
+`scripts/user.sh <id>` and check how its nights were scored, including missing signals and the baselines
+behind each low score. Scoring constants require the owner's approval.
+
 ## Rescoring
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:

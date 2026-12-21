@@ -1119,6 +1119,21 @@ the fields are found by `baseline_hrv_days IS NULL`, not by their version.
 the Today screen has the reason within a pass of the deploy. Older days keep `null` until a rescore (`OPERATIONS.md` → Rescoring)
 (optional; it moves no stored number, it fills the three fields).
 
+## A score that stays low (RL D.1)
+
+`TestLowBandPersonas` scores 60 nights each for three people at their own usual values, with day-to-day
+variation. A has low HRV (around 20 ms). B has only sleep and resting HR. C usually sleeps from 02:00
+to 10:00. B stays calibrating by design because the source supplies no HRV (`no_hrv` after seven nights).
+For B the test starts counting once the resting-HR baseline has seven readings. For A and C it starts
+when calibration ends.
+
+Every day counted must have a Recovery. At most 10% may be low (1–33), with fewer than five low days
+in any seven consecutive days. HRV, resting HR and breathing rate are compared with personal baselines,
+so a usual reading scores near 50 even when the absolute HRV is low. With a normal night's sleep, several
+signals generally have to move about one standard deviation in the adverse direction together to reach red.
+The 10% limit allows for occasional noise. The seven-day check catches a bad week even when the overall
+share is small.
+
 ## Nutrition-to-Recovery
 
 N2R 1.2.0 combines food quality, CGM impact, fuel adequacy and penalties based on dose and timing.
