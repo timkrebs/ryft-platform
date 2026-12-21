@@ -1043,6 +1043,24 @@ after applying the live German link rules. The shared footer continues to link t
 the shell is next touched (#420 changes the shell). The licences page keeps the Satoshi and photograph lines
 until the switch, when the owner decides whether to remove them.
 
+**Settled for the scroll moment (2026-12-21, by the lead; the owner's "ja" to the head architect's proposal).**
+The homes get one pinned scroll moment, night into morning, at the top of `#how` (`.dl-runner` with the sticky
+`.dl-morning`; plan in `docs/work/2026-12-21-scroll-moment/`).
+1. *CSS scroll timelines, not a script.* The brief asked for a small client component with one
+   `requestAnimationFrame` loop; the site runs no script on any public page (D2, D20, `script-src 'none'`, the
+   postbuild's check), and opening the marketing CSP for motion is the owner's call, not a side effect. A view
+   timeline on the runner drives every beat as an `animation-range` window of `contain 0%`–`contain 100%`, as the
+   rest of the Direction motion does; the browser runs it off the main thread.
+2. *Only opacity, transform and `stroke-dashoffset` move* (the last one only in `dl-` keyframes, for the rings, as
+   step 5 named it). The pin, the runner's height (260svh from 760px, 200svh below) and `#how`'s negative scroll
+   margin (so the chapter track's "Morning" lands on the finished morning) sit inside both guards. Anywhere else
+   (reduced motion, no scroll timelines, a screen under 520px high) the page is the static final state: today's
+   text plus the three rings drawn to the sample values, no pin, no extra height.
+3. *No new words or numbers.* 23:38 and 03:00 come from the sleep chart's axis, the rings from the score panels
+   (Recovery 82 %, Sleep 91 %, Strain 12.4 of 21) under the page's "Sample data".
+4. *Light text only over the night, dark text only over the light*, tested both ways in
+   `e2e/direction-landing.spec.ts`; the light at the horizon is white, not the accent.
+
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 
 The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon

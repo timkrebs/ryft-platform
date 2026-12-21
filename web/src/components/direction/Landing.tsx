@@ -150,12 +150,69 @@ const chapters = [
   ['night', '23:38'],
 ] as const;
 
-function Chapter({ copy, index }: { copy: LandingCopy; index: 0 | 1 | 2 | 3 }) {
+// `hours` are decorative copies of times the page already shows (the sleep chart's axis). The morning stage
+// crosses them with the real time while it scrolls; without scroll-driven animation they are not shown.
+function Chapter({
+  copy,
+  index,
+  hours,
+}: {
+  copy: LandingCopy;
+  index: 0 | 1 | 2 | 3;
+  hours?: readonly string[];
+}) {
   const time = chapters[index][1];
   return (
     <div className="dl-time">
       <time dateTime={time}>{time}</time>
+      {hours && (
+        <span className="dl-hours" aria-hidden="true">
+          {hours.map((hour) => (
+            <span key={hour}>{hour}</span>
+          ))}
+        </span>
+      )}
       <span>{copy.chapters[index]}</span>
+    </div>
+  );
+}
+
+// The morning's three sample rings, drawn from 12 o'clock. The offset of each arc (pathLength 100) is 100 minus
+// the share it shows: Recovery 82 %, Sleep 91 %, Strain 12.4 of the 0–21 scale (59 %). Labels and values are the
+// page's own, `scores`.
+const nightHours = ['23:38', '03:00'] as const;
+const rings = [
+  ['recovery', 18],
+  ['sleep', 9],
+  ['strain', 41],
+] as const;
+
+function MorningRings({ copy: c }: Content) {
+  return (
+    <div className="dl-rings">
+      {rings.map(([id, offset]) => (
+        <div key={id} className={'dl-ring dl-ring-' + id}>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <g transform="rotate(-90 50 50)">
+              <circle className="dl-ring-track" cx="50" cy="50" r="42" />
+              <circle
+                className="dl-ring-arc"
+                cx="50"
+                cy="50"
+                r="42"
+                pathLength="100"
+                strokeDasharray="100"
+                strokeDashoffset={offset}
+              />
+            </g>
+          </svg>
+          <div className="dl-ring-text">
+            <span>{c.scores[id][0]}</span>
+            <b>{c.scores[id][1]}</b>
+          </div>
+        </div>
+      ))}
+      <small>{c.sample}</small>
     </div>
   );
 }
@@ -164,10 +221,15 @@ function Scores({ copy: c }: Content) {
   const scores = Object.keys(c.scores) as (keyof typeof c.scores)[];
   return (
     <section id="how" className="dl-how">
-      <div className="dl-morning">
-        <Chapter index={0} copy={c} />
-        <h2>{c.how}</h2>
-        <p>{c.howBody}</p>
+      <div className="dl-runner">
+        <div className="dl-morning">
+          <div className="dl-sky" aria-hidden="true" />
+          <div className="dl-glow" aria-hidden="true" />
+          <Chapter index={0} copy={c} hours={nightHours} />
+          <h2>{c.how}</h2>
+          <p>{c.howBody}</p>
+          <MorningRings copy={c} />
+        </div>
       </div>
       <fieldset id="scores">
         <legend>{c.choose}</legend>
