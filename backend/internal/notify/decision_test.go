@@ -99,7 +99,8 @@ func newDecisionFixture(t *testing.T, hour int) *decisionFixture {
 	})
 	f.secrets = []string{token, device.String(), req, trace, st.recipient.ID.String(), "tester@example.test",
 		"MORNING_SCORE_TITLE", "MORNING_NO_NIGHT_TITLE", "SYNC_STALE_TITLE", "content-available",
-		"No recovery score yet", "82%", "Readiness 78"}
+		"No recovery score yet", "82%", "Readiness 78", Render("MORNING_NO_NIGHT_BODY", nil, "en"),
+		Render("ACTIVITY_SCORED_TITLE", nil, "en"), Render("ACTIVITY_SCORED_BODY", []string{"9"}, "en")}
 	s.St = f.st
 	s.Log = logx.NewCloud(&f.buf, "notify", slog.LevelDebug, "ryft-test")
 	f.respond(ap.Send)
@@ -211,6 +212,9 @@ func TestPushDecisions(t *testing.T) {
 		dropped               string
 	}{
 		{name: "accepted", outcome: "sent", reason: "accepted", apns: []string{"sandbox:200"}, calls: 2, refresh: 1},
+		{name: "noNight", outcome: "sent", reason: "accepted", trigger: morning,
+			setup: func(f *decisionFixture) { f.st.morning = store.Morning{NoNight: true} },
+			apns:  []string{"sandbox:200"}, calls: 1},
 		{name: "absentPushFlag", outcome: "sent", reason: "accepted", trigger: stale, apns: []string{"sandbox:200"}, calls: 1},
 		{name: "unknownFlagDoesNotHoldPush", outcome: "sent", reason: "accepted", trigger: stale,
 			setup: func(f *decisionFixture) { f.st.flags = []model.FeatureFlag{{Key: "unknown.flag", Enabled: false}} },

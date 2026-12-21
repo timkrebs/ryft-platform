@@ -126,6 +126,8 @@ func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.
 }
 
 type alert struct {
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
 	TitleKey  string   `json:"title-loc-key"`
 	TitleArgs []string `json:"title-loc-args"`
 	Key       string   `json:"loc-key"`
@@ -153,7 +155,13 @@ func alertsOf(t *testing.T, ap *fakeAPNs) []alert {
 }
 
 func rendered(a alert, lang string) string {
-	return Render(a.TitleKey, a.TitleArgs, lang) + " | " + Render(a.Key, a.Args, lang)
+	if a.TitleKey != "" {
+		a.Title = Render(a.TitleKey, a.TitleArgs, lang)
+	}
+	if a.Key != "" {
+		a.Body = Render(a.Key, a.Args, lang)
+	}
+	return a.Title + " | " + a.Body
 }
 
 // The five device cases of the morning (D435), on two devices, one English and one German.
@@ -219,7 +227,7 @@ func TestMorningFiveCases(t *testing.T) {
 		if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
 			t.Fatal(err)
 		}
-		if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+		if a := alertsOf(t, ap); len(a) != 2 || a[0].Title != Render("MORNING_NO_NIGHT_TITLE", nil, "en") {
 			t.Fatalf("no second morning alert: %+v", a)
 		}
 		if ap.count(apns.PushBackground) != 2 {
@@ -248,8 +256,12 @@ func TestMorningFiveCases(t *testing.T) {
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		for _, n := range ap2.sent {
-			if strings.Contains(string(n.Payload), "%") || !strings.Contains(string(n.Payload), "MORNING_NO_NIGHT_BODY") {
+		if len(ap2.sent) != 2 {
+			t.Fatalf("want one alert per device, got %d", len(ap2.sent))
+		}
+		for i, n := range ap2.sent {
+			body := Render("MORNING_NO_NIGHT_BODY", nil, tokens[i].Locale)
+			if strings.Contains(string(n.Payload), "%") || !strings.Contains(string(n.Payload), body) {
 				t.Fatalf("never a percentage that is not served: %s", n.Payload)
 			}
 		}

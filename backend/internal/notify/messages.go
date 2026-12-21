@@ -20,6 +20,7 @@ import (
 type Message struct {
 	Category  string
 	Day       string
+	Lang      string // catalog language ("en" or "de"), empty defaults to English
 	TitleKey  string
 	TitleArgs []string
 	BodyKey   string
@@ -28,20 +29,39 @@ type Message struct {
 	Expires   time.Time
 }
 
-// Payload is the APNs body: the alert as localisation keys and arguments, the
-// category (its actions), mutable-content so the app's service extension can
-// attach the ring, and RYFT's own keys.
+// serverText lists the keys missing from build/20261121.090535, build/20261123.142135
+// and testflight-external. iOS would display the raw key on those builds.
+var serverText = map[string]bool{
+	"MORNING_NO_NIGHT_TITLE":   true,
+	"MORNING_NO_NIGHT_BODY":    true,
+	"ACTIVITY_SCORED_TITLE":    true,
+	"ACTIVITY_SCORED_BODY":     true,
+	"COACH_GUARDRAIL_TITLE":    true,
+	"COACH_GUARDRAIL_BODY":     true,
+	"MORNING_SCORE_BODY_BRIEF": true,
+}
+
+// Payload builds the APNs alert one half at a time. The morning ring reads
+// title-loc-args even when the server renders the brief body.
 func (m Message) Payload() []byte {
+	alert := map[string]any{}
+	if serverText[m.TitleKey] {
+		alert["title"] = Render(m.TitleKey, m.TitleArgs, Language(m.Lang))
+	} else {
+		alert["title-loc-key"], alert["title-loc-args"] = m.TitleKey, nonNil(m.TitleArgs)
+	}
+	if serverText[m.BodyKey] {
+		alert["body"] = Render(m.BodyKey, m.BodyArgs, Language(m.Lang))
+	} else {
+		alert["loc-key"], alert["loc-args"] = m.BodyKey, nonNil(m.BodyArgs)
+	}
 	ryft := map[string]string{"category": m.Category, "day": m.Day}
 	if m.URL != "" {
 		ryft["url"] = m.URL
 	}
 	b, _ := json.Marshal(map[string]any{
 		"aps": map[string]any{
-			"alert": map[string]any{
-				"title-loc-key": m.TitleKey, "title-loc-args": nonNil(m.TitleArgs),
-				"loc-key": m.BodyKey, "loc-args": nonNil(m.BodyArgs),
-			},
+			"alert": alert,
 			"sound": "default", "category": m.Category, "thread-id": m.Category, "mutable-content": 1,
 		},
 		"ryft": ryft,
@@ -158,7 +178,7 @@ func Morning(day string, recovery int, readiness *int, state string, loc *time.L
 	}
 	date, _ := time.Parse(time.DateOnly, day)
 	end := localday.DayStartIn(date.Year(), date.Month(), date.Day()+1, loc)
-	return Message{Category: model.NotifyMorningScore, Day: day,
+	return Message{Category: model.NotifyMorningScore, Day: day, Lang: lang,
 		TitleKey: "MORNING_SCORE_TITLE", TitleArgs: []string{pct(recovery, lang)},
 		BodyKey: key, BodyArgs: args,
 		URL: site + "/day/" + day, Expires: end}
@@ -166,25 +186,25 @@ func Morning(day string, recovery int, readiness *int, state string, loc *time.L
 
 // NoNight is MORNING_SCORE for a day without a night (D434, D435): the day is in, and it says why there is
 // no Recovery, with no number. "Yet": a night that syncs later still scores the day, without a second alert.
-func NoNight(day string, loc *time.Location) Message {
+func NoNight(day string, loc *time.Location, lang string) Message {
 	date, _ := time.Parse(time.DateOnly, day)
 	end := localday.DayStartIn(date.Year(), date.Month(), date.Day()+1, loc)
-	return Message{Category: model.NotifyMorningScore, Day: day,
+	return Message{Category: model.NotifyMorningScore, Day: day, Lang: lang,
 		TitleKey: "MORNING_NO_NIGHT_TITLE", BodyKey: "MORNING_NO_NIGHT_BODY",
 		URL: site + "/day/" + day, Expires: end}
 }
 
 // Activity is ACTIVITY_SCORED: one scored workout and its strain (D435). It opens the workout's day.
 func Activity(day string, strain float64, now time.Time, lang string) Message {
-	return Message{Category: model.NotifyActivityScored, Day: day, TitleKey: "ACTIVITY_SCORED_TITLE",
+	return Message{Category: model.NotifyActivityScored, Day: day, Lang: lang, TitleKey: "ACTIVITY_SCORED_TITLE",
 		BodyKey: "ACTIVITY_SCORED_BODY", BodyArgs: []string{decimal(strain, lang)},
 		URL: site + "/day/" + day, Expires: now.Add(12 * time.Hour)}
 }
 
 // Guardrail announces a change without projecting any part of the brief. It is
 // deliver-now-or-never (Expiration): its category alone is the inference.
-func Guardrail(day string) Message {
-	return Message{Category: model.NotifyCoachGuardrail, Day: day,
+func Guardrail(day, lang string) Message {
+	return Message{Category: model.NotifyCoachGuardrail, Day: day, Lang: lang,
 		TitleKey: "COACH_GUARDRAIL_TITLE", BodyKey: "COACH_GUARDRAIL_BODY",
 		URL: site + "/day/" + day}
 }
@@ -192,7 +212,7 @@ func Guardrail(day string) Message {
 // Session is SESSION_SCORED: the session's title, its strain and how many
 // records it set.
 func Session(day, sessionID, title string, strain float64, records int, now time.Time, lang string) Message {
-	m := Message{Category: model.NotifySessionScored, Day: day, TitleKey: "SESSION_SCORED_TITLE", TitleArgs: []string{title},
+	m := Message{Category: model.NotifySessionScored, Day: day, Lang: lang, TitleKey: "SESSION_SCORED_TITLE", TitleArgs: []string{title},
 		BodyKey: "SESSION_SCORED_BODY", BodyArgs: []string{decimal(strain, lang)},
 		URL: site + "/train/session/" + sessionID, Expires: now.Add(12 * time.Hour)}
 	if strings.TrimSpace(title) == "" {
@@ -216,7 +236,7 @@ func Record(day, sessionID, exercise, kind string, value float64, now time.Time,
 	if kind == model.PRMaxReps {
 		v = strconv.Itoa(int(math.Round(value)))
 	}
-	return Message{Category: model.NotifyPR, Day: day, TitleKey: "PR_TITLE", TitleArgs: []string{exercise},
+	return Message{Category: model.NotifyPR, Day: day, Lang: lang, TitleKey: "PR_TITLE", TitleArgs: []string{exercise},
 		BodyKey: key, BodyArgs: []string{v}, URL: site + "/train/session/" + sessionID, Expires: now.Add(12 * time.Hour)}
 }
 
@@ -226,9 +246,9 @@ func Stale(day string, hours int, now time.Time) Message {
 		BodyKey: "SYNC_STALE_BODY", BodyArgs: []string{strconv.Itoa(hours)}, Expires: now.Add(6 * time.Hour)}
 }
 
-// Catalog is every key's text in English and German, as the app ships them in
-// Localizable.xcstrings (docs/API.md → Push). The server sends only keys and
-// arguments; the catalog pins what each key says and how many arguments it takes.
+// Catalog holds each key's English and German wording (docs/API.md → Push).
+// The server sends keys and arguments except for serverText keys, which it
+// renders from this catalog in the token's language.
 var Catalog = map[string][2]string{
 	"MORNING_SCORE_BODY_BRIEF":       {"Your daily brief is ready whenever you are.", "Dein Tagesüberblick ist da. Schau rein, wenn du magst."},
 	"COACH_GUARDRAIL_TITLE":          {"Your plan for today has changed", "Dein Tagesplan hat sich geändert"},
@@ -256,7 +276,7 @@ var Catalog = map[string][2]string{
 	"SYNC_STALE_BODY":                {"No new data has come through for %@ hours. Open RYFT to sync.", "Seit %@ Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync."},
 }
 
-// Render fills a key's text the way iOS does (%@ and %n$@), for tests and docs.
+// Render fills a key's text the way iOS does (%@ and %n$@).
 func Render(key string, args []string, lang string) string {
 	texts, ok := Catalog[key]
 	if !ok {
