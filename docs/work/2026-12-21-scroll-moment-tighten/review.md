@@ -22,6 +22,14 @@ Nits:
 Checked and sound: grid placement, static state untouched, range semantics, `timeline-scope` resolution, contrast
 maths (4.27:1, s = 0.542, 45.8 %, p = 47.5 %), focus exclusions, ring order at p = 0.5, the D33 paragraph.
 
-### Lead's disposition
+## code-reviewer, round 2 (re-verify on 80deaeee)
+
+All six fixes verified, no new blocker: joint 45.8 % step (4.59:1 Pure at s = 0.565, 4.64:1 Carbon at s = 0.515),
+glow from 48 %, blur off only `contain 0–100%`, every pinned selector strictly more specific than its static rule,
+rows 3–4 not stretched (§12.5 step 4), e2e loop not vacuous. Minor gaps, accepted: labels mid-fade are scored as if
+opaque (a fading label is not read); no e2e size ≤ 640 px high for the short-phone rule (static padding restored
+there, checked by arithmetic).
+
+### Lead's disposition (round 1)
 All four should-fix items and the first nit go back to Codex (round 2). The vacuous assertion becomes a visibility
 check via the contrast loop (kept as is, the loop is the test). The main-thread flip: accepted, noted in the PR.
