@@ -1,7 +1,15 @@
 {
-  "$comment": "The default iOS icon used by npm run icons (browser, touch and manifest icons) and npm run og (ogSha256). tests/app-icon.test.ts checks the source at web/.app-ref.",
+  "$comment": "The default iOS icon used by npm run icons (touch and manifest icons) and npm run og (ogSha256); the R monogram of the tab icons (favicon.svg, favicon-*.png, favicon.ico); version is the ?v= of every icon URL. tests/app-icon.test.ts checks the sources at web/.app-ref.",
   "path": "Ryft/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
   "sha256": "753b67f9063865457421a294b58b965520bf7340a9401c63a19791d6d582ad93",
   "tile": "#d1fa38",
+  "monogram": {
+    "path": "Ryft/Direction/Design/Generated/DirectionWordmark.swift",
+    "sha256": "81dfcd52b55b4145261a30859e601847009e02fdb0a9c98345e624b1846f09cc",
+    "tilePath": "Ryft/Direction/Design/DirectionOnboardingMetrics.swift",
+    "tile": "#151515",
+    "ink": "#d1fa38"
+  },
+  "version": "ee0e4713ee6a",
   "ogSha256": "753b67f9063865457421a294b58b965520bf7340a9401c63a19791d6d582ad93"
 }

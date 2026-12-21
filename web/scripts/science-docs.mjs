@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import { readRecord } from './lib/app-icon.mjs';
-import { browserIcons, favicons, touchIcon } from '../src/lib/icon-links.mjs';
+import { browserIcons, favicons, icoIcon, svgIcon, touchIcon } from '../src/lib/icon-links.mjs';
 import { renderFormula } from '../src/lib/mathml.mjs';
 import en from '../messages/en.json' with { type: 'json' };
 import { guides } from '../science-docs/topics.mjs';
@@ -16,7 +16,7 @@ import { signalFigure } from '../science-docs/illustration.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const out = join(root, 'out/science/docs');
-const { icon, apple } = browserIcons(readRecord().sha256);
+const { icon, apple } = browserIcons(readRecord().version);
 const iconLink = (rel, { url, sizes, type }) =>
   `<link rel="${rel}" href="${url}" sizes="${sizes}" type="${type}">`;
 const iconLinks = [
@@ -178,7 +178,7 @@ await save(
   '404.html',
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found · ryft Science</title>${iconLinks}<link rel="stylesheet" href="/${cssFile}"></head><body><main class="not-found"><h1>Page not found</h1><p>Browse the <a href="/overview">science overview</a> or the <a href="/topics">topic index</a>.</p></main></body></html>`,
 );
-for (const { name } of [...favicons, touchIcon]) {
+for (const { name } of [...favicons, svgIcon, icoIcon, touchIcon]) {
   await save(name, await readFile(join(root, 'public', name)));
 }
 await save('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
