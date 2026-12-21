@@ -1043,6 +1043,44 @@ after applying the live German link rules. The shared footer continues to link t
 the shell is next touched (#420 changes the shell). The licences page keeps the Satoshi and photograph lines
 until the switch, when the owner decides whether to remove them.
 
+**Settled for the scroll moment (2026-12-21, by the lead; the owner's "ja" to the head architect's proposal).**
+The homes get one pinned scroll moment, night into morning, at the top of `#how` (`.dl-runner` with the sticky
+`.dl-morning`; plan in `docs/work/2026-12-21-scroll-moment/`).
+1. *CSS scroll timelines, not a script.* The brief asked for a small client component with one
+   `requestAnimationFrame` loop; the site runs no script on any public page (D2, D20, `script-src 'none'`, the
+   postbuild's check), and opening the marketing CSP for motion is the owner's call, not a side effect. A view
+   timeline on the runner drives every beat as an `animation-range` window of `contain 0%`–`contain 100%`, as the
+   rest of the Direction motion does; the browser runs it off the main thread.
+2. *Only opacity, transform and `stroke-dashoffset` move* (the last one only in `dl-` keyframes, for the rings, as
+   step 5 named it). The pin, the runner's height (260svh from 760px, 200svh below) and `#how`'s negative scroll
+   margin (so the chapter track's "Morning" lands on the finished morning) sit inside both guards. Anywhere else
+   (reduced motion, no scroll timelines, a screen under 520px high) the page is the static final state: today's
+   text plus the three rings drawn to the sample values, no pin, no extra height.
+3. *No new words or numbers.* 23:38 and 03:00 come from the sleep chart's axis, the rings from the score panels
+   (Recovery 82 %, Sleep 91 %, Strain 12.4 of 21) under the page's "Sample data".
+4. *Light text only over the night, dark text only over the light*, tested both ways in
+   `e2e/direction-landing.spec.ts`; the light at the horizon is white, not the accent.
+
+**Tightened (2026-12-21, by the lead; the owner's finding after #444: "much too far apart, and not smooth").**
+Plan, shots and measurements in `docs/work/2026-12-21-scroll-moment-tighten/`. Amends points 2 and 4.
+1. *Shorter, and no empty screen.* The runner is 170svh from 760px and 140svh below (p now runs over 70svh / 40svh).
+   The heading and body are on the stage from its first frame; on desktop the time row spans, heading and body
+   stack on the left and the rings sit on the right, one block. The static state is unchanged.
+2. *One ink step instead of a late fade.* The stage's text is Pure over the night and Carbon over the morning and
+   switches in one step at p ≈ 47.5 %. Two fixed inks can't both reach 4.5:1 at one sky (4.27:1 at the crossover),
+   so the sky steps across the gap at the same moment (Carbon at 56.5 % to 51.5 %), and the horizon light starts
+   only after the step. `color` is allowed in the `dl-ink` keyframes only; the e2e test checks every visible text
+   on the stage against the composited sky at every 1/40 of p (≥ 4.5:1).
+3. *Linear, overlapping windows.* Every beat on the stage is linear: the film's ease-move has a slope of about 6 at
+   its start, so on a scroll timeline one wheel notch drew most of a ring. The rings overlap (10–50, 25–65,
+   40–80 %); p 80–100 % holds the finished morning.
+4. *`stroke-dashoffset` stays.* The only CSS-only alternatives that composite (rotating half-ring masks) need new
+   markup per ring; three 150 px arcs cost little paint (the trace in the work folder).
+5. *The bar drops its blur over the stage.* `timeline-scope: --dl-stage` on `.dl-page` lets the bar take the
+   runner's timeline: while the stage is pinned (`contain 0%`–`contain 100%`, only the sky is under the bar) it has
+   no `backdrop-filter` (allowed in `dl-glass` only) and keeps its tint, so its colour does not change. Without
+   `timeline-scope` the bar keeps its glass; the e2e test checks both states.
+
 ## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
 
 The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon
@@ -1141,3 +1179,211 @@ Strain. Every link, button and summary has a `:focus-visible` outline. The mobil
 `details`. No motion in this step.
 
 Would change if the handover draws the in-between widths, or the landing step needs a second breakpoint.
+
+## D37 — Direction studio in English and German (2026-12-17, RFT-236 W)
+
+`/preview` and `/preview/de` share one static landing and the Direction shell. Both pages support
+language changes on narrow screens. The navigation uses the same beta state as the landing.
+The English Science page and published English documents are shared while German documents
+remain drafts. The Direction Science prose transform removes the old Today placement claim
+from Readiness. The MDX, scoring model, public pages and legal copy stay unchanged.
+
+The preview’s German route sits below the preview prefix. The metadata helper therefore takes
+both home paths explicitly. Each page names its own canonical, the other language, English
+as x-default and a localized runner card. Visible footer text supplies MobileApplication
+microdata without a script. Noindex stays in the HTML. Robots, sitemap and public pages do
+not advertise either preview route. This lets us verify the final HTML while the current site
+remains live.
+
+The owner-supplied photographs have responsive derivatives in `public/studio/`. Source filenames,
+Pexels IDs and widths live in `config/direction-landing.json`. Both 1200 × 630 social cards use
+the dawn runner from Pexels 10168171. A white sans-serif headline ends in an italic serif
+phrase, matching the hero. The full-width hero uses the original 3:2 frame on wide screens
+and a 4:5 crop below 760px. That crop keeps the runner two thirds across the image with
+the complete stride visible. The 800px portrait AVIF has its own encoder settings so
+we can meet the mobile LCP budget without reducing desktop quality. The closing beta
+invitation loads Pexels 33995259 lazily.
+
+On both preview homes, postbuild joins the exported tokens, type and accessibility sheets in
+source order under a shared content hash. It leaves them separate if a source contains an import
+or URL, or if the expected sequence changes. The export tests check the hash and original bytes.
+The larger sheets stay separate. Both hero images load eagerly. The full-bleed runner receives
+high fetch priority and the Today illustration receives low priority.
+
+On both homes a sticky navigation bar floats over the full-width photograph. White links
+and focus outlines sit on dark frosted glass with a solid Carbon fallback. Below 760px the
+three links move to a visible second row. The page reserves the height of the bar, its top
+inset and another 16px when scrolling to anchors or focused controls. Other preview pages
+keep their existing navigation.
+
+After the hero action, four time links lead to the morning scores, journal, workout and
+sleep sections in reading order. Both languages use the same local targets. The Today
+screen is the only device in the hero. The hero, charts and score panels use CSS motion.
+Scroll effects require browser support for view timelines. Reduced motion keeps the page
+static and anchor jumps immediate. Native links, radio buttons and disclosure controls work
+without JavaScript. Inactive score links leave the tab order as soon as the selection changes.
+
+The hero uses the original Figma Today screen (`app-today@3x.png`) in Apple’s official black
+iPhone 18 Pro portrait frame. The owner supplied the mounted Apple package. Keep the frame
+outside Git and the export. Ship only finished responsive Today composites. Both languages
+label the screen as illustrative sample data. The percentage shown for Strain and the Fuel
+label belong to the design sample. The interactive explanation uses the 0–21 Strain scale.
+Before public release, compare the artwork with the shipping app and resolve both discrepancies.
+
+See [review and switch checks](../README.md#direction-design-the-site-since-the-switch) before changing any public URL.
+
+## D38 — The switch: the Direction design is the site (2026-12-18; D33 step 10)
+
+The owner gave the go on 2026-12-18 ("go, starte die Umschaltung"). The plan is
+`docs/work/2026-12-18-direction-switch/plan.md` (the platform repository's `docs/`). The Direction pages
+(D33–D37) moved from `/preview/…` to the paths of the site they replace, the old pages left routing, and
+`/preview` became a 301. **D30 (Signal Atlas) and D31 (the public document layout) are superseded**; the
+"Homepage" section and the paper-palette sentence of `web/CLAUDE.md` are rewritten in this PR, as D33 said.
+
+**The paths.**
+
+| Path | Now |
+|---|---|
+| `/`, `/beta`, `/faq`, `/science`, `/open`, `/sticker`, `/support`, `/impressum`, `/licenses` | 200 Direction page |
+| `/privacy` (in force, `no-cache`), `/privacy/<v>`, `/terms`, `/terms/<v>` | 200 Direction page, same cache as before |
+| `/day…`, `/sleep…`, `/insights…`, `/journal…`, `/train…`, `/auth…`, `/invite…` | 200 `open.html`, now the Direction Open page, `no-store` |
+| `/h/<id>` | 200 `sticker.html`, now the Direction Sticker page, `no-store` |
+| `/.well-known/apple-app-site-association` | unchanged |
+| `/de`, `/de/beta`, `/de/<doc>/<version>` | 200 Direction German page; `/de` was a 301 to `/` |
+| `/de/privacy`, `/de/terms`, `/de/impressum`, `/de/support` | the alias page is exported; Hosting serves it once its German file is published, until then 301 to English (unchanged) |
+| other `/de/<p>` | 301 to `/<p>` (unchanged) |
+| `/preview`, `/preview/<p>` (`/preview/de/<p>`) | 301 to `/`, `/<p>` (`/de/<p>`), one hop, cached an hour (`CACHE.german`) |
+| `/parts` | the shared parts on one page, `noindex`, in no sitemap and linked from nowhere |
+| `/styleguide`, `/admin` | unchanged |
+| unknown path | 404 with the Direction 404 (`global-not-found.tsx`) |
+
+**Calls.**
+1. *Indexing.* Every promoted page is indexable except the app-link pages (`/open`, `/sticker`), the 404, and
+   the drafts (a legal text with `status: draft`, as before). `/parts` and `/styleguide` stay `noindex` dev
+   pages. Both homes are in the sitemap; `/` and `/de` are each other's hreflang, `x-default` is `/`; the Beta
+   pair is the same (`/beta`, `/de/beta`).
+2. *One metadata helper.* `src/components/direction/metadata.ts` wraps `pageMetadata`: canonical, hreflang,
+   Open Graph and Twitter as the site always had them, an absolute title, the name in capitals (`pageMetadata`
+   takes a `siteName`). The pages other than the homes keep the shared `/og/en.png` card; the homes keep their
+   own runner cards (D37). The legal pages use the rules of the former `legalMetadata`, ported: the alias is
+   the canonical of the newest version it shows (English always, German once published), a draft's permalink is
+   its own canonical and `noindex`, hreflang only between two published texts.
+3. *German aliases.* `/de/privacy|terms|impressum|support` pages are exported whether or not the German file
+   is published, as the old `(de)` aliases were; `scripts/lib/german-paths.mjs` and Hosting decide whether they
+   are served. Static export cannot skip a page, and a draft alias that Hosting 301s is never seen.
+4. *The language link returns to the document pages.* The old document pages had one (English on German pages,
+   German on English pages once published); the Direction documents had none in the preview. The navigation's
+   EN/DE link is back on them, with the old rules (`alternatePath` in `Documents.tsx`).
+5. *Hosting.* Bare `/de` is a page: its exact 301 is gone and the `german` cache rule is `^/de/<english-only>$`.
+   `/preview` and `/preview/<safe path>` are 301s after the trailing-slash rule, with the same safe capture as
+   every other redirect (a Location starts with a letter or digit). `tests/hosting.test.ts`, `check-hosting.mjs`
+   (and so `deploy.yml`'s live check) and `e2e/switch.spec.ts` walk the table.
+6. *The policy gate reads the new page.* `check-hosting.mjs --policy-only` took the effective date from the
+   second span of the version paragraph; the Direction meta card puts it in the paragraph after the version
+   line. The gate accepts both. Without this the gate fails on the switch.
+7. *`/styleguide` stays*, a `noindex` developer page on the old tokens in its own root layout (`(en)`). Nothing
+   links to it.
+8. *Satoshi stays.* D33 asks the owner first; this PR does not remove the font script, the font files in the
+   export or the Satoshi lines on `/licenses`. The photographs, their provenance line (AI-generated, no real
+   people) and the German line stay as D37 left them.
+9. *Left in the tree.* The old views (`src/views`, `src/components` outside `direction/`, the Atlas CSS) are
+   no longer routed. Some still serve the science guide's own site (`scripts/science-docs.mjs`, web D32) and
+   `tests/beta.test.ts`; removing the rest is a clean-up PR, not part of a switch that must stay easy to
+   revert. The subpage motion copy in `direction-pages.css` (step 9, item 4) is also still there.
+10. *The preview tests* compare against the content (the MDX source, `messages/`, `docs/SCORING.md`) where
+    they compared the Direction page with the old live page; the old page no longer exists.
+11. *The homes' joined base sheet (D37) may carry url().* With fewer routes the bundler puts the shared
+    `@font-face` rules into the first Direction chunk, so the join that skipped any sheet with a `url()` stopped
+    joining. The joined file sits in the same directory as its sources, so a relative `url(../media/…)` resolves
+    to the same file; the postbuild now refuses only `@import`, and the built-site test pins every `url()` to
+    `../media/`. Those `@font-face` rules load nothing on a Direction page (no element uses Satoshi); they go
+    with Satoshi (item 8).
+12. *Two test files meet the open privacy PR #431* (`e2e/routes.spec.ts`, the sticker test; `tests/output.test.ts`,
+    the privacy-alias block): both PRs change the same assertions, the switch for the Direction markup ("RYFT",
+    hreflang on the home, the meta card's link). No legal text, `privacy-versions.json` or policy version
+    conflicts. Whichever merges second keeps the other's text and applies its own change to those lines.
+
+Rollback: revert the merge commit; `deploy.yml` redeploys the old site (OPERATIONS → The site). Browsers that
+cached the old `/de` 301 (`max-age=3600`) reach `/` for up to an hour after the switch.
+
+## D39 — A single mobile navigation row and the default iOS icon (2026-12-19)
+
+Below 960px, every Direction page keeps the wordmark, beta link and a 44px menu control in a 56px
+sticky bar. The dark menu holds the existing links and any available language switch. The panel scrolls
+on short screens and fades in only when motion is enabled. At 960px and above, the homes use a grid to
+center the links and reserve space for the language and beta controls. This keeps FAQ clear of the
+language switch when readers increase German text spacing or use a wider font.
+
+The home hero still switches at 760px. The shorter portrait cover brings the timeline and the original
+Today picture up with the headline. The photo stays full bleed and section links clear the bar by 16px.
+
+A native auto popover stays open after a same-document jump in Chrome. On the homes the menu therefore
+uses the URL fragment. Opening it targets `#menu`, closing it targets `#navigation`, and choosing `#how`
+or `#faq` closes it in the same tap. The two fixed targets preserve scroll position and add browser
+history entries. On the homes below 960px, Escape leaves the menu open and Back after closing it reopens
+it. Tabbing past the close link moves focus into the page and leaves the menu open. Use the close link or
+tap outside the panel to dismiss it. Subpages use a native auto popover with Escape and light dismissal,
+with fragment links as a fallback where popovers are unavailable.
+Both layouts share a single set of destination links. The marketing CSP and static export stay unchanged.
+
+The browser icons now come from the default iOS artwork in
+`Ryft/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png`, also used for the Apple touch and install
+icons. The source at app commit `6bd70fbb` matches the recorded source at the web pin. The site and
+science guide use the 16, 32 and 48px PNGs and the 180px touch icon. The artwork hash versions icon URLs
+so browsers can replace the old mark. The generator and export tests cover the references and assets.
+
+## D40 — About RYFT and technology enquiries (2026-12-20)
+
+About is a static Direction page in English at `/about` and German at `/de/about`. Both appear in
+the sitemap and have their own canonical URL, reciprocal language links and localized social cards.
+English is the default. The German path registry serves About directly and keeps draft legal aliases
+pointing to English. Beta links to the localized `#partnerships` section. Current Apple Health data
+sharing and planned direct connections are described separately. The contact is a mail link.
+
+The fourth destination shares the same desktop grid on homes and subpages. At 960px and above the
+link group stays centered while the language control and beta button have their own columns. This
+prevents enlarged German text from intercepting a click on the language switch. Smaller screens
+keep the home fragment menu and the native subpage popover from D39.
+
+The cover uses Pexels 5036843 and the strength photograph uses Pexels 841131. The mobile cover has
+a separate crop. Both photographs use local AVIF and WebP files. Run `node scripts/about-og.mjs`
+from `web/` to regenerate the two About cards. Only the heading and strength photograph move, and
+only when the reader allows motion. Both pages use the existing Lighthouse budgets and marketing CSP.
+
+The owner-approved Pexels credit replaces only the last sentence of each imprint and appears in both
+languages on Licences. The registry and effective date changes belong to #441, which must land first.
+The German draft status, privacy version and beta configuration stay unchanged.
+
+## D41 — A closer look at Sleep on both homes and a Volt tab icon (2026-12-21)
+
+The Today image in the runner remains the single accessible phone. On supported screens, scrolling
+centers it and moves the contents between the fixed status and tab bars. A crop of the Sleep card
+moves with the screen, grows beyond the frame, then returns. The crop and the screen use the same
+local Today artwork. Both are decorative. The original picture and its caption remain available
+while the crop loads or if it fails. On phones up to 2× density, the crop uses the 640px asset.
+At the mobile Lighthouse viewport the screen, masks and original picture use the same variant.
+This keeps the larger artwork out of the runner's loading path. Denser phones and desktop layouts use 960px for the crop.
+
+The shared home imports `direction-device.css` after the landing and motion styles. A named view
+timeline inside the hero controls the phone independently of the following morning sequence. This
+keeps the existing chapter links and lets the reader reverse the motion by scrolling back. Print,
+reduced motion, unsupported browsers and screens too short for the sequence retain the original
+layout. Public pages keep their script-free policy.
+
+Browser tabs use the app's Carbon R on Volt at every size. The generator reads the glyph and colors
+at `web/.app-ref`. Its content hash updates the icon and manifest URLs across both exports. The
+Apple touch and install icons keep the full wordmark.
+
+## D45 — Allow a native launch notification request on two beta pages (2026-12-21)
+
+The owner requested an optional launch notification (platform D450). While the waitlist build
+switch is exactly `1` and the beta is closed, only `/beta` and `/de/beta` can submit one form.
+Both use the exact HTTPS action `https://api.ryftlab.de/waitlist/subscribe`. Postbuild checks the
+method, destination, input names, locale and draft notice identifier. The web and API switches are
+independent. Opening TestFlight takes precedence and removes the form and both header exceptions.
+
+The RE2 rules are disjoint so each response has one CSP. The beta pages still forbid scripts and
+connections. During collection only, they use `Referrer-Policy: strict-origin`. With
+`no-referrer`, Chromium and WebKit send a null Origin on this cross-origin POST. Sending only
+the origin lets the API enforce its allowlist without disclosing paths or query strings.
+Other pages keep `no-referrer` and `form-action 'none'`, including the separate admin document.

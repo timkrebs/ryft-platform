@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { messages } from '@/lib/i18n';
-import { SITE_NAME } from '@/lib/site';
+import { BETA_OPEN, SITE_NAME } from '@/lib/site';
 import { brand } from './copy';
 import { Icon, type IconName } from './Icon';
 import { Button, Card, IconTile, OnThisPage, PageHeader } from './Parts';
@@ -10,7 +10,7 @@ import { DirectionFooter, DirectionNav } from './Shell';
 const en = messages('en');
 export const directionPageMetadata = {
   applicationName: brand(SITE_NAME),
-  description: brand(en.site.description),
+  description: 'RYFT is an iPhone fitness app for training, sleep and recovery with Apple Health.',
 } satisfies Metadata;
 
 const faqTitle = brand('Frequently asked questions');
@@ -23,7 +23,7 @@ const topics = new Map([
 function PreviewPage({ className, children }: { className: string; children: ReactNode }) {
   return (
     <div className={`dp-page ${className}`}>
-      <DirectionNav home="/preview" />
+      <DirectionNav home="/" />
       <main id="main" className="dx-container" tabIndex={-1}>
         {children}
       </main>
@@ -62,7 +62,7 @@ export function DirectionFaq() {
                 <h2 id={id} className="dp-faq-topic dp-rise" tabIndex={-1}>
                   {brand(topic)}
                 </h2>
-                {items.map(({ q, a, link }, index) => (
+                {items.map(({ q, a, access, link }, index) => (
                   <details key={q} className="dp-faq-item dp-rise" open={sectionIndex === 0 && index === 0}>
                     <summary>
                       {brand(q)}
@@ -70,6 +70,7 @@ export function DirectionFaq() {
                     </summary>
                     <div className="dp-faq-answer">
                       <p>{brand(a)}</p>
+                      {access && <p>{BETA_OPEN ? access.open : access.before}</p>}
                       {link && (
                         <a className="dp-link" href={link.href}>
                           {brand(link.label)}
@@ -123,7 +124,7 @@ export function DirectionOpen({ open, testflightUrl }: { open: boolean; testflig
       actions={
         <>
           {testflight && <Button href={testflight}>{copy.testflight}</Button>}
-          <Button href="/preview" variant={testflight ? 'secondary' : 'primary'}>
+          <Button href="/" variant={testflight ? 'secondary' : 'primary'}>
             {brand(copy.about)}
           </Button>
         </>
@@ -141,7 +142,7 @@ export function DirectionSticker() {
     <MessageCard
       icon="drop"
       title={brand(en.sticker.title)}
-      actions={<Button href="/preview">{brand(en.open.about)}</Button>}
+      actions={<Button href="/">{brand(en.open.about)}</Button>}
     >
       <p>{brand(en.sticker.body)}</p>
       <section lang="de" aria-labelledby="sticker-de">
@@ -160,7 +161,7 @@ export function DirectionNotFound() {
       title={copy.title}
       actions={
         <>
-          <Button href="/preview">{copy.home}</Button>
+          <Button href="/">{copy.home}</Button>
           <Button href="/support" variant="secondary">
             {copy.support}
           </Button>

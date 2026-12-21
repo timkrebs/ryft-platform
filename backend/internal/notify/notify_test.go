@@ -54,11 +54,11 @@ func TestMorningPayload(t *testing.T) {
 		p.APS.Category != "MORNING_SCORE" || p.APS.Mutable != 1 || p.RYFT["url"] != "https://ryftlab.de/day/2026-10-19" {
 		t.Fatalf("payload %s", m.Payload())
 	}
-	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Recovery 82%" {
+	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Your recovery is 82%" {
 		t.Fatalf("title %q", got)
 	}
 	de := Morning("2026-10-19", 82, &r, model.StateDepleted, berlin, "de", false)
-	if Render(de.TitleKey, de.TitleArgs, "de") != "Erholung 82\u00a0%" || de.BodyKey != "MORNING_SCORE_BODY_DEPLETED" {
+	if Render(de.TitleKey, de.TitleArgs, "de") != "Deine Erholung liegt bei 82\u00a0%" || de.BodyKey != "MORNING_SCORE_BODY_DEPLETED" {
 		t.Fatalf("german: %+v", de)
 	}
 	if !de.Expires.Equal(time.Date(2026, 10, 20, 0, 0, 0, 0, berlin)) {
@@ -78,10 +78,10 @@ func TestSessionAndRecordMessages(t *testing.T) {
 		}
 	}
 	m := Session("2026-10-19", "s1", "Upper A", 11.24, 3, now, "de")
-	if got := Render(m.BodyKey, m.BodyArgs, "de"); got != "Belastung 11,2, 3 neue Rekorde." {
+	if got := Render(m.BodyKey, m.BodyArgs, "de"); got != "Du hast 3 neue Bestleistungen aufgestellt! Deine Belastung lag bei 11,2." {
 		t.Fatalf("german body %q", got)
 	}
-	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Upper A scored" {
+	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Upper A · Workout summary" {
 		t.Fatalf("title %q", got)
 	}
 	if u := Session("d", "s", " ", 9, 0, now, "en"); u.TitleKey != "SESSION_SCORED_TITLE_UNTITLED" || len(u.TitleArgs) != 0 {
@@ -91,7 +91,7 @@ func TestSessionAndRecordMessages(t *testing.T) {
 		t.Fatalf("whole numbers without a decimal: %s", got)
 	}
 	pr := Record("d", "s", "Kniebeuge", model.PRMaxWeight, 122.5, now, "de")
-	if got := Render(pr.BodyKey, pr.BodyArgs, "de"); got != "122,5 kg, dein schwerster Satz bisher." {
+	if got := Render(pr.BodyKey, pr.BodyArgs, "de"); got != "122,5 kg! Das ist dein bisher schwerster Satz." {
 		t.Fatalf("record %q", got)
 	}
 	if reps := Record("d", "s", "Pull-up", model.PRMaxReps, 12, now, "en"); reps.BodyArgs[0] != "12" {
@@ -132,6 +132,80 @@ func TestCatalog(t *testing.T) {
 			if strings.Contains(Render(k.key, k.args, "de"), "%") && !strings.Contains(k.key, "TITLE") {
 				t.Errorf("%s: unfilled placeholder", k.key)
 			}
+		}
+	}
+}
+
+// The revised reference texts (copy revision of 2026-12-21), rendered the way iOS fills them: one morning per
+// state, the positional session body with a decimal comma, a single-rep record, and the rest of the catalog.
+func TestRenderNewTexts(t *testing.T) {
+	r, now := 70, time.Now()
+	line := func(m Message, lang string) string {
+		return Render(m.TitleKey, m.TitleArgs, lang) + " | " + Render(m.BodyKey, m.BodyArgs, lang)
+	}
+	deTitle := "Deine Erholung liegt bei " + pct(72, "de") + " | "
+	for _, c := range []struct {
+		name   string
+		msg    func(lang string) Message
+		en, de string
+	}{
+		{"morning balanced", func(l string) Message { return Morning("d", 72, &r, model.StateBalanced, berlin, l, false) },
+			"Your recovery is 72% | Readiness 70. Feeling good? Try a slightly harder workout today.",
+			deTitle + "Tagesform 70. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren."},
+		{"morning strained", func(l string) Message { return Morning("d", 72, &r, model.StateStrained, berlin, l, false) },
+			"Your recovery is 72% | Readiness 70. Keep a steady pace and save a little energy for later.",
+			deTitle + "Tagesform 70. Ein moderates Training passt heute gut."},
+		{"morning depleted", func(l string) Message { return Morning("d", 72, &r, model.StateDepleted, berlin, l, false) },
+			"Your recovery is 72% | Readiness 70. Take it easy today and give yourself time for a good night’s sleep.",
+			deTitle + "Tagesform 70. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht."},
+		{"morning calibrating", func(l string) Message { return Morning("d", 72, &r, model.StateCalibrating, berlin, l, false) },
+			"Your recovery is 72% | Readiness 70. RYFT is still learning what’s typical for you.",
+			deTitle + "Tagesform 70. RYFT lernt noch, welche Werte für dich typisch sind."},
+		{"morning brief", func(l string) Message { return Morning("d", 72, &r, model.StateBalanced, berlin, l, true) },
+			"Your recovery is 72% | Your daily brief is ready whenever you are.",
+			deTitle + "Dein Tagesüberblick ist da. Schau rein, wenn du magst."},
+		{"no night", func(l string) Message { return NoNight("2026-12-15", berlin) },
+			"No recovery score yet | We need last night’s sleep data before we can show your recovery score.",
+			"Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht."},
+		{"guardrail", func(l string) Message { return Guardrail("d") },
+			"Your plan for today has changed | See what’s changed and why in RYFT.",
+			"Dein Tagesplan hat sich geändert | In RYFT siehst du, was neu ist und warum."},
+		{"activity", func(l string) Message { return Activity("d", 14.2, now, l) },
+			"Your activity summary | Your strain was 14.2. See the details in RYFT.",
+			"Deine Aktivität im Überblick | Deine Belastung lag bei 14,2. In RYFT siehst du die Details."},
+		{"session", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 0, now, l) },
+			"Upper A · Workout summary | Nice work! Your strain was 14.2.",
+			"Upper A · Trainingsübersicht | Gut gemacht! Deine Belastung lag bei 14,2."},
+		{"session untitled", func(l string) Message { return Session("d", "s", " ", 14.2, 0, now, l) },
+			"Your workout summary | Nice work! Your strain was 14.2.",
+			"Dein Training im Überblick | Gut gemacht! Deine Belastung lag bei 14,2."},
+		{"session one record", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 1, now, l) },
+			"Upper A · Workout summary | You set a new personal record! Your strain was 14.2.",
+			"Upper A · Trainingsübersicht | Du hast eine neue Bestleistung aufgestellt! Deine Belastung lag bei 14,2."},
+		{"session three records (positional)", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 3, now, l) },
+			"Upper A · Workout summary | You set 3 new personal records! Your strain was 14.2.",
+			"Upper A · Trainingsübersicht | Du hast 3 neue Bestleistungen aufgestellt! Deine Belastung lag bei 14,2."},
+		{"record e1rm", func(l string) Message { return Record("d", "s", "Squat", model.PRE1RM, 122.5, now, l) },
+			"New personal record · Squat | Your estimated one-rep max is now 122.5 kg.",
+			"Neue Bestleistung · Squat | Dein geschätztes Maximalgewicht für eine Wiederholung liegt jetzt bei 122,5 kg."},
+		{"record max reps of one", func(l string) Message { return Record("d", "s", "Pull-up", model.PRMaxReps, 1, now, l) },
+			"New personal record · Pull-up | You’ve set a new single-set rep record of 1!",
+			"Neue Bestleistung · Pull-up | Dein neuer Rekord für Wiederholungen in einem Satz liegt bei 1!"},
+		{"record max volume", func(l string) Message { return Record("d", "s", "Squat", model.PRMaxVolume, 900, now, l) },
+			"New personal record · Squat | 900 kg of volume in one set! That’s a new personal best.",
+			"Neue Bestleistung · Squat | 900 kg Trainingsvolumen in einem Satz! Das ist deine neue Bestleistung."},
+		{"record max weight", func(l string) Message { return Record("d", "s", "Squat", model.PRMaxWeight, 122.5, now, l) },
+			"New personal record · Squat | 122.5 kg! That’s your heaviest set yet.",
+			"Neue Bestleistung · Squat | 122,5 kg! Das ist dein bisher schwerster Satz."},
+		{"stale", func(l string) Message { return Stale("d", 21, now) },
+			"Time to sync | No new data has come through for 21 hours. Open RYFT to sync.",
+			"Daten aktualisieren | Seit 21 Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync."},
+	} {
+		if got := line(c.msg("en"), "en"); got != c.en {
+			t.Errorf("%s en:\n got %q\nwant %q", c.name, got, c.en)
+		}
+		if got := line(c.msg("de"), "de"); got != c.de {
+			t.Errorf("%s de:\n got %q\nwant %q", c.name, got, c.de)
 		}
 	}
 }

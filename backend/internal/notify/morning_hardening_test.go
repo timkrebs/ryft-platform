@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
@@ -80,7 +81,7 @@ func TestFailedMorningCheckLeavesTheAlertToTheNextSender(t *testing.T) {
 			_ = s.CheckMorning(t.Context())
 			_ = s.Handle(t.Context(), event)
 			a := alertsOf(t, ap)
-			if len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Readiness 69. You're ready to perform: a good day to push." {
+			if len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Readiness 69. Feeling good? Try a slightly harder workout today." {
 				t.Fatalf("the scored morning, once per device: %+v", a)
 			}
 			if got := st.held()[key(day, model.NotifyMorningScore)]; got != 2 {
@@ -91,7 +92,7 @@ func TestFailedMorningCheckLeavesTheAlertToTheNextSender(t *testing.T) {
 }
 
 // Item 2 (S4, classes 2 and 10): the day is emptied (a range rescore) between the check's read and its claim.
-// "Your day is in" would be false: nothing is sent. Once the day has data again, a later tick sends it once.
+// The no-night alert would be false: nothing is sent. Once the day has data again, a later tick sends it once.
 func TestMorningCheckRechecksTheDayUnderTheClaim(t *testing.T) {
 	day := "2026-12-15"
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
@@ -303,7 +304,7 @@ func TestTickSendsTheScoredMorningWithTheBriefWording(t *testing.T) {
 	if err := s.CheckMorning(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Your brief for today is ready." {
+	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Your daily brief is ready whenever you are." {
 		t.Fatalf("%+v", a)
 	}
 }
@@ -389,7 +390,60 @@ func TestTickWaitsWhenTheBriefWordingCannotBeRead(t *testing.T) {
 		t.Fatalf("nothing sent, the claim undelivered: %d %v", len(ap.sent), st.undelivered)
 	}
 	_ = s.CheckMorning(t.Context())
-	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 71% | Your brief for today is ready." {
+	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Your daily brief is ready whenever you are." {
 		t.Fatalf("%+v", a)
 	}
+}
+
+// The invariant behind Morning's doc comment: a day with a recovery has a readiness, so the body's argument is
+// the stored readiness and never the recovery. Recovery and readiness differ here, so a fall back would show.
+// Both senders are covered: the scored event (Handle) and the morning check that finds the night under its claim.
+func TestMorningBodyArgumentIsTheStoredReadiness(t *testing.T) {
+	day := "2026-12-15"
+	rec, ready := 71, 64
+	stored := store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateStrained}
+	check := func(t *testing.T, ap *fakeAPNs) {
+		t.Helper()
+		a := alertsOf(t, ap)
+		if len(a) != 2 {
+			t.Fatalf("one alert per device: %+v", a)
+		}
+		for _, x := range a {
+			if x.Key != "MORNING_SCORE_BODY_STRAINED" || len(x.Args) != 1 || x.Args[0] != "64" || len(x.TitleArgs) != 1 {
+				t.Fatalf("the body takes the readiness: %+v", x)
+			}
+		}
+		if a[0].TitleArgs[0] != "71%" || a[1].TitleArgs[0] != pct(71, "de") {
+			t.Fatalf("the title takes the recovery: %+v", a)
+		}
+		if got := rendered(a[0], "en"); got != "Your recovery is 71% | Readiness 64. Keep a steady pace and save a little energy for later." {
+			t.Fatalf("en: %q", got)
+		}
+		if got := rendered(a[1], "de"); got != "Deine Erholung liegt bei "+pct(71, "de")+" | Tagesform 64. Ein moderates Training passt heute gut." {
+			t.Fatalf("de: %q", got)
+		}
+		for _, n := range ap.sent {
+			if n.PushType == apns.PushAlert {
+				t.Logf("payload: %s", n.Payload)
+				break
+			}
+		}
+	}
+	t.Run("the scored event", func(t *testing.T) {
+		s, st, ap := service(time.Date(2026, 12, 15, 7, 10, 0, 0, berlin), model.NotificationPrefs{})
+		st.morning = stored
+		if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ap)
+	})
+	t.Run("the morning check", func(t *testing.T) {
+		s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
+		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+		st.morning = stored // the night arrived between the candidates' read and the claim
+		if err := s.CheckMorning(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		check(t, ap)
+	})
 }

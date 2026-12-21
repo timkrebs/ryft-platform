@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { WAITLIST_OPEN } from '../src/lib/site';
 import { sitePath } from '../scripts/check-hosting.mjs';
 import { API, AUTH, EMAIL, PASSWORD, Stub, TOTP } from './admin-stub';
 
@@ -124,11 +125,12 @@ test.describe('headers: /admin has its own policy, every other page keeps connec
   }) => {
     const admin = await request.get('/admin');
     const adminHash = directive(admin.headers()['content-security-policy']!, 'script-src');
-    // Hosting matches header rules on the path: the marketing rule leaves out exactly /admin.
+    // Hosting matches header rules on the path: only the collecting pages allow a POST.
     for (const path of [
       '/',
       '/privacy',
       '/beta',
+      '/de/beta',
       '/invite/TEST',
       '/auth/callback',
       '/no-such-page',
@@ -148,7 +150,10 @@ test.describe('headers: /admin has its own policy, every other page keeps connec
       expect(csp, path).not.toContain('supabase');
       expect(csp, path).not.toContain(adminHash!);
       expect(res.headers()['x-robots-tag'], path).toBeUndefined();
-      for (const [name, want] of Object.entries(COMMON)) {
+      const form = WAITLIST_OPEN && (path === '/beta' || path === '/de/beta');
+      expect(directive(csp, 'form-action'), path).toBe(form ? `${API}/waitlist/subscribe` : "'none'");
+      const expected = form ? { ...COMMON, 'referrer-policy': 'strict-origin' } : COMMON;
+      for (const [name, want] of Object.entries(expected)) {
         if (typeof want === 'string') expect(res.headers()[name], `${path} ${name}`).toBe(want);
         else expect(res.headers()[name], `${path} ${name}`).toMatch(want);
       }

@@ -22,6 +22,9 @@ export function isBetaOpen(
 /** The repository variable `BETA_OPEN` and `TESTFLIGHT_URL`, as built. */
 export const BETA_OPEN = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, TESTFLIGHT_URL);
 
+// The separate launch notice stays off by default. A live beta always takes precedence.
+export const WAITLIST_OPEN = process.env.NEXT_PUBLIC_WAITLIST_OPEN === '1' && !BETA_OPEN;
+
 /**
  * The build-time support address for contact links. The beta pages use the address
  * from the legal content when it is unset.

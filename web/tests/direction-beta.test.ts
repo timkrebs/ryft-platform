@@ -10,12 +10,12 @@ import { DirectionBeta, directionBetaMetadata } from '../src/components/directio
 import { SkipLink } from '../src/components/direction/Shell';
 import trackers from '../src/content/trackers.json';
 import { localePath } from '../src/lib/i18n';
-import { BUILD_YEAR, isBetaOpen } from '../src/lib/site';
+import { BUILD_YEAR, isBetaOpen, WAITLIST_OPEN } from '../src/lib/site';
 
 const URL = 'https://testflight.apple.com/join/Example?one=1&two=2';
 const locales = [
-  { locale: 'en', copy: en, date: 'January 2027', path: 'preview/beta' },
-  { locale: 'de', copy: de, date: 'Januar 2027', path: 'preview/de/beta' },
+  { locale: 'en', copy: en, date: 'January 2027', path: 'beta' },
+  { locale: 'de', copy: de, date: 'Januar 2027', path: 'de/beta' },
 ] as const;
 const publicCopy = (text: string) => text.replace(/\bryft\b/gi, 'RYFT');
 
@@ -32,17 +32,20 @@ function expectState(
   url: string | null,
 ) {
   const page = DomUtils.textContent(doc);
-  const join = DomUtils.getElementById('join', doc.children)!;
-  const lists = DomUtils.getElementsByTagName('ol', join.children);
+  const join = DomUtils.getElementById('join', doc.children);
+  const waitlist = WAITLIST_OPEN && !open;
+  expect(DomUtils.getElementsByTagName('form', doc.children)).toHaveLength(waitlist ? 1 : 0);
+  expect(Boolean(join)).toBe(!waitlist);
+  const lists = DomUtils.getElementsByTagName('ol', join?.children ?? []);
   const steps = [t.beta.join.install, t.beta.join.signIn, t.beta.join.allow, t.beta.join.consent];
 
-  expect(page).toContain(publicCopy(t.beta.heading));
+  expect(page).toContain(waitlist ? t.beta.waitlist.context : publicCopy(t.beta.heading));
   expect(links(doc).filter((href) => href === url)).toHaveLength(open ? 1 : 0);
   if (open) {
     expect(page).not.toContain(date);
     expect(page).toContain(t.beta.join.testflight);
     expect(page).toContain(publicCopy(t.beta.lead));
-    expect(DomUtils.textContent(join)).toContain(t.beta.join.title);
+    expect(DomUtils.textContent(join!)).toContain(t.beta.join.title);
     expect(lists).toHaveLength(2);
     const stepItems = lists[0].children.filter((node) => node.type === 'tag');
     expect(stepItems).toHaveLength(4);
@@ -57,11 +60,17 @@ function expectState(
     expect(links(doc).some((href) => href?.includes('testflight.apple.com'))).toBe(false);
     expect(page).toContain(date);
     expect(page).not.toMatch(/\b1(?:\. Januar| January) 2027/);
-    expect(page).toContain(t.landing.betaOpens);
-    expect(page).toContain(publicCopy(t.beta.preLaunch.lead));
+    expect(page).toContain(waitlist ? t.beta.waitlist.timing : t.landing.betaOpens);
     expect(page).not.toContain(t.beta.join.testflight);
-    for (const copy of [t.beta.preLaunch.joinTitle, t.beta.join.opens, t.beta.preLaunch.joinBody]) {
-      expect(DomUtils.textContent(join)).toContain(copy);
+    if (waitlist) {
+      expect(page).toContain(t.beta.waitlist.consent);
+      expect(page).not.toContain(t.beta.preLaunch.joinBody);
+      expect(page).not.toContain(t.beta.preLaunch.joinTitle);
+    } else {
+      expect(page).toContain(publicCopy(t.beta.preLaunch.lead));
+      for (const copy of [t.beta.preLaunch.joinTitle, t.beta.join.opens, t.beta.preLaunch.joinBody]) {
+        expect(DomUtils.textContent(join!)).toContain(copy);
+      }
     }
     for (const step of steps) expect(page).not.toContain(publicCopy(step));
   }
@@ -87,7 +96,6 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
     expect(DomUtils.textContent(DomUtils.getElementsByTagName('legend', fieldset.children)[0])).toBe(
       sourceCopy.title,
     );
-    expect(DomUtils.getElementsByTagName('form', doc.children)).toEqual([]);
     const inputs = DomUtils.getElementsByTagName('input', fieldset.children);
     expect(inputs.map((input) => input.attribs.value)).toEqual(
       trackers.trackers.map((tracker) => tracker.id),
@@ -134,7 +142,15 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
 
     for (const copy of [
       t.a11y.skip,
-      t.direction.join,
+      WAITLIST_OPEN && !open
+        ? t.beta.waitlist.action
+        : locale === 'de'
+          ? open
+            ? 'Beta beitreten'
+            : 'Beta-Infos'
+          : open
+            ? t.direction.join
+            : en.landing.betaDetails,
       t.direction.product,
       t.direction.help,
       t.direction.legal,
@@ -159,8 +175,8 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
     for (const path of ['/beta', '/support', '/privacy', '/terms', '/impressum', '/faq', '/licenses']) {
       expect(hrefs).toContain(localePath(locale, path));
     }
-    expect(hrefs).toContain('/preview');
-    expect(hrefs).toContain('/preview/science');
+    expect(hrefs).toContain(locale === 'de' ? '/de' : '/');
+    expect(hrefs).toContain('/science');
     expect(hrefs.some((href) => href.startsWith('mailto:') && !href.includes('?'))).toBe(true);
     if (locale === 'de') {
       for (const copy of [
@@ -207,12 +223,12 @@ if (!built && process.env.REQUIRE_OUT) throw new Error('out/ is missing: run `np
 
 describe.skipIf(!built)('built Direction Beta', () => {
   it.each(locales)(
-    'exports /$path as localized, noindex, script-free HTML with the configured state',
+    'exports /$path as localized, indexable, script-free HTML with the configured state',
     ({ locale, copy, date, path }) => {
       const doc = parseDocument(readFileSync(join(OUT, `${path}.html`), 'utf8'));
       expect(DomUtils.getElementsByTagName('html', doc.children)[0].attribs.lang).toBe(locale);
       const meta = DomUtils.getElementsByTagName('meta', doc.children);
-      expect(meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content).toContain('noindex');
+      expect(meta.find((tag) => tag.attribs.name === 'robots')).toBeUndefined();
       expect(DomUtils.textContent(DomUtils.getElementsByTagName('title', doc.children)[0])).toContain('RYFT');
       expect(DomUtils.getElementsByTagName('script', doc.children)).toEqual([]);
       const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim() || null;
@@ -221,20 +237,35 @@ describe.skipIf(!built)('built Direction Beta', () => {
         publicCopy(open ? copy.beta.description : copy.beta.preLaunch.description),
       );
       expectState(doc, locale, copy, date, open, url);
-      for (const link of DomUtils.getElementsByTagName('link', doc.children)) {
-        if (['alternate', 'canonical'].includes(link.attribs.rel))
-          expect(link.attribs.href).toContain('/preview/');
-      }
+      // Each language's canonical is itself; hreflang pairs the two with the English page as x-default.
+      const alternates = DomUtils.getElementsByTagName('link', doc.children).filter((link) =>
+        ['alternate', 'canonical'].includes(link.attribs.rel),
+      );
+      expect(
+        alternates
+          .map((link) => `${link.attribs.rel} ${link.attribs.hreflang ?? '-'} ${link.attribs.href}`)
+          .sort(),
+      ).toEqual(
+        [
+          `canonical - https://ryftlab.de/${path}`,
+          'alternate en https://ryftlab.de/beta',
+          'alternate de https://ryftlab.de/de/beta',
+          'alternate x-default https://ryftlab.de/beta',
+        ].sort(),
+      );
     },
   );
 
-  it('keeps both preview paths out of discovery files and links from public pages', () => {
+  it('lists both beta pages in the sitemap and links no /preview path from any page', () => {
     const previewPaths = /\/preview\/(?:de\/)?beta\b/;
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    for (const url of ['https://ryftlab.de/beta', 'https://ryftlab.de/de/beta'])
+      expect(sitemap).toContain(`<loc>${url}</loc>`);
     for (const name of ['sitemap.xml', 'robots.txt']) {
       expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(previewPaths);
     }
     for (const name of readdirSync(OUT, { recursive: true, encoding: 'utf8' })) {
-      if (!name.endsWith('.html') || name.startsWith('preview/')) continue;
+      if (!name.endsWith('.html')) continue;
       const doc = parseDocument(readFileSync(join(OUT, name), 'utf8'));
       expect(
         links(doc).filter((href) => previewPaths.test(href)),

@@ -751,6 +751,8 @@ jobs:
       # Public values, baked into the site's HTML (repository variables, as in ci.yml).
       NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
       NEXT_PUBLIC_BETA_OPEN: ${{ vars.BETA_OPEN }}
+      # D450: the site switch only changes the static form. API intake and delivery are independent.
+      NEXT_PUBLIC_WAITLIST_OPEN: ${{ vars.WAITLIST_OPEN }}
       NEXT_PUBLIC_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
       RYFT_SCIENCE_DOCS_LIVE: ${{ vars.SCIENCE_DOCS_DEPLOY }}
       NEXT_TELEMETRY_DISABLED: "1"
@@ -1029,6 +1031,10 @@ jobs:
       # shows. Red after a deploy leaves the new release live: roll back as above.
       - name: The live site (check-hosting.mjs on ryftlab.de and www)
         if: steps.tip.outputs.current == 'true'
+        env:
+          NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
+          NEXT_PUBLIC_BETA_OPEN: ${{ vars.BETA_OPEN }}
+          NEXT_PUBLIC_WAITLIST_OPEN: ${{ vars.WAITLIST_OPEN }}
         run: |
           pv=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)
           [[ $pv =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error title=site::PRIVACY_POLICY_VERSION in deploy/run/config.env is not a date"; exit 1; }

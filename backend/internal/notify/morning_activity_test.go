@@ -173,14 +173,14 @@ func TestMorningFiveCases(t *testing.T) {
 	t.Run("1 watch night with HRV", func(t *testing.T) {
 		ap, _, _ := scored(t, at(7, 10), store.Morning{Recovery: intPtr(82), Readiness: intPtr(78), State: model.StateBalanced})
 		a := alertsOf(t, ap)
-		if len(a) != 2 || rendered(a[0], "en") != "Recovery 82% | Readiness 78. You're ready to perform: a good day to push." ||
-			rendered(a[1], "de") != "Erholung "+pct(82, "de")+" | Bereitschaft 78. Du bist bereit: ein guter Tag für hohe Belastung." {
+		if len(a) != 2 || rendered(a[0], "en") != "Your recovery is 82% | Readiness 78. Feeling good? Try a slightly harder workout today." ||
+			rendered(a[1], "de") != "Deine Erholung liegt bei "+pct(82, "de")+" | Tagesform 78. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren." {
 			t.Fatalf("%+v", a)
 		}
 	})
 	t.Run("2 Garmin night without HRV", func(t *testing.T) {
 		ap, _, _ := scored(t, at(7, 40), store.Morning{Recovery: intPtr(64), Readiness: intPtr(61), State: model.StateStrained})
-		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Recovery 64% | Readiness 61. Keep the load moderate today." {
+		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 64% | Readiness 61. Keep a steady pace and save a little energy for later." {
 			t.Fatalf("%+v", a)
 		}
 	})
@@ -196,8 +196,8 @@ func TestMorningFiveCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := alertsOf(t, ap)
-		if len(a) != 2 || rendered(a[0], "en") != "Your day is in | No night data yet, so no Recovery for now." ||
-			rendered(a[1], "de") != "Dein Tag ist da | Noch keine Nachtdaten, daher vorerst keine Erholung." ||
+		if len(a) != 2 || rendered(a[0], "en") != "No recovery score yet | We need last night’s sleep data before we can show your recovery score." ||
+			rendered(a[1], "de") != "Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht." ||
 			len(a[0].TitleArgs)+len(a[0].Args) != 0 {
 			t.Fatalf("one honest message, no number: %+v", a)
 		}
@@ -232,13 +232,13 @@ func TestMorningFiveCases(t *testing.T) {
 		if err := s2.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if a := alertsOf(t, ap2); len(a) != 2 || rendered(a[0], "en") != "Recovery 82% | Readiness 78. You're ready to perform: a good day to push." {
+		if a := alertsOf(t, ap2); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 82% | Readiness 78. Feeling good? Try a slightly harder workout today." {
 			t.Fatalf("%+v", a)
 		}
 	})
 	t.Run("5 calibrating", func(t *testing.T) {
 		ap, _, _ := scored(t, at(7, 0), store.Morning{Recovery: intPtr(57), Readiness: intPtr(55), State: model.StateCalibrating})
-		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[1], "de") != "Erholung "+pct(57, "de")+" | Bereitschaft 55. RYFT lernt noch deine Ausgangswerte." {
+		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[1], "de") != "Deine Erholung liegt bei "+pct(57, "de")+" | Tagesform 55. RYFT lernt noch, welche Werte für dich typisch sind." {
 			t.Fatalf("%+v", a)
 		}
 		// A first day without a night is case 3: no number, whatever calibration says.
@@ -319,7 +319,7 @@ func TestActivityPushOncePerWorkout(t *testing.T) {
 		}
 	}
 	a := alertsOf(t, ap)
-	if len(a) != 2 || rendered(a[0], "en") != "Activity scored | Strain 9.5." || rendered(a[1], "de") != "Aktivität ausgewertet | Belastung 9,5." {
+	if len(a) != 2 || rendered(a[0], "en") != "Your activity summary | Your strain was 9.5. See the details in RYFT." || rendered(a[1], "de") != "Deine Aktivität im Überblick | Deine Belastung lag bei 9,5. In RYFT siehst du die Details." {
 		t.Fatalf("%+v", a)
 	}
 	for _, n := range ap.sent {

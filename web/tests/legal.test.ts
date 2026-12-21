@@ -243,26 +243,38 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  const company = 'RYFT Lab UG (haftungsbeschränkt) i. G.';
-  const { content: draft } = read(locale, 'privacy/2026-12-17.mdx');
+  // The imprint and the December 17 privacy policy use the registered company name.
+  const company = 'RYFT Lab UG (haftungsbeschränkt)';
+  const register = en
+    ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
+    : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
+  const { content: draft, orig } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
-  it('identifies the provider and credits the photographs in the December 11 imprint', () => {
+  it('identifies the registered provider and credits the photographs in the December 20 imprint', () => {
     const { content, data } = read(locale, 'impressum.mdx');
-    expect(data.version).toBe('2026-12-11');
+    expect(data.version).toBe('2026-12-20');
+    const provider = content.split(`\n## ${en ? 'Provider' : 'Anbieter'}\n`)[1].split('\n## ')[0];
+    expect(provider).toContain(`${company}<br />`);
+    expect(provider).not.toContain('i. G.');
+    // The register line follows the representative, in the provider section.
+    expect(provider.indexOf(register)).toBeGreaterThan(
+      provider.indexOf(en ? 'Represented by' : 'Vertreten durch'),
+    );
+    expect(content.match(/HRB 36005/g)).toHaveLength(1);
     for (const detail of [
       company,
+      register,
       'Feldwieser Straße 52',
       '83236 Übersee',
       'Tim Krebs',
       '+49 151 45053771',
       en
-        ? 'The photographs on this website are generated with AI and show no real people.'
-        : 'Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.',
+        ? 'We use photographs from Pexels, among other sources.'
+        : 'Wir verwenden unter anderem Fotos von Pexels.',
     ]) {
       expect(content).toContain(detail);
     }
-    expect(content).not.toMatch(/HRB|Handelsregister|Amtsgericht/);
     expect(content.match(/TODO\(user\)/g) ?? []).toHaveLength(en ? 0 : 1);
     if (!en) expect(content).toContain('<Todo>TODO(user): Welche Sprachfassung verbindlich ist');
     expect(content).not.toContain(en ? 'on request' : 'auf Anfrage');
@@ -270,7 +282,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('names the controller and discloses the absence of a data protection officer', () => {
     const controller = section(draft, 1);
-    expect(controller).toContain(company);
+    expect(controller).toContain(`${company}, `);
+    expect(orig.toString()).not.toContain('i. G');
     expect(controller).toContain(
       en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
     );
@@ -339,7 +352,7 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     const note = section(draft, 13)
       .split('\n\n')
       .find((p) => p.startsWith(prefix));
-    expect(note).toContain(company);
+    expect(note).toContain(`${company}. `);
     expect(note).toContain('Art. 19');
     expect(note).toContain('Art. 21');
   });

@@ -17,6 +17,7 @@ export const PAGES: { path: string }[] = [
   { path: '/open' },
   { path: '/sticker' },
   { path: '/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33' },
+  // The German home ('' = /de, web D38), /beta and every permalink.
   ...germanServed.map((path) => ({ path: `/de${path}` })),
 ];
 

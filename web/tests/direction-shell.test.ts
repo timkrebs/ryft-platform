@@ -7,8 +7,12 @@ import { allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
 import icons from '../src/components/direction/icons.json';
 import { WORDMARK_PATHS } from '../src/components/direction/wordmark-paths';
 import tokens from '../src/styles/tokens.json';
+import { directionDiscoveryTests } from './helpers/direction-discovery';
 
-// The Direction shell and parts (web D33 step 3, D36): /preview/parts, the CSS file that styles them, and the
+// CI explicitly runs this suite again after the static export.
+describe('Direction discovery', directionDiscoveryTests);
+
+// The Direction shell and parts (web D33 step 3, D36): /parts, the CSS file that styles them, and the
 // icons and wordmark they carry. What the page level promises that D35's token tests could not: the colours
 // the CSS uses, the text pairs and their contrast, the glass fallback, the focus outline, no motion.
 const ROOT = resolve(import.meta.dirname, '..');
@@ -245,6 +249,33 @@ describe('direction.css: text and contrast', () => {
   });
 });
 
+describe('the sticky landing bar', () => {
+  const rule = (selector: string) => RULES.find((r) => r.selector === selector)?.decls;
+
+  it('keeps the photo full bleed and reserves clearance for anchors and keyboard focus', () => {
+    expect(rule('.dl-page > .dl-main')?.get('width')).toBe('100%');
+    expect(rule('.dx-nav-wrap')?.get('position')).toBe('sticky');
+    expect(rule('.dl-page > .dx-nav-wrap')?.get('top')).toBe('var(--dl-nav-top)');
+    expect(rule('.direction:has(.dl-page)')?.get('scroll-padding-top')).toBe(
+      'calc(var(--dl-nav-height) + 16px)',
+    );
+    expect(rule('.dx-nav-links')?.get('display')).toBe('flex');
+    expect(rule('.dl-page .dx-nav a:focus-visible')?.get('outline-color')).toBe('var(--direction-pure)');
+  });
+
+  it('keeps white controls readable on the solid fallback and on glass over white', () => {
+    const nav = rule('.dl-page .dx-nav')!;
+    const tint = rule('.dl-page .dx-nav::before')!;
+    expect(tokenOf(nav.get('background'))).toBe('carbon');
+    expect(tokenOf(nav.get('color'))).toBe('pure');
+    expect(tokenOf(tint.get('background'))).toBe('carbon');
+    const ink = token('pure');
+    expect(contrast(ink, over(token('carbon'), Number(tint.get('opacity')), ink))).toBeGreaterThanOrEqual(
+      4.5,
+    );
+  });
+});
+
 describe('direction.css: the glass bar, focus, motion', () => {
   // The condition is "backdrop-filter or -webkit-backdrop-filter", and the block opens right after it.
   const GUARD = /@supports\s*\(\s*\(\s*backdrop-filter:[^{]*\bor\b[^{]*-webkit-backdrop-filter:[^{]*\{/;
@@ -256,7 +287,6 @@ describe('direction.css: the glass bar, focus, motion', () => {
     const inside = blockAfter(CSS, GUARD);
     expect(inside).toMatch(/-webkit-backdrop-filter:/);
     expect(inside).toMatch(/(?<!-webkit-)backdrop-filter:/);
-    // Outside the guard (its condition names the property too) no rule sets it.
     expect(CSS.replace(inside, '').replace(GUARD, '')).not.toMatch(/backdrop-filter\s*:/);
     // The tint is a token on its own layer, and its opacity is the only thing that makes it glass.
     const tint = RULES.find((r) => r.selector === '.dx-nav::before')!;
@@ -282,8 +312,13 @@ describe('direction.css: the glass bar, focus, motion', () => {
     expect(skip.decls.get('outline')).toContain('var(--direction-pure)');
   });
 
-  it('has no motion in this step: no transition, animation, keyframes or will-change', () => {
-    expect(CSS).not.toMatch(/\b(?:transition|animation|will-change|scroll-behavior)\b|@keyframes/);
+  it('only fades the open menu when motion is enabled', () => {
+    const guard = /@media \(prefers-reduced-motion: no-preference\)\s*\{/;
+    const fade = blockAfter(CSS, guard);
+    expect(fade).toContain('.dx-nav-panel:is(:popover-open, :target)');
+    expect(fade).toContain('transition: opacity');
+    expect(CSS.replace(fade, '')).not.toContain('transition:');
+    expect(CSS).not.toMatch(/\b(?:animation|will-change|scroll-behavior)\b|@keyframes/);
     // The transforms are static states: the skip link off screen and in view, the open row's chevron.
     const transforms = RULES.filter((r) => r.decls.has('transform')).map((r) => r.selector);
     expect(transforms.sort()).toEqual([
@@ -293,15 +328,29 @@ describe('direction.css: the glass bar, focus, motion', () => {
     ]);
   });
 
-  it('has one breakpoint, 960px, and no width media query besides it', () => {
+  it('switches all navigation at 960px independently of the 760px hero', () => {
     const queries = [...CSS.matchAll(/@media\s*([^{]+)\{/g)].map((m) => m[1]!.trim());
-    expect([...new Set(queries)]).toEqual(['(min-width: 960px)']);
+    expect(new Set(queries)).toEqual(
+      new Set([
+        '(min-width: 960px)',
+        '(width < 960px)',
+        '(960px <= width < 1200px)',
+        '(prefers-reduced-motion: no-preference)',
+      ]),
+    );
+    const wide = RULES.find(
+      (r) => r.selector.split(', ').includes('.dx-nav') && r.decls.has('grid-template-columns'),
+    );
+    expect(wide?.decls.get('display')).toBe('grid');
+    for (const rule of RULES.filter((r) => r.selector === '.dx-nav-links')) {
+      expect(rule.decls.get('position')).not.toBe('absolute');
+    }
   });
 });
 
 // The built page (after `npm run build`; CI always builds first).
 const OUT = join(ROOT, 'out');
-const built = existsSync(join(OUT, 'preview', 'parts.html'));
+const built = existsSync(join(OUT, 'parts.html'));
 if (!built && process.env.REQUIRE_OUT) throw new Error('out/ is missing: run `npm run build` first');
 
 function* files(dir: string): Generator<string> {
@@ -312,11 +361,11 @@ function* files(dir: string): Generator<string> {
   }
 }
 
-describe.skipIf(!built)('the built /preview/parts', () => {
-  const page = () => readFileSync(join(OUT, 'preview', 'parts.html'), 'utf8');
+describe.skipIf(!built)('the built /parts', () => {
+  const page = () => readFileSync(join(OUT, 'parts.html'), 'utf8');
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
-  // Every page that is not a preview page (`preview.html`, the landing page, and `preview/…`).
-  const others = () => html.filter((f) => !/^preview[./]/.test(relative(OUT, f)));
+  // Every page that is not the parts page itself.
+  const others = () => html.filter((f) => relative(OUT, f) !== 'parts.html');
 
   it('is noindex by meta tag, English, with the skip link, one h1 and the wordmark named RYFT', () => {
     const p = page();
@@ -338,7 +387,7 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     for (const [, url] of p.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/g)) {
       expect(url, 'external reference').toMatch(/^https:\/\/ryftlab\.de\//);
     }
-    // No social card until the switch: the page drops the site's Open Graph and Twitter tags.
+    // A dev page, not shared: it drops the site's Open Graph and Twitter tags.
     expect(p).not.toMatch(/property="og:|name="twitter:/);
     // Next adds `<link rel="preconnect" href="/">` (its own origin) to every page; no hint names another one.
     for (const [hint] of p.matchAll(/<link[^>]+(?:preconnect|dns-prefetch)[^>]*>/g)) {
@@ -358,43 +407,52 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     }
   });
 
-  it('is not in the sitemap or robots.txt, and no page outside /preview/ links to it', () => {
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toMatch(/preview/);
-    expect(readFileSync(join(OUT, 'robots.txt'), 'utf8')).not.toMatch(/preview|disallow/i);
+  it('is not in the sitemap or robots.txt, and no other page links to it', () => {
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toMatch(/\/parts/);
+    expect(readFileSync(join(OUT, 'robots.txt'), 'utf8')).not.toMatch(/parts|disallow/i);
     expect(others().length).toBeGreaterThan(10);
     for (const f of others()) {
-      expect(readFileSync(f, 'utf8'), f).not.toMatch(/(?:href|src|action)="[^"]*\/preview(?:[/"?#])/);
+      expect(readFileSync(f, 'utf8'), f).not.toMatch(/(?:href|src|action)="[^"]*\/parts(?:[/"?#])/);
     }
   });
 
-  it('links to public pages, the Science preview and its own sections', () => {
-    const destinations = ['/', '/science', '/preview/science', '/beta', '/support', '/faq'];
-    destinations.push('/privacy', '/terms', '/licenses', '/impressum');
+  it('links to the site’s pages and its own sections', () => {
+    const destinations = [
+      '/',
+      '/science',
+      '/about',
+      '/beta',
+      '/support',
+      '/faq',
+      '/privacy',
+      '/terms',
+      '/licenses',
+    ];
+    destinations.push('/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
-      const path = href!.split('#')[0] || '/preview/parts';
-      if (href!.startsWith('#') || path === '/preview/parts') continue;
+      const path = href!.split('#')[0] || '/parts';
+      if (href!.startsWith('#') || path === '/parts') continue;
       expect(destinations, href).toContain(path);
     }
   });
 
-  it('is served by the marketing CSP and no other: one CSP rule matches /preview/parts', () => {
+  it('is served by the marketing CSP and no other: one CSP rule matches /parts', () => {
     const { hashes, adminHashes } = builtHashes(OUT);
     const config = firebaseJson({ hashes, adminHashes, config: adminConfig });
     const headerRules = config.hosting.headers as { regex: string; headers: { key: string }[] }[];
     const hasCsp = (r: (typeof headerRules)[number]) =>
       r.headers.some((h) => h.key === 'Content-Security-Policy');
-    const matching = headerRules.filter((r) => hasCsp(r) && jsRegExp(r.regex).test('/preview/parts'));
+    const matching = headerRules.filter((r) => hasCsp(r) && jsRegExp(r.regex).test('/parts'));
     expect(matching.map((r) => r.regex)).toEqual([`^/${allExcept('admin')}$`]);
-    // The meta tag carries noindex: no header rule for the preview, so the one-CSP-per-path proof is untouched.
-    expect(headerRules.some((r) => /preview/.test(r.regex))).toBe(false);
+    // The meta tag carries noindex: no CSP rule for the page, so the one-CSP-per-path proof is untouched.
+    expect(headerRules.some((r) => hasCsp(r) && /parts/.test(r.regex))).toBe(false);
   });
 });
 
-describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', () => {
+describe.skipIf(!built)('the built FAQ, open, sticker and 404 pages', () => {
   const page = (path: string) => readFileSync(join(OUT, `${path}.html`), 'utf8');
-  const previews = ['faq', 'open', 'sticker', 'not-found'].map((name) => `preview/${name}`);
 
-  it('ports every live FAQ question, answer and link exactly, including consent withdrawal', async () => {
+  it('carries the FAQ text and its destinations, including consent withdrawal', async () => {
     const { DomUtils, parseDocument } = await import('htmlparser2');
     const { brand } = await import('../src/components/direction/copy');
     const { default: en } = await import('../messages/en.json');
@@ -417,35 +475,33 @@ describe.skipIf(!built)('the built FAQ, open, sticker and not-found previews', (
         ];
       });
     };
-    const live = faq('faq');
-    const preview = faq('preview/faq');
-    expect(live).toHaveLength(10);
-    expect(preview).toHaveLength(live.length);
-    expect(preview).toEqual(
+    const shown = faq('faq');
+    expect(shown).toHaveLength(en.home.faq.items.length);
+    expect(shown).toEqual(
       expect.arrayContaining(
-        live.map(({ question, answer, link }) => ({
-          question: brand(question),
-          answer: brand(answer),
-          link: link && { ...link, label: brand(link.label) },
+        en.home.faq.items.map(({ q, a, link }) => ({
+          question: brand(q),
+          answer: brand(a),
+          link: link && { href: link.href, label: brand(link.label) },
         })),
       ),
     );
     const withdrawal = en.home.faq.items.find(({ q }) => q === 'What happens if I withdraw my consent?')!;
-    expect(preview.find(({ question }) => question === brand(withdrawal.q))?.answer).toBe(
-      brand(withdrawal.a),
-    );
+    expect(shown.find(({ question }) => question === brand(withdrawal.q))?.answer).toBe(brand(withdrawal.a));
   });
 
-  it('keeps the four static previews out of search, with no scripts', () => {
+  it('lists the FAQ in the sitemap and keeps open, sticker and the 404 page out of search, no scripts', () => {
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    for (const path of previews) {
+    expect(page('faq')).not.toMatch(/<meta name="robots" content="noindex/);
+    expect(sitemap).toContain('<loc>https://ryftlab.de/faq</loc>');
+    for (const path of ['open', 'sticker', '404']) {
       expect(page(path)).toMatch(/<meta name="robots" content="noindex/);
       expect(page(path)).not.toMatch(/<script\b/i);
-      expect(sitemap).not.toContain(`/${path}`);
+      expect(sitemap).not.toContain(`/${path}<`);
     }
   });
 
-  it.each(['preview/open', 'preview/sticker'])('sets no-referrer on /%s', (path) => {
+  it.each(['open', 'sticker'])('sets no-referrer on /%s', (path) => {
     expect(page(path)).toContain('<meta name="referrer" content="no-referrer"');
   });
 });

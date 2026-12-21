@@ -2,14 +2,12 @@ import type { ReactNode } from 'react';
 import { SkipLink } from '@/components/direction/Shell';
 import { rootMetadata } from '@/lib/metadata';
 import tokens from '@/styles/tokens.json';
-import '@/styles/tokens.css';
-import '@/styles/direction-type.css';
-import '@/styles/visually-hidden.css';
+import '@/styles/direction-base.css';
 import '@/styles/direction.css';
 
-// The Direction design's own root layout (web D33, D36): the pages under /preview/, until the switch. System
+// The Direction design's own root layout (web D33, D36, D38): the English site at its final paths. System
 // font stack, no font file; the Direction tokens and type file; one fixed light theme. English: `lang` is the
-// locale of its pages. Every page of this group sets its own `noindex`.
+// locale of its pages. A page sets its own `noindex` (the app-link pages, /parts).
 const LOCALE = 'en';
 
 export const metadata = rootMetadata(LOCALE);
@@ -20,7 +18,7 @@ export default function DirectionLayout({ children }: { children: ReactNode }) {
   return (
     <html lang={LOCALE} className="direction">
       <body>
-        {/* Every preview page gets the skip link; each page's <main> carries id="main". */}
+        {/* Every page gets the skip link; each page's <main> carries id="main". */}
         <SkipLink />
         {children}
       </body>

@@ -13,11 +13,11 @@ You sign in with Sign in with Apple. Signing in with an email address and a pass
 
 ## Strain, recovery or readiness stay empty
 
-They need heart rate. An iPhone alone records steps, not heart rate: you need a watch or ring that writes heart rate to Apple Health. Check in the Health app under Browse → Heart → Heart Rate whether data arrives, and that RYFT may read it (Settings → Health → Data Access & Devices → RYFT).
+Recovery and Readiness need overnight data, such as recorded sleep. A daytime resting heart rate alone is not enough. For Strain, RYFT can use heart rate readings or the sets you log in a strength workout. An iPhone alone counts steps but doesn’t measure heart rate. In the Health app, check Browse → Heart → Heart Rate for readings from your watch or ring. Check that RYFT can read them under Settings → Health → Data Access & Devices → RYFT.
 
 ## The first days look odd
 
-RYFT compares each night with your own recent nights, so recovery calibrates during the first 7 days. Set your birth year (or your measured maximum heart rate) in the app for a better strain.
+RYFT can show a Recovery score while it learns your usual range. Full calibration requires at least 7 nights with heart rate variability (HRV) and 7 days with a measured resting heart rate in the last 30 days. For a more personal estimate of Strain, enter your birth year or measured maximum heart rate in the app.
 
 ## Data is missing
 
@@ -37,7 +37,9 @@ RYFT sends no usage analytics unless you agree. Once the app offers it, you turn
 
 ## Garmin and Suunto
 
-Today, data from a Garmin or Suunto watch reaches RYFT only through Apple Health: let the Garmin Connect or Suunto app write to Apple Health, and allow RYFT to read it.
+RYFT reads the data you share through Apple Health. Garmin Connect can send sleep data to Apple Health, but it does not send HRV. With sleep data, RYFT can still estimate Recovery without HRV. To complete calibration, you need another source of overnight HRV.
+
+We have not verified which readings Suunto sends to Apple Health. In the Health app on your iPhone, open the measurement you want to check and look for Suunto in the list of data sources.
 
 Connecting your Garmin or Suunto account to RYFT directly is planned and not yet available. When it is, the app will show what RYFT reads before you connect, and you can disconnect at any time in the app or in your Garmin or Suunto account. Disconnecting deletes what RYFT received through the connection and ends RYFT's access at the provider; deleting your RYFT account does the same.
 
@@ -47,4 +49,4 @@ A food diary is being prepared and is not yet available to all testers. Its food
 
 ## Invites
 
-The beta is invite-only and distributed through TestFlight. To ask for an invite, write to [support@ryftlab.de](mailto:support@ryftlab.de).
+To request an invitation to test RYFT through TestFlight, email [support@ryftlab.de](mailto:support@ryftlab.de). See the [beta page](/beta) for current availability.

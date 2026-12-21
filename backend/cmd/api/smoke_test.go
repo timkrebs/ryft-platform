@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,17 +25,27 @@ import (
 func TestSmokeAllowIsExactlyTheSmokeScript(t *testing.T) {
 	allowed := []string{
 		"GET /v1/me", "POST /v1/me/invite", "GET /v1/days", "GET /v1/days/2026-11-26", "GET /v1/config",
-		"GET /v1/model", "GET /v1/me/connections",
+		"GET /v1/model", "GET /v1/me/connections", "GET /v1/me/sync",
 	}
 	refused := []string{
 		// Consent is a person's act: the smoke bearer neither grants nor withdraws it (D286).
 		"POST /v1/me/consent", "DELETE /v1/me/consent", "PUT /v1/me/consent", "PATCH /v1/me/consent",
-		"DELETE /v1/me", "PATCH /v1/me", "POST /v1/me", "PUT /v1/me", "HEAD /v1/me", "GET /v1/me/", "GET /v1/me/sync",
+		"DELETE /v1/me", "PATCH /v1/me", "POST /v1/me", "PUT /v1/me", "HEAD /v1/me", "GET /v1/me/",
+		"POST /v1/me/sync", "DELETE /v1/me/sync", "HEAD /v1/me/sync", "GET /v1/me/sync/", "GET /v1/me/sync/x", "GET /v1/sync",
 		"POST /v1/me/apple-authorization", "GET /v1/me/nutrition-export", "POST /v1/train/import",
 		"GET /v1/nutrition/meals", "POST /v1/nutrition/meals", "DELETE /v1/nutrition/meals/1", "POST /v1/recompute",
 		"POST /v1/days", "DELETE /v1/days/2026-11-26", "GET /v1/days/", "GET /v1/days/2026-11-26/x", "GET /v1/days/a/b",
 		"GET /v1/daysx", "GET /v1/day/2026-11-26", "POST /v1/me/connections/garmin/start", "DELETE /v1/me/connections/garmin",
 		"GET /v1/admin/users", "POST /v1/sync", "GET /v1/V1/me", "GET /", "GET /v1/me/consent", "POST /v1/me/invite/x",
+	}
+	// The whole list, so a route added to it fails here until it is added here too.
+	var routes []string
+	for _, a := range smokeRoutes {
+		routes = append(routes, a.method+" "+strings.Replace(a.path, "{day}", "2026-11-26", 1))
+	}
+	slices.Sort(routes)
+	if want := slices.Sorted(slices.Values(allowed)); !slices.Equal(routes, want) {
+		t.Errorf("smokeRoutes is %q, want exactly %q", routes, want)
 	}
 	for _, line := range allowed {
 		method, path, _ := strings.Cut(line, " ")

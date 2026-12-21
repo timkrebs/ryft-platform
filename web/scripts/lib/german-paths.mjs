@@ -3,7 +3,8 @@
 // `served`: the paths under /de that Hosting answers itself, every other safe /de/… path is a 301
 // to the English page (D18). `published`: the paths that anything may link to (links, footer,
 // sitemap, hreflang).
-//  - /beta is not a legal text: always served and published.
+//  - The German home ('', i.e. /de itself, web D38) and /about and /beta are not legal texts: always served and
+//    published.
 //  - A permalink /<doc>/<version> is always served (a draft is reachable by its direct URL only)
 //    and published once its file's `status` is `published`. A single document (impressum,
 //    support) has the one version of its front matter.
@@ -71,8 +72,8 @@ function versionOf(file, data) {
 /** @returns {{ served: string[], published: string[] }} */
 export function readGermanPaths(webRoot) {
   const legal = join(webRoot, 'content/legal/de');
-  const served = ['/beta'];
-  const published = ['/beta'];
+  const served = ['', '/about', '/beta'];
+  const published = [...served];
   const entries = readdirSync(legal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     const name = entry.name;

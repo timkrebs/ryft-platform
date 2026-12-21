@@ -7,7 +7,7 @@ import { readGermanPaths } from '../scripts/lib/german-paths.mjs';
 import { firebaseJson, germanPublished, germanServed, jsRegExp } from '../scripts/lib/hosting.mjs';
 import { linker, localePath, pairedLocale } from '../src/lib/i18n';
 
-// Which German pages are served and linked (web D27, #312 r1): /beta always; a permalink
+// Which German pages are served and linked (web D27, #312 r1): /about and /beta always; a permalink
 // /<doc>/<version> always served and linked once its file is published; an alias /<doc> served and
 // linked only when the file of the version it shows is published. Fixture front matter stands in
 // for the owner flipping `status`.
@@ -48,10 +48,13 @@ function fixture(status: {
 const ALL_DRAFT = { privacyNew: 'draft', terms: 'draft', impressum: 'draft', support: 'draft' } as const;
 
 describe('readGermanPaths', () => {
-  it('serves /beta and every permalink, and no alias, while every text is a draft', () => {
+  it('serves the home, /about, /beta and every permalink, and no alias, while every text is a draft', () => {
     const { served, published } = readGermanPaths(fixture(ALL_DRAFT));
-    expect(published).toEqual(['/beta']);
+    // '' is the German home, /de itself (web D38).
+    expect(published).toEqual(['', '/about', '/beta']);
     expect([...served].sort()).toEqual([
+      '',
+      '/about',
       '/beta',
       '/impressum/2026-11-27',
       '/privacy/2026-12-01',
@@ -62,7 +65,7 @@ describe('readGermanPaths', () => {
 
   it('flipping one page to published serves and links its alias and permalink, and only those', () => {
     const { served, published } = readGermanPaths(fixture({ ...ALL_DRAFT, impressum: 'published' }));
-    expect(published.sort()).toEqual(['/beta', '/impressum', '/impressum/2026-11-27']);
+    expect(published.sort()).toEqual(['', '/about', '/beta', '/impressum', '/impressum/2026-11-27']);
     expect(served).toContain('/impressum');
     for (const other of ['/privacy', '/terms', '/support']) expect(served).not.toContain(other);
     // The permalinks stay served, published or not.
@@ -94,7 +97,8 @@ describe('readGermanPaths', () => {
 describe('what Hosting does with it', () => {
   const redirect = (served: string[]) => {
     const json = firebaseJson({ hashes: [], adminHashes: ["'sha256-YWRtaW4='"], config, served });
-    return jsRegExp(json.hosting.redirects[2].regex!);
+    // The rule that sends /de/<path> to English (after the trailing-slash and the two /preview rules).
+    return jsRegExp(json.hosting.redirects.find((r) => r.regex?.startsWith('^/de/'))!.regex!);
   };
 
   it('301s a draft alias to English and serves its permalink; publishing serves the alias', () => {
@@ -107,6 +111,7 @@ describe('what Hosting does with it', () => {
       '/de/terms/2026-11-26',
       '/de/impressum/2026-11-27',
       '/de/support/2026-11-26',
+      '/de/about',
       '/de/beta',
     ]) {
       expect(draft.test(permalink), permalink).toBe(false);
@@ -127,6 +132,9 @@ describe('what links to it', () => {
       expect(pairedLocale('en', p), p).toBeUndefined();
       expect(pairedLocale('de', p), p).toBe('en');
     }
+    expect(localePath('de', '/about')).toBe('/de/about');
+    expect(germanHref('/de/about#partnerships')).toBe('/de/about#partnerships');
+    expect(pairedLocale('en', '/about')).toBe('de');
     expect(localePath('de', '/beta')).toBe('/de/beta');
     expect(pairedLocale('en', '/beta')).toBe('de');
     expect(germanHref('/de/impressum')).toBe('/impressum');

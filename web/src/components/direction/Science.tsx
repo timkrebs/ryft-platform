@@ -4,11 +4,10 @@ import { cache, Children, isValidElement, type ReactNode } from 'react';
 import { Formula } from '@/components/prose';
 import { loadMdx } from '@/lib/content';
 import { format, intlLocale, messages } from '@/lib/i18n';
-import { pageMetadata } from '@/lib/metadata';
 import { SCIENCE_GUIDE } from '@/lib/science-docs';
-import { SITE_NAME } from '@/lib/site';
 import type { ScienceFrontMatter } from '@/views/Science';
 import { brand } from './copy';
+import { directionMetadata } from './metadata';
 import { Card, OnThisPage, PageHeader } from './Parts';
 import { DirectionFooter, DirectionNav } from './Shell';
 
@@ -24,21 +23,26 @@ const SECTIONS = [
   'limitations',
 ] as const;
 
+// The model is unchanged. Direction no longer leads Today with Readiness.
+export function directionScienceText(text: string) {
+  return brand(text).replace(
+    'The number at the top of Today. It blends Recovery',
+    'Readiness blends Recovery',
+  );
+}
+
 const loadScience = cache(() =>
-  loadMdx<ScienceFrontMatter>('science/en.mdx', { text: brand, splitBeforeH2: true }),
+  loadMdx<ScienceFrontMatter>('science/en.mdx', { text: directionScienceText, splitBeforeH2: true }),
 );
 
 export async function directionScienceMetadata(): Promise<Metadata> {
   const { data } = await loadScience();
-  return {
-    ...pageMetadata({ locale: 'en', path: '/preview/science', noindex: true }),
-    title: { absolute: brand(data.title) },
-    applicationName: brand(SITE_NAME),
-    description: brand(data.description),
-    alternates: undefined,
-    openGraph: undefined,
-    twitter: undefined,
-  };
+  return directionMetadata({
+    locale: 'en',
+    path: '/science',
+    title: brand(data.title),
+    description: data.description,
+  });
 }
 
 // The GFM table has a thead and a tbody. Ignore the newline nodes between elements.
@@ -120,7 +124,7 @@ export async function DirectionScience() {
   );
   return (
     <div className="ds-page">
-      <DirectionNav home="/preview" />
+      <DirectionNav home="/" />
       <main className="dx-container" id="main" tabIndex={-1}>
         <header className="ds-hero">
           <PageHeader pill={brand(t.science.label)} title={brand(data.title)}>

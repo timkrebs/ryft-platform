@@ -14,6 +14,7 @@ none
 - [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a file `docs/decisions/D<n>-<slug>.md` (number from the head architect)
 - [ ] A status fragment `docs/status/<yyyy-mm-dd>-<slug>.md` (done / open / deploy commands); `docs/STATUS.md` and `docs/DECISIONS.md` are not appended to (`docs-guard`)
 - [ ] `docs/API.md` changed? Additive only, with a JSON example and a changelog entry
+- [ ] Adds behaviour a user sees? Name its **signal** (log line, metric or field) and the **probe** that reads it after the deploy (a check in `scripts/smoke_prod.sh`, an uptime check, an alert, or a log query given here). Signal: … Probe: …
 
 - [ ] Changes to `.github/`, `scripts/`, `.gitleaks.toml`, `web/config/` or `web/scripts/check-*` read line by line (a PR runs its own CI)
 
