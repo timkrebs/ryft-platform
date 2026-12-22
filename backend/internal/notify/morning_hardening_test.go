@@ -109,7 +109,7 @@ func TestMorningCheckRechecksTheDayUnderTheClaim(t *testing.T) {
 	s.Now = func() time.Time { return at(10, 45) }
 	_ = s.CheckMorning(t.Context())
 	_ = s.CheckMorning(t.Context())
-	if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0].Title != Render("MORNING_NO_NIGHT_TITLE", nil, "en") {
 		t.Fatalf("sent once when the day is in again: %+v", a)
 	}
 }
@@ -183,7 +183,7 @@ func TestFailedGiveBackIsLoggedWithoutTheAccountAndRetriedByTheNextTick(t *testi
 	s.Now = func() time.Time { return at(11, 15) }
 	_ = s.CheckMorning(ctx)
 	_ = s.CheckMorning(ctx)
-	if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0].Title != Render("MORNING_NO_NIGHT_TITLE", nil, "en") {
 		t.Fatalf("the next tick recovers the claim and sends once: %+v", a)
 	}
 }

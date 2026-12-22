@@ -2997,6 +2997,28 @@ An alert's payload:
             "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
 ```
 
+**Server-written text.** The November builds lack seven keys that iOS would display verbatim.
+For `MORNING_NO_NIGHT_TITLE`, `MORNING_NO_NIGHT_BODY`, `ACTIVITY_SCORED_TITLE`,
+`ACTIVITY_SCORED_BODY`, `COACH_GUARDRAIL_TITLE`, `COACH_GUARDRAIL_BODY` and
+`MORNING_SCORE_BODY_BRIEF`, the server sends the wording from the key tables below as
+`title` or `body` in the registered `locale` (German for `de` locales such as `de-DE`, English otherwise).
+The morning alert with a brief keeps `title-loc-key` and `title-loc-args` for the ring
+and sends only its body as text. All other keys and arguments stay unchanged.
+
+An `ACTIVITY_SCORED` alert for `locale` `de` looks like this.
+
+```json
+{ "aps": { "alert": { "title": "Deine Aktivität im Überblick",
+                      "body": "Deine Belastung lag bei 9,5. In RYFT siehst du die Details." },
+           "sound": "default", "category": "ACTIVITY_SCORED", "thread-id": "ACTIVITY_SCORED",
+           "mutable-content": 1 },
+  "ryft": { "category": "ACTIVITY_SCORED", "day": "2026-10-19", "url": "https://ryftlab.de/day/2026-10-19",
+            "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
+```
+
+**App note.** The app can no longer identify the no-night alert by its `loc-key` when choosing
+a lock-screen category. With previews hidden, it shows the `MORNING_SCORE` placeholder.
+
 `category` is the `UNNotificationCategory` identifier, `thread-id` groups by category,
 `mutable-content` lets a Notification Service Extension attach the ring. A notification
 replaces an undelivered one of the same category and day (`apns-collapse-id`). An alert
@@ -3012,8 +3034,9 @@ from the signed-in account's id, the app ignores the notification or routes its 
 It records no analytics event for that notification (D429). A missing `ryft.account` from an older
 server is unbound.
 
-The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
-`%1$@`, as iOS fills `loc-args`):
+The key tables use `%@` and positional `%1$@` for arguments. The server fills them for
+server-written text. For the other keys, iOS fills them from the alert's arguments using
+`Localizable.xcstrings` on the device.
 
 | Key | en | de |
 | --- | --- | --- |
@@ -3043,15 +3066,15 @@ The readiness argument of the four `MORNING_SCORE_BODY_*` keys is always the day
 
 #### The morning notification with the brief; the guardrail notification (D358; A3; not served yet)
 
-While `flags["today.recommendation"]` is on for the account **and** the day has a brief (`GET /v1/coach/brief`), the `MORNING_SCORE` alert says that the day's brief is ready instead of giving the readiness sentence. It is still **one morning notification**: the same category, the same send conditions and the same title key `MORNING_SCORE_TITLE` (recovery `82%`); the body is **one key for every brief, `MORNING_SCORE_BODY_BRIEF`, with no argument**, whatever the stance:
+While `flags["today.recommendation"]` is on for the account **and** the day has a brief (`GET /v1/coach/brief`), the `MORNING_SCORE` alert says that the day's brief is ready instead of giving the readiness sentence. It is still **one morning notification** with the same category, send conditions and title key `MORNING_SCORE_TITLE` (recovery `82%`). The server renders **one body for every brief** from `MORNING_SCORE_BODY_BRIEF`, with no argument, whatever the stance.
 
-| Brief | `loc-key` | `loc-args` |
+| Brief | Source of `body` text | Arguments |
 | --- | --- | --- |
 | any stance (`build`, `hold`, `ease`, `recover`, `paused`, or one the server does not know), with or without a range | `MORNING_SCORE_BODY_BRIEF` | none |
 
 **Why one body** (Codex r1 on #316, finding 5, and its re-verify). The title shows the recovery, so anything in the body that depends on the stance can be checked against it by whoever sees the lock screen. A range can: at recovery 72 an ordinary range tops out at 12.7 or more (11.2–15.2 less both shifts, 8.7–12.7), while `recover` caps it at 10.0, and a `hold` range 1.0 below D331's base shows the fuel shift. A stance word can too: which stances an ordinary day can have at a given recovery depends on whether the account has a measured fuel pillar (`ease` at 72 needs the load above the usual **and** the fuel low), so for most testers, who log no food, "72 %" with "ease" could only mean a status. No mapping of `recover` and `paused` onto an ordinary word is safe for every account, and telling someone who is sick, or in an energy guardrail, to keep the usual routine is not acceptable. So the lock screen shows the recovery, as it does today, and nothing the brief decided; the stance, the range and the reasons are in the app. The payloads below are byte-for-byte equal; A3 pins them with a test:
 
-| Recovery 72, the day | Brief | `title-loc-args` | `loc-key` | `loc-args` |
+| Recovery 72, the day | Brief | `title-loc-args` | Source of `body` text | Arguments |
 | --- | --- | --- | --- | --- |
 | ordinary, no food log | `build`, 11.2–15.2 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
 | ordinary: load above the usual | `hold`, 9.7–13.7 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
@@ -3063,7 +3086,7 @@ The notification holds the recovery (the title, as today) and nothing else from 
 
 ```json
 { "aps": { "alert": { "title-loc-key": "MORNING_SCORE_TITLE", "title-loc-args": ["52%"],
-                      "loc-key": "MORNING_SCORE_BODY_BRIEF", "loc-args": [] },
+                      "body": "Your daily brief is ready whenever you are." },
            "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
            "mutable-content": 1 },
   "ryft": { "category": "MORNING_SCORE", "day": "2027-01-18", "url": "https://ryftlab.de/day/2027-01-18",
@@ -3078,7 +3101,7 @@ The notification holds the recovery (the title, as today) and nothing else from 
 
 **`COACH_GUARDRAIL`** (served with `today.recommendation`, beside `MORNING_SCORE`): sent on the first day the brief lists a fuel guardrail within its period (the period is the run of days the brief's availability, from complete intake days, `SCORING.md` → `avail`, is `YELLOW` or `RED`, **either: a change from `YELLOW` to `RED` or back stays in the same period**, so the lock screen never tells an escalation from a guardrail that holds (Codex r2 on #316, finding 4); only a `GREEN` day ends it; its first day is `CoachGuardrail.since`; a day the brief does not list it, because the fuel pillar is `missing` or that availability is `UNKNOWN`, sends nothing and neither starts nor ends a period, so a gate that opens late sends it once, later, and a gate that flaps does not send it again), **at most once per guardrail period**, never during quiet hours, with the title and body above: **no argument and no health value**, so it does not say what the guardrail is. It opens the day's page like the others (`ryft.url`), collapses with `apns-collapse-id` per category and day, and is delivered now or never (`apns-expiration: 0`), like the alerts that carry a value (D327): its category alone says something about the day. The category joins `User.notifications.categories` and the keys `PATCH /v1/me/notifications` accepts **only when the flag is on for the account** (`PATCH` answers `422` when the category is unavailable): an app builds its toggle from the keys of the last `GET /v1/me` and never from its own list. Analytics events and logs carry no guardrail. **A3's test:** two consecutive days outside quiet hours, guardrail alerts on, the same recovery, `YELLOW` → `YELLOW` against `YELLOW` → `RED`: the two full notification sequences (every `MORNING_SCORE` and `COACH_GUARDRAIL` payload, in order) are byte-equal, one `COACH_GUARDRAIL` on day 1 and none on day 2.
 
-**Before a flag moves.** An alert whose `loc-key` the installed app does not have shows the raw key. The app therefore ships the `MORNING_SCORE_BODY_BRIEF` string (and `COACH_GUARDRAIL_*`) in the build that reads the brief (A4), and the operator turns `today.recommendation` on only for accounts on such a build: the server does not read the app's build for this.
+**Before a flag moves.** Older apps now display the server's text for all seven keys, including the brief body and both guardrail fields. They no longer show a raw key for these alerts. The operator still enables `today.recommendation` only for accounts on a build that can read the brief. The server does not check the app's build.
 
 ### `POST /v1/me/consent` · `DELETE /v1/me/consent` — consent to health-data processing
 
@@ -10197,6 +10220,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-21 | **[Push notifications](#push-notifications): server-written text for the keys the November builds lack.** `MORNING_NO_NIGHT_TITLE`, `MORNING_NO_NIGHT_BODY`, `ACTIVITY_SCORED_TITLE`, `ACTIVITY_SCORED_BODY`, `COACH_GUARDRAIL_TITLE`, `COACH_GUARDRAIL_BODY` and `MORNING_SCORE_BODY_BRIEF` go out as the alert's `title`/`body` in the registered locale (German for `de`, English otherwise), with the key table's wording, instead of `title-loc-key`/`loc-key`. The brief's morning alert keeps `title-loc-key` and `title-loc-args` (the ring) and sends its body as text. Every other alert is unchanged. No route or JSON field changes. **App:** the no-night alert no longer has a `loc-key` for the lock-screen category, so with previews hidden it shows the `MORNING_SCORE` placeholder. **Swift:** no model changes. |
 | 2026-12-21 | **Push texts, DE and EN (copy revision).** Texts only: the reference texts of the 24 push keys follow the app's revised catalog. No key, argument, argument order, category, field or route changes. `SESSION_SCORED_BODY_PRS` now names the count (`%2$@`) before the strain (`%1$@`), with the same `loc-args` order. **Swift:** none. |
 | 2026-12-16 | **Privacy 2026-12-17 in force** (D440; the beta-scope text). With the merge, `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17`, so every account is asked to consent again (`403 consent_required` on writes until it does, as for every new version; reads, exports and every `DELETE` keep working). A 2026-12-17 grant opens what the text names (profile body, athlete status, RYFT Age and the heart-zone minutes, sex in Strain, the check-in and RPE) and not what it doesn't: training import, the food diary, hydration, meal photos, direct connections and the coach brief answer their existing `403 consent_required` or closed shapes. No field, route or shape changes. **Swift:** none. |
 | 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |

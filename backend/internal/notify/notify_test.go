@@ -111,12 +111,12 @@ func TestCatalog(t *testing.T) {
 	}
 	r := 70
 	now := time.Now()
-	for _, m := range []Message{Guardrail("d"), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
+	for _, m := range []Message{Guardrail("d", "en"), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
 		Morning("d", 1, &r, model.StateDepleted, berlin, "en", false), Morning("d", 1, &r, model.StateCalibrating, berlin, "en", false),
 		Session("d", "s", "t", 1, 0, now, "en"), Session("d", "s", "", 1, 1, now, "en"), Session("d", "s", "t", 1, 2, now, "en"),
 		Record("d", "s", "x", model.PRE1RM, 1, now, "en"), Record("d", "s", "x", model.PRMaxWeight, 1, now, "en"),
 		Record("d", "s", "x", model.PRMaxReps, 1, now, "en"), Record("d", "s", "x", model.PRMaxVolume, 1, now, "en"),
-		Stale("d", 21, now), NoNight("2026-12-15", berlin), Activity("d", 9.5, now, "en")} {
+		Stale("d", 21, now), NoNight("2026-12-15", berlin, "en"), Activity("d", 9.5, now, "en")} {
 		for _, k := range []struct {
 			key  string
 			args []string
@@ -164,10 +164,10 @@ func TestRenderNewTexts(t *testing.T) {
 		{"morning brief", func(l string) Message { return Morning("d", 72, &r, model.StateBalanced, berlin, l, true) },
 			"Your recovery is 72% | Your daily brief is ready whenever you are.",
 			deTitle + "Dein Tagesüberblick ist da. Schau rein, wenn du magst."},
-		{"no night", func(l string) Message { return NoNight("2026-12-15", berlin) },
+		{"no night", func(l string) Message { return NoNight("2026-12-15", berlin, l) },
 			"No recovery score yet | We need last night’s sleep data before we can show your recovery score.",
 			"Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht."},
-		{"guardrail", func(l string) Message { return Guardrail("d") },
+		{"guardrail", func(l string) Message { return Guardrail("d", l) },
 			"Your plan for today has changed | See what’s changed and why in RYFT.",
 			"Dein Tagesplan hat sich geändert | In RYFT siehst du, was neu ist und warum."},
 		{"activity", func(l string) Message { return Activity("d", 14.2, now, l) },

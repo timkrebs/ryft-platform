@@ -943,7 +943,7 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 		brief = flags.Enabled(all, model.FlagTodayRecommendation, r.ID)
 	}
 	return s.deliverClaimed(ctx, r, model.NotifyMorningScore, day, claimedAt, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
-		m := NoNight(day, r.Loc)
+		m := NoNight(day, r.Loc, lang)
 		if score.Recovery != nil {
 			m = Morning(day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
 		}

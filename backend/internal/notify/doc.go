@@ -19,7 +19,8 @@
 //   - Per-sync refreshes are throttled to one per RefreshEvery per account, in
 //     the single replica's memory; the morning refresh (once a day, claimed)
 //     counts toward it (D92).
-//   - Messages carry localisation keys the app resolves, not finished prose.
+//   - The app resolves localisation keys except those in serverText, which
+//     notify renders in the device's registered language.
 //
 // See docs/API.md → Push notifications; D70–D73, D92.
 package notify

@@ -23,7 +23,7 @@ import (
 
 func TestMorningBriefBodyByteEqual(t *testing.T) {
 	day := "2027-01-18"
-	want := []byte(`{"aps":{"alert":{"loc-args":[],"loc-key":"MORNING_SCORE_BODY_BRIEF","title-loc-args":["72%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"category":"MORNING_SCORE","day":"2027-01-18","url":"https://ryftlab.de/day/2027-01-18"}}`)
+	want := []byte(`{"aps":{"alert":{"body":"Your daily brief is ready whenever you are.","title-loc-args":["72%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"category":"MORNING_SCORE","day":"2027-01-18","url":"https://ryftlab.de/day/2027-01-18"}}`)
 	for i, state := range []string{model.StateBalanced, model.StateStrained, model.StateDepleted, "", model.StateBalanced} {
 		readiness := 40 + i
 		if got := Morning(day, 72, &readiness, state, time.UTC, "en", true).Payload(); !bytes.Equal(got, want) {
@@ -38,7 +38,7 @@ func TestMorningBriefBodyByteEqual(t *testing.T) {
 
 func TestGuardrailQuietPrefsExpiry(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
-	m := Guardrail(now.Format(time.DateOnly))
+	m := Guardrail(now.Format(time.DateOnly), "en")
 	if m.Expiration() != apns.Immediately || len(m.BodyArgs) != 0 || len(m.TitleArgs) != 0 {
 		t.Fatalf("guardrail delivery = %+v", m)
 	}
@@ -252,9 +252,13 @@ func TestMorningScoreImpliesBriefMorningInput(t *testing.T) {
 	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: day}}); err == nil {
 		t.Fatal("guardrail read error must be retryable")
 	}
-	if len(ap.sent) != 2 || !bytes.Contains(ap.sent[1].Payload, []byte("MORNING_SCORE_BODY_BRIEF")) {
+	if len(ap.sent) != 2 {
 		t.Fatal("the morning notification must be sent despite a failed brief read")
 	}
+	assertAlert(t, ap.sent[1].Payload, map[string]any{
+		"title-loc-key": "MORNING_SCORE_TITLE", "title-loc-args": []string{"72%"},
+		"body": Render("MORNING_SCORE_BODY_BRIEF", nil, "en"),
+	})
 	assertPushAccount(t, ap.sent[1].Payload, f.user.ID, map[string]string{
 		"category": model.NotifyMorningScore, "day": day, "url": site + "/day/" + day})
 }
