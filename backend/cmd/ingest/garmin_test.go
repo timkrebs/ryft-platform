@@ -45,7 +45,11 @@ func garminMux(t *testing.T, rg *hookRig, served, enabled bool) http.Handler {
 		t.Fatal(err)
 	}
 	if enabled {
-		rg.hook.garmin = config.GarminPush{Segment: testSegment, Previous: oldSegment, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::1/128")}, MaxBytes: 512, CloudRun: true}
+		types := rg.hook.garmin.Types
+		if types == nil {
+			types = map[string]bool{"sleeps": true, "hrv": true, "deregistrations": true, "permissions": true}
+		}
+		rg.hook.garmin = config.GarminPush{Types: types, Segment: testSegment, Previous: oldSegment, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::1/128")}, MaxBytes: 512, CloudRun: true}
 	}
 	rg.hook.clients = httpx.NewClientKeys(2)
 	mux := http.NewServeMux()
@@ -224,6 +228,18 @@ func TestGarminNoticesAndHold(t *testing.T) {
 	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"durationInSeconds":1200,"nightlyAverage":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
 	send("hrv", data, 404)
 	send("permissions", `{"userId":"synthetic-user","permissions":["HEALTH_EXPORT"]}`, 200)
+	// Exercise StoreInbox's locked grant check with an otherwise eligible link.
+	daily, dailySrv := dailyRig(t, "2026-12-23")
+	daily.hook.st = st
+	w := httptest.NewRecorder()
+	dailySrv.ServeHTTP(w, delivery("dailies", testDaily))
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND kind='daily'`, user).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 404 || count != 0 || len(daily.events) != 0 || !strings.Contains(daily.log.String(), `"reason":"no_consent"`) {
+		t.Fatal("daily stored under an older grant or incorrect refusal")
+	}
 	e := send("hrv", data, 200)
 	if row, err := st.InboxRow(ctx, e.InboxID); err != nil || row.State != "held" || len(row.Payload) == 0 || strings.Count(rg.log.String(), "unexpected") != 1 || strings.Contains(rg.log.String(), "private-value") {
 		t.Fatal("hold or unknown field log")
@@ -245,9 +261,13 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 	for _, kind := range []string{"sleep", "daily", "activity", "hrv"} {
 		t.Run(kind, func(t *testing.T) {
 			rg := newRig(t)
+			rg.hook.namesDirect = namesDirectAfterPublication
+			rg.hook.beta.PrivacyPolicyVersion = "2026-12-23"
+			rg.hook.garmin.Types = map[string]bool{"sleeps": true, "hrv": true, "dailies": true, "activities": true, "deregistrations": true, "permissions": true}
 			garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
 			rg.st.user = consented()
+			rg.st.user.Consent.PolicyVersion = "2026-12-23"
 			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
 			if err != nil {
 				t.Fatal(err)
@@ -257,11 +277,9 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 			if err := rg.consume(row); err != nil {
 				t.Fatal(err)
 			}
+			wantMin := "2026-12-08"
 			if kind == "daily" || kind == "activity" {
-				if !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) || len(rg.st.held)+len(rg.st.applied) != 0 {
-					t.Fatal("disabled data reached processing")
-				}
-				return
+				wantMin = "2026-12-23"
 			}
 			row.State = "held"
 			if err := rg.consume(row); err != nil {
@@ -271,7 +289,7 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 				t.Fatal("data escaped hold or delivery repeated")
 			}
 			rec := rg.st.held[0]
-			if rec.MinPolicy != "2026-12-08" || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
+			if rec.MinPolicy != wantMin || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
 				t.Error("wrong hold checks")
 			}
 			row.State = "pending"
@@ -303,7 +321,7 @@ func TestGarminSegmentRemoval(t *testing.T) {
 // Config is a leaf package. Pin its default to the adapter's common ceiling here.
 func TestGarminReceiverDefaultLimit(t *testing.T) {
 	for _, k := range []string{"CONNECT_PROVIDERS", "CONNECT_FAKE", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION",
-		"CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES"} {
+		"CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES"} {
 		t.Setenv(k, "")
 	}
 	cfg, err := config.LoadConnect("ingest")
@@ -367,6 +385,8 @@ func TestGarminNoticesThroughReceiver(t *testing.T) {
 		if err != nil || ev.Provider != "garmin" || ev.Kind != it.Kind {
 			t.Fatal("wrong notice event")
 		}
+		// A pending link notice must survive removal of its URL on the next revision.
+		rg.hook.garmin.Types = nil
 		rg.st.row = store.InboxItem{Provider: "garmin", UserID: ev.UserID, Kind: it.Kind, State: "pending", Payload: it.Payload, Revision: 1, ID: 1}
 		if err := rg.hook.consume(t.Context(), ev); err != nil {
 			t.Fatal(err)
@@ -433,12 +453,18 @@ func TestGarminDataNeedsNamedVersion(t *testing.T) {
 		if !ok || route.summary == "" {
 			t.Fatalf("missing route metadata for %s", kind)
 		}
-		if (kind == "daily" || kind == "activity") && route.minPolicy != "" {
-			t.Fatal("unapproved kind has a version")
+		if (kind == "daily" || kind == "activity") && route.minPolicy != "2026-12-23" {
+			t.Fatal("wrong policy floor")
+		}
+		if route.enabled(kind, "2099-01-01", namesDirectAfterPublication) {
+			t.Fatal("unrecognized current policy enabled data")
+		}
+		if route.enabled(kind, "2026-12-08", namesDirectAfterPublication) != (kind == "sleep" || kind == "hrv") {
+			t.Fatal("effective date did not gate a named floor")
 		}
 		for _, v := range []string{"", "2026-01-01", "2099-01-01"} {
 			route.minPolicy = v
-			if route.enabled(kind, "2026-12-08") {
+			if route.enabled(kind, "2026-12-08", model.NamesDirectConnections) {
 				t.Fatal("route enabled without a named, effective version")
 			}
 		}
@@ -452,5 +478,85 @@ func TestGarminDisabledItemsWithoutMatchingArray(t *testing.T) {
 	srv.ServeHTTP(w, delivery("hrv", `{"activities":[{"userId":"synthetic","summaryId":"one"}],"dailies":[{"userId":"synthetic","summaryId":"two"}]}`))
 	if w.Code != 404 || len(rg.st.stored) != 0 || !strings.Contains(rg.log.String(), `"bad_item":2`) {
 		t.Fatal("misrouted items were not counted and refused")
+	}
+}
+
+const testDaily = `{"dailies":[{"userId":"synthetic-user","summaryId":"synthetic-record"}]}`
+
+// Simulate publication on this hook only. The real model list changes with the privacy text.
+func namesDirectAfterPublication(v string) bool {
+	return v == "2026-12-23" || model.NamesDirectConnections(v)
+}
+
+func dailyRig(t *testing.T, policy string) (*hookRig, http.Handler) {
+	t.Helper()
+	rg := newRig(t)
+	rg.hook.beta.PrivacyPolicyVersion = policy
+	rg.hook.minPolicy = "2026-12-01"
+	rg.hook.namesDirect = namesDirectAfterPublication
+	rg.hook.garmin.Types = map[string]bool{"dailies": true, "deregistrations": true, "permissions": true}
+	rg.st.user = consented()
+	rg.st.user.Consent.PolicyVersion = policy
+	rg.st.outcomes = func([]store.HookItem) []store.HookOutcome {
+		if rg.st.user.Consent.PolicyVersion < rg.st.gotMin {
+			return []store.HookOutcome{store.HookNoConsent}
+		}
+		return []store.HookOutcome{store.HookStored}
+	}
+	return rg, garminMux(t, rg, true, true)
+}
+
+func TestGarminListedPolicyRoutes(t *testing.T) {
+	for _, policy := range []string{"2026-12-17", "2026-12-23"} {
+		for _, route := range []string{"dailies", "activities", "hrv"} {
+			t.Run(policy+"/"+route, func(t *testing.T) {
+				rg, srv := dailyRig(t, policy)
+				req := delivery(route, `{"`+route+`":[{"userId":"synthetic-user","summaryId":"synthetic-record"}]}`)
+				w := httptest.NewRecorder()
+				srv.ServeHTTP(w, req)
+				if strings.Contains(rg.log.String(), testSegment) || strings.Contains(rg.log.String(), "synthetic-") {
+					t.Fatal("delivery details leaked")
+				}
+				if policy == "2026-12-23" && route == "dailies" {
+					if w.Code != 200 || len(rg.st.stored) != 1 || len(rg.st.stored[0]) != 1 || rg.st.stored[0][0].Kind != connect.KindDaily ||
+						rg.st.gotMin != "2026-12-23" || len(rg.events) != 1 {
+						t.Fatal("listed daily did not store with its policy floor")
+					}
+					return
+				}
+				want := httptest.NewRecorder()
+				want.Header().Set(httpx.RequestIDHeader, w.Header().Get(httpx.RequestIDHeader))
+				httpx.NotFound(want, req)
+				if w.Code != 404 || w.Body.String() != want.Body.String() || !reflect.DeepEqual(w.Header(), want.Header()) ||
+					strings.Contains(rg.log.String(), "connect push") || len(rg.st.stored) != 0 {
+					t.Fatal("disabled route registered")
+				}
+				if route == "dailies" {
+					row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindDaily}
+					if err := rg.consume(row); err != nil || rg.st.bumps != 0 || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
+						t.Fatal("daily reached processing before publication")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestGarminDailyConsentFloor(t *testing.T) {
+	rg, srv := dailyRig(t, "2026-12-23")
+	rg.st.user = consented() // A named grant above the configured cutoff but below the daily floor.
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, delivery("dailies", testDaily))
+	if w.Code != 404 || rg.st.gotMin != "2026-12-23" || len(rg.events) != 0 || !strings.Contains(rg.log.String(), `"reason":"no_consent"`) {
+		t.Fatal("older consent passed daily admission or refusal was not counted")
+	}
+	row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindDaily}
+	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
+		t.Fatal("older consent passed daily consumption")
+	}
+	rg.st.user.Consent.PolicyVersion = "2026-12-23"
+	row.Kind = connect.KindActivity
+	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent", "dropped/no_consent"}) || rg.st.bumps != 1 {
+		t.Fatal("unlisted activity reached processing")
 	}
 }

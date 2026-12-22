@@ -150,9 +150,15 @@ overview's Cloud Armor tile once the edge is built.
 #### Garmin direct (D452–D454)
 
 Filter `ryft_connect_pushes` by `provider=garmin` and group by `kind` and `outcome`.
-Only `sleep`, `hrv`, `deregistration` and `permissions` have routes. Daily and activity have no
-policy version. Their paths return a plain 404 without a push line. In other deliveries they
-count as `bad_item`. The consumer drops disabled kinds as `no_consent`.
+A plain 404 without a `connect push` line can mean the receiver is dark, the route is absent
+from ingest's `CONNECT_GARMIN_PUSH_TYPES`, or the policy in force does not cover that kind.
+The initial list is `sleeps,hrv,deregistrations,permissions`. Sleep and HRV require 2026-12-08.
+The PR publishing privacy 2026-12-23 adds `dailies` and `activities` (log kinds `daily` and
+`activity`). Check both the list and the named policy versions before investigating delivery failures.
+
+Misrouted items count as `bad_item`. The hook and consumer count `no_consent` for grants below
+the kind's minimum or the configured cutoff. The consumer also drops pending data for unlisted
+or policy-disabled kinds as `no_consent`. Link notices remain independent of consent.
 
 A 200 needs at least one stored, updated, duplicate or stale item. Any `over_cap` or
 `id_collision` forces 503 even for a partial success. Storage errors also return 503 and log

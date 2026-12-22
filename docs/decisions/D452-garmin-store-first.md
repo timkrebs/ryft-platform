@@ -1,12 +1,15 @@
 ## D452 — Commit Garmin deliveries before acknowledging them (2026-12-22)
 
-The policy in force names sleep and nightly HRV. Both routes require at least 2026-12-08.
-The later of the kind's minimum and the configured consent cutoff applies at receipt and again
-under the consumer's lock. Daily summaries and activities have no minimum version, so they have
-no route. Keep their synthetic mappings for a later PR that names them in a new privacy version.
-Count items from other arrays or kinds as `bad_item` and discard them. Drop an inbox revision
-for a disabled kind as `no_consent` before parsing it. Deregistration and permissions maintain a
-live link even after consent or sharing ends.
+Sleep and nightly HRV require privacy 2026-12-08 or later. Daily summaries and activities
+require 2026-12-23 or later. Ingest registers a listed data route (D453) only when the model
+names both its minimum version and the policy in force for direct connections, and the latter
+meets the minimum. Listing a route early cannot enable it.
+
+At receipt and again under the consumer's lock, the user's current grant must name direct
+connections and meet the later of the kind's minimum and the configured consent cutoff.
+Count items from other arrays or kinds as `bad_item` and discard them. Drop a pending data
+revision for an unlisted or policy-disabled kind as `no_consent` before parsing it. Process
+queued deregistrations and permissions even after consent or sharing ends.
 
 Ingest splits only the envelope and item headers before answering. Under the account apply locks it
 resolves active links again, checks each data item's permissions and current consent, and commits

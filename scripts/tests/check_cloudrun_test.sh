@@ -65,6 +65,7 @@ fresh() {
   # Direct connections (D257) likewise start dark: no provider, cap 0, no Garmin id or secret row.
   baseline config.env '^CONNECT_PROVIDERS=' 'CONNECT_PROVIDERS='
   baseline config.env '^CONNECT_GARMIN_USER_CAP=' 'CONNECT_GARMIN_USER_CAP=0'
+  baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
   # The smoke identity (D286) starts at the bootstrap's placeholders, whether the real ids are committed or
   # not: the lint passes FILL_ME_IN (a render refuses it, cloudrun_render_test pins that).
@@ -73,7 +74,7 @@ fresh() {
   for r in "$GIDROW" "$GSECROW" '- { name: CONNECT_GARMIN_SCOPE,' "- { name: CONNECT_GARMIN_"{AUTHORIZE,TOKEN,USER_ID,PERMISSIONS,REGISTRATION}"_URL,"; do
     if grep -qF -- "$r" "$d/api.yaml"; then drop api.yaml "$r"; fi
   done
-  awk '!/^[[:space:]]*- \{ name: CONNECT_GARMIN_PUSH_/' "$d/ingest.yaml" > "$d/ingest.yaml.new"
+  awk '!/^[[:space:]]*- \{ name: CONNECT_GARMIN_PUSH_(SEGMENT|CIDRS)/' "$d/ingest.yaml" > "$d/ingest.yaml.new"
   mv "$d/ingest.yaml.new" "$d/ingest.yaml"
   # D450: start with no waitlist rows even after the owner's activation PR.
   awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|SENDER_OBJECT_ID|TESTFLIGHT_URL),/' \
@@ -259,7 +260,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -762,6 +763,32 @@ pushpin() {
   add "${4:-ingest.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_PUSH_$1, valueFrom: { secretKeyRef: { name: connect-garmin-push-$2, key: \"$3\" } } }"
 }
 receiver() { providers garmin; gsecret; gid; cap 1; gurls; pushpin SEGMENT segment 3; pushpin CIDRS cidrs 1; }
+push_types() { baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' "CONNECT_GARMIN_PUSH_TYPES=$1"; }
+drop ingest.yaml 'name: CONNECT_GARMIN_PUSH_TYPES,'
+bad "missing delivery types" "ingest.yaml env: CONNECT_GARMIN_PUSH_TYPES is missing"
+add api.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }'
+bad "api reads delivery types" "CONNECT_GARMIN_PUSH_TYPES is not in ticket-b.md's env table for api"
+push_types unknown,deregistrations,permissions
+bad "unknown delivery type" "CONNECT_GARMIN_PUSH_TYPES names an unknown route"
+push_types hrv,hrv,deregistrations,permissions
+bad "duplicate delivery type" "CONNECT_GARMIN_PUSH_TYPES names a route twice"
+for types in sleeps,permissions hrv,deregistrations; do
+  push_types "$types"
+  bad "data missing a link notice" "CONNECT_GARMIN_PUSH_TYPES requires both link notices"
+done
+receiver; push_types ''
+bad "active receiver without delivery types" "requires CONNECT_GARMIN_PUSH_TYPES"
+for kind in dailies activities; do
+  baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-17'
+  push_types "$kind,deregistrations,permissions"
+  bad "$kind before privacy publication" "CONNECT_GARMIN_PUSH_TYPES requires PRIVACY_POLICY_VERSION=2026-12-23 or later"
+done
+for version in 2026-12-23 2026-12-24; do
+  receiver
+  baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=$version"
+  push_types sleeps,hrv,deregistrations,permissions,dailies,activities
+  ok "all six delivery types at $version"
+done
 receiver
 ok "Garmin receiver, steady state"
 receiver; pushpin SEGMENT_PREVIOUS segment 2

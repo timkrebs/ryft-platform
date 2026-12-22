@@ -1,7 +1,15 @@
 ## D453 — Gate unsigned Garmin deliveries at the edge and at ingest (2026-12-22)
 
-The generic signed hook remains closed to Garmin. Register the dedicated handler only with the
-provider served and a configured secret segment. Cloud Armor allows individual delivery networks
+The generic signed hook remains closed to Garmin. Ingest registers a delivery route only when
+the provider is served, a secret segment is pinned, `CONNECT_GARMIN_PUSH_TYPES` lists the route
+and D452 permits its kind. The list is plain ingest configuration. Refuse unknown or repeated
+names and require a nonempty list with a segment. Any data route requires both link notices.
+
+Start with `sleeps,hrv,deregistrations,permissions`. The PR publishing privacy 2026-12-23 adds
+`dailies` and `activities` to the list. The deployment check rejects either with an earlier
+policy, even while the receiver is dark. Unregistered paths return the same plain 404.
+
+Cloud Armor allows individual delivery networks
 on the delivery prefix across all hosts at priorities 900–939 and denies the rest at 950.
 The owner sets the required network list before merge. An empty list leaves only the denial.
 These rules end evaluation before the preview WAF and throttle. Ingest independently checks

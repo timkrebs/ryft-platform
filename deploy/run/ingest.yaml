@@ -57,6 +57,7 @@ spec:
             # CONNECT_GARMIN_PUSH_CIDRS to connect-garmin-push-cidrs by number and, during rotation only,
             # CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS to connect-garmin-push-segment version n-1.
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
+            - { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }
             # The consent cutoff (D259), ingest only: empty means the policy in force; a date not after
             # PRIVACY_POLICY_VERSION keeps older health-processing consents' pushes (config.env says when to move it).
             - { name: CONNECT_MIN_POLICY_VERSION, value: "${CONNECT_MIN_POLICY_VERSION}" }

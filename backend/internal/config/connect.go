@@ -215,6 +215,7 @@ func (cl *ConnectClient) loadGarminURLs() error {
 
 // GarminPush is the unsigned delivery gate. Empty Segment leaves the mux unchanged.
 type GarminPush struct {
+	Types             map[string]bool // Allowed route names, including link notices (D453).
 	Segment, Previous string
 	CIDRs             []netip.Prefix
 	MaxBytes          int64
@@ -223,6 +224,7 @@ type GarminPush struct {
 
 func loadGarminPush() (GarminPush, error) {
 	const (
+		types    = "CONNECT_GARMIN_PUSH_TYPES"
 		segment  = "CONNECT_GARMIN_PUSH_SEGMENT"
 		previous = "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS"
 		cidrs    = "CONNECT_GARMIN_PUSH_CIDRS"
@@ -231,6 +233,28 @@ func loadGarminPush() (GarminPush, error) {
 		maxBytes = 4 << 20
 	)
 	g := GarminPush{Segment: os.Getenv(segment), Previous: os.Getenv(previous), MaxBytes: maxBytes, CloudRun: os.Getenv("K_SERVICE") != ""}
+	// Validate the list even while dark. Report only the variable name, as for the secret pins.
+	if list := strings.TrimSpace(os.Getenv(types)); list != "" {
+		g.Types = make(map[string]bool)
+		data := false
+		for name := range strings.SplitSeq(list, ",") {
+			name = strings.TrimSpace(name)
+			switch name {
+			case "sleeps", "hrv", "dailies", "activities":
+				data = true
+			case "deregistrations", "permissions":
+			default:
+				return GarminPush{}, errors.New(types)
+			}
+			if g.Types[name] {
+				return GarminPush{}, errors.New(types)
+			}
+			g.Types[name] = true
+		}
+		if data && (!g.Types["deregistrations"] || !g.Types["permissions"]) {
+			return GarminPush{}, errors.New(types)
+		}
+	}
 	raw := os.Getenv(cidrs)
 	if v := os.Getenv(limit); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -245,6 +269,9 @@ func loadGarminPush() (GarminPush, error) {
 	valid := regexp.MustCompile("^[0-9a-f]{48}$")
 	if !valid.MatchString(g.Segment) {
 		return GarminPush{}, errors.New(segment)
+	}
+	if len(g.Types) == 0 {
+		return GarminPush{}, errors.New(types)
 	}
 	if g.Previous != "" && (!valid.MatchString(g.Previous) || g.Previous == g.Segment) {
 		return GarminPush{}, errors.New(previous)

@@ -74,11 +74,12 @@ flowchart LR
   at most 500 pending inbox rows per account; the generic hook accepts only verified deliveries.
   The fake provider (`internal/connect/fake`) runs under `CONNECT_FAKE=on` in compose only;
   `config` refuses it on Cloud Run. Garmin stays dark (D451). Its generic hook returns 404.
-  Its dedicated routes (D452–D454) require a segment and trusted networks. Only sleep, nightly HRV
-  and the two link notices have routes. Data kinds need a minimum privacy version. Ingest commits
-  before answering and leaves publication to the outbox sweep. The consumer screens and holds data
-  outside scoring for 14 days from receipt at most (0120). Consent or permission withdrawal erases
-  affected holds immediately. Link notices still take effect.
+  Its dedicated routes (D452–D454) require a segment, trusted networks and a listing in
+  `CONNECT_GARMIN_PUSH_TYPES`. The policy in force must cover the data kind (sleep and HRV from
+  2026-12-08, daily summaries and activities from 2026-12-23). Ingest checks the user's consent
+  before storing each item, commits before answering and leaves publication to the outbox sweep.
+  The consumer screens and holds data outside scoring for at most 14 days from receipt (0120).
+  Consent or permission withdrawal erases affected holds immediately. Link notices still take effect.
   Permission notices update the link and each write checks the current list under lock, including in batches.
 
 Design: `docs/work/2026-11-23-connections/design.md`; contract: [`API.md`](API.md) → Connections.

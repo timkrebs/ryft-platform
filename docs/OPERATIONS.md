@@ -5785,6 +5785,14 @@ Garmin's tools before any deploy or change that takes ingest down. Release them 
 healthy and the delivery checks pass.** Holds and retries last up to seven days. A failed delivery
 retries hourly. The receiver must commit and answer 200 within 30 seconds.
 
+**The owner removes `dailies` and `activities` from Garmin's tools now.** Of the six URLs below,
+keep only `sleeps`, `hrv`, `deregistrations` and `permissions` there until the PR publishing
+privacy 2026-12-23 adds the other two names to `CONNECT_GARMIN_PUSH_TYPES` in `deploy/run/config.env`.
+After that rollout, enter those two URLs again. Keep deliveries on hold while the receiver is dark.
+Ingest requires both link notices whenever any data route is listed. Each data route also requires
+a policy in force that covers its kind. Each account needs consent meeting both the kind's minimum
+and `CONNECT_MIN_POLICY_VERSION` (D452).
+
 **Report a leaked segment, a confirmed breach or a weakness that threatens Garmin's systems or
 data to Garmin within 24 hours.** Use the security contact in Garmin's developer portal. Keep the address,
 delivery URLs and network list out of the repo and incident tickets. On a leak, hold deliveries,
@@ -5817,13 +5825,12 @@ to Garmin in step with Section 6 of the privacy policy.
    the value without a newline to `connect-garmin-push-segment` and the same networks as a comma
    list to `connect-garmin-push-cidrs` (GCP step 5's hidden prompt). Only `ryft-ingest` reads them.
    On range changes update both HCP and the pinned secret. Add new ranges in both places before
-   removing retired ones. Verify the sink exclusion and policy before any URL is entered.
+   removing retired ones. Verify the sink exclusion and policy before releasing deliveries.
 3. In the activation PR serve `garmin` with D451's api settings and pin `CONNECT_GARMIN_PUSH_SEGMENT`
    and `CONNECT_GARMIN_PUSH_CIDRS` in ingest.yaml to those numbered versions. Check `make cloudrun-check`
-   and let the merge to main run deploy.yml. Enter only these URLs in Garmin's tools, substituting
-   the private segment there. Before activation the owner checks the privacy text for the
+   and let the merge to main run deploy.yml. Match the URLs in Garmin's tools to the deployed list,
+   substituting the private segment only there. Before activation the owner checks the privacy text for the
    14-day retention period and the handling of access requests for data absent from the export.
-   Daily summaries and activities stay disabled until a policy version names them (D452).
 
    | Delivery | URL |
    | --- | --- |
@@ -5831,10 +5838,12 @@ to Garmin in step with Section 6 of the privacy policy.
    | HRV | `https://ingest.ryftlab.de/connect/garmin/<segment>/hrv` |
    | Deregistration | `https://ingest.ryftlab.de/connect/garmin/<segment>/deregistrations` |
    | Permissions | `https://ingest.ryftlab.de/connect/garmin/<segment>/permissions` |
+   | Daily summaries (from 2026-12-23) | `https://ingest.ryftlab.de/connect/garmin/<segment>/dailies` |
+   | Activities (from 2026-12-23) | `https://ingest.ryftlab.de/connect/garmin/<segment>/activities` |
 
 4. To change the segment, add a fresh version, pin it as `CONNECT_GARMIN_PUSH_SEGMENT` and pin
    the previous version of the same secret as `CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS`. After rollout,
-   change all four URLs and verify successful deliveries on the current slot. Check the previous
+   change every configured URL and verify successful deliveries on the current slot. Check the previous
    slot below. After 24 hours without a previous match, remove PREVIOUS by PR and retire that
    version. Wait seven days without a match if retries reuse the old URL.
 5. Connect the owner's own account. After the first test delivery check **Cloud Trace** in the
@@ -5889,7 +5898,7 @@ gcloud logging read "$G"' AND jsonPayload.message="connect push" AND jsonPayload
 
 #### Roll back Garmin direct
 
-Put all four delivery types on hold in Garmin's tools. Re-pin the previous known-good images
+Put every configured delivery type on hold in Garmin's tools. Re-pin the previous known-good images
 through the deployment PR and let `deploy.yml` roll them out. Leave migration 0120 in place.
 An older ingest may never purge held rows. The owner runs this in the SQL editor now and daily
 until no held rows remain or the purge is running again. Never replay a hold.

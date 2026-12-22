@@ -13,7 +13,6 @@ import (
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
-	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -29,15 +28,20 @@ type garminRoute struct {
 var garminRoutes = map[string]garminRoute{
 	connect.KindSleep:          {"sleeps", "2026-12-08"},
 	connect.KindHRV:            {"hrv", "2026-12-08"},
-	connect.KindDaily:          {summary: "dailies"},
-	connect.KindActivity:       {summary: "activities"},
+	connect.KindDaily:          {"dailies", "2026-12-23"},
+	connect.KindActivity:       {"activities", "2026-12-23"},
 	connect.KindDeregistration: {summary: "deregistrations"},
 	connect.KindPermissions:    {summary: "permissions"},
 }
 
-func (route garminRoute) enabled(kind, current string) bool {
+func (route garminRoute) enabled(kind, current string, namesDirect func(string) bool) bool {
 	return connect.LinkNotice(heldProvider, kind) ||
-		model.NamesDirectConnections(route.minPolicy) && model.NamesDirectConnections(current) && current >= route.minPolicy
+		namesDirect(route.minPolicy) && namesDirect(current) && current >= route.minPolicy
+}
+
+func (c *connectHook) garminEnabled(kind string) bool {
+	route := garminRoutes[kind]
+	return c.garmin.Types[route.summary] && route.enabled(kind, c.beta.PrivacyPolicyVersion, c.namesDirect)
 }
 
 // Compare fixed-size digests, including a dummy when there is no previous version.

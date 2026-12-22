@@ -39,6 +39,8 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     fake provider's CONNECT_FAKE* never in a template or config.env (compose only); the consent cutoff
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
+    CONNECT_GARMIN_PUSH_TYPES in ingest only, with both link notices for data and privacy 2026-12-23
+    or later for daily summaries and activities (D452–D453);
   - optional waitlist rows (D450) in api only: all four pins only while collecting or launching,
     the public TestFlight link only while launching (docs/WAITLIST-DEPLOY.md);
   - the env exactly as ticket-b.md's tables (names and the values the renderer builds; api may add the
@@ -112,7 +114,8 @@ CONNECT_PUBLIC = {"CONNECT_PROVIDERS": None}
 # The consent cutoff (D259): ingest only (the hook and the consumer); api's start and confirm keep requiring
 # consent to the policy in force, so api never reads it (check_cutoff names it there).
 CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
-CONNECT_INGEST = {CUTOFF_ENV: None}
+PUSH_TYPES = "CONNECT_GARMIN_PUSH_TYPES"
+CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None}
 CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
 # Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
@@ -254,6 +257,8 @@ def fakes(committed):
     v["CONNECT_PROVIDERS"] = m.group(1) if m else ""
     m = re.search(r"^CONNECT_GARMIN_USER_CAP=(.*)$", committed, re.M)
     v["CONNECT_GARMIN_USER_CAP"] = m.group(1) if m else "0"
+    m = re.search(rf"^{PUSH_TYPES}=(.*)$", committed, re.M)
+    v[PUSH_TYPES] = m.group(1) if m else ""
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
@@ -327,12 +332,28 @@ def check_connect(cfg, pins):
         if ids is not None and "fake" in ids:
             fail(f"{s}.yaml", "CONNECT_PROVIDERS names fake: the fake provider is compose only (CONNECT_FAKE=on, which "
                  "the services refuse on Cloud Run, D257)")
+    # D453: validate even while dark. check_env requires the same plain value in ingest alone.
+    raw_types = cfg.get(PUSH_TYPES, "")
+    routes = raw_types.split(",") if raw_types else []
+    names = set(routes)
+    notices = {"deregistrations", "permissions"}
+    extended = {"dailies", "activities"}
+    if names - notices - extended - {"sleeps", "hrv"}:
+        fail("config.env", f"{PUSH_TYPES} names an unknown route")
+    if len(names) != len(routes):
+        fail("config.env", f"{PUSH_TYPES} names a route twice")
+    if names - notices and not notices <= names:
+        fail("config.env", f"{PUSH_TYPES} requires both link notices with data")
+    if names & extended and cfg.get("PRIVACY_POLICY_VERSION", "") < "2026-12-23":
+        fail("config.env", f"{PUSH_TYPES} requires PRIVACY_POLICY_VERSION=2026-12-23 or later for dailies or activities")
     receiver = pins.get("ingest", {})
     if PUSH_SEGMENT not in receiver:
         print("Garmin receiver is dark")
         if PUSH_PREVIOUS in receiver or PUSH_CIDRS in receiver:
             fail("ingest.yaml", "Garmin receiver requires CONNECT_GARMIN_PUSH_SEGMENT")
     else:
+        if not names:
+            fail("ingest.yaml", f"Garmin receiver requires {PUSH_TYPES}")
         if "garmin" not in (served.get("ingest") or ()):
             fail("ingest.yaml", "Garmin receiver requires garmin in CONNECT_PROVIDERS")
         if PUSH_CIDRS not in receiver:

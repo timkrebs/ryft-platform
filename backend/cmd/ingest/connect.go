@@ -63,6 +63,7 @@ const (
 // connectHook is the hook, the consumer and the tick step.
 type connectHook struct {
 	garmin      config.GarminPush
+	namesDirect func(string) bool // Policy versions that name direct connections.
 	clients     *httpx.ClientKeys
 	minPolicy   string        // the oldest privacy policy version whose consent the hook and the consumer accept (D259)
 	slots       chan struct{} // the hook's in-flight pushes: a push takes a slot or gets Retry-After
@@ -81,7 +82,7 @@ func newConnectHook(st connectStore, reg *connect.PushRegistry, beta config.Beta
 	if minPolicy == "" {
 		minPolicy = beta.PrivacyPolicyVersion
 	}
-	return &connectHook{st: st, reg: reg, beta: beta, log: log, now: time.Now, minPolicy: minPolicy,
+	return &connectHook{st: st, reg: reg, beta: beta, log: log, now: time.Now, minPolicy: minPolicy, namesDirect: model.NamesDirectConnections,
 		slots: make(chan struct{}, maxHookInflight), readTimeout: hookReadTimeout,
 		insert: func(ctx context.Context, tx pgx.Tx, m events.Message) error {
 			return outbox.Insert(ctx, tx, "ingest", m)
@@ -196,7 +197,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind = pushKind(items)
-	named := model.NamesDirectConnections(c.beta.PrivacyPolicyVersion)
+	named := c.namesDirect(c.beta.PrivacyPolicyVersion)
 	badDeregistration := false
 	var hook []store.HookItem
 	for _, it := range items {
@@ -338,7 +339,8 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	minPolicy := c.minPolicy
 	if row.Provider == heldProvider {
 		route := garminRoutes[row.Kind]
-		if !route.enabled(row.Kind, c.beta.PrivacyPolicyVersion) {
+		// Process already queued link notices even if their URL has since been removed.
+		if !connect.LinkNotice(row.Provider, row.Kind) && !c.garminEnabled(row.Kind) {
 			return c.finish(ctx, row, "dropped", "no_consent")
 		}
 		minPolicy = max(minPolicy, route.minPolicy)
@@ -479,8 +481,8 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 // Both the serving policy and the latest unrevoked grant must name direct connections.
 // The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
 func (c *connectHook) consented(u model.User, minPolicy string) bool {
-	return model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
-		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= minPolicy
+	return c.namesDirect(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
+		c.namesDirect(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and
@@ -664,7 +666,7 @@ func (c *connectHook) register(mux *http.ServeMux, tr *eventbus.Transport) error
 	mux.HandleFunc("POST /connect/{provider}/push", c.push)
 	if ps, ok := c.reg.Get("garmin"); ok && c.garmin.Segment != "" {
 		for kind, route := range garminRoutes {
-			if route.enabled(kind, c.beta.PrivacyPolicyVersion) {
+			if c.garminEnabled(kind) {
 				mux.HandleFunc("/connect/garmin/{segment}/"+route.summary, c.garminReceiver(ps, kind))
 			}
 		}

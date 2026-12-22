@@ -600,7 +600,8 @@ func TestConsumerStates(t *testing.T) {
 	wide.Payload = []byte(`{"night":{"state":"final","segments":[{"start":"2026-11-20T00:00:00Z","end":"2026-11-22T00:00:00Z","stage":"deep"}]}}`)
 	rg.now = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
 	_ = rg.consume(wide)
-	// A provider that is no longer served.
+	// A provider that is no longer served, with its delivery type still listed.
+	rg.hook.garmin.Types = map[string]bool{"sleeps": true, "deregistrations": true, "permissions": true}
 	gone := sleepRow(rg.now)
 	gone.Provider = "garmin"
 	_ = rg.consume(gone)
