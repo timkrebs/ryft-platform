@@ -431,7 +431,7 @@ assert effective_date("2026-12-17") == "2026-12-16"
 # Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
 off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled
 nutrition.diary_enabled activities.recording activity.live_hr activities.manual
-connect.garmin app.glass""".split()
+app.glass""".split()
 rows = json.loads((work / "rows").read_text())
 rows.update({key: row(key, 0, [uid]) for key in off})
 (work / "rows").write_text(json.dumps(rows))
@@ -519,6 +519,19 @@ def only(key, body):
 
 def puts(reqs, key):
     return [b for method, p, b in reqs if method == "PUT" and p.endswith("/" + key)]
+
+# D457: beta runs preserve the owner's list and enabled state, but never a rollout.
+listed = dict(enabled=True, rollout_pct=0, allow_user_ids=[uid])
+for before, expected, reason in [
+    (None, [], "absent, off, unchanged"),
+    (listed, [], "unchanged"),
+    (dict(listed, rollout_pct=40), [listed], "allow-list only (D457)"),
+    (dict(listed, enabled=False, rollout_pct=40), [dict(listed, enabled=False)], "allow-list only (D457)"),
+]:
+    only("connect.garmin", before)
+    out, reqs = run(0, "--apply")
+    assert puts(reqs, "connect.garmin") == expected
+    assert next(line for line in out.splitlines() if line.startswith("connect.garmin: ")).endswith("  # " + reason)
 
 hold = "held: on at the cutover, the owner's flip, plan G2"
 for body, shown in [(None, "absent -> absent"),

@@ -5780,9 +5780,11 @@ publishes `inbox.received`; ingest's own consumer (`/push/inbox.received`) appli
 row and up to 24 more pending sleep and HRV rows of that account in one transaction (25 records and
 1,500 rows at most) with one `ingested` event for all their days. When a
 connection ends, **everything it brought is deleted and the touched days are rescored** (D257, design
-§8). Phase 1 ships dark: `CONNECT_PROVIDERS` is empty in `deploy/run/config.env`, the flag
-`connect.garmin` is at 0 % with an empty allow-list, and the fake provider runs in compose only
-(config refuses it on Cloud Run). Until phase 2 every query below returns nothing on production.
+§8). Since RFT-111's activation PR (D457) `CONNECT_PROVIDERS=garmin` with a cap of 1, and the flag
+`connect.garmin` allow-lists the owner's account only, at 0 % (**First connection (the owner's
+account)** below). A connection still needs a policy in force that names it, so until privacy
+2026-12-23 is in force every query below returns nothing on production. The fake provider runs in
+compose only (config refuses it on Cloud Run).
 
 **Signals** (OBSERVABILITY → Cloud Monitoring; no policy of their own, D244's cap):
 - the dashboard **RYFT · Connections**: the hook's requests by provider and outcome
@@ -5979,6 +5981,119 @@ WHERE provider = 'garmin' AND state = 'held'
 
 Verify readiness and the delivery checks above, then release the hold. If the previous image
 lacks the receiver, keep delivery types disabled until a compatible image passes the checks.
+
+### First connection (the owner's account)
+
+D457: Garmin is served for one account, the owner's, with a cap of 1. In this order:
+
+0. **Wait for the policy.** Every connection gate requires a privacy version in force that names the
+   connection (`internal/model/account.go`). 2026-12-17 names none. Until privacy 2026-12-23 is published
+   and in force (#462, D455, then its publication PR), the app shows no Garmin entry even for the owner,
+   and steps 3 onwards cannot start. Steps 1 and 2 can run before.
+1. **Merge and deploy.** Before the merge, keep the four summary types on hold in Garmin's tools.
+   The merge runs `deploy.yml`: the migrate job (no new migration), api and ingest roll, the site job
+   does nothing new. Then run **Verify Garmin direct** above (edge, sink, ingest's ready revision) and
+   release the hold. If api or ingest does not become ready, a pinned secret version is wrong: the old
+   revision keeps the traffic; read the revision's startup error, never the secret.
+2. **The flag**, from the repository root on an up-to-date `main`. The script reads the admin key from
+   Secret Manager at the version `api.yaml` pins (or from `ADMIN_API_KEY`), never prints it, previews
+   without `--apply` and reads the flag back after the write. It prints a `previous:` line, the command
+   that restores the old row; keep it private (it can name accounts).
+
+   ```bash
+   python3 -I scripts/garmin_flag.py on <owner-uuid>            # preview: GETs only
+   python3 -I scripts/garmin_flag.py --apply on <owner-uuid>    # enabled, rollout 0 %, allow-list = that account
+   ```
+
+   `scripts/beta_flags.py --apply` keeps this row as it is (it only holds the rollout at 0 %, D457).
+3. **Connect in the app:** Profile → Devices & sync → Direct connections → Garmin. The app reloads
+   its flags at its next start (at most 6 h into a running session), so close and reopen it first. Sign
+   in at Garmin, allow the health export, and come back to the app.
+4. **What to read** (and paste, if asked: none of these carries a health value or a Garmin user id).
+   - api's lines for the flow, within minutes:
+
+     ```bash
+     L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
+     gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="api" AND (jsonPayload.message="connect start" OR jsonPayload.message="connect callback" OR jsonPayload.message="connect confirm")' \
+       "${L[@]}" --freshness=1h --limit=20 --format='table(timestamp,jsonPayload.message,jsonPayload.provider,jsonPayload.status,jsonPayload.reason,jsonPayload.outcome)'
+     ```
+
+     Expect `connect start`, then `connect callback` with `status` `ok`, then `connect confirm`.
+   - The connection and its permissions, in the SQL editor as the owner (never `provider_user_id`,
+     `payload` or a `*_enc` column):
+
+     ```sql
+     SELECT provider, status, status_reason, permissions, permissions_at, connected_at, last_data_at
+       FROM connections WHERE user_id = '<owner-uuid>' AND provider = 'garmin';
+     ```
+
+     Expect `connected` and a permission list that includes the health export.
+   - A delivery by type and result: the `connect push` and `connect inbox` query in **Verify Garmin
+     direct** (kind, outcome, reason, counts). A permissions notice comes when permissions change; data
+     comes after a sync of the watch. Data rows end `held` (RFT-110 is on hold: no score reads them):
+
+     ```sql
+     SELECT kind, state, error, count(*), max(received_at) FROM provider_inbox
+      WHERE user_id = '<owner-uuid>' AND provider = 'garmin' GROUP BY 1, 2, 3 ORDER BY 1, 2;
+     ```
+
+5. **If the token exchange is refused** (`connect callback` with `reason` `exchange_failed`, the app
+   shows an error, and Garmin is not down): switch the client credentials to the form body, a one-line
+   config PR, then connect again:
+
+   ```bash
+   git fetch origin && git switch -c deploy/garmin-token-form origin/main
+   # deploy/run/api.yaml, after CONNECT_GARMIN_REGISTRATION_URL's line, one line:
+   #   - { name: CONNECT_GARMIN_TOKEN_AUTH, value: form }
+   make cloudrun-check
+   git commit -am "deploy: Garmin token authentication by form body"
+   git push -u origin HEAD && gh pr create --fill -R timkrebs/ryft-platform
+   ```
+
+   Its merge rolls api only. If `form` is refused too, stop: the client id, secret or token URL version
+   is wrong (**Provision Garmin credentials before activation**).
+6. **The first night.** Wear the watch, sync it in the morning, and allow one tick (15 minutes). Read
+   step 4's last two queries: `sleep` and `hrv` rows `held`, nothing `failed`. A `failed` row with
+   `parse` is a shape the adapter does not know: step 7 records it.
+7. **Record the shapes** (D454), as **Garmin direct** step 6: from `backend/`, with the privately supplied
+   `DATABASE_URL` for `ryft_ingest` and a read-only session (`default_transaction_read_only=on` as a
+   connection parameter; if the pooler refuses it, stop and ask, never drop it):
+
+   ```bash
+   cd backend
+   go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState
+   git status --short     # only internal/connect/garmin/testdata/shapes/ may change
+   ```
+
+   Review every key, type and enumeration in the written files, then commit **only those fixture
+   files** on a branch (`git add internal/connect/garmin/testdata/shapes/`). Never save or paste a raw
+   delivery. The follow-up that settles the provisional names (below) is its own PR.
+8. **Put the summary types on hold at Garmin** before any deploy or change that takes ingest down
+   (**Garmin direct**), and release them after ingest is healthy and **Verify Garmin direct** passes.
+9. **Roll back**, in this order:
+   1. Disconnect in the app (Profile → Devices & sync → Direct connections, the Garmin connection's
+      disconnect), while the flag is still on. It deletes, for good, what the connection brought: the direct sleep and HRV
+      rows, the inbox rows (held ones included), the direct source and the connection; the days are
+      rescored without them. The tokens go to the deregistration queue, and api tells Garmin.
+   2. Wait until the queue is empty (`SELECT count(*) FROM connection_deregistrations WHERE provider =
+      'garmin';` is 0). Garmin is told only while the provider is served.
+   3. The flag: `python3 -I scripts/garmin_flag.py --apply off` (enabled false, 0 %, an empty
+      allow-list). It deletes nothing and sends nothing; a disconnect never needs it.
+   4. Hold the summary types at Garmin, then a config PR: `CONNECT_PROVIDERS=` and
+      `CONNECT_GARMIN_USER_CAP=0` in `deploy/run/config.env`, and the seven pins out of `api.yaml` and the
+      two out of `ingest.yaml` (`make cloudrun-check` refuses any other mix). Its merge rolls api and ingest.
+
+**Still to read from the first deliveries** (D454; each one lands in one place, and a change is a
+follow-up PR with its golden tests):
+
+| What | Read from | Lands in |
+| --- | --- | --- |
+| The delivery's HTTP header names for the user id and the client id | Garmin's private documentation or its portal's delivery view: ingest logs no request header, and the sink drops Garmin's request entries | `garminReceiver` in `backend/cmd/ingest/garmin.go`, which reads no header today (a check there is a follow-up) |
+| The item fields (`userId`, `summaryId`, `changeTimeInSeconds`, the optional `kind`) | the recorded shapes (step 7) | `header` in `backend/internal/connect/garmin/provisional.go` |
+| The four data envelope keys (`sleeps`, `hrv`, `dailies`, `activities`) | the recorded shapes (step 7); dailies and activities only after they are switched on | `envelopes` in `provisional.go` |
+| The sleep, HRV, daily and activity field names, units and stage codes | the recorded shapes (step 7) | `stages`, the HRV, daily and activity constants in `provisional.go` and `push.go` |
+| Basic or form for the token call | step 3 or 5: which one gave `status` `ok` | `CONNECT_GARMIN_TOKEN_AUTH` in `deploy/run/api.yaml` (absent = basic); `request` in `provider.go` |
+| The grant refusal codes | a refused exchange or refresh, if one comes | `tokenRefusal` in `provisional.go` |
 
 ### The monitoring part of the apply (PR 2)
 
@@ -6733,6 +6848,9 @@ nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% al
   removes from the allow-list: <user-id-1>, <user-id-2>, <user-id-3>
 activities.manual: absent -> absent  # absent, off, unchanged
 ```
+
+`connect.garmin` is the owner's account only (D457, `scripts/garmin_flag.py`): the script holds its
+rollout at 0 % and keeps its enabled state and allow-list (`# allow-list only (D457)`).
 
 `nutrition.enabled` goes to 0 % with an empty allow-list for every account, including the owner's.
 While this rollout is empty, the relay webhook answers 200 and queues nothing, including inline

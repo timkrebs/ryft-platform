@@ -125,15 +125,23 @@ describe('legal content', () => {
       expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
     });
 
-    // Both change entries against 2026-12-17 stay word for word until the owner merges them (#430's body).
-    it.each(locales)('keeps both change entries against 2026-12-17 in %s', (locale) => {
+    // One change entry against 2026-12-17, approved by the owner on 22 December (D458; #430's table, row 3).
+    it.each(locales)('keeps one change entry against 2026-12-17 in %s', (locale) => {
       const changed = locale === 'en' ? 'Changed in the version of' : 'Geändert in der Fassung vom';
       const notes = read(locale, text)
         .content.split('\n\n')
         .filter((p) => p.startsWith(`${changed} 2026-12-23`));
-      expect(notes).toHaveLength(2);
+      expect(notes).toHaveLength(1);
       expect(notes[0]).toMatch(/training history|Trainingsverlauf/);
-      expect(notes[1]).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
+      expect(notes[0]).toMatch(/The direct connection to Garmin|Die direkte Verbindung zu Garmin/);
+    });
+
+    // The draft banner the owner approved on 22 December: the Garmin connection named, no date. English is
+    // published here, so only the German text still carries it.
+    it('names the Garmin connection in the de draft banner, without a date', () => {
+      const note = read('de', text).data.draftNote as string;
+      expect(note).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
+      expect(note).not.toMatch(/December|Dezember|2026/);
     });
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
