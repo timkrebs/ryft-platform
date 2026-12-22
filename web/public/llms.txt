@@ -1,0 +1,25 @@
+# RYFT
+
+> RYFT is an iPhone fitness app from RYFT Lab UG (haftungsbeschränkt) for people who combine strength and endurance training.
+
+With your permission, RYFT reads data shared through Apple Health, including sleep, heart rate, heart rate variability (HRV) and workouts. Compare your sleep with your estimated sleep need, review recovery and log strength sets. Heart rate readings and logged sets help estimate daily strain.
+
+## English
+
+- [RYFT for iPhone](https://ryftlab.de/)
+- [TestFlight beta](https://ryftlab.de/beta) and [Apple Health data sources](https://ryftlab.de/beta#sources)
+- [How the scores work](https://ryftlab.de/science) — [Recovery](https://ryftlab.de/science#recovery), [Sleep](https://ryftlab.de/science#sleep), [Strain](https://ryftlab.de/science#strain)
+- [FAQ](https://ryftlab.de/faq) and [questions about scores](https://ryftlab.de/faq#scores-and-signals)
+- [About RYFT Lab](https://ryftlab.de/about)
+- [Support](https://ryftlab.de/support)
+- [Privacy policy](https://ryftlab.de/privacy)
+
+## Deutsch
+
+RYFT ist eine Fitness-App von RYFT Lab für das iPhone. Mit deiner Zustimmung liest RYFT Daten aus Apple Health, etwa Schlaf, Herzfrequenz, Herzfrequenzvariabilität (HRV) und Trainings. Vergleiche deine Schlafdauer mit deinem geschätzten Schlafbedarf und sieh, wie gut du erholt bist. Deine Herzfrequenz und die Sätze, die du beim Krafttraining protokollierst, helfen RYFT, deine tägliche Belastung zu schätzen.
+
+- [RYFT für das iPhone](https://ryftlab.de/de)
+- [TestFlight-Beta](https://ryftlab.de/de/beta) und [Datenquellen in Apple Health](https://ryftlab.de/de/beta#sources)
+- [Über RYFT Lab](https://ryftlab.de/de/about)
+
+Die Seiten zu Berechnung, häufigen Fragen, Support und Datenschutz sind oben auf Englisch verlinkt.
