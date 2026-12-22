@@ -430,13 +430,13 @@ func TestApplyDirectRefusesAnOlderRevision(t *testing.T) {
 		t.Fatal("the batched row of an old revision was marked processed")
 	}
 	// The deregistration and permission applies check it too.
-	store1(t, st, item("permissions", "p", "rv1", 1, `{"x":1}`))
+	store1(t, st, item("permissions", "p", "rv1", 0, `{"x":1}`))
 	pid := inboxID(t, pool, "permissions", "p")
-	store1(t, st, item("permissions", "p", "rv1", 2, `{"x":2}`))
-	if o, err := st.ApplyPermissions(ctx, pid, 1, u, testProvider, policy, true); err != nil || o != DirectNotPending {
+	store1(t, st, item("permissions", "p", "rv1", 0, `{"x":2}`))
+	if o, err := st.ApplyPermissions(ctx, pid, 1, u, testProvider, policy, []string{}, true, nil); err != nil || o != DirectNotPending {
 		t.Fatalf("permissions at an old revision: %v %v", o, err)
 	}
-	if o, err := st.ApplyPermissions(ctx, pid, 2, u, testProvider, policy, true); err != nil || o != DirectApplied {
+	if o, err := st.ApplyPermissions(ctx, pid, 2, u, testProvider, policy, []string{}, true, nil); err != nil || o != DirectApplied {
 		t.Fatalf("permissions at the current revision: %v %v", o, err)
 	}
 }

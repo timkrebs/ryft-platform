@@ -32,6 +32,19 @@ func TestWaitlistMode(t *testing.T) {
 	env["WAITLIST_TENANT_ID"] = "11111111-1111-1111-1111-111111111111"
 	env["WAITLIST_CLIENT_ID"] = "22222222-2222-2222-2222-222222222222"
 	env["WAITLIST_CLIENT_SECRET"] = "synthetic"
+	env["WAITLIST_TESTFLIGHT_URL"] = wlLink
+	for _, mode := range []string{"collect", "launch"} {
+		env["WAITLIST_MODE"] = mode
+		for _, id := range []string{"", "preview@example.invalid", env["WAITLIST_CLIENT_ID"], env["WAITLIST_TENANT_ID"]} {
+			env["WAITLIST_SENDER_OBJECT_ID"] = id
+			w := loadWaitlist(nil, get, quietHandler().log)
+			if w == nil || w.mail != nil || w.flight != "" {
+				t.Fatalf("%s must retain only cleanup without a valid mailbox ID", mode)
+			}
+		}
+	}
+	env["WAITLIST_SENDER_OBJECT_ID"] = "33333333-3333-3333-3333-333333333333"
+	env["WAITLIST_MODE"] = "launch"
 	for _, link := range []string{"", wlLink + "?id=1", wlLink + "#x", wlLink + "/../", "https://testflight.apple.com@bad.invalid/join/Example1", "http://testflight.apple.com/join/Example1", wlLink} {
 		env["WAITLIST_TESTFLIGHT_URL"] = link
 		w := loadWaitlist(nil, get, quietHandler().log)

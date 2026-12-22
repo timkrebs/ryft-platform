@@ -43,7 +43,10 @@ func loadWaitlist(st *store.Store, get func(string) string, log *slog.Logger) *w
 	if mode != "collect" && mode != "launch" {
 		return w
 	}
-	client, err := waitlistmail.New(get("WAITLIST_TENANT_ID"), get("WAITLIST_CLIENT_ID"), get("WAITLIST_CLIENT_SECRET"))
+	client, err := waitlistmail.New(
+		get("WAITLIST_TENANT_ID"), get("WAITLIST_CLIENT_ID"),
+		get("WAITLIST_CLIENT_SECRET"), get("WAITLIST_SENDER_OBJECT_ID"),
+	)
 	if err != nil {
 		return w
 	}

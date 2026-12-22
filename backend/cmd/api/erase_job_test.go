@@ -34,7 +34,7 @@ import (
 // and the tick's step. The Postgres-backed tests need RYFT_TEST_POSTGRES_URL.
 
 const (
-	erasingPolicy  = "2026-12-22" // the first policy version that says a withdrawal erases
+	erasingPolicy  = "2026-12-23" // the first policy version that says a withdrawal erases
 	keepingPolicy  = "2026-12-17" // the text in force before it: stored data stays until the user asks
 	rigMail        = "anna.private@example.test"
 	rigHeartRate   = "4242.4242"
@@ -284,7 +284,7 @@ func TestWithdrawalErasesTheHealthDataBeforeItAnswers(t *testing.T) {
 	}
 }
 
-// Under the policy in force before 2026-12-22 a withdrawal erases only what it did before: no job, nothing else.
+// Under the policy in force before 2026-12-23 a withdrawal erases only what it did before: no job, nothing else.
 func TestWithdrawalUnderTheCurrentPolicyErasesNothingMore(t *testing.T) {
 	g := newErasureRig(t, keepingPolicy)
 	user := g.account(t)
@@ -507,7 +507,7 @@ func TestAdminMergeErasureErrorResponses(t *testing.T) {
 }
 
 // The job does not depend on the version this instance serves: a service rolled back to the 2026-12-17 config still
-// erases the withdrawal of a consent given under 2026-12-22, on the request, and leaves an older consent's row alone.
+// erases the withdrawal of a consent given under 2026-12-23, on the request, and leaves an older consent's row alone.
 func TestWithdrawalOfANewerConsentErasesOnARolledBackService(t *testing.T) {
 	g := newErasureRig(t, keepingPolicy)
 	user := g.account(t) // consent 2026-12-08
