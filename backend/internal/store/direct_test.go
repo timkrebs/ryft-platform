@@ -279,8 +279,8 @@ func TestApplyDeregistrationRevokesAndDeletes(t *testing.T) {
 	if s, sl, src := directRows(t, pool, u); s+sl+src != 0 {
 		t.Fatal("direct data left")
 	}
-	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1`, u); n != 1 {
-		t.Fatalf("inbox rows %d, want the processed notice only", n)
+	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1`, u); n != 0 {
+		t.Fatalf("inbox rows %d, want none", n)
 	}
 	// The tokens stay for api's purge; a repeat does nothing.
 	if n := countRows(t, pool, `SELECT count(*) FROM connection_tokens WHERE user_id=$1`, u); n != 1 {
@@ -314,7 +314,7 @@ func TestApplyPermissions(t *testing.T) {
 		if missing {
 			permissions = []string{"read_hrv"}
 		}
-		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, permissions, missing); err != nil || o != DirectApplied {
+		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, permissions, missing, nil); err != nil || o != DirectApplied {
 			t.Fatalf("%s %v", o, err)
 		}
 	}
@@ -460,7 +460,7 @@ func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, []string{}, true); err != nil || got != want {
+		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, []string{}, true, nil); err != nil || got != want {
 			t.Fatalf("old notice: %s %v", got, err)
 		}
 		rows, err := st.Connections(ctx, holder)
@@ -491,7 +491,7 @@ func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
 			if _, err := confirm(st, u, ticket, 100); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, nil, true); err != nil || got != DirectNotPending {
+			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, nil, true, nil); err != nil || got != DirectNotPending {
 				t.Fatal("an old inbox event survived disconnect")
 			}
 			check := func(at time.Time, status string, n int) {
@@ -517,7 +517,7 @@ func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
 				}
 				apply := func() DirectOutcome {
 					t.Helper()
-					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, perms, missing)
+					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, perms, missing, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -579,7 +579,7 @@ func TestConfirmKeepsNewerNoticeOfSameAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true); err != nil || got != DirectApplied {
+	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true, nil); err != nil || got != DirectApplied {
 		t.Fatalf("notice got %s, %v", got, err)
 	}
 	if _, err := confirm(st, u, ticket, 100); err != nil {

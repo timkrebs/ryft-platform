@@ -30,10 +30,19 @@ locals {
     # `<kid>:<base64 of 32 bytes>`; the first signs (api), every line verifies (api and ingest). The value
     # never passes through Terraform (OPERATIONS -> GCP -> App Attest); deploy/run pins it from the warn flip on.
     "app-attest-token-key" = ["ryft-api", "ryft-ingest"]
-    # Garmin OAuth (D456): only api reads CONNECT_GARMIN_CLIENT_ID and CONNECT_GARMIN_CLIENT_SECRET.
-    # The owner adds the client id version. Only the activation PR pins both in deploy/run/api.yaml.
-    "connect-garmin-client-id"     = ["ryft-api"]
-    "connect-garmin-client-secret" = ["ryft-api"]
+    # D456: only api reads the credentials and confidential endpoints. The owner
+    # supplies the versions. Pin all seven by number only in the activation PR.
+    "connect-garmin-client-id"        = ["ryft-api"]
+    "connect-garmin-client-secret"    = ["ryft-api"]
+    "connect-garmin-authorize-url"    = ["ryft-api"]
+    "connect-garmin-token-url"        = ["ryft-api"]
+    "connect-garmin-user-id-url"      = ["ryft-api"]
+    "connect-garmin-permissions-url"  = ["ryft-api"]
+    "connect-garmin-registration-url" = ["ryft-api"]
+    # D453: ingest's path segment (two version pins during rotation) and network list.
+    # Empty containers. The owner adds versions and mirrors the ranges in garmin_push_cidrs.
+    "connect-garmin-push-segment" = ["ryft-ingest"]
+    "connect-garmin-push-cidrs"   = ["ryft-ingest"]
     # The dedicated Sentry EU server client key (D388), read as SENTRY_DSN by the four Go services.
     # Container only. The owner adds a version before enabling the Cloud Run pin.
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]

@@ -278,7 +278,7 @@ func TestPermissionNoticeOrderAndErasure(t *testing.T) {
 					t.Helper()
 					list, _ := json.Marshal(permissions)
 					if provider == "garmin" {
-						it, err := garmin.PermissionsItem(fmt.Appendf(nil, `{"userId":"one","changeTimeInSeconds":%d,"permissions":%s}`, version, list))
+						it, err := garmin.PermissionsItem(fmt.Appendf(nil, `{"userId":"one","summaryId":"item","changeTimeInSeconds":%d,"permissions":%s}`, version, list))
 						if err != nil {
 							t.Fatal(err)
 						}

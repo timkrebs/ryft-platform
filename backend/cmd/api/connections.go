@@ -130,7 +130,7 @@ func connectRegistry(cfg config.Connect) (*connect.Registry, error) {
 		switch name {
 		case "garmin":
 			cl := cfg.Clients[name]
-			ps = append(ps, garmin.New(garmin.Config{ClientID: cl.ID, ClientSecret: cl.Secret, Scope: cl.Scope,
+			ps = append(ps, garmin.New(garmin.Config{ClientID: cl.ID, ClientSecret: cl.Secret, TokenAuth: cl.TokenAuth,
 				AuthorizeURL: cl.AuthorizeURL, TokenURL: cl.TokenURL, UserIDURL: cl.UserIDURL,
 				PermissionsURL: cl.PermissionsURL, RegistrationURL: cl.RegistrationURL}))
 		case config.FakeName:

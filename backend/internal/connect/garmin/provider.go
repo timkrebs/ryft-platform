@@ -22,7 +22,7 @@ import (
 type Config struct {
 	ClientID, ClientSecret                                             string
 	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
-	Scope                                                              string
+	TokenAuth                                                          string
 	Client                                                             *http.Client
 	Now                                                                func() time.Time
 }
@@ -61,18 +61,17 @@ func (*Provider) Provides() []string { return slices.Sorted(maps.Keys(permission
 // History is push only.
 func (*Provider) History() string { return model.ConnectionHistoryNone }
 
-// AuthorizeURL starts PKCE. The scope is optional pending owner confirmation (D454).
+// AuthorizeURL starts PKCE. Send only the six authorization parameters (D451).
 func (p *Provider) AuthorizeURL(state, challenge, redirect string) (string, error) {
 	u, err := url.Parse(p.cfg.AuthorizeURL)
 	if err != nil || u.Host == "" {
 		return "", errors.New("garmin: invalid authorization endpoint")
 	}
-	q := u.Query()
+	q := url.Values{}
 	q.Set("client_id", p.cfg.ClientID)
 	q.Set("response_type", "code")
 	q.Set("redirect_uri", redirect)
 	q.Set("state", state)
-	p.setScope(q)
 	connect.SetPKCE(q, challenge)
 	u.RawQuery = q.Encode()
 	return u.String(), nil
@@ -84,6 +83,10 @@ const maxAnswer = 64 << 10
 func (p *Provider) request(ctx context.Context, method, endpoint, bearer string, form url.Values) (int, []byte, error) {
 	var body io.Reader
 	if form != nil {
+		if p.cfg.TokenAuth == "form" {
+			form.Set("client_id", p.cfg.ClientID)
+			form.Set("client_secret", p.cfg.ClientSecret)
+		}
 		body = strings.NewReader(form.Encode())
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
@@ -92,6 +95,9 @@ func (p *Provider) request(ctx context.Context, method, endpoint, bearer string,
 	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if p.cfg.TokenAuth != "form" {
+			req.SetBasicAuth(p.cfg.ClientID, p.cfg.ClientSecret)
+		}
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -158,7 +164,6 @@ func (p *Provider) Refresh(ctx context.Context, refresh string) (connect.Grant, 
 }
 
 func (p *Provider) token(ctx context.Context, form url.Values) (connect.Grant, error) {
-	p.authenticate(form)
 	status, raw, err := p.request(ctx, http.MethodPost, p.cfg.TokenURL, "", form)
 	if err != nil {
 		return connect.Grant{}, err
@@ -209,18 +214,3 @@ func (*Provider) MaxPushBytes() int64 { return connect.MaxPushBytes }
 
 // VerifyPush refuses generic pushes.
 func (*Provider) VerifyPush(http.Header, []byte, time.Time) error { return connect.ErrUnverified }
-
-// SplitPush refuses generic pushes.
-func (*Provider) SplitPush([]byte) ([]connect.PushItem, error) { return nil, connect.ErrBadPush }
-
-// ParseRecord handles only registration and permission notices.
-func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records, error) {
-	switch kind {
-	case connect.KindDeregistration:
-		return connect.Records{}, nil
-	case connect.KindPermissions:
-		a, err := readPermissions(raw)
-		return connect.Records{Permissions: a.Permissions}, err
-	}
-	return connect.Records{}, connect.ErrBadRecord
-}

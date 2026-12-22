@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,20 +14,19 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// Identity response, provisional until the owner's recorded shapes (D454).
+// Settled identity response (D451).
 type identityAnswer struct {
 	UserID string `json:"userId"`
 }
 
-// Permission response and notice, provisional until the owner's recorded shapes (D454).
-// A missing change time has version zero. Without an ordering token only arrival order is known.
+// The settled lookup response needs only permissions. A change notice also
+// identifies the account, summary and Unix change time (D454).
 type permissionsAnswer struct {
-	identityAnswer
+	header
 	Permissions []string `json:"permissions"`
-	Changed     int64    `json:"changeTimeInSeconds"`
 }
 
-// Refresh lifetime and token response, provisional until the owner's recorded shapes (D454).
+// Settled token response (D451). Both lifetimes are seconds. Ignore scope and jti.
 type tokenAnswer struct {
 	Access         string `json:"access_token"`
 	Refresh        string `json:"refresh_token"`
@@ -38,7 +36,7 @@ type tokenAnswer struct {
 	Error          string `json:"error"`
 }
 
-// Permission names and kind mapping, provisional until the owner's recorded shapes (D454).
+// Settled export permissions (D451). Other names confer no access.
 const (
 	health   = "HEALTH_EXPORT"
 	activity = "ACTIVITY_EXPORT"
@@ -49,13 +47,20 @@ var permissionFor = map[string]string{
 	model.KindWorkout: activity,
 }
 
-// Required is the permission needed for sleep and HRV.
+// Required is the minimum for a usable grant: sleep and HRV need HEALTH_EXPORT. ACTIVITY_EXPORT is checked per
+// kind (Covers), so a user who shares health data only stays connected.
 func (*Provider) Required() []string { return []string{health} }
 
 // Covers checks the grant for this kind. Notices never need data access.
 func (*Provider) Covers(kind string, permissions []string) bool {
 	if kind == connect.KindPermissions || kind == connect.KindDeregistration {
 		return true
+	}
+	switch kind {
+	case connect.KindDaily:
+		kind = model.KindSteps
+	case connect.KindActivity:
+		kind = model.KindWorkout
 	}
 	need, ok := permissionFor[kind]
 	return ok && slices.Contains(permissions, need)
@@ -67,7 +72,8 @@ func validID(s string) bool {
 
 func readPermissions(raw []byte) (permissionsAnswer, error) {
 	var a permissionsAnswer
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &a) != nil || a.Permissions == nil || len(a.Permissions) > model.MaxProviderPermissions || a.Changed < 0 {
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &a) != nil || a.Permissions == nil || len(a.Permissions) > model.MaxProviderPermissions ||
+		a.Changed != nil && *a.Changed < 0 {
 		return permissionsAnswer{}, connect.ErrBadRecord
 	}
 	for _, p := range a.Permissions {
@@ -81,24 +87,10 @@ func readPermissions(raw []byte) (permissionsAnswer, error) {
 // PermissionsItem keys notices by provider account, independent of delivery or permission list.
 func PermissionsItem(raw json.RawMessage) (connect.PushItem, error) {
 	a, err := readPermissions(raw)
-	if err != nil || !validID(a.UserID) {
+	if err != nil || !validID(a.UserID) || !a.validSummary() || a.Changed == nil || a.Kind != "" && a.Kind != connect.KindPermissions {
 		return connect.PushItem{}, connect.ErrBadRecord
 	}
-	return connect.PushItem{Kind: connect.KindPermissions, ProviderUserID: a.UserID, RecordID: fmt.Sprintf("%x", connect.Hash(a.UserID)), Version: a.Changed, Payload: raw}, nil
-}
-
-// Optional scope, provisional until the owner's recorded shapes (D454).
-func (p *Provider) setScope(q url.Values) {
-	q.Del("scope")
-	if p.cfg.Scope != "" {
-		q.Set("scope", p.cfg.Scope)
-	}
-}
-
-// Form credentials, provisional until the owner's recorded shapes (D454).
-func (p *Provider) authenticate(form url.Values) {
-	form.Set("client_id", p.cfg.ClientID)
-	form.Set("client_secret", p.cfg.ClientSecret)
+	return connect.PushItem{Kind: connect.KindPermissions, ProviderUserID: a.UserID, RecordID: fmt.Sprintf("%x", connect.Hash(a.UserID)), Version: *a.Changed, Payload: raw}, nil
 }
 
 // Grant refusal names, provisional until the owner's recorded shapes (D454).
@@ -114,10 +106,10 @@ func tokenRefusal(status int, code string) error {
 	return nil
 }
 
-// Already removed, provisional until the owner's recorded shapes (D454).
+// Only 403 confirms an already ended registration (D451).
 func registrationResult(status int) error {
 	switch status {
-	case http.StatusNotFound, http.StatusGone:
+	case http.StatusForbidden:
 		return connect.ErrGone
 	case http.StatusUnauthorized:
 		return connect.ErrInvalidGrant
@@ -127,3 +119,52 @@ func registrationResult(status int) error {
 	}
 	return errors.New("garmin: deregistration failed")
 }
+
+// Only the four data envelope keys remain provisional (D454). The permission
+// notice key differs from our route name.
+var envelopes = map[string]string{
+	connect.KindSleep: "sleeps", connect.KindHRV: "hrv", connect.KindDaily: "dailies", connect.KindActivity: "activities",
+	connect.KindPermissions: "userPermissionsChange", connect.KindDeregistration: "deregistrations",
+}
+
+type header struct {
+	identityAnswer
+	Summary string `json:"summaryId"`
+	Changed *int64 `json:"changeTimeInSeconds"`
+	Kind    string `json:"kind"` // optional discriminator, in inbox vocabulary
+}
+
+func (h header) validSummary() bool {
+	return h.Summary != "" && !strings.ContainsAny(h.Summary, "\x00\uFFFD")
+}
+
+// Times are Unix seconds and durations are seconds.
+const (
+	startKey    = "startTimeInSeconds"
+	durationKey = "durationInSeconds"
+)
+
+// Sleep fields and stages, provisional until the owner's recorded shapes (D454).
+var stages = map[string]string{"IN_BED": model.SleepInBed, "ASLEEP": model.SleepAsleep, "LIGHT": model.SleepCore, "DEEP": model.SleepDeep, "REM": model.SleepREM, "AWAKE": model.SleepAwake}
+
+const (
+	segmentsKey = "segments"
+	stageKey    = "stage"
+	stateKey    = "nightState"
+)
+
+// HRV fields, provisional until the owner's recorded shapes (D454).
+const (
+	averageKey = "nightlyAverage"
+	highestKey = "highestFiveMinuteAverage"
+	valuesKey  = "values"
+)
+
+// Daily fields, provisional until the owner's recorded shapes (D454).
+var dailyFields = []struct{ name, typ, unit string }{
+	{"restingHeartRate", model.SampleRestingHR, "bpm"},
+	{"steps", model.SampleSteps, "count"},
+}
+
+// Activity field, provisional until the owner's recorded shapes (D454).
+const activityKey = "activityType"
