@@ -1,6 +1,6 @@
 import { format, localePath, messages, ownPath, type Locale } from '@/lib/i18n';
-import { howHref } from '@/lib/direction-home';
-import { BETA_OPEN, BUILD_YEAR } from '@/lib/site';
+import { homes, howHref } from '@/lib/direction-home';
+import { absoluteUrl, BETA_OPEN, BUILD_YEAR, PUBLISHER_ID } from '@/lib/site';
 import { brand } from './copy';
 import { betaCopy } from './landing-copy';
 import { Button } from './Parts';
@@ -146,7 +146,15 @@ const groups = (locale: Locale, how: string) => {
 function AppSummary({ locale }: { locale: Locale }) {
   const german = locale === 'de';
   return (
-    <p className="dx-footer-tagline" itemScope itemType="https://schema.org/MobileApplication">
+    <p
+      className="dx-footer-tagline"
+      itemScope
+      itemType="https://schema.org/MobileApplication"
+      itemID={absoluteUrl('/#app')}
+    >
+      <link itemProp="url" href={absoluteUrl(homes[locale])} />
+      <link itemProp="publisher" href={PUBLISHER_ID} />
+      <meta itemProp="inLanguage" content={locale} />
       <span itemProp="name">RYFT</span>
       {german ? ' ist eine ' : ' is a '}
       <span itemProp="applicationCategory">{german ? 'Fitness-App' : 'fitness app'}</span>

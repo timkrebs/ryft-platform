@@ -22,7 +22,8 @@ export function directionBetaMetadata(locale: Locale, open: boolean, testflightU
   return directionMetadata({
     locale,
     path: '/beta',
-    title: brand(t.heading),
+    title:
+      locale === 'de' ? 'RYFT-Beta für das iPhone über TestFlight' : 'RYFT beta for iPhone on TestFlight',
     description: joinLink(open, testflightUrl) ? t.description : t.preLaunch.description,
     translations: { en: '/beta', de: '/de/beta' },
   });
