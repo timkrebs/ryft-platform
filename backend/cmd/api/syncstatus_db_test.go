@@ -236,8 +236,9 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	s.t.Helper()
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
+	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
 	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
-		Version: 1, Payload: []byte(`{"n":1}`)}}, nil)
+		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
 	}
