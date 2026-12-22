@@ -457,10 +457,11 @@ func swap(ctx context.Context, tx pgx.Tx, in ConfirmIn, lockedOther uuid.UUID, p
 	if err != nil {
 		return fmt.Errorf("reseal: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, connected_at, status_at)
-		VALUES ($1,$2,$3,'connected',$4,$5,now(),now())
+	// The pending row dates the exchange. A notice between exchange and confirm can be newer.
+	if _, err := tx.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, connected_at, status_at, permissions_at)
+		SELECT $1,$2,$3,'connected',$4,$5,now(),now(),created_at FROM connection_pending WHERE user_id=$1 AND provider=$2
 		ON CONFLICT (user_id, provider) DO UPDATE SET provider_user_id=EXCLUDED.provider_user_id, status='connected', status_reason=NULL,
-		  permissions=EXCLUDED.permissions, policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
+		  permissions=EXCLUDED.permissions, permissions_at=EXCLUDED.permissions_at, policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
 		  last_data_at = CASE WHEN connections.status = 'revoked' THEN NULL ELSE connections.last_data_at END`,
 		in.UserID, in.Provider, puid, nonNil(perms), in.PolicyVersion); err != nil {
 		return fmt.Errorf("write connection: %w", err)
@@ -543,7 +544,7 @@ func endConnection(ctx context.Context, tx pgx.Tx, user uuid.UUID, provider stri
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE connections SET status='revoked', status_reason='relinked', provider_user_id=NULL,
-			permissions='{}', status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
+			permissions='{}', permissions_at=NULL, status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
 			return nil, err
 		}
 	}
@@ -816,26 +817,21 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, er
 
 // RefreshConsentCurrent checks the claim immediately before sending credentials to the provider.
 func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error) {
-	return refreshConsentCurrent(ctx, s.pool, user, consentID)
-}
-
-func refreshConsentCurrent(ctx context.Context, q querier, user uuid.UUID, consentID int64) (bool, error) {
-	grant, err := currentConsent(ctx, q, user)
+	grant, err := currentConsent(ctx, s.pool, user)
 	return grant != nil && grant.ID == consentID && model.NamesDirectConnections(grant.PolicyVersion), err
 }
 
 // RefreshResult tells the worker how to handle the credentials returned by the provider.
 type RefreshResult string
 
-// Only a token change under the admitting consent needs provider cleanup.
+// A token change or disconnect during the call needs provider cleanup.
 const (
-	RefreshSaved          RefreshResult = "saved"
-	RefreshTokensChanged  RefreshResult = "tokens_changed"
-	RefreshConsentChanged RefreshResult = "consent_changed"
+	RefreshSaved         RefreshResult = "saved"
+	RefreshTokensChanged RefreshResult = "tokens_changed"
 )
 
-// SaveRefresh rechecks the claim's grant and compares the sealed refresh token before replacing credentials.
-// GrantConsent and RevokeConsent take lockApply before changing consent. Disconnect, replace and relink take
+// SaveRefresh replaces only the claimed credentials. Consent gates the provider call and health writes,
+// but changing it in flight must not strand a spent refresh token (D451). Disconnect, replace and relink take
 // the account apply lock(s) before token rows (confirm takes the provider cap lock first). This save needs only
 // one apply lock, then the token row, and never waits on the provider cap lock.
 func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (RefreshResult, error) {
@@ -843,14 +839,6 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, d.UserID); err != nil {
 			return err
-		}
-		current, err := refreshConsentCurrent(ctx, tx, d.UserID, d.ConsentID)
-		if err != nil {
-			return err
-		}
-		if !current {
-			result = RefreshConsentChanged
-			return nil
 		}
 		tag, err := tx.Exec(ctx, `UPDATE connection_tokens SET access_enc=$4, refresh_enc=COALESCE($5, refresh_enc), access_expires_at=$6,
 			refresh_due_at=$7, refresh_attempts=0, last_error=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2 AND refresh_enc = $3`,

@@ -14,6 +14,17 @@ fail() { echo "✗ check_cloudrun_test: $*" >&2; exit 1; }
 py=$(python3 -I -c 'import sys; print(sys.executable)') || fail "python3 is missing"
 check() { "$py" -I "$HERE/scripts/check_cloudrun.py" "$@"; }
 
+# The renderer normally catches a missing cap first. The connection check must also
+# report it when given an incomplete config, even with a cap in the rendered api.
+"$py" -I - "$HERE/scripts/check_cloudrun.py" <<'PYTEST'
+import runpy
+import sys
+check = runpy.run_path(sys.argv[1])
+check["plains"]["api"] = {"CONNECT_PROVIDERS": "", "CONNECT_GARMIN_USER_CAP": "0"}
+check["check_connect"]({"CONNECT_PROVIDERS": ""}, {})
+assert any("CONNECT_GARMIN_USER_CAP is missing" in err for err in check["errs"])
+PYTEST
+
 # Without a mikefarah yq the check refuses (exit 2), it never passes: no yq at all, and another yq.
 mkdir "$tmp/bin"
 rc=0; PATH="$tmp/bin" check >/dev/null 2>&1 || rc=$?

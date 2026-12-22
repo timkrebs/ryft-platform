@@ -117,6 +117,8 @@ func TestLoadConnectRealProvider(t *testing.T) {
 	reject("CONNECT_GARMIN_USER_CAP", "1001")
 	reject("CONNECT_GARMIN_CLIENT_ID", " ")
 	reject("CONNECT_GARMIN_CLIENT_SECRET", "")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", " sensitive")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", "sensitive\n")
 	t.Setenv("K_SERVICE", "")
 	t.Setenv("CLOUD_RUN_JOB", "job")
 	reject(garminURLs[0], "http://localhost/path")

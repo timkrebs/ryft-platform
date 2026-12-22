@@ -63,8 +63,8 @@ const (
 // health deliveries without a current naming grant at or above minPolicy (D259, D433), and in one transaction
 // inserts or updates one inbox row per item, with the inbox.received event of each new or changed row written by
 // emit in that transaction. Link notices require the live link but no grant. The outcomes line up with items.
-// The conflict update is guarded by user_id (S1), by
-// the payload's digest (an identical re-push is a no-op) and by the version (a lower one is stale).
+// The conflict update is guarded by user_id (S1), by the payload's digest (an identical re-push is a no-op) and by
+// the version (a lower one is stale, except an undated permission notice).
 func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, items []HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) ([]HookOutcome, error) {
 	out := make([]HookOutcome, len(items))
@@ -219,7 +219,7 @@ func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, 
 		  payload=EXCLUDED.payload, payload_sha256=EXCLUDED.payload_sha256, state='pending', received_at=EXCLUDED.received_at,
 		  processed_at=NULL, attempts=0, error=NULL, consent_id=EXCLUDED.consent_id
 		WHERE provider_inbox.user_id = EXCLUDED.user_id AND provider_inbox.payload_sha256 <> EXCLUDED.payload_sha256
-		  AND EXCLUDED.version >= provider_inbox.version
+		  AND (EXCLUDED.version >= provider_inbox.version OR (EXCLUDED.kind='permissions' AND EXCLUDED.version=0))
 		RETURNING id, revision, (xmax = 0)`, provider, it.Kind, it.RecordID, user, it.Version, string(it.Payload), sum[:], grant).
 		Scan(&id, &revision, &inserted)
 	if errors.Is(err, pgx.ErrNoRows) {

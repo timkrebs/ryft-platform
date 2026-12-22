@@ -546,7 +546,7 @@ func (c *connectHook) done(ctx context.Context, row store.InboxItem, o store.Dir
 		}
 		metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, "processed").Inc()
 		c.log.InfoContext(ctx, "connect inbox", "provider", row.Provider, "kind", row.Kind, "outcome", "processed", "days", len(days))
-	case store.DirectHeld, store.DirectNoConnection, store.DirectNoConsent, store.DirectNotShared:
+	case store.DirectHeld, store.DirectNoConnection, store.DirectNoConsent, store.DirectNotShared, store.DirectStale:
 		metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, string(o)).Inc()
 		c.log.InfoContext(ctx, "connect inbox", "provider", row.Provider, "kind", row.Kind, "outcome", string(o))
 	}

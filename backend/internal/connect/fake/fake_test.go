@@ -191,3 +191,17 @@ func TestPermissionItems(t *testing.T) {
 		t.Fatal("unexpected data coverage")
 	}
 }
+
+func TestRefreshPreservesDottedUserID(t *testing.T) {
+	p := New(secret)
+	for _, id := range []string{"test.user", "test.user.42"} {
+		token := "fake-refresh." + id // legacy compose grant
+		for range 3 {
+			g, err := p.Refresh(t.Context(), token)
+			if err != nil || g.ProviderUserID != id || g.Refresh == token {
+				t.Fatal("rotation changed the provider account or reused its token")
+			}
+			token = g.Refresh
+		}
+	}
+}

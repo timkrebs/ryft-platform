@@ -422,6 +422,6 @@ var (
 	ConnectDeregistrations = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_deregistrations_total",
 		Help: "Attempts to end a grant at the provider, by provider, reason (disconnect, account_deleted, confirm_expired, cap, missing_permission, replaced) and outcome: " +
-			"ok, gone (the provider no longer knew it), retry, given_up (30 days), skipped_live (another account holds that provider account live: nothing called).",
+			"ok, gone (the provider no longer knew it), invalid_grant (retry), retry, given_up (30 days), skipped_live (another account holds that provider account live: nothing called).",
 	}, []string{"provider", "reason", "outcome"})
 )

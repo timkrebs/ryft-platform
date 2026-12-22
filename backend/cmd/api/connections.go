@@ -735,6 +735,7 @@ func (c *connectAPI) endAccount(ctx context.Context, user uuid.UUID) *bool {
 // The outcomes of deregisterOne (ryft_connect_deregistrations_total).
 const (
 	depOK, depGone, depRetry, depGivenUp, depSkipped = "ok", "gone", "retry", "given_up", "skipped_live"
+	depInvalidGrant                                  = "invalid_grant"
 )
 
 // ended says whether an outcome means the provider's grant is ended: ended now, or already gone. A grant skipped
@@ -764,6 +765,9 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 	fail := func(code string) string {
 		if err := c.st.RetryDeregistration(ctx, d.ID, code, c.now().Add(backoff(d.Attempts))); err != nil {
 			c.log.WarnContext(ctx, "connect deregistration", "provider", c.label(d.Provider), "err", err)
+		}
+		if code == depInvalidGrant {
+			return count(depInvalidGrant)
 		}
 		return count(depRetry)
 	}
@@ -801,22 +805,18 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 		defer rcancel()
 		var ng connect.Grant
 		if ng, err = prov.Refresh(rctx, refresh); err == nil {
-			// A second DELETE can fail too. Never retry with the spent refresh token (D451).
-			if ng.Refresh != "" {
-				a, aerr := c.seal(ng.Access, adAccess(d.Provider, d.UserID))
-				r, rerr := c.seal(ng.Refresh, adRefresh(d.Provider, d.UserID))
-				if aerr != nil || rerr != nil || a == nil {
-					return fail("seal")
-				}
-				save, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), c.persist)
-				saveErr := c.st.RotateDeregistration(save, d, a, r)
-				cancelSave()
-				if saveErr != nil {
-					return fail("database")
-				}
-			}
+			// Save first in case DELETE fails, but never waste a usable access token
+			// just because the rotated pair could not be persisted (D451).
+			saved := c.saveDeregistrationRotation(ctx, d, ng)
 			ng.ProviderUserID = d.ProviderUserID
 			err = prov.Deregister(rctx, ng)
+			if !saved && err != nil && !errors.Is(err, connect.ErrGone) {
+				// One more chance to keep usable credentials for the retry. The same
+				// refresh_enc compare protects a newer pair even after an uncertain write.
+				if !c.saveDeregistrationRotation(ctx, d, ng) {
+					c.log.WarnContext(ctx, "connect deregistration rotation not saved", "provider", c.label(d.Provider))
+				}
+			}
 		}
 	}
 	// Once the provider has answered, the row is finished on a context of its own: a step cancelled meanwhile does
@@ -829,13 +829,30 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 			return fail("database")
 		}
 		return count(depOK)
-	case errors.Is(err, connect.ErrGone), errors.Is(err, connect.ErrInvalidGrant):
+	case errors.Is(err, connect.ErrInvalidGrant):
+		// A refused credential says nothing about whether registration ended.
+		return fail(depInvalidGrant)
+	case errors.Is(err, connect.ErrGone):
 		if ferr := c.st.FinishDeregistration(fctx, d.ID); ferr != nil {
 			return fail("database")
 		}
 		return count(depGone)
 	}
 	return fail("unreachable")
+}
+
+func (c *connectAPI) saveDeregistrationRotation(ctx context.Context, d store.Dereg, g connect.Grant) bool {
+	if g.Refresh == "" {
+		return true // the provider kept the existing refresh token
+	}
+	a, aerr := c.seal(g.Access, adAccess(d.Provider, d.UserID))
+	r, rerr := c.seal(g.Refresh, adRefresh(d.Provider, d.UserID))
+	if aerr != nil || rerr != nil || a == nil {
+		return false
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.persist)
+	defer cancel()
+	return c.st.RotateDeregistration(save, d, a, r) == nil
 }
 
 // ---- the tick ---------------------------------------------------------------------------------------------------
@@ -949,15 +966,12 @@ func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
-	// A rotated token may outlive the step. Persist it only under the claimed consent and token (D433, P2-25).
+	// The provider has spent the claimed token. Save its replacement even if consent changed in flight (D451).
 	result, err := c.st.SaveRefresh(sctx, d, access, newRefresh, g.AccessExpires, g.RefreshDue)
 	if err != nil {
 		c.log.ErrorContext(ctx, "connect refresh: the refreshed grant was not saved", "provider", c.label(d.Provider), "err", err)
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
-	}
-	if result == store.RefreshConsentChanged {
-		return // the changed consent bars saving the credentials or queuing them for provider cleanup
 	}
 	if result == store.RefreshTokensChanged {
 		// A disconnect, a replace or a relink ran while the provider answered: the account's tokens are gone or are

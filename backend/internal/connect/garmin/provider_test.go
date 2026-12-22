@@ -1,6 +1,7 @@
 package garmin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 
 func serverConfig(t *testing.T, h http.HandlerFunc) Config {
 	t.Helper()
-	srv := testServer(t, h)
+	srv := providertest.Server(t, h)
 	return Config{
 		ClientID: "app", ClientSecret: "private-client", Client: srv.Client(),
 		AuthorizeURL: srv.URL + "/authorize", TokenURL: srv.URL + "/token",
@@ -263,5 +264,61 @@ func TestRefreshRefusals(t *testing.T) {
 	cfg := serverConfig(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, fullToken) })
 	if g, err := New(cfg).Refresh(t.Context(), "original"); err != nil || g.Refresh == "" {
 		t.Error("refused an unrotated refresh answer")
+	}
+}
+
+func TestExchangeCleansUpIncompleteGrant(t *testing.T) {
+	for _, tc := range []struct{ name, id, permissions string }{
+		{"identity unavailable", "", granted},
+		{"invalid identity", `{"userId":"a\u0085b"}`, granted},
+		{"permissions unavailable", identity, ""},
+		{"invalid permissions", identity, `{"permissions":["bad\n"]}`},
+		{"another account", identity, `{"userId":"other","permissions":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletes atomic.Int32
+			cfg := serverConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/token":
+					fmt.Fprint(w, fullToken)
+				case "/registration":
+					deletes.Add(1)
+					if r.Method != http.MethodDelete || r.Header.Get("Authorization") != "Bearer first" {
+						t.Error("cleanup did not use the issued grant")
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					body := map[string]string{"/identity": tc.id, "/permissions": tc.permissions}[r.URL.Path]
+					if body == "" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					fmt.Fprint(w, body)
+				}
+			})
+			g, err := New(cfg).Exchange(t.Context(), "accepted", "v", "redirect")
+			want := "permissions"
+			if strings.Contains(tc.name, "identity") {
+				want = "identity"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || g.Access != "" || g.Refresh != "" || deletes.Load() != 1 {
+				t.Fatal("incomplete exchange did not preserve the failure and attempt cleanup once")
+			}
+		})
+	}
+}
+
+func TestPermissionNoticeLimits(t *testing.T) {
+	for _, id := range []string{"a\tb", "a\x7fb", "a\u0085b"} {
+		raw, _ := json.Marshal(id)
+		if _, err := PermissionsItem(fmt.Appendf(nil, `{"userId":%s,"permissions":[]}`, raw)); err == nil {
+			t.Error("accepted a control character in an id")
+		}
+	}
+	for _, p := range []string{"", "a\tb", "a\u007fb", "café", strings.Repeat("x", 65), " ~" + strings.Repeat("x", 62)} {
+		raw, _ := json.Marshal([]string{p})
+		_, err := PermissionsItem(fmt.Appendf(nil, `{"userId":"one","permissions":%s}`, raw))
+		if (err == nil) != (len(p) == 64) {
+			t.Error("expected only the 64-byte printable ASCII permission to pass")
+		}
 	}
 }

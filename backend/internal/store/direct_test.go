@@ -309,7 +309,7 @@ func TestApplyPermissions(t *testing.T) {
 		return s, reason
 	}
 	apply := func(rec string, missing bool) {
-		store1(t, st, item("permissions", rec, "p1", 1, `{"r":"`+rec+`"}`))
+		store1(t, st, item("permissions", rec, "p1", 0, `{"r":"`+rec+`"}`))
 		permissions := fake.New("").Required()
 		if missing {
 			permissions = []string{"read_hrv"}
@@ -445,7 +445,7 @@ func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
 		ctx := t.Context()
 		u := newAccount(t, st)
 		connectAs(t, st, u, "one")
-		store1(t, st, item("permissions", "change", "one", 1, `{"permissions":[]}`))
+		store1(t, st, item("permissions", "change", "one", 0, `{"permissions":[]}`))
 		id := inboxID(t, pool, "permissions", "change")
 		holder, want := u, DirectNoConsent
 		if move {
@@ -467,5 +467,90 @@ func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].Status != model.ConnectionConnected || len(rows[0].Permissions) != 2 {
 			t.Fatal("old notice changed the current grant")
 		}
+	}
+}
+
+func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
+	for _, order := range []string{"old first", "new first"} {
+		t.Run(order, func(t *testing.T) {
+			st, pool := testStore(t)
+			ctx := t.Context()
+			u := newAccount(t, st)
+			connectAs(t, st, u, "one")
+			store1(t, st, item("permissions", "account", "one", 0, `{"permissions":[]}`))
+			oldID := inboxID(t, pool, "permissions", "account")
+			if _, err := st.Disconnect(ctx, u, testProvider, nil); err != nil {
+				t.Fatal(err)
+			}
+			ticket := callback(t, st, u, "one", 100)
+			// Leave room for a change after the exchange but before confirm.
+			exchange := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			if _, err := pool.Exec(ctx, `UPDATE connection_pending SET created_at=$2 WHERE user_id=$1`, u, exchange); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := confirm(st, u, ticket, 100); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, nil, true); err != nil || got != DirectNotPending {
+				t.Fatal("an old inbox event survived disconnect")
+			}
+			check := func(at time.Time, status string, n int) {
+				t.Helper()
+				if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND permissions_at=$2 AND status=$3 AND cardinality(permissions)=$4`, u, at, status, n) != 1 {
+					t.Fatal("unexpected permission timestamp, status or list")
+				}
+			}
+			check(exchange, "connected", 2)
+			notice := func(version int64, payload string, missing bool, want DirectOutcome) {
+				t.Helper()
+				if got := store1(t, st, item("permissions", "account", "one", version, payload)); got != HookStored && got != HookUpdated {
+					t.Fatalf("notice intake: %s", got)
+				}
+				id := inboxID(t, pool, "permissions", "account")
+				row, err := st.InboxRow(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				perms := fake.New("").Required()
+				if missing {
+					perms = nil
+				}
+				apply := func() DirectOutcome {
+					t.Helper()
+					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, perms, missing)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				if got := apply(); got != want || apply() != DirectNotPending {
+					t.Fatalf("notice got %s, want %s and a no-op replay", got, want)
+				}
+				if want == "stale" && countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='dropped' AND error='stale' AND payload IS NULL`, id) != 1 {
+					t.Fatal("stale payload was retained")
+				}
+			}
+			older := exchange.Unix() - 1
+			newer := exchange.Add(time.Second)
+			if order == "old first" {
+				notice(older, `{"v":1}`, true, "stale")
+				notice(exchange.Unix(), `{"v":2}`, true, "stale")
+				check(exchange, "connected", 2)
+			}
+			notice(newer.Unix(), `{"v":3}`, true, DirectApplied)
+			if order == "new first" {
+				if got := store1(t, st, item("permissions", "account", "one", older, `{"v":1}`)); got != HookStale {
+					t.Fatal("old notice replaced a newer revision")
+				}
+			}
+			notice(newer.Unix(), `{"v":4}`, false, "stale")
+			check(newer, "needs_reauth", 0)
+			// A zero version follows arrival order even after a versioned notice.
+			notice(0, `{"v":5}`, false, DirectApplied)
+			notice(0, `{"v":6}`, true, DirectApplied)
+			if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND status='needs_reauth' AND permissions_at>$2`, u, newer) != 1 {
+				t.Fatal("unversioned notices did not follow arrival order")
+			}
+		})
 	}
 }

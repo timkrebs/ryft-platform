@@ -57,7 +57,7 @@ var (
 	ErrBadPush = errors.New("connect: bad push body")
 	// ErrBadRecord: a stored item does not map to records (the inbox row fails, kept 7 days).
 	ErrBadRecord = errors.New("connect: bad record")
-	// ErrInvalidGrant: the provider refuses the refresh token or the code: the grant is gone (needs_reauth).
+	// ErrInvalidGrant: the provider refused a credential. This does not confirm deregistration.
 	ErrInvalidGrant = errors.New("connect: invalid grant")
 	// ErrDenied: the user declined at the provider.
 	ErrDenied = errors.New("connect: access denied")

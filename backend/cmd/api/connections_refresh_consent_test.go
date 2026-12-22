@@ -92,7 +92,6 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 			rg, grants, due := claimRefreshBatch(t, 1)
 			d := due[0]
 			ctx := t.Context()
-			before := tokenSnapshot(t, rg, d.UserID)
 			reg, err := connect.NewRegistry(&disconnectsDuringRefresh{Provider: rg.fake, run: func() {
 				var err error
 				switch change {
@@ -116,8 +115,19 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 			if !rg.fake.Called("refresh", d.ProviderUserID) {
 				t.Fatal("the provider did not receive the admitted call")
 			}
-			if tokenSnapshot(t, rg, d.UserID) != before {
-				t.Fatal("saved the refreshed credentials after consent changed")
+			var access, refresh []byte
+			if err := rg.pool.QueryRow(ctx, `SELECT access_enc, refresh_enc FROM connection_tokens WHERE user_id=$1`, d.UserID).Scan(&access, &refresh); err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range []struct{ before, after, ad []byte }{
+				{d.AccessEnc, access, adAccess(d.Provider, d.UserID)},
+				{d.RefreshEnc, refresh, adRefresh(d.Provider, d.UserID)},
+			} {
+				old, err1 := rg.conn.open(pair.before, pair.ad)
+				next, err2 := rg.conn.open(pair.after, pair.ad)
+				if err1 != nil || err2 != nil || next == "" || old == next {
+					t.Fatal("lost the credential rotation after consent changed")
+				}
 			}
 			if rows, err := rg.st.UserDeregistrations(ctx, d.UserID); err != nil || len(rows) != 0 {
 				t.Fatalf("queued %d deregistrations after consent changed: %v", len(rows), err)
