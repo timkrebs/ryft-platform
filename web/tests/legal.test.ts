@@ -111,7 +111,9 @@ describe('legal content', () => {
     const { content } = read(locale, `privacy/${version}.mdx`);
     const direct = content.split('## 4. ')[1].split('## 4b.')[0];
     expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
-    expect(direct).toMatch(/train, evaluate or improve|trainieren, zu bewerten oder zu verbessern/);
+    expect(direct).toMatch(
+      /train, test, evaluate, benchmark or improve|trainieren, zu testen, zu bewerten, zu vergleichen \(Benchmarking\) oder zu verbessern/,
+    );
     expect(content).not.toContain('Suunto');
     expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
   });

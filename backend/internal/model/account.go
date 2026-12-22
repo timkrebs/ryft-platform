@@ -133,7 +133,7 @@ func NamesDirectConnections(version string) bool {
 	return false
 }
 
-// The first text written to the five requirements of the Garmin program covers
+// The first text written to the five requirements of the Garmin program covers (D455)
 // Garmin only. Add each later naming version with its privacy text.
 const garminConnectionPolicyVersions = "2026-12-23"
 
