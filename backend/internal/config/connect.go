@@ -39,12 +39,12 @@ type Connect struct {
 	DataKey      string
 }
 
-// ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's ID and Secret from
-// numbered Secret Manager versions of connect-garmin-client-id and connect-garmin-client-secret (D456).
+// ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's credentials
+// and five endpoints from numbered Secret Manager versions (D456).
 type ConnectClient struct {
 	ID, Secret                                                         string
 	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
-	Scope                                                              string
+	TokenAuth                                                          string
 }
 
 // FakeName is the fake provider's id.
@@ -147,7 +147,7 @@ func LoadConnect(service string) (Connect, error) {
 			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET from pinned Secret Manager versions", p, name, name)
 		}
 		if p == "garmin" {
-			if err := cl.loadGarminURLs(); err != nil {
+			if err := cl.loadGarminSettings(); err != nil {
 				return c, err
 			}
 		}
@@ -192,7 +192,7 @@ func originHTTPSOrLocal(s string) error {
 	return nil
 }
 
-func (cl *ConnectClient) loadGarminURLs() error {
+func (cl *ConnectClient) loadGarminSettings() error {
 	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
 	for _, field := range []struct {
 		name string
@@ -206,11 +206,16 @@ func (cl *ConnectClient) loadGarminURLs() error {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") ||
 			(u.Scheme != "https" && (cloud || u.Scheme != "http")) {
-			return fmt.Errorf("%s must be an absolute https URL without user info or fragment (http only outside Cloud Run)", key)
+			return errors.New(key)
 		}
 		*field.dest = raw
 	}
-	cl.Scope = strings.TrimSpace(os.Getenv("CONNECT_GARMIN_SCOPE"))
+	cl.TokenAuth = os.Getenv("CONNECT_GARMIN_TOKEN_AUTH")
+	switch cl.TokenAuth {
+	case "", "basic", "form":
+	default:
+		return errors.New("CONNECT_GARMIN_TOKEN_AUTH")
+	}
 	return nil
 }
 

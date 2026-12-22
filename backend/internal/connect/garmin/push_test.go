@@ -15,14 +15,18 @@ import (
 
 func TestSyntheticShapes(t *testing.T) {
 	p := New(Config{})
-	for route, kind := range map[string]string{"sleeps": "sleep", "hrv": "hrv", "dailies": "daily", "activities": "activity", "deregistrations": "deregistration", "permissions": "permissions"} {
+	for key, kind := range map[string]string{"sleeps": "sleep", "hrv": "hrv", "dailies": "daily", "activities": "activity", "deregistrations": "deregistration", "userPermissionsChange": "permissions"} {
 		t.Run(kind, func(t *testing.T) {
 			raw, err := os.ReadFile("testdata/shapes/" + kind + "-1.json")
 			if err != nil {
 				t.Fatal(err)
 			}
-			items, err := SplitPush(kind, fmt.Appendf(nil, `{"%s":[%s]}`, route, raw))
-			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != 7 || items[0].ProviderUserID != "synthetic-user" {
+			items, err := SplitPush(kind, fmt.Appendf(nil, `{"%s":[%s]}`, key, raw))
+			wantVersion := int64(7)
+			if kind == connect.KindDeregistration {
+				wantVersion = 0
+			}
+			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != "synthetic-user" {
 				t.Fatal("header")
 			}
 			rec, err := p.ParseRecord(kind, items[0].Payload)
@@ -120,5 +124,36 @@ func TestGarminEnvelopeSelection(t *testing.T) {
 	}
 	if good != 1 {
 		t.Error("unexpected item count")
+	}
+}
+
+func TestPermissionDeliveryFields(t *testing.T) {
+	const row = `{"userId":"one","summaryId":"item","permissions":["FUTURE_EXPORT"],"changeTimeInSeconds":42}`
+	if _, err := SplitPush(connect.KindPermissions, []byte(`{"permissions":[`+row+`]}`)); !errors.Is(err, connect.ErrBadPush) {
+		t.Error("old envelope admitted")
+	}
+	for _, missing := range []string{"", "userId", "summaryId", "permissions", "changeTimeInSeconds"} {
+		var item map[string]any
+		if err := json.Unmarshal([]byte(row), &item); err != nil {
+			t.Fatal(err)
+		}
+		delete(item, missing)
+		body, _ := json.Marshal(map[string]any{"userPermissionsChange": []any{item}})
+		items, err := SplitPush(connect.KindPermissions, body)
+		if err != nil || len(items) != 1 || (items[0].Kind == connect.KindPermissions) != (missing == "") {
+			t.Errorf("wrong admission with missing field %q", missing)
+		}
+	}
+}
+
+func TestPermissionNoticeAccountAndVersion(t *testing.T) {
+	const body = `{"userPermissionsChange":[
+ {"userId":"one","summaryId":"shared","permissions":[],"changeTimeInSeconds":22},
+ {"userId":"two","summaryId":"shared","permissions":["HEALTH_EXPORT"],"changeTimeInSeconds":22},
+ {"userId":"one","summaryId":"older","permissions":["ACTIVITY_EXPORT"],"changeTimeInSeconds":11}]}`
+	items, err := SplitPush(connect.KindPermissions, []byte(body))
+	if err != nil || len(items) != 3 || items[0].RecordID == "" || items[0].RecordID == items[1].RecordID || items[0].RecordID != items[2].RecordID ||
+		items[0].Version != 22 || items[2].Version != 11 {
+		t.Fatal("lost account isolation or ordering across summaries")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -28,7 +29,7 @@ func serverConfig(t *testing.T, h http.HandlerFunc) Config {
 	}
 }
 
-const fullToken = `{"access_token":"first","refresh_token":"original","expires_in":86400,"token_type":"Bearer"}`
+const fullToken = `{"access_token":"first","refresh_token":"original","expires_in":86400,"token_type":"Bearer","refresh_token_expires_in":7776000,"scope":"ignored","jti":"ignored"}`
 const identity = `{"userId":"synthetic"}`
 const granted = `{"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`
 
@@ -40,7 +41,8 @@ func TestProviderContract(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/token":
-			if r.Method != http.MethodPost || r.PostFormValue("client_id") != "app" || r.PostFormValue("client_secret") != "private-client" {
+			id, secret, ok := r.BasicAuth()
+			if r.Method != http.MethodPost || !ok || id != "app" || secret != "private-client" || r.ParseForm() != nil || r.PostForm.Has("client_id") || r.PostForm.Has("client_secret") {
 				t.Error("missing client authentication")
 			}
 			switch r.PostFormValue("grant_type") {
@@ -50,7 +52,7 @@ func TestProviderContract(t *testing.T) {
 					fmt.Fprint(w, `{"error":"invalid_grant"}`)
 					return
 				}
-				if r.PostFormValue("code_verifier") == "" || !strings.HasSuffix(r.PostFormValue("redirect_uri"), "/callback") {
+				if !regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`).MatchString(r.PostFormValue("code_verifier")) || !strings.HasSuffix(r.PostFormValue("redirect_uri"), "/callback") {
 					t.Error("missing exchange parameters")
 				}
 				fmt.Fprint(w, fullToken)
@@ -76,7 +78,7 @@ func TestProviderContract(t *testing.T) {
 				t.Error("wrong deregistration")
 			}
 			if deletes.Add(1) > 1 {
-				w.WriteHeader(http.StatusNotFound)
+				w.WriteHeader(http.StatusForbidden)
 			} else {
 				w.WriteHeader(http.StatusNoContent)
 			}
@@ -85,19 +87,14 @@ func TestProviderContract(t *testing.T) {
 		}
 	})
 	redirect := cfg.AuthorizeURL + "/callback"
+	cfg.AuthorizeURL += "?scope=ignored&extra=ignored"
 	providertest.Run(t, New(cfg), redirect, func(u *url.URL) string {
 		q := u.Query()
-		if q.Get("client_id") != "app" || q.Get("response_type") != "code" || q.Get("redirect_uri") != redirect || q.Has("scope") || q.Has("client_secret") {
+		if len(q) != 6 || q.Get("client_id") != "app" || q.Get("response_type") != "code" || q.Get("redirect_uri") != redirect || q.Has("scope") || q.Has("client_secret") {
 			t.Fatal("wrong authorization parameters")
 		}
 		return "accepted"
 	}, []byte(`{"permissions":["HEALTH_EXPORT"]}`))
-	cfg.Scope = "one two"
-	raw, err := New(cfg).AuthorizeURL("state", "challenge", redirect)
-	u, parseErr := url.Parse(raw)
-	if err != nil || parseErr != nil || u.Query().Get("scope") != cfg.Scope {
-		t.Fatal("scope missing")
-	}
 }
 
 func TestRefreshDueAndRotation(t *testing.T) {
@@ -148,7 +145,7 @@ func TestProviderFailures(t *testing.T) {
 		{401, `{"error":"invalid_grant"}`, connect.ErrInvalidGrant, connect.ErrInvalidGrant},
 		{401, `{"error":"invalid_client"}`, nil, connect.ErrInvalidGrant},
 		{400, `{"error":"access_denied"}`, connect.ErrDenied, nil},
-		{404, "", nil, connect.ErrGone}, {410, "", nil, connect.ErrGone},
+		{403, "", nil, connect.ErrGone}, {404, "", nil, nil}, {410, "", nil, nil},
 		{503, `{"error":"invalid_grant"}`, nil, nil},
 	} {
 		cfg := serverConfig(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) })
@@ -209,7 +206,7 @@ func TestNoticesAndCoverage(t *testing.T) {
 		t.Fatal("provider metadata")
 	}
 	for _, k := range []string{model.KindHRV, model.KindSleep, model.KindWorkout, model.KindSteps, model.KindEnergy, model.KindHR} {
-		if !slices.Contains(p.Provides(), k) || p.Covers(k, nil) || p.Covers(k, p.Required()) == (k == model.KindWorkout) || p.Covers(k, []string{"ACTIVITY_EXPORT"}) != (k == model.KindWorkout) {
+		if !slices.Contains(p.Provides(), k) || p.Covers(k, nil) || !p.Covers(k, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT", "WORKOUT_IMPORT", "UNKNOWN_NAME"}) || p.Covers(k, []string{health}) == (k == model.KindWorkout) || p.Covers(k, []string{"ACTIVITY_EXPORT"}) != (k == model.KindWorkout) {
 			t.Errorf("wrong coverage for %s", k)
 		}
 	}
@@ -222,9 +219,9 @@ func TestNoticesAndCoverage(t *testing.T) {
 	if _, err := p.ParseRecord("sleep", nil); !errors.Is(err, connect.ErrBadRecord) {
 		t.Fatal("data mapping enabled")
 	}
-	a, err := PermissionsItem([]byte(`{"userId":"one","permissions":[],"changeTimeInSeconds":10}`))
-	b, err2 := PermissionsItem([]byte(`{"userId":"one","permissions":["HEALTH_EXPORT"]}`))
-	if err != nil || err2 != nil || a.Version != 10 || b.Version != 0 || a.RecordID != b.RecordID || a.Kind != connect.KindPermissions || a.ProviderUserID != "one" {
+	a, err := PermissionsItem([]byte(`{"userId":"one","summaryId":"first","permissions":[],"changeTimeInSeconds":10}`))
+	b, err2 := PermissionsItem([]byte(`{"userId":"one","summaryId":"second","changeTimeInSeconds":11,"permissions":["HEALTH_EXPORT"]}`))
+	if err != nil || err2 != nil || a.Version != 10 || b.Version != 11 || a.RecordID != b.RecordID || a.Kind != connect.KindPermissions || a.ProviderUserID != "one" {
 		t.Fatal("notice identity or version")
 	}
 }
@@ -311,15 +308,70 @@ func TestExchangeCleansUpIncompleteGrant(t *testing.T) {
 func TestPermissionNoticeLimits(t *testing.T) {
 	for _, id := range []string{"a\tb", "a\x7fb", "a\u0085b"} {
 		raw, _ := json.Marshal(id)
-		if _, err := PermissionsItem(fmt.Appendf(nil, `{"userId":%s,"permissions":[]}`, raw)); err == nil {
+		if _, err := PermissionsItem(fmt.Appendf(nil, `{"userId":%s,"summaryId":"item","changeTimeInSeconds":1,"permissions":[]}`, raw)); err == nil {
 			t.Error("accepted a control character in an id")
 		}
 	}
 	for _, p := range []string{"", "a\tb", "a\u007fb", "café", strings.Repeat("x", 65), " ~" + strings.Repeat("x", 62)} {
 		raw, _ := json.Marshal([]string{p})
-		_, err := PermissionsItem(fmt.Appendf(nil, `{"userId":"one","permissions":%s}`, raw))
+		_, err := PermissionsItem(fmt.Appendf(nil, `{"userId":"one","summaryId":"item","changeTimeInSeconds":1,"permissions":%s}`, raw))
 		if (err == nil) != (len(p) == 64) {
 			t.Error("expected only the 64-byte printable ASCII permission to pass")
 		}
+	}
+}
+
+func TestTokenAuthentication(t *testing.T) {
+	for _, mode := range []string{"", "basic", "form"} {
+		t.Run(mode, func(t *testing.T) {
+			const id, secret = "app+id", "private-+&:test"
+			var calls atomic.Int32
+			cfg := serverConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.ParseForm() != nil || r.URL.RawQuery != "" {
+					t.Error("expected a form POST")
+				}
+				if r.PostForm.Get("grant_type") == "authorization_code" && r.PostForm.Get("redirect_uri") != "redirect" {
+					t.Error("missing redirect")
+				}
+				if mode == "form" {
+					if r.Header.Get("Authorization") != "" || r.PostForm.Get("client_id") != id || r.PostForm.Get("client_secret") != secret {
+						t.Error("wrong form authentication")
+					}
+				} else if user, pass, ok := r.BasicAuth(); !ok || user != id || pass != secret || r.PostForm.Has("client_id") || r.PostForm.Has("client_secret") {
+					t.Error("wrong Basic authentication")
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"error":"invalid_client","error_description":%q}`, secret)
+			})
+			cfg.ClientID, cfg.ClientSecret, cfg.TokenAuth = id, secret, mode
+			p := New(cfg)
+			_, exchangeErr := p.Exchange(t.Context(), "code", "verifier", "redirect")
+			_, refreshErr := p.Refresh(t.Context(), "refresh")
+			if calls.Load() != 2 {
+				t.Fatal("expected one exchange and one refresh")
+			}
+			for _, err := range []error{exchangeErr, refreshErr} {
+				if err == nil || strings.Contains(err.Error(), secret) {
+					t.Fatal("failed to redact authentication error")
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownPermissions(t *testing.T) {
+	p := New(Config{})
+	a, err := readPermissions([]byte(`{"permissions":["WORKOUT_IMPORT","COURSE_IMPORT","MCT_EXPORT","HISTORICAL_DATA_EXPORT","FUTURE_EXPORT"]}`))
+	if err != nil || len(a.Permissions) != 5 {
+		t.Fatal("open permission list refused")
+	}
+	for _, kind := range append(p.Provides(), connect.KindActivity, connect.KindDaily) {
+		if p.Covers(kind, a.Permissions) {
+			t.Error("unrelated permission granted access", kind)
+		}
+	}
+	if !p.Covers(connect.KindDaily, append(a.Permissions, health)) || !p.Covers(connect.KindActivity, append(a.Permissions, activity)) {
+		t.Error("known permissions ignored")
 	}
 }

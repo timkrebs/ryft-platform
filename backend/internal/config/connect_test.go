@@ -15,7 +15,7 @@ func connectEnv(t *testing.T, kv map[string]string) {
 	for _, key := range garminURLs {
 		t.Setenv(key, "")
 	}
-	t.Setenv("CONNECT_GARMIN_SCOPE", "")
+	t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", "")
 	for k, v := range kv {
 		t.Setenv(k, v)
 	}
@@ -104,13 +104,16 @@ func TestLoadConnectRealProvider(t *testing.T) {
 	reject := func(k, value string) {
 		t.Helper()
 		t.Setenv(k, value)
-		if _, err := LoadConnect("api"); err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "sensitive") {
+		_, err := LoadConnect("api")
+		if err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "sensitive") {
 			t.Errorf("wrong refusal for %s", k)
+		} else if (strings.HasSuffix(k, "_URL") || k == "CONNECT_GARMIN_TOKEN_AUTH") && err.Error() != k {
+			t.Errorf("expected only the variable name for %s", k)
 		}
 		t.Setenv(k, env[k])
 	}
 	for _, k := range garminURLs {
-		for _, v := range []string{"", "relative", "//provider.invalid", "https:///path", "https://sensitive@provider.invalid", "https://provider.invalid/#sensitive", "http://localhost/path", "ftp://provider.invalid"} {
+		for _, v := range []string{"", "relative", "//provider.invalid", "https:///sensitive", "https://provider.invalid/%sensitive", "https://sensitive@provider.invalid", "https://provider.invalid/#sensitive", "http://provider.invalid/sensitive", "ftp://provider.invalid"} {
 			reject(k, v)
 		}
 	}
@@ -121,12 +124,20 @@ func TestLoadConnectRealProvider(t *testing.T) {
 	reject("CONNECT_GARMIN_CLIENT_SECRET", "sensitive\n")
 	t.Setenv("K_SERVICE", "")
 	t.Setenv("CLOUD_RUN_JOB", "job")
-	reject(garminURLs[0], "http://localhost/path")
+	reject(garminURLs[0], "http://provider.invalid/sensitive")
 	t.Setenv("CLOUD_RUN_JOB", "")
-	t.Setenv("CONNECT_GARMIN_SCOPE", "optional")
-	t.Setenv(garminURLs[0], "http://compose/path")
-	if local, err := LoadConnect("api"); err != nil || local.Clients["garmin"].Scope != "optional" {
-		t.Fatal("compose URL or scope refused")
+	for _, mode := range []string{"", "basic", "form"} {
+		t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", mode)
+		if cfg, err := LoadConnect("api"); err != nil || cfg.Clients["garmin"].TokenAuth != mode {
+			t.Error("valid token authentication refused")
+		}
+	}
+	for _, mode := range []string{"sensitive", "Basic", " form "} {
+		reject("CONNECT_GARMIN_TOKEN_AUTH", mode)
+	}
+	t.Setenv(garminURLs[0], "http://provider.invalid/path")
+	if _, err := LoadConnect("api"); err != nil {
+		t.Fatal("compose URL refused")
 	}
 	// ingest needs none of the api's settings.
 	connectEnv(t, map[string]string{"K_SERVICE": "ryft-ingest", "CONNECT_PROVIDERS": "garmin"})

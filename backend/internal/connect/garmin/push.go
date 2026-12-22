@@ -72,14 +72,18 @@ func SplitPush(kind string, body []byte) ([]connect.PushItem, error) {
 }
 
 func splitItem(kind string, raw json.RawMessage) connect.PushItem {
+	if kind == connect.KindPermissions {
+		item, _ := PermissionsItem(raw) // Invalid notices count as bad_item.
+		return item
+	}
 	var h header
-	if json.Unmarshal(raw, &h) != nil || !validID(h.UserID) || h.Changed < 0 || h.Kind != "" && h.Kind != kind {
+	if json.Unmarshal(raw, &h) != nil || !validID(h.UserID) || h.Changed != nil && *h.Changed < 0 || h.Kind != "" && h.Kind != kind {
 		return connect.PushItem{}
 	}
 	hash := fmt.Sprintf("%x", connect.Hash(h.UserID))
 	id := hash
-	if kind != connect.KindDeregistration && kind != connect.KindPermissions {
-		if h.Summary == "" || strings.ContainsAny(h.Summary, "\x00\uFFFD") {
+	if kind != connect.KindDeregistration {
+		if !h.validSummary() {
 			return connect.PushItem{}
 		}
 		id = hash[:16] + ":" + h.Summary
@@ -87,7 +91,11 @@ func splitItem(kind string, raw json.RawMessage) connect.PushItem {
 			id = fmt.Sprintf("%s:%x", hash[:16], connect.Hash(h.Summary))
 		}
 	}
-	return connect.PushItem{Kind: kind, ProviderUserID: h.UserID, RecordID: id, Version: h.Changed, Payload: raw}
+	item := connect.PushItem{Kind: kind, ProviderUserID: h.UserID, RecordID: id, Payload: raw}
+	if h.Changed != nil {
+		item.Version = *h.Changed
+	}
+	return item
 }
 
 // SplitPush implements PushSide for a single envelope. The receiver always supplies the route's kind.
@@ -162,7 +170,7 @@ func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records,
 	return r, nil
 }
 
-// Times in seconds, provisional until the owner's recorded shapes (D454).
+// Timestamps are Unix seconds.
 func (f fields) start() (time.Time, bool) {
 	var sec int64
 	if !f.take(startKey, &sec) || sec <= 0 || sec > 253402300799 {

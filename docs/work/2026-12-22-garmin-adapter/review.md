@@ -44,3 +44,14 @@ code-reviewer, security-privacy-reviewer, sre. One blocker (B1).
 | B12 | sre | runbook gaps: rollback (old image never purges held rows), verification commands, breach trigger and contact | fix |
 | B13 | nits | deregistration payloads stored raw (generic hook stores `{}`); store failure not logged; no signal for items without a version; read timeout logged as `bad_body`; 25 s deadline close to Garmin's 30 s with a cold start; edge rules match an exact Host | fix all: `{}`; log the error class; count `unversioned`; reason `timeout`; 20 s; drop the host condition from rules 900–950 (path prefix on every host) |
 | B14 | sre | `-target` plan: 4 to add, 2 to change, 0 to destroy | in the PR body and the report |
+
+## Follow-up 2
+
+Changes against the owner's facts (2026-12-22, PR #464)
+
+- F3 keeps our permissions route and reads `userPermissionsChange` with the summary id and change time.
+- F7 sends only the six PKCE authorization parameters and removes the scope setting.
+- F8 defaults to HTTP Basic and allows form credentials through the api setting.
+- F9 finishes DELETE on 2xx or 403, refreshes once on 401 and retries other failures including 404 and 410.
+- F10 acknowledges a deregistration after cleanup without writing or emitting anything.
+- Point 7 resolves A11. All five endpoints join the credentials as api-only numbered secret pins.

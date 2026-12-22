@@ -39,7 +39,9 @@ func TestGarminDisconnect(t *testing.T) {
 		retry     bool
 	}{
 		{"deleted", []int{204}, 0, false},
-		{"gone", []int{404}, 0, false},
+		{"gone", []int{403}, 0, false},
+		{"not found", []int{404, 204}, 0, true},
+		{"gone status", []int{410, 204}, 0, true},
 		{"retry", []int{503, 204}, 0, true},
 		{"expired", []int{401, 204}, 1, false},
 		{"rotated retry", []int{401, 503, 204}, 1, true},
@@ -69,7 +71,7 @@ func TestGarminDisconnect(t *testing.T) {
 				case "/identity":
 					fmt.Fprint(w, `{"userId":"synthetic-user"}`)
 				case "/permissions":
-					fmt.Fprint(w, `{"permissions":["HEALTH_EXPORT"]}`)
+					fmt.Fprint(w, `{"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`)
 				case "/registration":
 					i := int(deletes.Add(1)) - 1
 					want := "Bearer issued"
@@ -149,7 +151,7 @@ func TestGarminDisconnect(t *testing.T) {
 				t.Fatal("wrong calls or unfinished queue")
 			}
 			if tc.name == "gone" && testutil.ToFloat64(gone)-before != 1 {
-				t.Fatal("404 not counted as gone")
+				t.Fatal("403 not counted as gone")
 			}
 			for _, s := range []string{"synthetic-user", "synthetic-code", "test-client", "Bearer issued", "Bearer renewed"} {
 				if strings.Contains(rg.logs.String(), s) {
@@ -215,6 +217,9 @@ func TestGarminDeregistrationRotationFailures(t *testing.T) {
 	}{
 		{"save fails", false, false, 204, depOK},
 		{"seal fails", true, false, 204, depOK},
+		{"already ended after refresh", false, false, 403, depGone},
+		{"retry 404 after refresh", false, false, 404, depRetry},
+		{"retry 410 after refresh", false, false, 410, depRetry},
 		{"save and delete fail", false, false, 503, depRetry},
 		{"refresh refused", false, true, 0, "invalid_grant"},
 		{"renewed access refused", false, false, 401, "invalid_grant"},
@@ -280,7 +285,8 @@ func TestGarminDeregistrationRotationFailures(t *testing.T) {
 			counter := metrics.ConnectDeregistrations.WithLabelValues(d.Provider, d.Reason, tc.want)
 			before := testutil.ToFloat64(counter)
 			got := c.deregisterOne(t.Context(), d)
-			if got != tc.want || testutil.ToFloat64(counter)-before != 1 || ended(got) != (tc.want == depOK) {
+			wantEnded := tc.want == depOK || tc.want == depGone
+			if got != tc.want || testutil.ToFloat64(counter)-before != 1 || ended(got) != wantEnded {
 				t.Fatalf("outcome %s, want %s", got, tc.want)
 			}
 			wantDeletes := int32(2)
@@ -290,7 +296,7 @@ func TestGarminDeregistrationRotationFailures(t *testing.T) {
 			if refreshes.Load() != 1 || deletes.Load() != wantDeletes {
 				t.Fatal("wrong number of attempts")
 			}
-			if tc.want == depOK {
+			if wantEnded {
 				if st.finishes != 1 || st.retry != "" {
 					t.Fatal("successful DELETE left a retry")
 				}
@@ -301,7 +307,7 @@ func TestGarminDeregistrationRotationFailures(t *testing.T) {
 				if st.saves == 0 {
 					t.Fatal("rotation write was not attempted")
 				}
-				if tc.want != depOK {
+				if !wantEnded {
 					a, _ := c.open(st.access, adAccess(d.Provider, d.UserID))
 					r, _ := c.open(st.refresh, adRefresh(d.Provider, d.UserID))
 					if a != "renewed" || r != "rotated" {

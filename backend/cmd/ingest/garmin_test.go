@@ -201,7 +201,11 @@ func TestGarminNoticesAndHold(t *testing.T) {
 		t.Helper()
 		n := len(rg.events)
 		w := httptest.NewRecorder()
-		srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+item+`]}`))
+		key := route
+		if route == "permissions" {
+			key = "userPermissionsChange"
+		}
+		srv.ServeHTTP(w, delivery(route, `{"`+key+`":[`+item+`]}`))
 		if w.Code != want {
 			t.Fatalf("%s: %d", route, w.Code)
 		}
@@ -227,7 +231,7 @@ func TestGarminNoticesAndHold(t *testing.T) {
 	}
 	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"durationInSeconds":1200,"nightlyAverage":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
 	send("hrv", data, 404)
-	send("permissions", `{"userId":"synthetic-user","permissions":["HEALTH_EXPORT"]}`, 200)
+	send("permissions", `{"userId":"synthetic-user","summaryId":"item","changeTimeInSeconds":7,"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`, 200)
 	// Exercise StoreInbox's locked grant check with an otherwise eligible link.
 	daily, dailySrv := dailyRig(t, "2026-12-23")
 	daily.hook.st = st
@@ -255,6 +259,17 @@ func TestGarminNoticesAndHold(t *testing.T) {
 		t.Error("deregistration retained its key")
 	}
 	send("hrv", data, 404)
+	for _, id := range []string{"unknown", "synthetic-user"} {
+		before := len(rg.events)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery("deregistrations", fmt.Sprintf(`{"deregistrations":[{"userId":%q}]}`, id)))
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM provider_inbox WHERE provider='garmin' AND kind='deregistration'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 200 || count != 0 || len(rg.events) != before {
+			t.Error("unknown or closed connection should acknowledge without storing or emitting")
+		}
+	}
 }
 
 func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
@@ -367,7 +382,7 @@ func TestGarminStoreFirst(t *testing.T) {
 
 func TestGarminNoticesThroughReceiver(t *testing.T) {
 	for route, body := range map[string]string{
-		"permissions":     `{"permissions":[{"userId":"synthetic-user","permissions":[]}]}`,
+		"permissions":     `{"userPermissionsChange":[{"userId":"synthetic-user","summaryId":"item","changeTimeInSeconds":7,"permissions":[]}]}`,
 		"deregistrations": `{"deregistrations":[{"userId":"synthetic-user"}]}`,
 	} {
 		rg := newRig(t)
@@ -558,5 +573,32 @@ func TestGarminDailyConsentFloor(t *testing.T) {
 	row.Kind = connect.KindActivity
 	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent", "dropped/no_consent"}) || rg.st.bumps != 1 {
 		t.Fatal("unlisted activity reached processing")
+	}
+}
+
+func TestGarminDeregistrationWithoutLiveGrant(t *testing.T) {
+	for _, out := range []store.HookOutcome{store.HookUnknownUser, store.HookNoConsent, store.HookNotShared} {
+		t.Run(string(out), func(t *testing.T) {
+			rg := newRig(t)
+			srv := garminMux(t, rg, true, true)
+			rg.st.outcomes = func([]store.HookItem) []store.HookOutcome { return []store.HookOutcome{out} }
+			counter := metrics.ConnectPushItems.WithLabelValues("garmin", connect.KindDeregistration, string(out))
+			before := testutil.ToFloat64(counter)
+			for range 2 {
+				w := httptest.NewRecorder()
+				srv.ServeHTTP(w, delivery("deregistrations", `{"deregistrations":[{"userId":"unknown"}]}`))
+				if w.Code != 200 || w.Body.Len() != 0 || len(rg.events) != 0 {
+					t.Fatal("expected empty acknowledgement without an event")
+				}
+			}
+			if testutil.ToFloat64(counter)-before != 2 || !strings.Contains(rg.log.String(), `"outcome":"accepted"`) {
+				t.Fatal("lost item outcome or acceptance")
+			}
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery("deregistrations", `{"deregistrations":[{}]}`))
+			if w.Code != 404 || len(rg.st.stored) != 2 {
+				t.Error("malformed notice admitted")
+			}
+		})
 	}
 }

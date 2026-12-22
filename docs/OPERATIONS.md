@@ -5803,9 +5803,34 @@ to Garmin in step with Section 6 of the privacy policy.
 1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
    It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
    activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,
-   terminal output and tickets. Use only the targeted plan below. A full plan includes an unrelated nutrition job
-   destruction. The owner checks that only the two containers, their ingest bindings, the policy
-   and the logging sink change. Expect 4 to add, 2 to change and 0 to destroy on the initial plan.
+   terminal output and tickets. Never run a full plan here. It includes an unrelated nutrition job
+   destruction.
+
+   **Plan the five confidential endpoints first (D456).** The owner runs only these ten targets.
+   Expect **10 to add, 0 to change, 0 to destroy**. Stop on any other result.
+
+   ```bash
+   terraform -chdir=infra/gcp plan \
+     -target='google_secret_manager_secret.this["connect-garmin-authorize-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-authorize-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-token-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-token-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-user-id-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-user-id-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-permissions-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-permissions-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-registration-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-registration-url"]'
+   ```
+
+   After applying only those reviewed targets, the owner adds version 1 to each of the five
+   URL containers above using the hidden `put` prompt in GCP step 5. Take each value directly
+   from the portal, without a newline. Never paste it anywhere else. Clear the clipboard
+   after each entry with `pbcopy < /dev/null`. Record only version numbers. Only `ryft-api`
+   may read them.
+
+   **Then plan the receiver separately.** The owner checks that only the two containers, their
+   ingest bindings, the policy and the logging sink change. Expect 4 to add, 2 to change and 0 to destroy on the initial plan.
    Stop on any destruction. Use the same targets for the owner apply.
 
    ```bash
@@ -5880,7 +5905,8 @@ gcloud run services describe ingest --region=europe-west1 --project=ryftlab-prod
 
 After a test delivery, read the `connect push` line. The sink excludes Garmin request entries
 from Cloud Run and the load balancer even on a 5xx. Look for `accepted` and then `held` for
-data within one 15-minute tick. A full receiver answers 429. Storage failure, `over_cap` or
+data within one 15-minute tick. After our DELETE, an accepted deregistration with `unknown_user`
+is expected. It creates no inbox row or event. A full receiver answers 429. Storage failure, `over_cap` or
 `id_collision` returns 503 even if some items committed. Both responses include `Retry-After`.
 The receiver allows 20 seconds including the body read. A read timeout is a 404 with reason
 `timeout`. The last query should return no timestamps before retiring the previous slot.
@@ -6170,10 +6196,13 @@ After applying the reviewed plan, the owner runs `put connect-garmin-client-id` 
 zsh prompt from GCP step 5 and clears the clipboard with `pbcopy < /dev/null`. Record only the
 version number. Keep both values out of Terraform, git, logs, metric labels and PRs.
 
-Only the activation PR adds the two `secretKeyRef` rows shown in `deploy/run/api.yaml`. Pin
+Only the activation PR pins all seven secrets in `deploy/run/api.yaml`. Pin
 `CONNECT_GARMIN_CLIENT_ID` to the returned version and `CONNECT_GARMIN_CLIENT_SECRET` to version 1.
-Set the five public URLs, provider list and cap together and run `make cloudrun-check`. Until then
-leave both rows absent, `CONNECT_PROVIDERS` empty and `CONNECT_GARMIN_USER_CAP=0`.
+Pin the five endpoint variables to version 1 of their matching secrets from [Garmin direct](#garmin-direct).
+Set the provider list and cap in the same PR and run `make cloudrun-check`. Confirm HTTP Basic
+on the first connect. If form credentials are needed, set `CONNECT_GARMIN_TOKEN_AUTH` to `form`
+in api only. While off, omit all seven pins and the authentication setting, keep `CONNECT_PROVIDERS`
+empty and leave `CONNECT_GARMIN_USER_CAP=0`.
 
 ### Rotating a provider's secret
 

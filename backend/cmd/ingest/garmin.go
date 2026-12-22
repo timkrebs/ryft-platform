@@ -180,10 +180,13 @@ func (c *connectHook) garminReceiver(ps connect.PushSide, kind string) http.Hand
 				count(o)
 			}
 		}
+		// Our DELETE triggers a notice too. Acknowledge it after the link has
+		// closed, preserving the item outcome without a write or an event.
+		closed := kind == connect.KindDeregistration && counts["unknown_user"]+counts["no_consent"]+counts["not_shared"] > 0
 		switch {
 		case counts["over_cap"]+counts["id_collision"] > 0:
 			retry(http.StatusServiceUnavailable)
-		case counts["stored"]+counts["updated"]+counts["duplicate"]+counts["stale"] > 0:
+		case closed || counts["stored"]+counts["updated"]+counts["duplicate"]+counts["stale"] > 0:
 			outcome = "accepted"
 			w.WriteHeader(http.StatusOK)
 		case counts["no_consent"] > 0:

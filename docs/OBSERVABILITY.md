@@ -160,7 +160,9 @@ Misrouted items count as `bad_item`. The hook and consumer count `no_consent` fo
 the kind's minimum or the configured cutoff. The consumer also drops pending data for unlisted
 or policy-disabled kinds as `no_consent`. Link notices remain independent of consent.
 
-A 200 needs at least one stored, updated, duplicate or stale item. Any `over_cap` or
+A 200 normally needs a stored, updated, duplicate or stale item. A well-formed deregistration
+also returns 200 after our own DELETE. The request counts as `accepted` and the item keeps its
+`unknown_user`, `no_consent` or `not_shared` outcome without a write or event. Any `over_cap` or
 `id_collision` forces 503 even for a partial success. Storage errors also return 503 and log
 `connect push not stored` with `error_class` of `store`, `timeout`, `canceled` or `outcome_count`.
 Busy returns 429. Both retry responses set `Retry-After`. The sink excludes Cloud Run and load

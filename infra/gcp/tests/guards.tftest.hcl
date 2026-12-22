@@ -69,13 +69,16 @@ run "no_key_and_no_secret_value_in_state" {
     error_message = "app-attest-token-key is a container only: its value is added with gcloud (OPERATIONS -> GCP -> App Attest), never as secret_data"
   }
 
-  # D456: both OAuth credentials stay in protected containers. The owner adds the versions.
+  # D456: both OAuth credentials and the five endpoints stay in protected containers. The owner adds the versions.
   assert {
     condition = alltrue([
-      for id in ["connect-garmin-client-id", "connect-garmin-client-secret"] :
+      for id in [
+        "connect-garmin-client-id", "connect-garmin-client-secret",
+        "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+      ] :
       contains(keys(google_secret_manager_secret.this), id) && !contains(keys(google_secret_manager_secret.retired), id)
     ])
-    error_message = "Garmin's client id and secret need prevent_destroy (this), with neither value in Terraform"
+    error_message = "Garmin's credentials and endpoints need prevent_destroy (this), with no values in Terraform"
   }
 
   assert {
