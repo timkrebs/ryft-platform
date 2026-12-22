@@ -57,6 +57,7 @@ spec:
             # CONNECT_GARMIN_PUSH_CIDRS to connect-garmin-push-cidrs by number and, during rotation only,
             # CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS to connect-garmin-push-segment version n-1.
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
+            - { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }
             - { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }
             # D457 activation (RFT-111): the receiver's segment and Garmin's networks, by version number.
             - { name: CONNECT_GARMIN_PUSH_SEGMENT, valueFrom: { secretKeyRef: { name: connect-garmin-push-segment, key: "1" } } }

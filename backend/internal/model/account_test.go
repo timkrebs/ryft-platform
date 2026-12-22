@@ -155,3 +155,32 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectGate(t *testing.T) {
+	const current = "2026-12-17"
+	named := DirectConnectionPolicyVersions()
+	for _, tc := range []struct {
+		policy, provider                 string
+		switchOn, account, preview, open bool
+		want                             []string
+	}{
+		{current, "garmin", true, true, true, true, []string{current}},
+		{current, "garmin", true, false, true, true, nil},
+		{current, "garmin", false, true, false, false, nil},
+		{current, "fake", true, true, false, false, nil},
+		{"2026-12-08", "garmin", true, true, false, true, named},
+		{"2026-12-08", "garmin", true, false, false, true, named},
+		{"2026-12-08", "fake", false, false, false, true, named},
+	} {
+		g := ConnectGate{Policy: tc.policy, Preview: tc.switchOn}
+		got := g.Versions(tc.provider, tc.account)
+		if g.PreviewOn(tc.provider) != tc.preview || g.Open(tc.provider) != tc.open || (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: wrong gate, versions %v", tc, got)
+		}
+	}
+	for kind, want := range map[string]bool{"sleep": true, "hrv": true, "deregistration": true, "permissions": true, "daily": false, "activity": false, "": false} {
+		if (ConnectGate{}).PreviewKind(kind) != want {
+			t.Errorf("wrong preview eligibility for %q", kind)
+		}
+	}
+}

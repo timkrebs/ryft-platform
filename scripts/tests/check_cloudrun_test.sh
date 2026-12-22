@@ -64,6 +64,7 @@ fresh() {
   done
   # Direct connections (D257) likewise start dark: no provider, cap 0, no Garmin id or secret row.
   baseline config.env '^CONNECT_PROVIDERS=' 'CONNECT_PROVIDERS='
+  baseline config.env '^CONNECT_GARMIN_PREVIEW=' 'CONNECT_GARMIN_PREVIEW=off'
   baseline config.env '^CONNECT_GARMIN_USER_CAP=' 'CONNECT_GARMIN_USER_CAP=0'
   baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
@@ -260,7 +261,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -730,6 +731,24 @@ gurls() {
 gauth() {
   add "${2:-api.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_TOKEN_AUTH, value: \"$1\" }"
 }
+preview() { baseline config.env '^CONNECT_GARMIN_PREVIEW=' "CONNECT_GARMIN_PREVIEW=$1"; }
+preview on; providers garmin; gsecret; gid; cap 2; gurls
+bad "preview with two places" "CONNECT_GARMIN_PREVIEW=on requires CONNECT_GARMIN_USER_CAP=1"
+preview on; providers garmin; gsecret; gid; cap 1; gurls
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-08'
+bad "preview after publication" "publication PR must set CONNECT_GARMIN_PREVIEW=off"
+preview on
+bad "preview without Garmin" "CONNECT_GARMIN_PREVIEW=on requires garmin in CONNECT_PROVIDERS"
+drop ingest.yaml 'name: CONNECT_GARMIN_PREVIEW,'
+bad "preview missing from ingest" "ingest.yaml env: CONNECT_GARMIN_PREVIEW is missing"
+edit api.yaml 'name: CONNECT_GARMIN_PREVIEW,' '${CONNECT_GARMIN_PREVIEW}' off
+bad "literal preview matching config" "CONNECT_GARMIN_PREVIEW must read config.env"
+preview yes
+bad "invalid preview switch" "CONNECT_GARMIN_PREVIEW='yes' does not have the shape on or off"
+edit ingest.yaml 'name: CONNECT_GARMIN_PREVIEW,' '${CONNECT_GARMIN_PREVIEW}' on
+bad "different preview switches" "CONNECT_GARMIN_PREVIEW='on', want 'off'"
+add scoring.yaml 'name: LOG_LEVEL,' '- { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }'
+bad "preview in scoring" "CONNECT_GARMIN_PREVIEW is not in ticket-b.md's env table for scoring"
 gauth basic
 bad "token authentication while dark" "CONNECT_GARMIN_TOKEN_AUTH must be absent"
 gid

@@ -237,7 +237,7 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
 	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
-	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
+	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, model.ConnectGate{Policy: connPolicy}, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
 		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
@@ -450,7 +450,7 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{Covers: fake.New("").Covers, InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
+	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{Gate: model.ConnectGate{Policy: connPolicy}, Covers: fake.New("").Covers, InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
 		RecordID: d.recordID, MinPolicy: connPolicy, NightState: model.RecordFinal, Loc: time.UTC,
 		Sleep: []model.SleepSegment{{Start: start.Add(30 * time.Minute), End: start.Add(150 * time.Minute), Stage: model.SleepCore}}})
 	if err != nil || res.Outcome != store.DirectApplied || !slices.Equal(res.Days, []string{today}) {
@@ -610,11 +610,13 @@ func TestSyncStatusProviderListing(t *testing.T) {
 	rg.flag("garmin")
 	rg.wantSources(rg.status(u), "healthkit")
 
-	// On for everyone (100 %): both.
+	// D459: even a stale 100% rollout cannot enable either account.
 	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100}); err != nil {
 		t.Fatal(err)
 	}
-	rg.wantSources(rg.status(other), "healthkit", "garmin")
+	rg.wantSources(rg.status(other), "healthkit")
+	rg.wantSources(rg.status(u), "healthkit")
+	rg.flag("garmin", u)
 	// suunto stays absent: the server does not serve it, whatever its flag.
 	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.suunto", Enabled: true, RolloutPct: 100}); err != nil {
 		t.Fatal(err)

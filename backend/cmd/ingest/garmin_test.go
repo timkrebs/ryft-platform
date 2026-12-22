@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -49,7 +50,7 @@ func garminMux(t *testing.T, rg *hookRig, served, enabled bool) http.Handler {
 		if types == nil {
 			types = map[string]bool{"sleeps": true, "hrv": true, "deregistrations": true, "permissions": true}
 		}
-		rg.hook.garmin = config.GarminPush{Types: types, Segment: testSegment, Previous: oldSegment, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::1/128")}, MaxBytes: 512, CloudRun: true}
+		rg.hook.garmin = config.GarminPush{Types: types, Segment: testSegment, Previous: oldSegment, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::1/128")}, MaxBytes: max(512, rg.hook.garmin.MaxBytes), CloudRun: true}
 	}
 	rg.hook.clients = httpx.NewClientKeys(2)
 	mux := http.NewServeMux()
@@ -233,8 +234,9 @@ func TestGarminNoticesAndHold(t *testing.T) {
 	send("hrv", data, 404)
 	send("permissions", `{"userId":"synthetic-user","summaryId":"item","changeTimeInSeconds":7,"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`, 200)
 	// Exercise StoreInbox's locked grant check with an otherwise eligible link.
-	daily, dailySrv := dailyRig(t, "2026-12-23")
+	daily, dailySrv := dailyRig(t, "2026-12-08")
 	daily.hook.st = st
+	daily.hook.minPolicy = "2026-12-23"
 	w := httptest.NewRecorder()
 	dailySrv.ServeHTTP(w, delivery("dailies", testDaily))
 	var count int
@@ -276,13 +278,11 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 	for _, kind := range []string{"sleep", "daily", "activity", "hrv"} {
 		t.Run(kind, func(t *testing.T) {
 			rg := newRig(t)
-			rg.hook.namesDirect = namesDirectAfterPublication
-			rg.hook.beta.PrivacyPolicyVersion = "2026-12-23"
+			useNamedDailyFloor(rg.hook)
 			rg.hook.garmin.Types = map[string]bool{"sleeps": true, "hrv": true, "dailies": true, "activities": true, "deregistrations": true, "permissions": true}
 			garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
 			rg.st.user = consented()
-			rg.st.user.Consent.PolicyVersion = "2026-12-23"
 			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
 			if err != nil {
 				t.Fatal(err)
@@ -292,10 +292,6 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 			if err := rg.consume(row); err != nil {
 				t.Fatal(err)
 			}
-			wantMin := "2026-12-08"
-			if kind == "daily" || kind == "activity" {
-				wantMin = "2026-12-23"
-			}
 			row.State = "held"
 			if err := rg.consume(row); err != nil {
 				t.Fatal(err)
@@ -304,7 +300,7 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 				t.Fatal("data escaped hold or delivery repeated")
 			}
 			rec := rg.st.held[0]
-			if rec.MinPolicy != wantMin || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
+			if rec.MinPolicy != "2026-12-08" || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
 				t.Error("wrong hold checks")
 			}
 			row.State = "pending"
@@ -352,7 +348,7 @@ type inboxOnly struct {
 	calls int
 }
 
-func (s *inboxOnly) StoreInbox(ctx context.Context, provider, _ string, items []store.HookItem, _ func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
+func (s *inboxOnly) StoreInbox(ctx context.Context, provider, _ string, _ model.ConnectGate, items []store.HookItem, _ func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
 	s.calls++
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
 		return nil, errors.New("missing delivery budget")
@@ -471,15 +467,15 @@ func TestGarminDataNeedsNamedVersion(t *testing.T) {
 		if (kind == "daily" || kind == "activity") && route.minPolicy != "2026-12-23" {
 			t.Fatal("wrong policy floor")
 		}
-		if route.enabled(kind, "2099-01-01", namesDirectAfterPublication) {
+		if route.enabled(kind, model.ConnectGate{Policy: "2099-01-01"}) {
 			t.Fatal("unrecognized current policy enabled data")
 		}
-		if route.enabled(kind, "2026-12-08", namesDirectAfterPublication) != (kind == "sleep" || kind == "hrv") {
+		if route.enabled(kind, model.ConnectGate{Policy: "2026-12-08"}) != (kind == "sleep" || kind == "hrv") {
 			t.Fatal("effective date did not gate a named floor")
 		}
 		for _, v := range []string{"", "2026-01-01", "2099-01-01"} {
 			route.minPolicy = v
-			if route.enabled(kind, "2026-12-08", model.NamesDirectConnections) {
+			if route.enabled(kind, model.ConnectGate{Policy: "2026-12-08"}) {
 				t.Fatal("route enabled without a named, effective version")
 			}
 		}
@@ -498,17 +494,21 @@ func TestGarminDisabledItemsWithoutMatchingArray(t *testing.T) {
 
 const testDaily = `{"dailies":[{"userId":"synthetic-user","summaryId":"synthetic-record"}]}`
 
-// Simulate publication on this hook only. The real model list changes with the privacy text.
-func namesDirectAfterPublication(v string) bool {
-	return v == "2026-12-23" || model.NamesDirectConnections(v)
+// Exercise post-publication routing using an already named floor. The real
+// extended floors are pinned separately in TestGarminDataNeedsNamedVersion.
+func useNamedDailyFloor(h *connectHook) {
+	h.routes = maps.Clone(garminRoutes)
+	for _, kind := range []string{connect.KindDaily, connect.KindActivity} {
+		h.routes[kind] = garminRoute{garminRoutes[kind].summary, "2026-12-08"}
+	}
 }
 
 func dailyRig(t *testing.T, policy string) (*hookRig, http.Handler) {
 	t.Helper()
 	rg := newRig(t)
-	rg.hook.beta.PrivacyPolicyVersion = policy
+	rg.hook.gate.Policy = policy
 	rg.hook.minPolicy = "2026-12-01"
-	rg.hook.namesDirect = namesDirectAfterPublication
+	useNamedDailyFloor(rg.hook)
 	rg.hook.garmin.Types = map[string]bool{"dailies": true, "deregistrations": true, "permissions": true}
 	rg.st.user = consented()
 	rg.st.user.Consent.PolicyVersion = policy
@@ -522,7 +522,7 @@ func dailyRig(t *testing.T, policy string) (*hookRig, http.Handler) {
 }
 
 func TestGarminListedPolicyRoutes(t *testing.T) {
-	for _, policy := range []string{"2026-12-17", "2026-12-23"} {
+	for _, policy := range []string{"2026-12-17", "2026-12-08"} {
 		for _, route := range []string{"dailies", "activities", "hrv"} {
 			t.Run(policy+"/"+route, func(t *testing.T) {
 				rg, srv := dailyRig(t, policy)
@@ -532,9 +532,9 @@ func TestGarminListedPolicyRoutes(t *testing.T) {
 				if strings.Contains(rg.log.String(), testSegment) || strings.Contains(rg.log.String(), "synthetic-") {
 					t.Fatal("delivery details leaked")
 				}
-				if policy == "2026-12-23" && route == "dailies" {
+				if policy == "2026-12-08" && route == "dailies" {
 					if w.Code != 200 || len(rg.st.stored) != 1 || len(rg.st.stored[0]) != 1 || rg.st.stored[0][0].Kind != connect.KindDaily ||
-						rg.st.gotMin != "2026-12-23" || len(rg.events) != 1 {
+						rg.st.gotMin != "2026-12-08" || len(rg.events) != 1 {
 						t.Fatal("listed daily did not store with its policy floor")
 					}
 					return
@@ -558,18 +558,19 @@ func TestGarminListedPolicyRoutes(t *testing.T) {
 }
 
 func TestGarminDailyConsentFloor(t *testing.T) {
-	rg, srv := dailyRig(t, "2026-12-23")
-	rg.st.user = consented() // A named grant above the configured cutoff but below the daily floor.
+	rg, srv := dailyRig(t, "2026-12-08")
+	rg.st.user = consented()
+	rg.st.user.Consent.PolicyVersion = "2026-12-01" // At the configured cutoff, below the daily floor.
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, delivery("dailies", testDaily))
-	if w.Code != 404 || rg.st.gotMin != "2026-12-23" || len(rg.events) != 0 || !strings.Contains(rg.log.String(), `"reason":"no_consent"`) {
+	if w.Code != 404 || rg.st.gotMin != "2026-12-08" || len(rg.events) != 0 || !strings.Contains(rg.log.String(), `"reason":"no_consent"`) {
 		t.Fatal("older consent passed daily admission or refusal was not counted")
 	}
 	row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindDaily}
 	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
 		t.Fatal("older consent passed daily consumption")
 	}
-	rg.st.user.Consent.PolicyVersion = "2026-12-23"
+	rg.st.user.Consent.PolicyVersion = "2026-12-08"
 	row.Kind = connect.KindActivity
 	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent", "dropped/no_consent"}) || rg.st.bumps != 1 {
 		t.Fatal("unlisted activity reached processing")
@@ -600,5 +601,92 @@ func TestGarminDeregistrationWithoutLiveGrant(t *testing.T) {
 				t.Error("malformed notice admitted")
 			}
 		})
+	}
+}
+
+func TestGarminPreviewRoutesAndConsumer(t *testing.T) {
+	const policy = "2026-12-17"
+	rg := newRig(t)
+	rg.hook.gate = model.ConnectGate{Policy: policy, Preview: true}
+	if w := rg.signed(goodPush); w.Code != 404 || len(rg.st.stored) != 0 {
+		t.Fatal("preview opened generic hook")
+	}
+	rg.hook.garmin.Types = map[string]bool{"sleeps": true, "hrv": true, "dailies": true, "activities": true, "permissions": true, "deregistrations": true}
+	rg.hook.garmin.MaxBytes = 4096
+	srv := garminMux(t, rg, true, true)
+	for _, v := range []string{policy, "2099-01-01"} {
+		rg.hook.gate.Policy = v
+		for k := range garminRoutes {
+			if rg.hook.garminEnabled(k) != rg.hook.gate.PreviewKind(k) {
+				t.Fatalf("wrong preview route %s", k)
+			}
+		}
+	}
+	rg.hook.gate.Policy = policy
+	rg.hook.now = func() time.Time { return time.Unix(1700000000, 0).Add(12 * time.Hour) }
+	owner := uuid.New()
+	rg.st.preview = owner
+	rg.st.user = model.User{ID: owner, Consent: &model.Consent{PolicyVersion: policy}}
+	for _, kind := range []string{"sleep", "hrv"} {
+		raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := garminRoutes[kind].summary
+		body := fmt.Sprintf(`{"%s":[%s]}`, key, raw)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery(key, body))
+		if w.Code != 200 || rg.st.gate != rg.hook.gate {
+			t.Fatal("preview delivery missed inbox gate")
+		}
+		row := store.InboxItem{ID: 1, UserID: owner, Revision: 1, Provider: "garmin", Kind: kind, State: "pending", Payload: raw}
+		if kind == "hrv" {
+			t.Run("retry on flag failure", func(t *testing.T) {
+				rg.st.previewErr = errors.New("flag read failed")
+				defer func() { rg.st.previewErr = nil }()
+				retries := metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, "retry")
+				before := testutil.ToFloat64(retries)
+				held := len(rg.st.held)
+				err := rg.consume(row)
+				if !errors.Is(err, rg.st.previewErr) || testutil.ToFloat64(retries) != before+1 {
+					t.Errorf("want retry on flag failure, got %v", err)
+				}
+				if len(rg.st.finished) != 0 || len(rg.st.held) != held || len(rg.st.applied) != 0 {
+					t.Fatalf("row processed on flag failure, finished=%v", rg.st.finished)
+				}
+			})
+		}
+		if err := rg.consume(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rg.st.held) != 2 || len(rg.st.applied) != 0 || len(rg.events) != 2 || rg.st.held[0].Gate != rg.hook.gate {
+		t.Fatal("preview escaped hold")
+	}
+	row := store.InboxItem{ID: 3, UserID: owner, Revision: 1, Provider: "garmin", Kind: "hrv", State: "pending"}
+	for _, mode := range []string{"removed", "published", "off"} {
+		rg.st.preview = owner
+		switch mode {
+		case "removed":
+			rg.st.preview = uuid.New()
+		case "published":
+			rg.hook.gate.Policy = "2026-12-08"
+		case "off":
+			rg.hook.gate = model.ConnectGate{Policy: policy}
+		}
+		n := len(rg.st.finished)
+		if err := rg.consume(row); err != nil || len(rg.st.finished) != n+1 || rg.st.finished[n] != "dropped/no_consent" {
+			t.Fatalf("%s passed consumer", mode)
+		}
+	}
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "connect") || !strings.Contains(rg.log.String(), "connect push") {
+		t.Fatal("no telemetry captured")
+	}
+	for _, id := range []string{owner.String(), "synthetic-user"} {
+		if strings.Contains(rg.log.String(), id) || strings.Contains(w.Body.String(), id) {
+			t.Fatal("identifier in receiver telemetry")
+		}
 	}
 }

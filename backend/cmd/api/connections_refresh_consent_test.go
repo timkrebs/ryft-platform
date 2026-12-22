@@ -14,6 +14,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -32,7 +33,7 @@ func claimRefreshBatch(t *testing.T, size int) (*connRig, *store.Store, []store.
 	if _, err := rg.pool.Exec(ctx, "UPDATE connection_tokens SET refresh_due_at=now()"); err != nil {
 		t.Fatal(err)
 	}
-	due, err := rg.st.ClaimRefreshes(ctx, refreshBatch)
+	due, err := rg.st.ClaimRefreshes(ctx, refreshBatch, rg.conn.connectGate())
 	if err != nil || len(due) != size {
 		t.Fatalf("claimed %d links, want %d: %v", len(due), size, err)
 	}
@@ -141,7 +142,7 @@ type refusedRefreshConsent struct {
 	err error
 }
 
-func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, int64) (bool, error) {
+func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, int64, string, model.ConnectGate) (bool, error) {
 	return false, s.err
 }
 

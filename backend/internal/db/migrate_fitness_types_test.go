@@ -9,7 +9,7 @@ import (
 )
 
 func TestMigrateFitnessTypesFlag(t *testing.T) {
-	pool := freshDB(t, false)
+	pool := freshDB(t, true) // 0014 enables feature_flags RLS only on Supabase.
 	ctx := context.Background()
 	if err := Migrate(ctx, pool, quiet); err != nil {
 		t.Fatal(err)
@@ -31,7 +31,7 @@ func TestMigrateFitnessTypesFlag(t *testing.T) {
 	if !scalar[bool](t, pool, `SELECT NOT enabled AND rollout_pct = 100 FROM feature_flags WHERE key = 'sync.fitness_types'`) {
 		t.Error("rerunning 0069 overwrote the operator's setting")
 	}
-	// Ingest sees the calling account's membership through the function, never the table (as 0052).
+	// Ingest sees fitness membership only through the function, even after D459.
 	member, other := uuid.New(), uuid.New()
 	if _, err := pool.Exec(ctx, `UPDATE feature_flags SET enabled = true, rollout_pct = 0, allow_user_ids = ARRAY[$1::uuid]
 		WHERE key = 'sync.fitness_types'`, member); err != nil {
@@ -60,16 +60,21 @@ func TestMigrateFitnessTypesFlag(t *testing.T) {
 			t.Errorf("sync_fitness_types_rollout(%v) = %v, %d; want %v, 0", tc.user, allowlisted, pct, tc.want)
 		}
 	}
+	var rows int
 	if err := asIngest(func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `SELECT 1 FROM feature_flags LIMIT 1`)
+		return tx.QueryRow(ctx, `SELECT count(*) FROM feature_flags WHERE key = 'sync.fitness_types'`).Scan(&rows)
+	}); err != nil || rows != 0 {
+		t.Errorf("D459: ingest saw %d sync.fitness_types rows (err %v), want none", rows, err)
+	}
+	if err := asIngest(func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `SELECT * FROM feature_flags LIMIT 1`)
 		return err
 	}); err == nil {
-		t.Error("ingest can read feature_flags; it must see the flag only through sync_fitness_types_rollout")
+		t.Error("D459: ingest can read columns outside the feature_flags grant")
 	}
 	if _, err := pool.Exec(ctx, `UPDATE feature_flags SET enabled = false WHERE key = 'sync.fitness_types'`); err != nil {
 		t.Fatal(err)
 	}
-	var rows int
 	if err := asIngest(func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT count(*) FROM public.sync_fitness_types_rollout($1)`, member).Scan(&rows)
 	}); err != nil || rows != 0 {

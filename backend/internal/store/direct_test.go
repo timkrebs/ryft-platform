@@ -24,7 +24,7 @@ func inboxID(t *testing.T, pool *pgxpool.Pool, kind, rec string) int64 {
 }
 
 func nightRecord(user uuid.UUID, id int64, night time.Time, state string, stages ...string) DirectRecord {
-	r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
+	r := DirectRecord{Gate: model.ConnectGate{Policy: policy}, Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
 	at := night
 	for _, st := range stages {
 		r.Sleep = append(r.Sleep, model.SleepSegment{Start: at, End: at.Add(2 * time.Hour), Stage: st})
@@ -268,7 +268,7 @@ func TestApplyDeregistrationRevokesAndDeletes(t *testing.T) {
 	store1(t, st, item("deregistration", "d1", "p1", 1, `{"kind":"deregistration"}`))
 	id := inboxID(t, pool, "deregistration", "d1")
 	var days []string
-	res, err := st.ApplyDeregistration(ctx, id, 1, u, testProvider, policy, func(tx pgx.Tx, d []string) error { days = d; return nil })
+	res, err := st.ApplyDeregistration(ctx, id, 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, func(tx pgx.Tx, d []string) error { days = d; return nil })
 	if err != nil || res.Outcome != DirectApplied || len(days) == 0 {
 		t.Fatalf("%+v %v %v", res, err, days)
 	}
@@ -286,7 +286,7 @@ func TestApplyDeregistrationRevokesAndDeletes(t *testing.T) {
 	if n := countRows(t, pool, `SELECT count(*) FROM connection_tokens WHERE user_id=$1`, u); n != 1 {
 		t.Fatal("ingest touched the tokens")
 	}
-	if again, err := st.ApplyDeregistration(ctx, id, 1, u, testProvider, policy, nil); err != nil || again.Outcome != DirectNotPending {
+	if again, err := st.ApplyDeregistration(ctx, id, 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, nil); err != nil || again.Outcome != DirectNotPending {
 		t.Fatalf("repeat %+v %v", again, err)
 	}
 	// No record of a revoked link is applied afterwards.
@@ -314,7 +314,7 @@ func TestApplyPermissions(t *testing.T) {
 		if missing {
 			permissions = []string{"read_hrv"}
 		}
-		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, permissions, missing, nil); err != nil || o != DirectApplied {
+		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, permissions, missing, nil); err != nil || o != DirectApplied {
 			t.Fatalf("%s %v", o, err)
 		}
 	}
@@ -382,7 +382,7 @@ func TestEveryEndOfAConnectionDeletesTheSameDirectData(t *testing.T) {
 		connectAs(t, st, u, "p1")
 		pushNight(t, st, pool, u, "p1", "n", night)
 		store1(t, st, item("deregistration", "d", "p1", 1, `{}`))
-		if _, err := st.ApplyDeregistration(context.Background(), inboxID(t, pool, "deregistration", "d"), 1, u, testProvider, policy, nil); err != nil {
+		if _, err := st.ApplyDeregistration(context.Background(), inboxID(t, pool, "deregistration", "d"), 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, nil); err != nil {
 			t.Fatal(err)
 		}
 		left(t, pool, u)
@@ -460,7 +460,7 @@ func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, []string{}, true, nil); err != nil || got != want {
+		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, []string{}, true, nil); err != nil || got != want {
 			t.Fatalf("old notice: %s %v", got, err)
 		}
 		rows, err := st.Connections(ctx, holder)
@@ -491,7 +491,7 @@ func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
 			if _, err := confirm(st, u, ticket, 100); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, nil, true, nil); err != nil || got != DirectNotPending {
+			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, nil, true, nil); err != nil || got != DirectNotPending {
 				t.Fatal("an old inbox event survived disconnect")
 			}
 			check := func(at time.Time, status string, n int) {
@@ -517,7 +517,7 @@ func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
 				}
 				apply := func() DirectOutcome {
 					t.Helper()
-					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, perms, missing, nil)
+					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, model.ConnectGate{Policy: policy}, perms, missing, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -579,7 +579,7 @@ func TestConfirmKeepsNewerNoticeOfSameAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true, nil); err != nil || got != DirectApplied {
+	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, model.ConnectGate{Policy: policy}, nil, true, nil); err != nil || got != DirectApplied {
 		t.Fatalf("notice got %s, %v", got, err)
 	}
 	if _, err := confirm(st, u, ticket, 100); err != nil {
