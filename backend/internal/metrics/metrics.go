@@ -381,7 +381,7 @@ var (
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxProcessed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_inbox_processed_total",
-		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, no_consent, no_connection, stale, failed, retry (a transient error: Pub/Sub delivers again).",
+		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, no_consent, no_connection, not_shared, stale, failed, retry (a transient error: Pub/Sub delivers again).",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxOldest = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "ryft_connect_inbox_oldest_seconds",

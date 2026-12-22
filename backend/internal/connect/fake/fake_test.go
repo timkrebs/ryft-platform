@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/providertest"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -34,9 +35,6 @@ func TestAuthorizeExchangePKCE(t *testing.T) {
 	}
 	if g.ProviderUserID != UserID(state) || len(g.ProviderUserID) != 16 {
 		t.Errorf("provider user id %q, want the first 16 hex of SHA-256(state)", g.ProviderUserID)
-	}
-	if g.Access == "" || g.Refresh == "" || len(g.Permissions) != 2 || g.RefreshDue.IsZero() {
-		t.Errorf("grant %+v", g)
 	}
 	// A wrong verifier, or a code without its provider id, does not exchange.
 	if _, err := p.Exchange(context.Background(), code, connect.NewVerifier(), ""); !errors.Is(err, connect.ErrInvalidGrant) {
@@ -167,12 +165,6 @@ func TestParseRecordRefusals(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if r, err := p.ParseRecord("deregistration", json.RawMessage(`{}`)); err != nil || len(r.Sleep)+len(r.Samples) != 0 {
-		t.Errorf("deregistration: %+v %v", r, err)
-	}
-	if r, err := p.ParseRecord("permissions", json.RawMessage(`{"permissions":["read_sleep"]}`)); err != nil || len(r.Permissions) != 1 {
-		t.Errorf("permissions: %+v %v", r, err)
-	}
 }
 
 func TestParseIsPure(t *testing.T) {
@@ -182,5 +174,20 @@ func TestParseIsPure(t *testing.T) {
 	b, _ := p.ParseRecord(items[0].Kind, items[0].Payload)
 	if len(a.Sleep) != len(b.Sleep) || a.Sleep[0] != b.Sleep[0] {
 		t.Fatal("ParseRecord is not deterministic")
+	}
+}
+
+func TestProviderContract(t *testing.T) {
+	providertest.Run(t, New(secret), "http://localhost/callback", func(u *url.URL) string { return u.Query().Get("code") }, json.RawMessage(`{"permissions":["read_hrv","read_sleep"]}`))
+}
+
+func TestPermissionItems(t *testing.T) {
+	p := New(secret)
+	items, err := p.SplitPush([]byte(`{"items":[{"kind":"permissions","record_id":"a","user":"one","version":1},{"kind":"permissions","record_id":"b","user":"one","version":2},{"kind":"permissions","record_id":"a","user":"two","version":2}]}`))
+	if err != nil || len(items) != 3 || items[0].RecordID != items[1].RecordID || items[1].RecordID == items[2].RecordID || items[1].Version <= items[0].Version {
+		t.Fatal("permissions must order per user")
+	}
+	if p.Covers("sleep", []string{"read_hrv"}) || !p.Covers("hrv", []string{"read_hrv"}) || !p.Covers("sleep", []string{"read_sleep"}) || p.Covers("other", p.Required()) {
+		t.Fatal("unexpected data coverage")
 	}
 }

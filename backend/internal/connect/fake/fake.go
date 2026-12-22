@@ -112,6 +112,7 @@ func (p *Provider) AuthorizeURL(state, codeChallenge, redirectURI string) (strin
 		return "", err
 	}
 	q := u.Query()
+	connect.SetPKCE(q, codeChallenge)
 	q.Set("state", state)
 	q.Set("code", codeChallenge+"."+UserID(state))
 	u.RawQuery = q.Encode()
@@ -119,8 +120,8 @@ func (p *Provider) AuthorizeURL(state, codeChallenge, redirectURI string) (strin
 }
 
 // The fake's tokens carry the provider user id, so a refresh and a deregistration know whose they are.
-func access(puid string, n int) string { return fmt.Sprintf("fake-access.%s.%d", puid, n) }
-func refreshToken(puid string) string  { return "fake-refresh." + puid }
+func access(puid string, n int) string       { return fmt.Sprintf("fake-access.%s.%d", puid, n) }
+func refreshToken(puid string, n int) string { return fmt.Sprintf("fake-refresh.%s.%d", puid, n) }
 
 func (p *Provider) grant(puid string) connect.Grant {
 	p.mu.Lock()
@@ -128,7 +129,7 @@ func (p *Provider) grant(puid string) connect.Grant {
 	n := p.n
 	p.mu.Unlock()
 	now := time.Now()
-	return connect.Grant{ProviderUserID: puid, Access: access(puid, n), Refresh: refreshToken(puid),
+	return connect.Grant{ProviderUserID: puid, Access: access(puid, n), Refresh: refreshToken(puid, n),
 		AccessExpires: now.Add(time.Hour), RefreshDue: now.Add(50 * time.Minute), Permissions: slices.Clone(permissions)}
 }
 
@@ -153,6 +154,10 @@ func (p *Provider) Refresh(_ context.Context, refresh string) (connect.Grant, er
 	puid, ok := strings.CutPrefix(refresh, "fake-refresh.")
 	if !ok || puid == "" {
 		return connect.Grant{}, connect.ErrInvalidGrant
+	}
+	// Older compose grants had no rotation suffix.
+	if i := strings.LastIndexByte(puid, '.'); i > 0 {
+		puid = puid[:i]
 	}
 	p.record("refresh", puid)
 	return p.grant(puid), nil
@@ -204,6 +209,9 @@ func (p *Provider) SplitPush(body []byte) ([]connect.PushItem, error) {
 		var h itemHead
 		if err := json.Unmarshal(raw, &h); err != nil || h.Version < 0 {
 			return nil, connect.ErrBadPush
+		}
+		if h.Kind == connect.KindPermissions {
+			h.RecordID = fmt.Sprintf("%x", connect.Hash(h.User))
 		}
 		out = append(out, connect.PushItem{Kind: h.Kind, RecordID: h.RecordID, ProviderUserID: h.User, Version: h.Version, Payload: raw})
 	}
@@ -273,6 +281,19 @@ func (p *Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Record
 		return out, connect.ErrBadRecord
 	}
 	return out, nil
+}
+
+// Covers checks the two independent data permissions.
+func (p *Provider) Covers(kind string, granted []string) bool {
+	switch kind {
+	case connect.KindPermissions, connect.KindDeregistration:
+		return true
+	case connect.KindSleep:
+		return slices.Contains(granted, "read_sleep")
+	case connect.KindHRV:
+		return slices.Contains(granted, "read_hrv")
+	}
+	return false
 }
 
 var _ connect.Provider = (*Provider)(nil)

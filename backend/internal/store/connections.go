@@ -678,6 +678,34 @@ func (s *Store) UserDeregistrations(ctx context.Context, user uuid.UUID) ([]Dere
 	return pgx.CollectRows(rows, scanDereg)
 }
 
+// ClaimDeregistration takes the same lease as the tick for a disconnect's inline attempt.
+// A busy or backed-off row is still pending. Only a deleted row counts as finished.
+func (s *Store) ClaimDeregistration(ctx context.Context, id int64) (Dereg, error) {
+	rows, err := s.pool.Query(ctx, `UPDATE connection_deregistrations SET next_attempt_at=now()+interval '10 minutes'
+		WHERE id=$1 AND next_attempt_at<=now() RETURNING `+deregColumns, id)
+	if err != nil {
+		return Dereg{}, err
+	}
+	d, err := pgx.CollectOneRow(rows, scanDereg)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return d, err
+	}
+	if _, err := s.Deregistration(ctx, id); err != nil {
+		return Dereg{}, err
+	}
+	return Dereg{}, errors.New("deregistration not due")
+}
+
+// RotateDeregistration keeps the replacement credentials if the next DELETE has to be retried.
+func (s *Store) RotateDeregistration(ctx context.Context, d Dereg, access, refresh []byte) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE connection_deregistrations SET access_enc=$3,refresh_enc=$4
+		WHERE id=$1 AND refresh_enc=$2`, d.ID, d.RefreshEnc, access, refresh)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // ClaimDeregistrations takes up to limit due rows for one attempt each: a claim pushes next_attempt_at ten minutes
 // ahead, so two instances never call the provider for one row; RetryDeregistration sets the real backoff.
 func (s *Store) ClaimDeregistrations(ctx context.Context, limit int) ([]Dereg, error) {
@@ -839,20 +867,28 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 	return result, err
 }
 
-// RefreshFailed records a transient failure: the attempt count and when to try again.
-func (s *Store) RefreshFailed(ctx context.Context, user uuid.UUID, provider, code string, attempts int, next time.Time) error {
+// RefreshFailed backs off only the grant that was claimed, as in SaveRefresh.
+func (s *Store) RefreshFailed(ctx context.Context, d RefreshDue, code string, attempts int, next time.Time) error {
 	_, err := s.pool.Exec(ctx, `UPDATE connection_tokens SET refresh_attempts=$3, last_error=$4, refresh_due_at=$5, updated_at=now()
-		WHERE user_id=$1 AND provider=$2`, user, provider, attempts, code, next)
+		WHERE user_id=$1 AND provider=$2 AND refresh_enc=$6`, d.UserID, d.Provider, attempts, code, next, d.RefreshEnc)
 	return err
 }
 
-// NeedsReauth marks a connected link needs_reauth / refresh_failed; its tokens stay. The refresh no longer picks
-// it up (it is not connected).
-func (s *Store) NeedsReauth(ctx context.Context, user uuid.UUID, provider, code string) error {
-	_, err := s.pool.Exec(ctx, `WITH c AS (UPDATE connections SET status='needs_reauth', status_reason='refresh_failed', status_at=now()
-		WHERE user_id=$1 AND provider=$2 AND status='connected' RETURNING 1)
-		UPDATE connection_tokens SET last_error=$3, refresh_due_at=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2`, user, provider, code)
-	return err
+// NeedsReauth stops refreshes of the refused grant. A delayed refusal must not disable
+// a replacement. A subsequent permissions notice cannot repair a refused refresh.
+func (s *Store) NeedsReauth(ctx context.Context, d RefreshDue, code string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, d.UserID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH refused AS (
+			UPDATE connection_tokens SET last_error=$3, refresh_due_at=NULL, updated_at=now()
+			WHERE user_id=$1 AND provider=$2 AND refresh_enc=$4 RETURNING 1)
+			UPDATE connections SET status='needs_reauth', status_reason='refresh_failed', status_at=now()
+			WHERE user_id=$1 AND provider=$2 AND status IN ('connected','needs_reauth') AND EXISTS (SELECT FROM refused)`,
+			d.UserID, d.Provider, code, d.RefreshEnc)
+		return err
+	})
 }
 
 // ---- purges and gauges -------------------------------------------------------------------------------------------

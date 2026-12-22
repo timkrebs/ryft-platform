@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -23,7 +24,7 @@ func inboxID(t *testing.T, pool *pgxpool.Pool, kind, rec string) int64 {
 }
 
 func nightRecord(user uuid.UUID, id int64, night time.Time, state string, stages ...string) DirectRecord {
-	r := DirectRecord{InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
+	r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
 	at := night
 	for _, st := range stages {
 		r.Sleep = append(r.Sleep, model.SleepSegment{Start: at, End: at.Add(2 * time.Hour), Stage: st})
@@ -309,7 +310,11 @@ func TestApplyPermissions(t *testing.T) {
 	}
 	apply := func(rec string, missing bool) {
 		store1(t, st, item("permissions", rec, "p1", 1, `{"r":"`+rec+`"}`))
-		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, missing); err != nil || o != DirectApplied {
+		permissions := fake.New("").Required()
+		if missing {
+			permissions = []string{"read_hrv"}
+		}
+		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, permissions, missing); err != nil || o != DirectApplied {
 			t.Fatalf("%s %v", o, err)
 		}
 	}
@@ -322,7 +327,11 @@ func TestApplyPermissions(t *testing.T) {
 		t.Fatalf("after it is back: %s %v", s, r)
 	}
 	// needs_reauth for a failed refresh is not undone by a permissions notice.
-	if err := st.NeedsReauth(ctx, u, testProvider, "invalid_grant"); err != nil {
+	d := RefreshDue{UserID: u, Provider: testProvider}
+	if err := pool.QueryRow(ctx, `SELECT refresh_enc FROM connection_tokens WHERE user_id=$1`, u).Scan(&d.RefreshEnc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.NeedsReauth(ctx, d, "invalid_grant"); err != nil {
 		t.Fatal(err)
 	}
 	apply("c", false)
@@ -426,5 +435,37 @@ func TestUserSourcesShowOrigin(t *testing.T) {
 	}
 	if seen["Garmin Connect"] != "healthkit" || seen["ryft-direct-fake"] != "direct" {
 		t.Fatalf("origins %v", seen)
+	}
+}
+
+// A parsed notice belongs to the account and consent that admitted its inbox revision.
+func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
+	for _, move := range []bool{false, true} {
+		st, pool := testStore(t)
+		ctx := t.Context()
+		u := newAccount(t, st)
+		connectAs(t, st, u, "one")
+		store1(t, st, item("permissions", "change", "one", 1, `{"permissions":[]}`))
+		id := inboxID(t, pool, "permissions", "change")
+		holder, want := u, DirectNoConsent
+		if move {
+			holder = newAccount(t, st)
+			connectAs(t, st, holder, "one")
+			want = DirectNotPending
+		} else {
+			if err := st.RevokeConsent(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, []string{}, true); err != nil || got != want {
+			t.Fatalf("old notice: %s %v", got, err)
+		}
+		rows, err := st.Connections(ctx, holder)
+		if err != nil || len(rows) != 1 || rows[0].Status != model.ConnectionConnected || len(rows[0].Permissions) != 2 {
+			t.Fatal("old notice changed the current grant")
+		}
 	}
 }

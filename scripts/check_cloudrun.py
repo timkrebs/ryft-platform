@@ -35,7 +35,7 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
   - direct connections (D257, design §9): CONNECT_PROVIDERS (from config.env) in api and ingest, equal in
     both, never fake; CONNECT_GARMIN_USER_CAP (config.env) and CONNECT_CALLBACK_BASE (https://api.ryftlab.de)
     in api; garmin in CONNECT_PROVIDERS only with api pinning CONNECT_GARMIN_CLIENT_SECRET
-    (connect-garmin-client-secret, by version), setting CONNECT_GARMIN_CLIENT_ID and a cap above 0; the
+    (connect-garmin-client-secret, by version), setting the client id, five https URLs and a cap of 1 to 1000; the
     fake provider's CONNECT_FAKE* never in a template or config.env (compose only); the consent cutoff
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
@@ -64,6 +64,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 RENDER = ROOT / "scripts/cloudrun_render.py"
@@ -166,9 +167,11 @@ for service in SERVICES:
     OPTIONAL_SECRET_ENV.setdefault(service, {})[SENTRY_ENV] = SENTRY_SECRET
 # Optional plain values must be non-empty. check_waitlist further restricts D450.
 GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
+GARMIN_URLS = tuple(f"CONNECT_GARMIN_{part}_URL" for part in ("AUTHORIZE", "TOKEN", "USER_ID", "PERMISSIONS", "REGISTRATION"))
+GARMIN_PLAIN = (GARMIN_ID_ENV, *GARMIN_URLS, "CONNECT_GARMIN_SCOPE")
 # APPSTORE_BUNDLE_ID is not here on purpose: on Cloud Run the api uses its default, dev.timkrebs.ryft, the
 # bundle Apple's signed data must name (D363), so no template can point verification at another app.
-OPTIONAL_PLAIN = {"api": (GARMIN_ID_ENV, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES",
+OPTIONAL_PLAIN = {"api": (*GARMIN_PLAIN, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES",
                           WAITLIST_MODE, WAITLIST_URL)}
 # The fake provider's env (CONNECT_FAKE, CONNECT_FAKE_USER_CAP, CONNECT_FAKE_PUSH_SECRET): compose only.
 FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
@@ -307,7 +310,7 @@ def provider_ids(v):
 
 def check_connect(cfg, pins):
     """D257, design §9: api and ingest serve the same providers, never the fake, and garmin only with its
-    client secret pinned in api, its client id set and a cap above 0 (config refuses to start without them).
+    client secret pinned in api, its client id, five https URLs and a cap of 1 to 1000 (D451).
     Every comparison is on provider_ids, so "garmin, fake" names fake and " garmin " equals "garmin" (P2-9)."""
     raw = {s: plains[s].get("CONNECT_PROVIDERS") for s in ("api", "ingest") if s in plains}
     served = {s: provider_ids(v) for s, v in raw.items()}
@@ -318,18 +321,37 @@ def check_connect(cfg, pins):
         if ids is not None and "fake" in ids:
             fail(f"{s}.yaml", "CONNECT_PROVIDERS names fake: the fake provider is compose only (CONNECT_FAKE=on, which "
                  "the services refuse on Cloud Run, D257)")
-    if "api" not in plains or "garmin" not in {p for ids in served.values() if ids for p in ids}:
+    if "api" not in plains:
         return
     api = plains["api"]
+    cap = api.get("CONNECT_GARMIN_USER_CAP", cfg["CONNECT_GARMIN_USER_CAP"])
+    if "garmin" not in provider_ids(cfg["CONNECT_PROVIDERS"]):
+        for key in (*GARMIN_PLAIN, GARMIN_SECRET_ENV):
+            if key in api or key in pins.get("api", {}):
+                fail("api.yaml", f"{key} must be absent while garmin is off")
+        if cap != "0":
+            fail("config.env", "CONNECT_GARMIN_USER_CAP must be 0 while garmin is off")
+        return
     if GARMIN_SECRET_ENV not in pins.get("api", {}):
         fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {GARMIN_SECRET_ENV} pinned ({GARMIN_SECRET}, by version "
              "number): api refuses to start without it (D257), so the deploy goes red; pin it in the same PR")
-    if not api.get(GARMIN_ID_ENV):
+    if not str(api.get(GARMIN_ID_ENV, "")).strip():
         fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {GARMIN_ID_ENV}: api refuses to start without it (D257)")
-    cap = api.get("CONNECT_GARMIN_USER_CAP", cfg.get("CONNECT_GARMIN_USER_CAP", "0"))
-    if not cap.isdigit() or int(cap) < 1:
-        fail("config.env", f"garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP={cap}: a cap above 0 (the "
-             "programme's number, design §6.1) in the same PR; at 0 api refuses to start (D257)")
+    for key in GARMIN_URLS:
+        value = api.get(key)
+        if not value:
+            fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {key}")
+            continue
+        try:
+            url = urlsplit(value)
+            valid = (url.scheme == "https" and url.hostname and url.username is None and "#" not in value
+                     and not re.search(r"\s", value) and url.port != 0)
+        except (ValueError, TypeError, AttributeError):
+            valid = False
+        if not valid:
+            fail("api.yaml", f"{key} must be an absolute https URL without user info or fragment")
+    if not isinstance(cap, str) or not cap.isdigit() or not 1 <= int(cap) <= 1000:
+        fail("config.env", f"garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP={cap}: a cap above 0 and at most 1000 (D451)")
 
 
 def check_waitlist(pins, yq, template, tmp):
@@ -831,7 +853,7 @@ def report(based=False):
     order = ", APP_ATTEST's order against the base" if based else ""
     print("check_cloudrun: api, ingest, scoring, notify and migrate render; limits, ingress (against the gate edge), "
           "accounts, h2c, probes, env, secret pins (by number, migrate = the services), accessors, P5, the "
-          "connection switch (api = ingest, no fake, garmin only with its pin, id and cap), the smoke identity "
+          "connection switch (api = ingest, no fake, garmin only with its pin, id, URLs and cap), the smoke identity "
           "(four rows, equal in api and ingest, nowhere else), the consent cutoff "
           "(ingest only, not after the policy version) and App Attest's ring "
           f"under warn and on{order} hold")

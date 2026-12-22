@@ -97,8 +97,13 @@ type Records struct {
 	Permissions []string             // KindPermissions: what the user holds now
 }
 
+// OwnRoutes marks providers whose deliveries bypass the generic signed hook.
+type OwnRoutes interface{ OwnRoutes() bool }
+
 // PushSide is the half of a provider that receives: ingest's. It holds no token and cannot reach one.
 type PushSide interface {
+	// Covers checks a data kind against the current permissions. Notices always pass.
+	Covers(kind string, permissions []string) bool
 	// MaxPushBytes is the most of a body the hook reads, at most MaxPushBytes.
 	MaxPushBytes() int64
 	// VerifyPush is the provider's own origin check over the raw headers and body. The body has not been parsed.

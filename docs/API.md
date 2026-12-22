@@ -2316,7 +2316,7 @@ Production until phase 2, and every account the flag is off for: `{ "connections
 | `provides` | `[string]` | What it delivers, in the `User.sources[].kinds` vocabulary (closed: `hrv`, `sleep` today), sorted. |
 | `history` | string | `none`: only data from the connection on. An **open** set for later tiers: read a value you do not know as `none`. |
 | `provider_user_id` | string? | The provider's id of the user's account there, as the provider gave it (1–128 characters), kept to tell provider accounts apart (and part of the account's data, GDPR Art. 15). `null` on a `revoked` connection. Show it if the screen wants to; do not interpret it, never log it. |
-| `permissions` | `[string]` | What the user granted at the provider, in the provider's own words (an **open** set, at most 32). `[]` on a `revoked` connection. Show them, don't interpret them: a missing permission RYFT needs shows as `needs_reauth`, not here. The values in the examples are illustrative. |
+| `permissions` | `[string]` | What the user granted at the provider, in the provider's own words (an **open** set, at most 32). The list reflects the grant at confirm and subsequent permission notices from the provider. `[]` on a `revoked` connection. Show them, don't interpret them: a missing permission RYFT needs shows as `needs_reauth`, not here. The values in the examples are illustrative. |
 
 `AvailableConnection`:
 
@@ -10197,6 +10197,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-22 | **Connection permissions (D451).** Provider notices update the existing `Connection.permissions` list after confirm. The fields and statuses stay the same. **Swift:** none. |
 | 2026-12-21 | **Push texts, DE and EN (copy revision).** Texts only: the reference texts of the 24 push keys follow the app's revised catalog. No key, argument, argument order, category, field or route changes. `SESSION_SCORED_BODY_PRS` now names the count (`%2$@`) before the strain (`%1$@`), with the same `loc-args` order. **Swift:** none. |
 | 2026-12-16 | **Privacy 2026-12-17 in force** (D440; the beta-scope text). With the merge, `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17`, so every account is asked to consent again (`403 consent_required` on writes until it does, as for every new version; reads, exports and every `DELETE` keep working). A 2026-12-17 grant opens what the text names (profile body, athlete status, RYFT Age and the heart-zone minutes, sex in Strain, the check-in and RPE) and not what it doesn't: training import, the food diary, hydration, meal photos, direct connections and the coach brief answer their existing `403 consent_required` or closed shapes. No field, route or shape changes. **Swift:** none. |
 | 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |

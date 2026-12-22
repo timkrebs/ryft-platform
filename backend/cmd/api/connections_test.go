@@ -1593,8 +1593,8 @@ func TestUserSourcesNameTheProvider(t *testing.T) {
 }
 
 func TestConnectRegistryRefusesAProviderWithoutAnAdapter(t *testing.T) {
-	if _, err := connectRegistry(config.Connect{Providers: []string{"garmin"}}); err == nil {
-		t.Fatal("garmin has no adapter in phase 1")
+	if _, err := connectRegistry(config.Connect{Providers: []string{"absent"}}); err == nil {
+		t.Fatal("a provider without an adapter started")
 	}
 	reg, err := connectRegistry(config.Connect{Providers: []string{"fake"}, Fake: true})
 	if err != nil || len(reg.Names()) != 1 {

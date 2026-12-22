@@ -152,13 +152,14 @@ func testMigrateConnections(t *testing.T, supabase bool) {
 	}
 
 	// ingest: the inbox, the lookup, the status; nothing of the OAuth side.
+	must(ingest, "ingest reads the current permissions", `SELECT permissions FROM connections FOR UPDATE`)
 	var resolved string
 	if err := ingest.QueryRow(ctx, `SELECT user_id::text FROM connections
 		WHERE provider = 'fake' AND provider_user_id = ANY ($1) AND status IN ('connected', 'needs_reauth')`, []string{"p-1"}).Scan(&resolved); err != nil || resolved != user {
 		t.Fatalf("ingest resolves a provider user: %q %v", resolved, err)
 	}
 	for _, q := range []string{
-		`SELECT policy_version FROM connections`, `SELECT permissions FROM connections`, `SELECT * FROM connections`,
+		`SELECT policy_version FROM connections`, `SELECT * FROM connections`,
 		`SELECT 1 FROM connection_tokens`, `SELECT 1 FROM connection_pending`, `SELECT 1 FROM connection_states`,
 		`SELECT 1 FROM connection_deregistrations`,
 		`UPDATE connections SET policy_version = 'x'`,
