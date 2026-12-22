@@ -770,7 +770,7 @@ Rejected:
 
 | Service | Variables |
 | --- | --- |
-| api | `CONNECT_PROVIDERS` (comma list of served providers, required in `config.env`, empty in phase 1); `CONNECT_CALLBACK_BASE` (`https://api.ryftlab.de`; the redirect URI is `<base>/v1/connect/<provider>/callback`); `CONNECT_GARMIN_CLIENT_ID` (plain, phase 2); `CONNECT_GARMIN_CLIENT_SECRET` (secret `connect-garmin-client-secret`, pinned by version, phase 2); `CONNECT_GARMIN_USER_CAP` (required, `0` now); `DATA_ENCRYPTION_KEY` (existing); compose only: `CONNECT_FAKE=on`, `CONNECT_FAKE_USER_CAP` |
+| api | `CONNECT_PROVIDERS` (comma list of served providers, required in `config.env`, empty in phase 1); `CONNECT_CALLBACK_BASE` (`https://api.ryftlab.de`; the redirect URI is `<base>/v1/connect/<provider>/callback`); `CONNECT_GARMIN_CLIENT_ID` (secret `connect-garmin-client-id`, pinned by version, D456); `CONNECT_GARMIN_CLIENT_SECRET` (secret `connect-garmin-client-secret`, pinned by version, phase 2); `CONNECT_GARMIN_USER_CAP` (required, `0` now); `DATA_ENCRYPTION_KEY` (existing); compose only: `CONNECT_FAKE=on`, `CONNECT_FAKE_USER_CAP` |
 | ingest | `CONNECT_PROVIDERS` (must equal api's; `check_cloudrun.py`); phase 2 only if the programme's verification needs one: `CONNECT_GARMIN_PUSH_SECRET` (secret `connect-garmin-push-secret`, accessor ingest); compose only: `CONNECT_FAKE=on`, `CONNECT_FAKE_PUSH_SECRET` |
 | scoring, notify | none |
 
@@ -783,7 +783,7 @@ Rejected:
 `check_cloudrun.py` refuses:
 - `CONNECT_FAKE` in a template;
 - different `CONNECT_PROVIDERS` in api and ingest;
-- `garmin` in them without the client-secret pin in api and a cap above 0.
+- `garmin` in them without both credential pins in api, five HTTPS URLs and a cap of 1 to 1,000 (D451, D456).
 
 ## 10. Metrics and alerts
 

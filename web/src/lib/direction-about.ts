@@ -4,15 +4,15 @@ import { absoluteUrl } from './site';
 
 const details = {
   en: {
-    title: 'About RYFT',
+    title: 'About RYFT Lab — Why we built our iPhone app',
     description:
-      'Learn who builds RYFT, how the app puts sleep and training in context and how to get in touch about technology partnerships.',
+      'RYFT Lab helps people who mix strength and endurance training plan their next workout. Learn how the app uses Apple Health and how to contact us.',
     alt: 'About RYFT – Two runners cast long shadows.',
   },
   de: {
-    title: 'Über RYFT',
+    title: 'Über RYFT Lab — Warum wir die iPhone-App entwickeln',
     description:
-      'Wer hinter RYFT steht, wie die App Schlaf und Training einordnet und wie du uns bei Fragen zu technischen Partnerschaften erreichst.',
+      'RYFT Lab entwickelt die App für Menschen, die Kraft- und Ausdauertraining kombinieren. Erfahre, wie wir Apple Health nutzen und wie du uns erreichst.',
     alt: 'Über RYFT – Zwei Laufende werfen lange Schatten.',
   },
 };

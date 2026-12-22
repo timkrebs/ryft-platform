@@ -14,6 +14,17 @@ fail() { echo "✗ check_cloudrun_test: $*" >&2; exit 1; }
 py=$(python3 -I -c 'import sys; print(sys.executable)') || fail "python3 is missing"
 check() { "$py" -I "$HERE/scripts/check_cloudrun.py" "$@"; }
 
+# The renderer normally catches a missing cap first. The connection check must also
+# report it when given an incomplete config, even with a cap in the rendered api.
+"$py" -I - "$HERE/scripts/check_cloudrun.py" <<'PYTEST'
+import runpy
+import sys
+check = runpy.run_path(sys.argv[1])
+check["plains"]["api"] = {"CONNECT_PROVIDERS": "", "CONNECT_GARMIN_USER_CAP": "0"}
+check["check_connect"]({"CONNECT_PROVIDERS": ""}, {})
+assert any("CONNECT_GARMIN_USER_CAP is missing" in err for err in check["errs"])
+PYTEST
+
 # Without a mikefarah yq the check refuses (exit 2), it never passes: no yq at all, and another yq.
 mkdir "$tmp/bin"
 rc=0; PATH="$tmp/bin" check >/dev/null 2>&1 || rc=$?
@@ -54,16 +65,19 @@ fresh() {
   # Direct connections (D257) likewise start dark: no provider, cap 0, no Garmin id or secret row.
   baseline config.env '^CONNECT_PROVIDERS=' 'CONNECT_PROVIDERS='
   baseline config.env '^CONNECT_GARMIN_USER_CAP=' 'CONNECT_GARMIN_USER_CAP=0'
+  baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
   # The smoke identity (D286) starts at the bootstrap's placeholders, whether the real ids are committed or
   # not: the lint passes FILL_ME_IN (a render refuses it, cloudrun_render_test pins that).
   baseline config.env '^SMOKE_USER_ID=' 'SMOKE_USER_ID=FILL_ME_IN'
   baseline config.env '^SMOKE_SA_ID=' 'SMOKE_SA_ID=FILL_ME_IN'
-  for r in "$GIDROW" "$GSECROW"; do
+  for r in "$GIDROW" "$GSECROW" '- { name: CONNECT_GARMIN_TOKEN_AUTH,' "- { name: CONNECT_GARMIN_"{AUTHORIZE,TOKEN,USER_ID,PERMISSIONS,REGISTRATION}"_URL,"; do
     if grep -qF -- "$r" "$d/api.yaml"; then drop api.yaml "$r"; fi
   done
+  awk '!/^[[:space:]]*- \{ name: CONNECT_GARMIN_PUSH_(SEGMENT|CIDRS)/' "$d/ingest.yaml" > "$d/ingest.yaml.new"
+  mv "$d/ingest.yaml.new" "$d/ingest.yaml"
   # D450: start with no waitlist rows even after the owner's activation PR.
-  awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|TESTFLIGHT_URL),/' \
+  awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|SENDER_OBJECT_ID|TESTFLIGHT_URL),/' \
     "$d/api.yaml" > "$d/api.yaml.new"
   mv "$d/api.yaml.new" "$d/api.yaml"
   base=
@@ -71,7 +85,7 @@ fresh() {
 # The ring's env row (D245): the marker starts with the list item, so the templates' comment that shows
 # the row is not it.
 RINGROW='- { name: APP_ATTEST_TOKEN_KEYS,'
-# Garmin's phase-2 rows in api.yaml (D257), list items like the ring's (api.yaml's comment shows them).
+# Garmin's phase-2 rows in api.yaml (D257), list items like the ring's.
 GIDROW='- { name: CONNECT_GARMIN_CLIENT_ID,'
 GSECROW='- { name: CONNECT_GARMIN_CLIENT_SECRET,'
 base=
@@ -151,10 +165,12 @@ ok() {
 waitlist_mode() { add api.yaml 'name: LOG_LEVEL,' "- { name: WAITLIST_MODE, value: \"$1\" }"; }
 waitlist_url() { add api.yaml 'name: LOG_LEVEL,' "- { name: WAITLIST_TESTFLIGHT_URL, value: \"$1\" }"; }
 waitlist_client='- { name: WAITLIST_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: waitlist-client-secret, key: "13" } } }'
+waitlist_sender='- { name: WAITLIST_SENDER_OBJECT_ID, valueFrom: { secretKeyRef: { name: waitlist-sender-object-id, key: "17" } } }'
 waitlist_pins() {
   add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_TENANT_ID, valueFrom: { secretKeyRef: { name: waitlist-tenant-id, key: "7" } } }'
   add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_CLIENT_ID, valueFrom: { secretKeyRef: { name: waitlist-client-id, key: "9" } } }'
   add api.yaml 'name: LOG_LEVEL,' "$waitlist_client"
+  add api.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
 }
 fresh
 for mode in off cleanup; do
@@ -166,12 +182,22 @@ for mode in off cleanup; do
 done
 add api.yaml 'name: LOG_LEVEL,' "$waitlist_client"
 bad "waitlist pin without mode" "waitlist secret pins must be absent"
+add api.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
+bad "sender pin without mode" "waitlist secret pins must be absent"
+add ingest.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
+bad "ingest with sender pin" "ingest reads waitlist-sender-object-id, which only api can access"
+add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_SENDER_OBJECT_ID, value: "synthetic" }'
+bad "inline sender" "WAITLIST_SENDER_OBJECT_ID is not in"
+waitlist_mode collect
+waitlist_pins
+pinkey api.yaml waitlist-sender-object-id 'key: "latest"'
+bad "floating sender pin" "a version number, never latest"
 waitlist_mode enabled
 bad "unknown waitlist mode" "WAITLIST_MODE must be"
 waitlist_mode collect
 waitlist_pins
 ok "waitlist collect"
-for key in WAITLIST_CLIENT_ID WAITLIST_TENANT_ID WAITLIST_CLIENT_SECRET; do
+for key in WAITLIST_CLIENT_ID WAITLIST_TENANT_ID WAITLIST_CLIENT_SECRET WAITLIST_SENDER_OBJECT_ID; do
   waitlist_mode collect
   waitlist_pins
   drop api.yaml "name: $key,"
@@ -206,6 +232,11 @@ bad "launch without link" "launch requires WAITLIST_TESTFLIGHT_URL"
 waitlist_mode launch
 waitlist_url "${flight}Demo42"
 bad "launch without pins" "requires WAITLIST_TENANT_ID"
+waitlist_mode launch
+waitlist_pins
+waitlist_url "${flight}Demo42"
+drop api.yaml "name: WAITLIST_SENDER_OBJECT_ID,"
+bad "launch without sender pin" "requires WAITLIST_SENDER_OBJECT_ID"
 printf -v code '%064d' 0
 for url in "https://testflight.apple.com.example.org/join/Demo42" "${flight}Demo42?x" "${flight}Demo-42" "${flight}${code}0"; do
   waitlist_mode launch
@@ -229,7 +260,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -620,17 +651,21 @@ bad "a base that cannot be read" "cannot read it"
 
 # Direct connections (D257, design §9): CONNECT_PROVIDERS from config.env's one line in api and ingest
 # (equal, never fake), Garmin's cap from config.env and the callback base in api only; the fake provider's
-# env never on Cloud Run; garmin served only with api's client-secret pin (by number, api alone reads it),
-# its client id and a cap above 0. Every case starts from fresh's dark state, so they hold after phase 2.
+# env never on Cloud Run; garmin served only with seven api-only pins (D456)
+# and a cap from 1 to 1000. Every case starts from fresh's dark state, so they hold after phase 2.
 providers() { baseline config.env '^CONNECT_PROVIDERS=' "CONNECT_PROVIDERS=$1"; }
 cap() { baseline config.env '^CONNECT_GARMIN_USER_CAP=' "CONNECT_GARMIN_USER_CAP=$1"; }
-# gsecret [<file> [<secret> [<version>]]], gid [<value>]: Garmin's phase-2 rows (after the callback base in api).
+# gsecret and gid [<file> [<secret> [<version>]]]: Garmin's phase-2 rows (after the callback base in api).
 gsecret() {
   local f=${1:-api.yaml} at='name: CONNECT_CALLBACK_BASE,'
   [ "$f" = api.yaml ] || at='name: CONNECT_PROVIDERS,'
   add "$f" "$at" "- { name: CONNECT_GARMIN_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: ${2:-connect-garmin-client-secret}, key: \"${3:-1}\" } } }"
 }
-gid() { add api.yaml 'name: CONNECT_CALLBACK_BASE,' "- { name: CONNECT_GARMIN_CLIENT_ID, value: \"${1-client-id-0}\" }"; }
+gid() {
+  local f=${1:-api.yaml} at='name: CONNECT_CALLBACK_BASE,'
+  [ "$f" = api.yaml ] || at='name: CONNECT_PROVIDERS,'
+  add "$f" "$at" "- { name: CONNECT_GARMIN_CLIENT_ID, valueFrom: { secretKeyRef: { name: ${2:-connect-garmin-client-id}, key: \"${3:-7}\" } } }"
+}
 drop api.yaml 'name: CONNECT_PROVIDERS,'
 bad "api without the providers" "api.yaml env: CONNECT_PROVIDERS is missing"
 drop ingest.yaml 'name: CONNECT_PROVIDERS,'
@@ -685,29 +720,128 @@ for c in -1 01 1.5 10000000 ten; do
   cap "$c"
   bad "a cap of '$c'" "CONNECT_GARMIN_USER_CAP='$c' does not have the shape 0 or a whole number"
 done
-# Dark with Garmin's rows ahead of the switch (the secret's pin once it has a version): allowed.
-gsecret; gid; cap 500
-ok "garmin's id, pin and cap before garmin is served"
-# garmin served: only with all three (config refuses to start otherwise).
+gurls() {
+  local field name
+  for field in AUTHORIZE TOKEN USER_ID PERMISSIONS REGISTRATION; do
+    name=$(printf '%s' "$field" | tr 'A-Z_' 'a-z-')
+    add api.yaml 'name: CONNECT_CALLBACK_BASE,' "- { name: CONNECT_GARMIN_${field}_URL, valueFrom: { secretKeyRef: { name: connect-garmin-$name-url, key: \"1\" } } }"
+  done
+}
+gauth() {
+  add "${2:-api.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_TOKEN_AUTH, value: \"$1\" }"
+}
+gauth basic
+bad "token authentication while dark" "CONNECT_GARMIN_TOKEN_AUTH must be absent"
+gid
+bad "client id while dark" "CONNECT_GARMIN_CLIENT_ID must be absent"
+gsecret
+bad "secret while dark" "CONNECT_GARMIN_CLIENT_SECRET must be absent"
+gurls
+bad "URLs while dark" "CONNECT_GARMIN_TOKEN_URL must be absent"
+cap 1
+bad "positive cap while dark" "CONNECT_GARMIN_USER_CAP must be 0"
+for field in AUTHORIZE TOKEN USER_ID PERMISSIONS REGISTRATION; do
+  providers garmin; gsecret; gid; cap 1; gurls
+  drop api.yaml "name: CONNECT_GARMIN_${field}_URL,"
+  bad "missing $field URL" "without CONNECT_GARMIN_${field}_URL"
+done
+providers garmin; gsecret; gid; cap 1; gurls
+drop api.yaml 'name: CONNECT_GARMIN_TOKEN_URL,'
+add api.yaml 'name: CONNECT_CALLBACK_BASE,' '- { name: CONNECT_GARMIN_TOKEN_URL, value: "https://provider.invalid/private" }'
+bad "plain endpoint" "CONNECT_GARMIN_TOKEN_URL is not in ticket-b.md's env table for api" "provider.invalid"
+providers garmin; gsecret; gid; cap 1; gurls
+edit api.yaml 'name: CONNECT_GARMIN_TOKEN_URL,' 'key: "1"' 'key: "latest"'
+bad "endpoint at latest" "CONNECT_GARMIN_TOKEN_URL pins connect-garmin-token-url at 'latest'"
+providers garmin; gsecret; gid; cap 1; gurls
+edit api.yaml 'name: CONNECT_GARMIN_TOKEN_URL,' connect-garmin-token-url connect-garmin-authorize-url
+bad "wrong endpoint secret" "CONNECT_GARMIN_TOKEN_URL reads secret connect-garmin-authorize-url, want connect-garmin-token-url"
+providers garmin; gsecret; gid; cap 1; gurls
+add ingest.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_TOKEN_URL, valueFrom: { secretKeyRef: { name: connect-garmin-token-url, key: "1" } } }'
+bad "ingest with an endpoint" "ingest reads connect-garmin-token-url"
+providers garmin; gsecret; gid; cap 1; gurls; gauth form ingest.yaml
+bad "ingest selects token authentication" "CONNECT_GARMIN_TOKEN_AUTH is not in ticket-b.md's env table for ingest"
+providers garmin; gsecret; gid; cap 1; gurls; gauth invalid
+bad "unknown authentication" "CONNECT_GARMIN_TOKEN_AUTH must be basic or form"
+providers garmin; gsecret; gid; cap 1; gurls; gauth ''
+bad "empty authentication row" "CONNECT_GARMIN_TOKEN_AUTH is empty"
+providers garmin; gsecret; gid; cap 1001; gurls
+bad "cap above licence" "at most 1000"
+for mode in basic form; do
+  providers garmin; gsecret; gid; cap 1000; gurls; gauth "$mode"
+  ok "full cap and $mode authentication"
+done
 providers garmin
-bad "garmin without its pin, id or cap" "api.yaml: garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned"
-providers garmin; gid; cap 500
+bad "garmin without its pins or cap" "api.yaml: garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned"
+providers garmin; gid; cap 500; gurls
 bad "garmin without the client secret" "garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned" \
   "without CONNECT_GARMIN_CLIENT_ID"
-providers garmin; gsecret; cap 500
+providers garmin; gsecret; cap 500; gurls
 bad "garmin without the client id" "api.yaml: garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_ID" \
   "CONNECT_GARMIN_CLIENT_SECRET pinned"
 providers garmin; gsecret; gid
 bad "garmin at cap 0" "config.env: garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP=0: a cap above 0" \
   "CLIENT_SECRET pinned"
-providers garmin; gsecret; gid; cap 500
-ok "garmin with its pin, id and cap"
+providers garmin; gsecret; gid; cap 500; gurls
+ok "garmin with all seven pins by number and cap"
+# D453: previous is present only while changing URLs. Both versions use one secret.
+pushpin() {
+  add "${4:-ingest.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_PUSH_$1, valueFrom: { secretKeyRef: { name: connect-garmin-push-$2, key: \"$3\" } } }"
+}
+receiver() { providers garmin; gsecret; gid; cap 1; gurls; pushpin SEGMENT segment 3; pushpin CIDRS cidrs 1; }
+push_types() { baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' "CONNECT_GARMIN_PUSH_TYPES=$1"; }
+drop ingest.yaml 'name: CONNECT_GARMIN_PUSH_TYPES,'
+bad "missing delivery types" "ingest.yaml env: CONNECT_GARMIN_PUSH_TYPES is missing"
+add api.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }'
+bad "api reads delivery types" "CONNECT_GARMIN_PUSH_TYPES is not in ticket-b.md's env table for api"
+push_types unknown,deregistrations,permissions
+bad "unknown delivery type" "CONNECT_GARMIN_PUSH_TYPES names an unknown route"
+push_types hrv,hrv,deregistrations,permissions
+bad "duplicate delivery type" "CONNECT_GARMIN_PUSH_TYPES names a route twice"
+for types in sleeps,permissions hrv,deregistrations; do
+  push_types "$types"
+  bad "data missing a link notice" "CONNECT_GARMIN_PUSH_TYPES requires both link notices"
+done
+receiver; push_types ''
+bad "active receiver without delivery types" "requires CONNECT_GARMIN_PUSH_TYPES"
+for kind in dailies activities; do
+  baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-17'
+  push_types "$kind,deregistrations,permissions"
+  bad "$kind before privacy publication" "CONNECT_GARMIN_PUSH_TYPES requires PRIVACY_POLICY_VERSION=2026-12-23 or later"
+done
+for version in 2026-12-23 2026-12-24; do
+  receiver
+  baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=$version"
+  push_types sleeps,hrv,deregistrations,permissions,dailies,activities
+  ok "all six delivery types at $version"
+done
+receiver
+ok "Garmin receiver, steady state"
+receiver; pushpin SEGMENT_PREVIOUS segment 2
+ok "Garmin receiver during rotation"
+for v in 3 4; do
+  receiver; pushpin SEGMENT_PREVIOUS segment "$v"
+  bad "invalid previous version" "SEGMENT_PREVIOUS must be lower"
+done
+receiver; pushpin SEGMENT_PREVIOUS cidrs 1
+bad "wrong previous secret" "SEGMENT_PREVIOUS reads secret"
+receiver; pushpin SEGMENT_PREVIOUS segment latest
+bad "previous at latest" "a version number, never latest"
+receiver; drop ingest.yaml 'name: CONNECT_GARMIN_PUSH_CIDRS,'
+bad "missing delivery ranges" "requires CONNECT_GARMIN_PUSH_CIDRS"
+pushpin CIDRS cidrs 1
+bad "ranges without segment" "requires CONNECT_GARMIN_PUSH_SEGMENT"
+pushpin SEGMENT segment 3; pushpin CIDRS cidrs 1
+bad "receiver without provider" "receiver requires garmin"
+pushpin SEGMENT segment 1 api.yaml
+bad "api reads segment" "api reads connect-garmin-push-segment"
+add ingest.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_PUSH_SEGMENT, value: "invalid" }'
+bad "plain segment" "CONNECT_GARMIN_PUSH_SEGMENT is not in"
 # P2-9: the templates' lists compare as config reads them (items stripped, empties dropped, sorted), so
 # a spaced fake is still the fake, spacing alone is no difference, and a spaced garmin is still garmin.
 edit api.yaml 'name: CONNECT_PROVIDERS,' '${CONNECT_PROVIDERS}' 'garmin, fake'
 edit ingest.yaml 'name: CONNECT_PROVIDERS,' '${CONNECT_PROVIDERS}' 'garmin, fake'
 bad "a spaced fake in the templates' providers" "api.yaml: CONNECT_PROVIDERS names fake" "equal in both"
-providers garmin; gsecret; gid; cap 500
+providers garmin; gsecret; gid; cap 500; gurls
 edit api.yaml 'name: CONNECT_PROVIDERS,' '${CONNECT_PROVIDERS}' ' garmin , '
 ok "api's providers differing from ingest's by spacing only"
 providers garmin
@@ -746,9 +880,17 @@ edit ingest.yaml 'name: CONNECT_MIN_POLICY_VERSION,' '${CONNECT_MIN_POLICY_VERSI
 bad "a later cutoff written into ingest's template" "ingest.yaml: CONNECT_MIN_POLICY_VERSION=2999-12-31 is after"
 edit ingest.yaml 'name: CONNECT_MIN_POLICY_VERSION,' '${CONNECT_MIN_POLICY_VERSION}' 2026-02-30
 bad "a malformed cutoff written into ingest's template" "ingest.yaml: CONNECT_MIN_POLICY_VERSION='2026-02-30': empty, or a YYYY-MM-DD calendar date"
-providers garmin; gsecret; gid ''; cap 500
-bad "an empty client id" "CONNECT_GARMIN_CLIENT_ID is empty"
-# The client secret: by number, from its secret, read by api alone; the id in api alone.
+# D456: change only the client id in an otherwise valid activation. Never echo the rejected value.
+providers garmin; gsecret; cap 500; gurls
+add api.yaml 'name: CONNECT_CALLBACK_BASE,' '- { name: CONNECT_GARMIN_CLIENT_ID, value: "synthetic-inline-id" }'
+bad "the client id as a plain value" "CONNECT_GARMIN_CLIENT_ID is not in ticket-b.md's env table for api" "synthetic-inline-id"
+providers garmin; gsecret; cap 500; gurls; gid api.yaml connect-garmin-client-id latest
+bad "the client id at latest" "CONNECT_GARMIN_CLIENT_ID pins connect-garmin-client-id at 'latest'"
+providers garmin; gsecret; cap 500; gurls; gid api.yaml connect-garmin-client-secret
+bad "the client id from another secret" "CONNECT_GARMIN_CLIENT_ID reads secret connect-garmin-client-secret, want connect-garmin-client-id"
+gid ingest.yaml
+bad "ingest with the client id pin" "CONNECT_GARMIN_CLIENT_ID from connect-garmin-client-id is not in ticket-b.md's secret table for ingest"
+# The client secret: by number, from its secret, read by api alone.
 gsecret api.yaml connect-garmin-client-secret latest
 bad "the client secret at latest" "pins connect-garmin-client-secret at 'latest'"
 gsecret api.yaml data-key
@@ -920,4 +1062,4 @@ bad "a placeholder outside the list" "placeholder(s) outside the fixed list: HOM
 add migrate.yaml 'name: LOG_LEVEL,' '- { name: PUSH_AUDIENCE, value: "${PUSH_AUDIENCE}" }'
 bad "migrate with an audience" "migrate is no push target"
 
-echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with its client-secret pin (api alone), id and a cap above 0, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"
+echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with seven pins (api alone) and a cap from 1 to 1000, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"

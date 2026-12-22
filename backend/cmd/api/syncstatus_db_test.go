@@ -14,6 +14,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -235,8 +236,9 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	s.t.Helper()
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
+	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
 	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
-		Version: 1, Payload: []byte(`{"n":1}`)}}, nil)
+		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
 	}
@@ -415,6 +417,9 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 	ctx := context.Background()
 	u := rg.user()
 	puid := rg.link(u, "fake", model.ConnectionConnected)
+	if _, err := rg.pool.Exec(ctx, `UPDATE connections SET permissions='{read_sleep}' WHERE user_id=$1`, u); err != nil {
+		t.Fatal(err)
+	}
 
 	st := rg.status(u)
 	rg.wantSources(st, "healthkit", "fake")
@@ -445,7 +450,7 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
+	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{Covers: fake.New("").Covers, InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
 		RecordID: d.recordID, MinPolicy: connPolicy, NightState: model.RecordFinal, Loc: time.UTC,
 		Sleep: []model.SleepSegment{{Start: start.Add(30 * time.Minute), End: start.Add(150 * time.Minute), Stage: model.SleepCore}}})
 	if err != nil || res.Outcome != store.DirectApplied || !slices.Equal(res.Days, []string{today}) {

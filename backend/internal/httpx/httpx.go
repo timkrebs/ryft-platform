@@ -403,7 +403,10 @@ func Instrument(log *slog.Logger, clients *ClientKeys, next http.Handler) http.H
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, f := logx.NewContext(r.Context())
 		f.RequestID = newRequestID()
-		if c := r.Header.Get(RequestIDHeader); clientRequestID.MatchString(c) {
+		// Even an unmatched, dark or rate-limited delivery can carry the secret path (D453).
+		if strings.HasPrefix(r.URL.Path, "/connect/garmin/") {
+			f.LogPath = "/connect/garmin/{segment}/{summary}"
+		} else if c := r.Header.Get(RequestIDHeader); clientRequestID.MatchString(c) {
 			f.ClientRequestID = c
 		}
 		f.Trace = traceID(r.Header)

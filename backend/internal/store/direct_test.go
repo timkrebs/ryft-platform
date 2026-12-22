@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -23,7 +24,7 @@ func inboxID(t *testing.T, pool *pgxpool.Pool, kind, rec string) int64 {
 }
 
 func nightRecord(user uuid.UUID, id int64, night time.Time, state string, stages ...string) DirectRecord {
-	r := DirectRecord{InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
+	r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
 	at := night
 	for _, st := range stages {
 		r.Sleep = append(r.Sleep, model.SleepSegment{Start: at, End: at.Add(2 * time.Hour), Stage: st})
@@ -278,8 +279,8 @@ func TestApplyDeregistrationRevokesAndDeletes(t *testing.T) {
 	if s, sl, src := directRows(t, pool, u); s+sl+src != 0 {
 		t.Fatal("direct data left")
 	}
-	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1`, u); n != 1 {
-		t.Fatalf("inbox rows %d, want the processed notice only", n)
+	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1`, u); n != 0 {
+		t.Fatalf("inbox rows %d, want none", n)
 	}
 	// The tokens stay for api's purge; a repeat does nothing.
 	if n := countRows(t, pool, `SELECT count(*) FROM connection_tokens WHERE user_id=$1`, u); n != 1 {
@@ -308,8 +309,12 @@ func TestApplyPermissions(t *testing.T) {
 		return s, reason
 	}
 	apply := func(rec string, missing bool) {
-		store1(t, st, item("permissions", rec, "p1", 1, `{"r":"`+rec+`"}`))
-		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, missing); err != nil || o != DirectApplied {
+		store1(t, st, item("permissions", rec, "p1", 0, `{"r":"`+rec+`"}`))
+		permissions := fake.New("").Required()
+		if missing {
+			permissions = []string{"read_hrv"}
+		}
+		if o, err := st.ApplyPermissions(ctx, inboxID(t, pool, "permissions", rec), 1, u, testProvider, policy, permissions, missing, nil); err != nil || o != DirectApplied {
 			t.Fatalf("%s %v", o, err)
 		}
 	}
@@ -322,7 +327,11 @@ func TestApplyPermissions(t *testing.T) {
 		t.Fatalf("after it is back: %s %v", s, r)
 	}
 	// needs_reauth for a failed refresh is not undone by a permissions notice.
-	if err := st.NeedsReauth(ctx, u, testProvider, "invalid_grant"); err != nil {
+	d := RefreshDue{UserID: u, Provider: testProvider}
+	if err := pool.QueryRow(ctx, `SELECT refresh_enc FROM connection_tokens WHERE user_id=$1`, u).Scan(&d.RefreshEnc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.NeedsReauth(ctx, d, "invalid_grant"); err != nil {
 		t.Fatal(err)
 	}
 	apply("c", false)
@@ -426,5 +435,158 @@ func TestUserSourcesShowOrigin(t *testing.T) {
 	}
 	if seen["Garmin Connect"] != "healthkit" || seen["ryft-direct-fake"] != "direct" {
 		t.Fatalf("origins %v", seen)
+	}
+}
+
+// A parsed notice belongs to the account and consent that admitted its inbox revision.
+func TestPermissionsAfterWithdrawalOrRelink(t *testing.T) {
+	for _, move := range []bool{false, true} {
+		st, pool := testStore(t)
+		ctx := t.Context()
+		u := newAccount(t, st)
+		connectAs(t, st, u, "one")
+		store1(t, st, item("permissions", "change", "one", 0, `{"permissions":[]}`))
+		id := inboxID(t, pool, "permissions", "change")
+		holder, want := u, DirectNoConsent
+		if move {
+			holder = newAccount(t, st)
+			connectAs(t, st, holder, "one")
+			want = DirectNotPending
+		} else {
+			if err := st.RevokeConsent(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := st.ApplyPermissions(ctx, id, 1, u, testProvider, policy, []string{}, true, nil); err != nil || got != want {
+			t.Fatalf("old notice: %s %v", got, err)
+		}
+		rows, err := st.Connections(ctx, holder)
+		if err != nil || len(rows) != 1 || rows[0].Status != model.ConnectionConnected || len(rows[0].Permissions) != 2 {
+			t.Fatal("old notice changed the current grant")
+		}
+	}
+}
+
+func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
+	for _, order := range []string{"old first", "new first"} {
+		t.Run(order, func(t *testing.T) {
+			st, pool := testStore(t)
+			ctx := t.Context()
+			u := newAccount(t, st)
+			connectAs(t, st, u, "one")
+			store1(t, st, item("permissions", "account", "one", 0, `{"permissions":[]}`))
+			oldID := inboxID(t, pool, "permissions", "account")
+			if _, err := st.Disconnect(ctx, u, testProvider, nil); err != nil {
+				t.Fatal(err)
+			}
+			ticket := callback(t, st, u, "one", 100)
+			// Leave room for a change after the exchange but before confirm.
+			exchange := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			if _, err := pool.Exec(ctx, `UPDATE connection_pending SET created_at=$2 WHERE user_id=$1`, u, exchange); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := confirm(st, u, ticket, 100); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.ApplyPermissions(ctx, oldID, 1, u, testProvider, policy, nil, true, nil); err != nil || got != DirectNotPending {
+				t.Fatal("an old inbox event survived disconnect")
+			}
+			check := func(at time.Time, status string, n int) {
+				t.Helper()
+				if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND permissions_at=$2 AND status=$3 AND cardinality(permissions)=$4`, u, at, status, n) != 1 {
+					t.Fatal("unexpected permission timestamp, status or list")
+				}
+			}
+			check(exchange, "connected", 2)
+			notice := func(version int64, payload string, missing bool, want DirectOutcome) {
+				t.Helper()
+				if got := store1(t, st, item("permissions", "account", "one", version, payload)); got != HookStored && got != HookUpdated {
+					t.Fatalf("notice intake: %s", got)
+				}
+				id := inboxID(t, pool, "permissions", "account")
+				row, err := st.InboxRow(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				perms := fake.New("").Required()
+				if missing {
+					perms = nil
+				}
+				apply := func() DirectOutcome {
+					t.Helper()
+					got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, perms, missing, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				if got := apply(); got != want || apply() != DirectNotPending {
+					t.Fatalf("notice got %s, want %s and a no-op replay", got, want)
+				}
+				if want == "stale" && countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='dropped' AND error='stale' AND payload IS NULL`, id) != 1 {
+					t.Fatal("stale payload was retained")
+				}
+			}
+			older := exchange.Unix() - 1
+			newer := exchange.Add(time.Second)
+			if order == "old first" {
+				notice(older, `{"v":1}`, true, "stale")
+				notice(exchange.Unix(), `{"v":2}`, true, "stale")
+				check(exchange, "connected", 2)
+			}
+			notice(newer.Unix(), `{"v":3}`, true, DirectApplied)
+			if order == "new first" {
+				if got := store1(t, st, item("permissions", "account", "one", older, `{"v":1}`)); got != HookStale {
+					t.Fatal("old notice replaced a newer revision")
+				}
+			}
+			notice(newer.Unix(), `{"v":4}`, false, "stale")
+			check(newer, "needs_reauth", 0)
+			// A zero version follows arrival order even after a versioned notice.
+			notice(0, `{"v":5}`, false, DirectApplied)
+			notice(0, `{"v":6}`, true, DirectApplied)
+			if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND status='needs_reauth' AND permissions_at>$2`, u, newer) != 1 {
+				t.Fatal("unversioned notices did not follow arrival order")
+			}
+		})
+	}
+}
+
+// A reconnect of the same provider account while the link is live: a notice between the exchange and the confirm is
+// newer than the exchange's list, so the confirm keeps it and its suspension (review of #463, A4).
+func TestConfirmKeepsNewerNoticeOfSameAccount(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "one")
+	exchange := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	if _, err := pool.Exec(ctx, `UPDATE connections SET permissions_at=$2 WHERE user_id=$1`, u, exchange.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ticket := callback(t, st, u, "one", 100)
+	if _, err := pool.Exec(ctx, `UPDATE connection_pending SET created_at=$2 WHERE user_id=$1`, u, exchange); err != nil {
+		t.Fatal(err)
+	}
+	newer := exchange.Add(time.Second)
+	if got := store1(t, st, item("permissions", "account", "one", newer.Unix(), `{"v":1}`)); got != HookStored {
+		t.Fatalf("notice intake: %s", got)
+	}
+	id := inboxID(t, pool, "permissions", "account")
+	row, err := st.InboxRow(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true, nil); err != nil || got != DirectApplied {
+		t.Fatalf("notice got %s, %v", got, err)
+	}
+	if _, err := confirm(st, u, ticket, 100); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND permissions_at=$2 AND status='needs_reauth'
+		AND status_reason='permissions' AND cardinality(permissions)=0`, u, newer) != 1 {
+		t.Fatal("the confirm overwrote a newer permissions notice of the same provider account")
 	}
 }

@@ -71,11 +71,11 @@ spec:
             - { name: APP_ATTEST_TOKEN_KEYS, valueFrom: { secretKeyRef: { name: app-attest-token-key, key: "1" } } }
             # Direct connections (D257, design §9): the providers served and Garmin's user cap from config.env
             # (CONNECT_PROVIDERS one line for api and ingest), the redirect URI's base (<base>/v1/connect/
-            # <provider>/callback). Phase 2 adds, in the PR that puts garmin into CONNECT_PROVIDERS, the client
-            # id and the client secret at the version Secret Manager gave it (by number; no version exists
-            # before, and a pin to a missing version keeps the revision from starting):
-            #   { name: CONNECT_GARMIN_CLIENT_ID, value: <the programme's id> }
-            #   { name: CONNECT_GARMIN_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: connect-garmin-client-secret, key: "<n>" } } }
+            # <provider>/callback). The activation PR sets CONNECT_GARMIN_USER_CAP to 1..1000.
+            # Only api pins the client id, client secret and five endpoint URLs (authorize, token,
+            # user id, permissions and registration) to numbered Secret Manager versions (D456).
+            # Omit all seven pins while off. When served, CONNECT_GARMIN_TOKEN_AUTH is optional
+            # in api.yaml. It defaults to basic and accepts form for body credentials.
             # The fake provider (CONNECT_FAKE*) is compose only: check_cloudrun.py refuses it in any template.
             # RYFT Plus (D378). Add both App Store IDs and the API-only key pin when the owner provisions them.
             - { name: PLUS_SANDBOX, value: "${PLUS_SANDBOX}" }
