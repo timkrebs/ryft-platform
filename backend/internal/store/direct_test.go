@@ -554,3 +554,39 @@ func TestPermissionNoticeOrderAcrossReconnect(t *testing.T) {
 		})
 	}
 }
+
+// A reconnect of the same provider account while the link is live: a notice between the exchange and the confirm is
+// newer than the exchange's list, so the confirm keeps it and its suspension (review of #463, A4).
+func TestConfirmKeepsNewerNoticeOfSameAccount(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "one")
+	exchange := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	if _, err := pool.Exec(ctx, `UPDATE connections SET permissions_at=$2 WHERE user_id=$1`, u, exchange.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ticket := callback(t, st, u, "one", 100)
+	if _, err := pool.Exec(ctx, `UPDATE connection_pending SET created_at=$2 WHERE user_id=$1`, u, exchange); err != nil {
+		t.Fatal(err)
+	}
+	newer := exchange.Add(time.Second)
+	if got := store1(t, st, item("permissions", "account", "one", newer.Unix(), `{"v":1}`)); got != HookStored {
+		t.Fatalf("notice intake: %s", got)
+	}
+	id := inboxID(t, pool, "permissions", "account")
+	row, err := st.InboxRow(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true); err != nil || got != DirectApplied {
+		t.Fatalf("notice got %s, %v", got, err)
+	}
+	if _, err := confirm(st, u, ticket, 100); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, pool, `SELECT count(*) FROM connections WHERE user_id=$1 AND permissions_at=$2 AND status='needs_reauth'
+		AND status_reason='permissions' AND cardinality(permissions)=0`, u, newer) != 1 {
+		t.Fatal("the confirm overwrote a newer permissions notice of the same provider account")
+	}
+}
