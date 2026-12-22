@@ -286,6 +286,11 @@ type ConfirmOut struct {
 	Relinked   bool    // another account lost the provider account (its days are queued, its event written)
 }
 
+// keepNewerPermissions is the confirm's condition (inside its ON CONFLICT) for keeping the stored permission list:
+// the same provider account stays linked and a notice stored a list newer than the exchange.
+const keepNewerPermissions = `(connections.provider_user_id = EXCLUDED.provider_user_id
+	AND connections.permissions_at IS NOT NULL AND connections.permissions_at > EXCLUDED.permissions_at)`
+
 // holderSQL finds, unlocked, the other account that holds a provider account live.
 const holderSQL = `SELECT user_id FROM connections WHERE provider=$1 AND provider_user_id=$2
 	AND status IN ('connected','needs_reauth') AND user_id <> $3`
@@ -457,10 +462,17 @@ func swap(ctx context.Context, tx pgx.Tx, in ConfirmIn, lockedOther uuid.UUID, p
 	if err != nil {
 		return fmt.Errorf("reseal: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, connected_at, status_at)
-		VALUES ($1,$2,$3,'connected',$4,$5,now(),now())
-		ON CONFLICT (user_id, provider) DO UPDATE SET provider_user_id=EXCLUDED.provider_user_id, status='connected', status_reason=NULL,
-		  permissions=EXCLUDED.permissions, policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
+	// The pending row dates the exchange. A notice between exchange and confirm can be newer: when the same provider
+	// account stays linked and its stored list is newer than the exchange, the list, its time and a permission
+	// suspension stay (review of #463, A4). A revoked or replaced link has no provider user id, so it never keeps.
+	if _, err := tx.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, connected_at, status_at, permissions_at)
+		SELECT $1,$2,$3,'connected',$4,$5,now(),now(),created_at FROM connection_pending WHERE user_id=$1 AND provider=$2
+		ON CONFLICT (user_id, provider) DO UPDATE SET provider_user_id=EXCLUDED.provider_user_id,
+		  status=CASE WHEN `+keepNewerPermissions+` AND connections.status_reason='permissions' THEN connections.status ELSE 'connected' END,
+		  status_reason=CASE WHEN `+keepNewerPermissions+` AND connections.status_reason='permissions' THEN connections.status_reason END,
+		  permissions=CASE WHEN `+keepNewerPermissions+` THEN connections.permissions ELSE EXCLUDED.permissions END,
+		  permissions_at=CASE WHEN `+keepNewerPermissions+` THEN connections.permissions_at ELSE EXCLUDED.permissions_at END,
+		  policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
 		  last_data_at = CASE WHEN connections.status = 'revoked' THEN NULL ELSE connections.last_data_at END`,
 		in.UserID, in.Provider, puid, nonNil(perms), in.PolicyVersion); err != nil {
 		return fmt.Errorf("write connection: %w", err)
@@ -543,7 +555,7 @@ func endConnection(ctx context.Context, tx pgx.Tx, user uuid.UUID, provider stri
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE connections SET status='revoked', status_reason='relinked', provider_user_id=NULL,
-			permissions='{}', status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
+			permissions='{}', permissions_at=NULL, status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
 			return nil, err
 		}
 	}
@@ -678,6 +690,34 @@ func (s *Store) UserDeregistrations(ctx context.Context, user uuid.UUID) ([]Dere
 	return pgx.CollectRows(rows, scanDereg)
 }
 
+// ClaimDeregistration takes the same lease as the tick for a disconnect's inline attempt.
+// A busy or backed-off row is still pending. Only a deleted row counts as finished.
+func (s *Store) ClaimDeregistration(ctx context.Context, id int64) (Dereg, error) {
+	rows, err := s.pool.Query(ctx, `UPDATE connection_deregistrations SET next_attempt_at=now()+interval '10 minutes'
+		WHERE id=$1 AND next_attempt_at<=now() RETURNING `+deregColumns, id)
+	if err != nil {
+		return Dereg{}, err
+	}
+	d, err := pgx.CollectOneRow(rows, scanDereg)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return d, err
+	}
+	if _, err := s.Deregistration(ctx, id); err != nil {
+		return Dereg{}, err
+	}
+	return Dereg{}, errors.New("deregistration not due")
+}
+
+// RotateDeregistration keeps the replacement credentials if the next DELETE has to be retried.
+func (s *Store) RotateDeregistration(ctx context.Context, d Dereg, access, refresh []byte) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE connection_deregistrations SET access_enc=$3,refresh_enc=$4
+		WHERE id=$1 AND refresh_enc=$2`, d.ID, d.RefreshEnc, access, refresh)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // ClaimDeregistrations takes up to limit due rows for one attempt each: a claim pushes next_attempt_at ten minutes
 // ahead, so two instances never call the provider for one row; RetryDeregistration sets the real backoff.
 func (s *Store) ClaimDeregistrations(ctx context.Context, limit int) ([]Dereg, error) {
@@ -801,15 +841,15 @@ func refreshConsentCurrent(ctx context.Context, q querier, user uuid.UUID, provi
 // RefreshResult tells the worker how to handle the credentials returned by the provider.
 type RefreshResult string
 
-// Only a token change under the admitting consent needs provider cleanup.
+// A token change or disconnect during the call needs provider cleanup.
 const (
 	RefreshSaved          RefreshResult = "saved"
-	RefreshTokensChanged  RefreshResult = "tokens_changed"
 	RefreshConsentChanged RefreshResult = "consent_changed"
+	RefreshTokensChanged  RefreshResult = "tokens_changed"
 )
 
-// SaveRefresh rechecks the claim's grant and compares the sealed refresh token before replacing credentials.
-// GrantConsent and RevokeConsent take lockApply before changing consent. Disconnect, replace and relink take
+// SaveRefresh replaces only the claimed credentials. Consent gates the provider call and health writes,
+// but changing it in flight must not strand a spent refresh token (D451). Disconnect, replace and relink take
 // the account apply lock(s) before token rows (confirm takes the provider cap lock first). This save needs only
 // one apply lock, then the token row, and never waits on the provider cap lock.
 func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (RefreshResult, error) {
@@ -822,7 +862,8 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 		if err != nil {
 			return err
 		}
-		if !current {
+		// Without a replacement refresh token there is no spent pair to preserve.
+		if !current && refreshEnc == nil {
 			result = RefreshConsentChanged
 			return nil
 		}
@@ -832,8 +873,12 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 		if err != nil {
 			return err
 		}
-		result = RefreshTokensChanged
-		if tag.RowsAffected() == 1 {
+		switch {
+		case tag.RowsAffected() == 0:
+			result = RefreshTokensChanged
+		case !current:
+			result = RefreshConsentChanged
+		default:
 			result = RefreshSaved
 		}
 		return nil
@@ -841,20 +886,28 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 	return result, err
 }
 
-// RefreshFailed records a transient failure: the attempt count and when to try again.
-func (s *Store) RefreshFailed(ctx context.Context, user uuid.UUID, provider, code string, attempts int, next time.Time) error {
+// RefreshFailed backs off only the grant that was claimed, as in SaveRefresh.
+func (s *Store) RefreshFailed(ctx context.Context, d RefreshDue, code string, attempts int, next time.Time) error {
 	_, err := s.pool.Exec(ctx, `UPDATE connection_tokens SET refresh_attempts=$3, last_error=$4, refresh_due_at=$5, updated_at=now()
-		WHERE user_id=$1 AND provider=$2`, user, provider, attempts, code, next)
+		WHERE user_id=$1 AND provider=$2 AND refresh_enc=$6`, d.UserID, d.Provider, attempts, code, next, d.RefreshEnc)
 	return err
 }
 
-// NeedsReauth marks a connected link needs_reauth / refresh_failed; its tokens stay. The refresh no longer picks
-// it up (it is not connected).
-func (s *Store) NeedsReauth(ctx context.Context, user uuid.UUID, provider, code string) error {
-	_, err := s.pool.Exec(ctx, `WITH c AS (UPDATE connections SET status='needs_reauth', status_reason='refresh_failed', status_at=now()
-		WHERE user_id=$1 AND provider=$2 AND status='connected' RETURNING 1)
-		UPDATE connection_tokens SET last_error=$3, refresh_due_at=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2`, user, provider, code)
-	return err
+// NeedsReauth stops refreshes of the refused grant. A delayed refusal must not disable
+// a replacement. A subsequent permissions notice cannot repair a refused refresh.
+func (s *Store) NeedsReauth(ctx context.Context, d RefreshDue, code string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, d.UserID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `WITH refused AS (
+			UPDATE connection_tokens SET last_error=$3, refresh_due_at=NULL, updated_at=now()
+			WHERE user_id=$1 AND provider=$2 AND refresh_enc=$4 RETURNING 1)
+			UPDATE connections SET status='needs_reauth', status_reason='refresh_failed', status_at=now()
+			WHERE user_id=$1 AND provider=$2 AND status IN ('connected','needs_reauth') AND EXISTS (SELECT FROM refused)`,
+			d.UserID, d.Provider, code, d.RefreshEnc)
+		return err
+	})
 }
 
 // ---- purges and gauges -------------------------------------------------------------------------------------------

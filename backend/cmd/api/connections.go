@@ -18,6 +18,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
@@ -48,7 +49,8 @@ type connectStore interface {
 	Disconnect(ctx context.Context, user uuid.UUID, provider string, emit func(tx pgx.Tx, user uuid.UUID, days []string) error) (store.DisconnectOut, error)
 	GetUser(ctx context.Context, id uuid.UUID) (model.User, *time.Location, error)
 
-	Deregistration(ctx context.Context, id int64) (store.Dereg, error)
+	ClaimDeregistration(ctx context.Context, id int64) (store.Dereg, error)
+	RotateDeregistration(ctx context.Context, d store.Dereg, access, refresh []byte) error
 	UserDeregistrations(ctx context.Context, user uuid.UUID) ([]store.Dereg, error)
 	ClaimDeregistrations(ctx context.Context, limit int) ([]store.Dereg, error)
 	HoldsLiveGrant(ctx context.Context, provider, puid string) (bool, error)
@@ -60,8 +62,8 @@ type connectStore interface {
 	ClaimRefreshes(ctx context.Context, limit int) ([]store.RefreshDue, error)
 	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, provider string, consentID int64) (bool, error)
 	SaveRefresh(ctx context.Context, d store.RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (store.RefreshResult, error)
-	RefreshFailed(ctx context.Context, user uuid.UUID, provider, code string, attempts int, next time.Time) error
-	NeedsReauth(ctx context.Context, user uuid.UUID, provider, code string) error
+	RefreshFailed(ctx context.Context, d store.RefreshDue, code string, attempts int, next time.Time) error
+	NeedsReauth(ctx context.Context, d store.RefreshDue, code string) error
 
 	PurgeConnect(ctx context.Context) (store.Purged, error)
 	ConnectionCounts(ctx context.Context) (map[string]map[string]int, error)
@@ -121,12 +123,16 @@ func newConnectAPI(st connectStore, reg *connect.Registry, cfg config.Connect, k
 	return c
 }
 
-// connectRegistry is the providers cfg serves: the fake in compose; a real provider needs its adapter, which is
-// phase 2's, so naming one without it stops the start.
+// connectRegistry builds the api adapters for the configured providers.
 func connectRegistry(cfg config.Connect) (*connect.Registry, error) {
 	var ps []connect.Provider
 	for _, name := range cfg.Providers {
 		switch name {
+		case "garmin":
+			cl := cfg.Clients[name]
+			ps = append(ps, garmin.New(garmin.Config{ClientID: cl.ID, ClientSecret: cl.Secret, TokenAuth: cl.TokenAuth,
+				AuthorizeURL: cl.AuthorizeURL, TokenURL: cl.TokenURL, UserIDURL: cl.UserIDURL,
+				PermissionsURL: cl.PermissionsURL, RegistrationURL: cl.RegistrationURL}))
 		case config.FakeName:
 			ps = append(ps, fake.New(cfg.FakePushSecret))
 		default:
@@ -674,7 +680,7 @@ func (c *connectAPI) attempt(ctx context.Context, ids []int64) bool {
 	defer cancel()
 	all := true
 	for _, id := range ids {
-		d, err := c.st.Deregistration(ctx, id)
+		d, err := c.st.ClaimDeregistration(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -729,6 +735,7 @@ func (c *connectAPI) endAccount(ctx context.Context, user uuid.UUID) *bool {
 // The outcomes of deregisterOne (ryft_connect_deregistrations_total).
 const (
 	depOK, depGone, depRetry, depGivenUp, depSkipped = "ok", "gone", "retry", "given_up", "skipped_live"
+	depInvalidGrant                                  = "invalid_grant"
 )
 
 // ended says whether an outcome means the provider's grant is ended: ended now, or already gone. A grant skipped
@@ -759,6 +766,9 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 		if err := c.st.RetryDeregistration(ctx, d.ID, code, c.now().Add(backoff(d.Attempts))); err != nil {
 			c.log.WarnContext(ctx, "connect deregistration", "provider", c.label(d.Provider), "err", err)
 		}
+		if code == depInvalidGrant {
+			return count(depInvalidGrant)
+		}
 		return count(depRetry)
 	}
 	held, err := c.st.HoldsLiveGrant(ctx, d.Provider, d.ProviderUserID)
@@ -786,11 +796,8 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 	g := connect.Grant{ProviderUserID: d.ProviderUserID, Access: access, Refresh: refresh}
 	err = prov.Deregister(pctx, g)
 	if errors.Is(err, connect.ErrInvalidGrant) && refresh != "" {
-		// The access token has expired: refresh in memory (the new tokens are not kept: the grant ends now). The
-		// refresh may rotate the token, and a call cut after that would read the next attempt's invalid_grant as "gone"
-		// while the grant lives. Where the step has the time (the tick), the refresh and the deregistration after it run
-		// past the step's cancel, on a context of their own (P2-24). The inline attempt (5 s in all, API.md) keeps its
-		// bound: its calls take a second or so, and a cut there is the same risk the first call already had.
+		// The access token expired. With enough time, finish rotation and deletion even if the
+		// tick ends meanwhile (P2-24). Inline calls keep their five-second deadline.
 		rctx, rcancel := pctx, func() {}
 		if c.roomForRefresh(ctx) {
 			rctx, rcancel = context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
@@ -798,8 +805,18 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 		defer rcancel()
 		var ng connect.Grant
 		if ng, err = prov.Refresh(rctx, refresh); err == nil {
+			// Save first in case DELETE fails, but never waste a usable access token
+			// just because the rotated pair could not be persisted (D451).
+			saved := c.saveDeregistrationRotation(ctx, d, ng)
 			ng.ProviderUserID = d.ProviderUserID
 			err = prov.Deregister(rctx, ng)
+			if !saved && err != nil && !errors.Is(err, connect.ErrGone) {
+				// One more chance to keep usable credentials for the retry. The same
+				// refresh_enc compare protects a newer pair even after an uncertain write.
+				if !c.saveDeregistrationRotation(ctx, d, ng) {
+					c.log.WarnContext(ctx, "connect deregistration rotation not saved", "provider", c.label(d.Provider))
+				}
+			}
 		}
 	}
 	// Once the provider has answered, the row is finished on a context of its own: a step cancelled meanwhile does
@@ -812,13 +829,30 @@ func (c *connectAPI) deregisterOne(ctx context.Context, d store.Dereg) string {
 			return fail("database")
 		}
 		return count(depOK)
-	case errors.Is(err, connect.ErrGone), errors.Is(err, connect.ErrInvalidGrant):
+	case errors.Is(err, connect.ErrInvalidGrant):
+		// A refused credential says nothing about whether registration ended.
+		return fail(depInvalidGrant)
+	case errors.Is(err, connect.ErrGone):
 		if ferr := c.st.FinishDeregistration(fctx, d.ID); ferr != nil {
 			return fail("database")
 		}
 		return count(depGone)
 	}
 	return fail("unreachable")
+}
+
+func (c *connectAPI) saveDeregistrationRotation(ctx context.Context, d store.Dereg, g connect.Grant) bool {
+	if g.Refresh == "" {
+		return true // the provider kept the existing refresh token
+	}
+	a, aerr := c.seal(g.Access, adAccess(d.Provider, d.UserID))
+	r, rerr := c.seal(g.Refresh, adRefresh(d.Provider, d.UserID))
+	if aerr != nil || rerr != nil || a == nil {
+		return false
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.persist)
+	defer cancel()
+	return c.st.RotateDeregistration(save, d, a, r) == nil
 }
 
 // ---- the tick ---------------------------------------------------------------------------------------------------
@@ -895,13 +929,13 @@ func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
 	prov, ok := c.reg.Get(d.Provider)
 	if !ok {
 		// Not served now: look again tomorrow.
-		_ = c.st.RefreshFailed(ctx, d.UserID, d.Provider, "provider_off", d.Attempts, c.now().Add(backoffMax))
+		_ = c.st.RefreshFailed(ctx, d, "provider_off", d.Attempts, c.now().Add(backoffMax))
 		return
 	}
 	refresh, err := c.open(d.RefreshEnc, adRefresh(d.Provider, d.UserID))
 	if err != nil {
 		c.log.ErrorContext(ctx, "connect refresh: tokens do not open (wrong DATA_ENCRYPTION_KEY?)", "provider", c.label(d.Provider))
-		_ = c.st.RefreshFailed(ctx, d.UserID, d.Provider, "undecryptable", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
+		_ = c.st.RefreshFailed(ctx, d, "undecryptable", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
@@ -915,24 +949,24 @@ func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
 	defer scancel()
 	switch {
 	case errors.Is(err, connect.ErrInvalidGrant):
-		if err := c.st.NeedsReauth(sctx, d.UserID, d.Provider, "invalid_grant"); err != nil {
+		if err := c.st.NeedsReauth(sctx, d, "invalid_grant"); err != nil {
 			c.log.WarnContext(ctx, "connect refresh", "provider", c.label(d.Provider), "err", err)
 		}
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "needs_reauth").Inc()
 		return
 	case err != nil:
-		_ = c.st.RefreshFailed(sctx, d.UserID, d.Provider, "unreachable", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
+		_ = c.st.RefreshFailed(sctx, d, "unreachable", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
 	access, err1 := c.seal(g.Access, adAccess(d.Provider, d.UserID))
 	newRefresh, err2 := c.seal(g.Refresh, adRefresh(d.Provider, d.UserID)) // nil keeps the stored one
 	if err1 != nil || err2 != nil || access == nil {
-		_ = c.st.RefreshFailed(sctx, d.UserID, d.Provider, "seal", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
+		_ = c.st.RefreshFailed(sctx, d, "seal", d.Attempts+1, c.now().Add(backoff(d.Attempts+1)))
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
-	// A rotated token may outlive the step. Persist it only under the claimed consent and token (D433, P2-25).
+	// SaveRefresh checks the grant under lock and preserves a spent token's replacement (D451).
 	result, err := c.st.SaveRefresh(sctx, d, access, newRefresh, g.AccessExpires, g.RefreshDue)
 	if err != nil {
 		c.log.ErrorContext(ctx, "connect refresh: the refreshed grant was not saved", "provider", c.label(d.Provider), "err", err)
@@ -940,7 +974,7 @@ func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
 		return
 	}
 	if result == store.RefreshConsentChanged {
-		return // the changed consent bars saving the credentials or queuing them for provider cleanup
+		return
 	}
 	if result == store.RefreshTokensChanged {
 		// A disconnect, a replace or a relink ran while the provider answered: the account's tokens are gone or are

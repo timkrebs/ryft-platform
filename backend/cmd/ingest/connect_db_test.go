@@ -3,18 +3,23 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/logx"
@@ -230,24 +235,26 @@ func TestGarminPushLatestGrantOnPostgres(t *testing.T) {
 	pool := testPool(t)
 	st := store.New(pool)
 	rg := newGarminHookRig(t)
+	srv := garminMux(t, rg, true, true)
 	rg.hook.st = st
 	user := uuid.New()
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, policy_version)
-		VALUES ($1,'garmin','puid-1','connected','2026-12-23')`, user); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
+		VALUES ($1,'garmin','synthetic-user','connected','{HEALTH_EXPORT}','2026-12-23')`, user); err != nil {
 		t.Fatal(err)
 	}
-	push := func(body string, want int) {
+	push := func(route, body string, status, want int) {
 		t.Helper()
-		w := rg.post("garmin", body, fake.Sign(fakeSecret, []byte(body)))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery(route, body))
 		var n int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM provider_inbox WHERE user_id=$1", user).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		if w.Code != 200 || n != want || len(rg.events) != want {
-			t.Fatalf("status %d, rows %d, events %d, want 200 and %d of each", w.Code, n, len(rg.events), want)
+		if w.Code != status || n != want || len(rg.events) != want {
+			t.Fatalf("status %d, rows %d, events %d, want %d and %d of each", w.Code, n, len(rg.events), status, want)
 		}
 	}
 	grant := func(version string) {
@@ -256,12 +263,134 @@ func TestGarminPushLatestGrantOnPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grant("2026-12-17")
-	push(goodPush, 0)
+	for _, version := range []string{"2026-12-08", "2026-12-17"} {
+		grant(version)
+		push("hrv", testDelivery, 404, 0)
+	}
 	grant("2026-12-23")
-	push(goodPush, 2)
-	push(goodPush, 2)
+	for range 2 {
+		push("hrv", testDelivery, 200, 1)
+	}
 	grant("2026-12-17")
-	push(strings.ReplaceAll(goodPush, "n-1", "n-2"), 2)
-	push(deregistrationPush, 3)
+	push("hrv", strings.Replace(testDelivery, "synthetic-record", "another", 1), 404, 1)
+	push("deregistrations", `{"deregistrations":[{"userId":"synthetic-user"}]}`, 200, 2)
+}
+
+// Deliver through the store so the tests exercise the inbox version and revision guards.
+func TestPermissionNoticeOrderAndErasure(t *testing.T) {
+	for _, provider := range []string{"fake", "garmin"} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reverse=%t", provider, reverse), func(t *testing.T) {
+				pool := testPool(t)
+				ctx := t.Context()
+				st := store.New(pool)
+				rg := newRig(t)
+				rg.hook.st = st
+				reg, err := pushRegistry(config.Connect{Providers: []string{provider}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rg.hook.reg = reg
+				user := uuid.New()
+				if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
+					VALUES ($1,$2,'one','connected','{}','2026-12-08')`, user, provider); err != nil {
+					t.Fatal(err)
+				}
+				deliver := func(item connect.PushItem) model.InboxReceivedEvent {
+					t.Helper()
+					var ev model.InboxReceivedEvent
+					outs, err := st.StoreInbox(ctx, provider, rg.hook.minPolicy, []store.HookItem{{Kind: item.Kind, RecordID: item.RecordID, ProviderUserID: item.ProviderUserID, Version: item.Version, Payload: item.Payload}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+					if err != nil || len(outs) != 1 || (outs[0] != store.HookStored && outs[0] != store.HookUpdated && outs[0] != store.HookStale) {
+						t.Fatalf("delivery: %v %v", outs, err)
+					}
+					return ev
+				}
+				consume := func(ev model.InboxReceivedEvent) {
+					t.Helper()
+					for range 2 {
+						if err := rg.hook.consume(ctx, ev); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				ps, _ := reg.Get(provider)
+				notice := func(version int, permissions []string) connect.PushItem {
+					t.Helper()
+					list, _ := json.Marshal(permissions)
+					if provider == "garmin" {
+						it, err := garmin.PermissionsItem(fmt.Appendf(nil, `{"userId":"one","summaryId":"item","changeTimeInSeconds":%d,"permissions":%s}`, version, list))
+						if err != nil {
+							t.Fatal(err)
+						}
+						return it
+					}
+					items, err := ps.SplitPush(fmt.Appendf(nil, `{"items":[{"kind":"permissions","record_id":"notice-%d","user":"one","version":%d,"permissions":%s}]}`, version, version, list))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return items[0]
+				}
+				older, newer := notice(1, ps.Required()), notice(2, []string{"z", "read_hrv", "z"})
+				if reverse {
+					older, newer = newer, older
+				}
+				consume(deliver(older))
+				ev := deliver(newer)
+				if reverse && ev.InboxID != 0 {
+					t.Fatal("old notice reopened the row")
+				}
+				if !reverse {
+					consume(ev)
+				}
+				var status, reason string
+				var list []string
+				if err := pool.QueryRow(ctx, `SELECT status,status_reason,permissions FROM connections WHERE user_id=$1`, user).Scan(&status, &reason, &list); err != nil || status != "needs_reauth" || reason != "permissions" || !slices.Equal(list, []string{"read_hrv", "z"}) {
+					t.Fatal("latest normalized permissions missing")
+				}
+				if provider == "fake" {
+					data, err := ps.SplitPush([]byte(goodPush))
+					if err != nil {
+						t.Fatal(err)
+					}
+					sleep, hrv := data[0], data[1]
+					sleep.ProviderUserID, hrv.ProviderUserID = "one", "one"
+					refused := deliver(sleep)
+					if reverse {
+						consume(deliver(hrv))
+					} else {
+						consume(refused)
+					}
+					var dropped bool
+					if err := pool.QueryRow(ctx, `SELECT state='dropped' AND error='not_shared' AND payload IS NULL FROM provider_inbox WHERE id=$1`, refused.InboxID).Scan(&dropped); err != nil || !dropped {
+						t.Fatal("unshared sleep not dropped")
+					}
+					consume(deliver(notice(3, ps.Required())))
+					consume(refused)
+					sleep.RecordID = "fresh"
+					consume(deliver(sleep))
+					var fresh, old int
+					if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE record_id='sleep:fresh'),count(*) FILTER(WHERE record_id<>'sleep:fresh') FROM sleep_segments WHERE user_id=$1`, user).Scan(&fresh, &old); err != nil || fresh != 1 || old != 0 {
+						t.Fatal("restoration must admit only new data")
+					}
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source,origin,vendor) VALUES ($1,'hrv_rmssd',now(),now(),50,'ms',$2,'direct',$3)`, user, connect.SourceName(provider), provider); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RevokeConsent(ctx, user); err != nil {
+					t.Fatal(err)
+				}
+				consume(deliver(connect.PushItem{Kind: connect.KindDeregistration, RecordID: "erase", ProviderUserID: "one", Payload: []byte("{}")}))
+				var clean bool
+				if err := pool.QueryRow(ctx, `SELECT status='revoked' AND provider_user_id IS NULL AND cardinality(permissions)=0 AND NOT EXISTS(SELECT FROM samples WHERE user_id=$1) AND NOT EXISTS(SELECT FROM sleep_segments WHERE user_id=$1) FROM connections WHERE user_id=$1`, user).Scan(&clean); err != nil || !clean {
+					t.Fatal("erasure incomplete")
+				}
+			})
+		}
+	}
 }

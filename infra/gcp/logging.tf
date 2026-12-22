@@ -30,6 +30,11 @@ locals {
         "httpRequest.requestUrl=~\"^https?://[^/]+/v1/connect/[a-z0-9]+/callback([?]|$)\"",
       ])
     }
+    # Drop Cloud Run and load balancer requests even for a refusal, a preview match or a 5xx.
+    "connect-garmin-push" = {
+      description = "Garmin delivery URLs contain a secret path segment (D453)"
+      query       = "httpRequest.requestUrl=~\"^https?://[^/]+/connect/garmin/\""
+    }
     "plus-unbind" = {
       description = "Request URLs for operator unbinds contain the App Store original transaction ID (D378)"
       query       = "httpRequest.requestUrl=~\"^https?://[^/]+/v1/admin/users/[^/?]+/plus/purchases/[^/?]+/unbind([?]|$)\""

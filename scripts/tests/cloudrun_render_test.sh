@@ -30,6 +30,7 @@ smokeuser=$(uid 77)  # the smoke account (D286)
 exempt="$(uid 1),$(uid 2)"
 providers=garmin
 gcap=250
+push_types=sleeps,hrv,deregistrations,permissions
 cutoff=2026-10-01  # the consent cutoff (D259), before $policy
 printf -v s '%32s' ''; sentry_key=${s// /a}
 sentry_dsn="https://$sentry_key@o123.ingest.de.sentry.io/456"
@@ -44,7 +45,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -164,6 +165,8 @@ has api.yaml "name: CONNECT_GARMIN_USER_CAP, value: \"$gcap\" }"
 has api.yaml 'name: CONNECT_CALLBACK_BASE, value: "https://api.ryftlab.de" }'
 if grep -q 'CONNECT_GARMIN_USER_CAP\|CONNECT_CALLBACK_BASE' "$out/ingest.yaml"; then fail "ingest.yaml has api's connection env"; fi
 # The consent cutoff (D259) in ingest only: api's start and confirm keep requiring the policy in force.
+has ingest.yaml "name: CONNECT_GARMIN_PUSH_TYPES, value: \"$push_types\" }"
+if grep -q 'CONNECT_GARMIN_PUSH_TYPES' "$out/api.yaml"; then fail "api.yaml has ingest's delivery types"; fi
 has ingest.yaml "name: CONNECT_MIN_POLICY_VERSION, value: \"$cutoff\" }"
 if grep -q 'CONNECT_MIN_POLICY_VERSION' "$out/api.yaml"; then fail "api.yaml has the consent cutoff: ingest only (D259)"; fi
 for f in api ingest scoring notify migrate; do

@@ -20,7 +20,7 @@ import (
 // provider record with its event in the same transaction, the consumer applies it, the tick keeps it.
 
 // MaxPendingPerUser is how many pending inbox rows an account may hold (review S5): a day's real traffic is a few
-// records, so more is a stuck consumer or a forged flood. Only verified deregistrations may enter a full inbox.
+// records, so more is a stuck consumer or a forged flood. Link maintenance notices can enter a full inbox.
 const MaxPendingPerUser = 500
 
 // Inbox retention (design 7.4).
@@ -29,6 +29,7 @@ const (
 	InboxExpireAfter    = 7 * 24 * time.Hour
 	InboxKeepDone       = 30 * 24 * time.Hour // processed and dropped: the dedupe window
 	InboxKeepFailed     = 7 * 24 * time.Hour
+	InboxKeepHeld       = InboxExpireAfter + InboxKeepFailed
 	// MaxInboxAttempts is how many deliveries a row gets before it is failed (the topology's 20).
 	MaxInboxAttempts = 20
 )
@@ -37,7 +38,8 @@ const (
 type HookItem struct {
 	Kind, RecordID, ProviderUserID string
 	Version                        int64
-	Payload                        []byte // the item's JSON
+	Payload                        []byte                      // the item's JSON
+	Covers                         func(string, []string) bool // required for Garmin data, checked under the link lock
 }
 
 // HookOutcome is what became of one item (ryft_connect_push_items_total).
@@ -50,6 +52,7 @@ const (
 	HookDuplicate   HookOutcome = "duplicate"
 	HookStale       HookOutcome = "stale"
 	HookUnknownUser HookOutcome = "unknown_user"
+	HookNotShared   HookOutcome = "not_shared"
 	HookNoConsent   HookOutcome = "no_consent"
 	HookCollision   HookOutcome = "id_collision"
 	HookOverCap     HookOutcome = "over_cap"
@@ -59,8 +62,9 @@ const (
 // StoreInbox is the hook's write. It resolves the items' provider users to accounts with a live link, drops the
 // health deliveries without a current naming grant at or above minPolicy (D259, D433), and in one transaction
 // inserts or updates one inbox row per item, with the inbox.received event of each new or changed row written by
-// emit in that transaction. A deregistration requires the live link and can be admitted without a grant. The outcomes line up with items. The conflict update is guarded by user_id (S1), by
-// the payload's digest (an identical re-push is a no-op) and by the version (a lower one is stale).
+// emit in that transaction. Link notices require the live link but no grant. The outcomes line up with items.
+// The conflict update is guarded by user_id (S1), by the payload's digest (an identical re-push is a no-op) and by
+// the version (a lower one is stale, except an undated permission notice).
 func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, items []HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) ([]HookOutcome, error) {
 	out := make([]HookOutcome, len(items))
@@ -74,9 +78,9 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Follow confirm's lock order: owner apply locks first, in UUID order, then the live link rows.
 		// The first read identifies whom to lock. The locked read below must still resolve to those same owners.
-		const lookupOwners = `SELECT provider_user_id, user_id FROM connections
+		const lookupOwners = ` FROM connections
 			WHERE provider=$1 AND provider_user_id = ANY($2) AND status IN ('connected','needs_reauth')`
-		rows, err := tx.Query(ctx, lookupOwners+` ORDER BY user_id`, provider, puids)
+		rows, err := tx.Query(ctx, `SELECT provider_user_id, user_id`+lookupOwners+` ORDER BY user_id`, provider, puids)
 		if err != nil {
 			return err
 		}
@@ -94,19 +98,22 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			return err
 		}
 		owner := map[string]uuid.UUID{}
+		shared := map[string][]string{}
 		consented := map[uuid.UUID]int64{} // the grant (consents.id) each qualifying account is admitted under (D320)
 		pending := map[uuid.UUID]int{}
 		if len(users) > 0 {
 			if err := tx.SendBatch(ctx, &locks).Close(); err != nil {
 				return err
 			}
-			rows, err = tx.Query(ctx, lookupOwners+` AND user_id = ANY($3) ORDER BY user_id FOR SHARE`, provider, puids, users)
+			rows, err = tx.Query(ctx, `SELECT provider_user_id, user_id, permissions`+lookupOwners+` AND user_id = ANY($3) ORDER BY user_id FOR SHARE`, provider, puids, users)
 			if err != nil {
 				return err
 			}
-			if _, err := pgx.ForEachRow(rows, []any{&puid, &uid}, func() error {
+			var permissions []string
+			if _, err := pgx.ForEachRow(rows, []any{&puid, &uid, &permissions}, func() error {
 				if candidates[puid] == uid {
 					owner[puid] = uid
+					shared[puid] = permissions
 				}
 				return nil
 			}); err != nil {
@@ -139,14 +146,18 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 		for i, it := range items {
 			u, ok := owner[it.ProviderUserID]
 			grant, granted := consented[u]
+			notice := connect.LinkNotice(provider, it.Kind)
 			switch {
 			case !ok:
 				out[i] = HookUnknownUser
 				continue
-			case !granted && it.Kind != connect.KindDeregistration:
+			case !granted && !notice:
 				out[i] = HookNoConsent
 				continue
-			case counted[u] >= MaxPendingPerUser && it.Kind != connect.KindDeregistration:
+			case provider == "garmin" && !notice && (it.Covers == nil || !it.Covers(it.Kind, shared[it.ProviderUserID])):
+				out[i] = HookNotShared
+				continue
+			case counted[u] >= MaxPendingPerUser && !notice:
 				out[i] = HookOverCap
 				continue
 			}
@@ -211,7 +222,7 @@ func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, 
 		  payload=EXCLUDED.payload, payload_sha256=EXCLUDED.payload_sha256, state='pending', received_at=EXCLUDED.received_at,
 		  processed_at=NULL, attempts=0, error=NULL, consent_id=EXCLUDED.consent_id
 		WHERE provider_inbox.user_id = EXCLUDED.user_id AND provider_inbox.payload_sha256 <> EXCLUDED.payload_sha256
-		  AND EXCLUDED.version >= provider_inbox.version
+		  AND (EXCLUDED.version >= provider_inbox.version OR (EXCLUDED.kind='permissions' AND EXCLUDED.version=0))
 		RETURNING id, revision, (xmax = 0)`, provider, it.Kind, it.RecordID, user, it.Version, string(it.Payload), sum[:], grant).
 		Scan(&id, &revision, &inserted)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -370,14 +381,18 @@ func (s *Store) ExpireInbox(ctx context.Context, limit int) (int64, error) {
 }
 
 // PurgeInbox deletes processed and dropped rows InboxKeepDone after they left pending, and failed rows
-// InboxKeepFailed after, at most limit of each; it returns how many of each state.
+// InboxKeepFailed after, and held rows InboxKeepHeld after receipt, at most limit of each; it returns how many of each state.
 func (s *Store) PurgeInbox(ctx context.Context, limit int) (map[string]int64, error) {
 	out := map[string]int64{}
-	for state, keep := range map[string]time.Duration{"processed": InboxKeepDone, "dropped": InboxKeepDone, "failed": InboxKeepFailed} {
+	for state, keep := range map[string]time.Duration{"processed": InboxKeepDone, "dropped": InboxKeepDone, "failed": InboxKeepFailed, "held": InboxKeepHeld} {
 		// The outer statement re-checks state and age: a row that was processed or re-pushed while it waited for a lock
 		// is not the row the sub-select chose (P2-27).
-		tag, err := s.pool.Exec(ctx, `DELETE FROM provider_inbox WHERE state=$1 AND processed_at < now() - $2::interval
-			AND id IN (SELECT id FROM provider_inbox WHERE state=$1 AND processed_at < now() - $2::interval LIMIT $3)`, state, fmt.Sprintf("%d seconds", int(keep.Seconds())), limit)
+		age := "processed_at"
+		if state == "held" {
+			age = "received_at"
+		}
+		tag, err := s.pool.Exec(ctx, `DELETE FROM provider_inbox WHERE state=$1 AND `+age+` < now() - $2::interval
+			AND id IN (SELECT id FROM provider_inbox WHERE state=$1 AND `+age+` < now() - $2::interval LIMIT $3)`, state, fmt.Sprintf("%d seconds", int(keep.Seconds())), limit)
 		if err != nil {
 			return out, err
 		}
@@ -386,21 +401,25 @@ func (s *Store) PurgeInbox(ctx context.Context, limit int) (map[string]int64, er
 	return out, nil
 }
 
-// InboxAges are the ages in seconds of the oldest pending and the oldest failed row (0 when none), and how many
+// InboxAges are the ages in seconds of the oldest pending, held and failed rows (0 when none), and how many
 // failed rows there are.
 type InboxAges struct {
-	Pending, Failed float64
-	FailedRows      int
+	Pending, Failed, Held float64
+	FailedRows            int
 }
 
 // InboxAges reads the inbox's ages for the tick's gauges.
 func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 	var a InboxAges
-	var p, f *float64
+	var p, f, h *float64
 	err := s.pool.QueryRow(ctx, `SELECT
 		(SELECT extract(epoch FROM now() - min(received_at)) FROM provider_inbox WHERE state='pending'),
 		(SELECT extract(epoch FROM now() - min(processed_at)) FROM provider_inbox WHERE state='failed'),
-		(SELECT count(*) FROM provider_inbox WHERE state='failed')`).Scan(&p, &f, &a.FailedRows)
+		(SELECT extract(epoch FROM now() - min(received_at)) FROM provider_inbox WHERE state='held'),
+		(SELECT count(*) FROM provider_inbox WHERE state='failed')`).Scan(&p, &f, &h, &a.FailedRows)
+	if h != nil {
+		a.Held = *h
+	}
 	if p != nil {
 		a.Pending = *p
 	}
@@ -408,4 +427,19 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 		a.Failed = *f
 	}
 	return a, err
+}
+
+// GarminShapes streams one account's retained items to the operator's in-memory replacement step.
+// The caller never receives an account identifier or a record key as a filename.
+func (s *Store) GarminShapes(ctx context.Context, user uuid.UUID, visit func(string, []byte) error) error {
+	rows, err := s.pool.Query(ctx, `SELECT kind,payload::text FROM provider_inbox
+		WHERE provider='garmin' AND user_id=$1 AND state IN ('held','pending','failed') AND payload IS NOT NULL
+		ORDER BY kind, id`, user)
+	if err != nil {
+		return err
+	}
+	var kind string
+	var raw []byte
+	_, err = pgx.ForEachRow(rows, []any{&kind, &raw}, func() error { return visit(kind, raw) })
+	return err
 }

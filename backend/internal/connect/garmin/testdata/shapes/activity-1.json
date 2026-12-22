@@ -1,0 +1,4 @@
+{
+  "userId":"synthetic-user", "summaryId":"synthetic-activity", "changeTimeInSeconds":7,
+  "startTimeInSeconds":1700000000, "durationInSeconds":3600, "activityType":"RUNNING"
+}

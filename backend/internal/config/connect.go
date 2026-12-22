@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -16,7 +17,8 @@ import (
 type Connect struct {
 	// Providers are the served providers (CONNECT_PROVIDERS, comma-separated ids, sorted, each once); empty serves
 	// none, which is production until phase 2. api and ingest must be given the same list (check_cloudrun.py).
-	Providers []string
+	Providers  []string
+	GarminPush GarminPush // ingest only (D453)
 	// Fake is CONNECT_FAKE=on: the fake provider may be served. Compose only; refused on Cloud Run.
 	Fake bool
 	// FakePushSecret signs and verifies the fake's pushes (CONNECT_FAKE_PUSH_SECRET, ingest and the smoke).
@@ -37,8 +39,13 @@ type Connect struct {
 	DataKey      string
 }
 
-// ConnectClient is a provider's OAuth client.
-type ConnectClient struct{ ID, Secret string }
+// ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's credentials
+// and five endpoints from numbered Secret Manager versions (D456).
+type ConnectClient struct {
+	ID, Secret                                                         string
+	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
+	TokenAuth                                                          string
+}
 
 // FakeName is the fake provider's id.
 const FakeName = "fake"
@@ -96,6 +103,9 @@ func LoadConnect(service string) (Connect, error) {
 	}
 	if service == "ingest" {
 		var err error
+		if c.GarminPush, err = loadGarminPush(); err != nil {
+			return c, err
+		}
 		if c.MinPolicyVersion, err = minPolicyVersion(os.Getenv("CONNECT_MIN_POLICY_VERSION"), os.Getenv("PRIVACY_POLICY_VERSION")); err != nil {
 			return c, err
 		}
@@ -122,13 +132,24 @@ func LoadConnect(service string) (Connect, error) {
 		if err != nil || n < 1 || n > 1_000_000 {
 			return c, fmt.Errorf("CONNECT_%s_USER_CAP must be a whole number from 1 (the provider's user cap), got %q", name, raw)
 		}
+		if p == "garmin" && n > 1000 {
+			return c, errors.New("CONNECT_GARMIN_USER_CAP must be at most 1000")
+		}
 		c.Caps[p] = n
 		if p == FakeName {
 			continue
 		}
 		cl := ConnectClient{ID: strings.TrimSpace(os.Getenv("CONNECT_" + name + "_CLIENT_ID")), Secret: os.Getenv("CONNECT_" + name + "_CLIENT_SECRET")}
+		if cl.Secret != strings.TrimSpace(cl.Secret) {
+			return c, fmt.Errorf("CONNECT_%s_CLIENT_SECRET from Secret Manager must not have surrounding whitespace", name)
+		}
 		if cl.ID == "" || cl.Secret == "" {
-			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET", p, name, name)
+			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET from pinned Secret Manager versions", p, name, name)
+		}
+		if p == "garmin" {
+			if err := cl.loadGarminSettings(); err != nil {
+				return c, err
+			}
 		}
 		c.Clients[p] = cl
 	}
@@ -169,4 +190,104 @@ func originHTTPSOrLocal(s string) error {
 		return fmt.Errorf("%q must be https (http only for localhost, 127.0.0.1 and [::1])", s)
 	}
 	return nil
+}
+
+func (cl *ConnectClient) loadGarminSettings() error {
+	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"AUTHORIZE", &cl.AuthorizeURL}, {"TOKEN", &cl.TokenURL}, {"USER_ID", &cl.UserIDURL},
+		{"PERMISSIONS", &cl.PermissionsURL}, {"REGISTRATION", &cl.RegistrationURL},
+	} {
+		key := "CONNECT_GARMIN_" + field.name + "_URL"
+		raw := strings.TrimSpace(os.Getenv(key))
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") ||
+			(u.Scheme != "https" && (cloud || u.Scheme != "http")) {
+			return errors.New(key)
+		}
+		*field.dest = raw
+	}
+	cl.TokenAuth = os.Getenv("CONNECT_GARMIN_TOKEN_AUTH")
+	switch cl.TokenAuth {
+	case "", "basic", "form":
+	default:
+		return errors.New("CONNECT_GARMIN_TOKEN_AUTH")
+	}
+	return nil
+}
+
+// GarminPush is the unsigned delivery gate. Empty Segment leaves the mux unchanged.
+type GarminPush struct {
+	Types             map[string]bool // Allowed route names, including link notices (D453).
+	Segment, Previous string
+	CIDRs             []netip.Prefix
+	MaxBytes          int64
+	CloudRun          bool
+}
+
+func loadGarminPush() (GarminPush, error) {
+	const (
+		types    = "CONNECT_GARMIN_PUSH_TYPES"
+		segment  = "CONNECT_GARMIN_PUSH_SEGMENT"
+		previous = "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS"
+		cidrs    = "CONNECT_GARMIN_PUSH_CIDRS"
+		limit    = "CONNECT_GARMIN_PUSH_MAX_BYTES"
+		// R9 keeps config a leaf. Ingest also caps its reader at connect.MaxPushBytes.
+		maxBytes = 4 << 20
+	)
+	g := GarminPush{Segment: os.Getenv(segment), Previous: os.Getenv(previous), MaxBytes: maxBytes, CloudRun: os.Getenv("K_SERVICE") != ""}
+	// Validate the list even while dark. Report only the variable name, as for the secret pins.
+	if list := strings.TrimSpace(os.Getenv(types)); list != "" {
+		g.Types = make(map[string]bool)
+		data := false
+		for name := range strings.SplitSeq(list, ",") {
+			name = strings.TrimSpace(name)
+			switch name {
+			case "sleeps", "hrv", "dailies", "activities":
+				data = true
+			case "deregistrations", "permissions":
+			default:
+				return GarminPush{}, errors.New(types)
+			}
+			if g.Types[name] {
+				return GarminPush{}, errors.New(types)
+			}
+			g.Types[name] = true
+		}
+		if data && (!g.Types["deregistrations"] || !g.Types["permissions"]) {
+			return GarminPush{}, errors.New(types)
+		}
+	}
+	raw := os.Getenv(cidrs)
+	if v := os.Getenv(limit); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 || n > maxBytes {
+			return GarminPush{}, errors.New(limit)
+		}
+		g.MaxBytes = n
+	}
+	if g.Segment == "" && g.Previous == "" && raw == "" {
+		return g, nil
+	}
+	valid := regexp.MustCompile("^[0-9a-f]{48}$")
+	if !valid.MatchString(g.Segment) {
+		return GarminPush{}, errors.New(segment)
+	}
+	if len(g.Types) == 0 {
+		return GarminPush{}, errors.New(types)
+	}
+	if g.Previous != "" && (!valid.MatchString(g.Previous) || g.Previous == g.Segment) {
+		return GarminPush{}, errors.New(previous)
+	}
+	for v := range strings.SplitSeq(raw, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(v))
+		if err != nil || p.Bits() == 0 || len(g.CIDRs) >= 40 {
+			return GarminPush{}, errors.New(cidrs)
+		}
+		g.CIDRs = append(g.CIDRs, p)
+	}
+	return g, nil
 }

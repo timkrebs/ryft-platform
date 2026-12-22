@@ -8,10 +8,14 @@ import (
 // env sets the variables of one case and clears the others this package reads.
 func connectEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
+	for _, k := range []string{"CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
+	for _, key := range garminURLs {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", "")
 	for k, v := range kv {
 		t.Setenv(k, v)
 	}
@@ -84,17 +88,76 @@ func TestLoadConnectRefusals(t *testing.T) {
 	}
 }
 
+var garminURLs = []string{"CONNECT_GARMIN_AUTHORIZE_URL", "CONNECT_GARMIN_TOKEN_URL", "CONNECT_GARMIN_USER_ID_URL", "CONNECT_GARMIN_PERMISSIONS_URL", "CONNECT_GARMIN_REGISTRATION_URL"}
+
 func TestLoadConnectRealProvider(t *testing.T) {
-	connectEnv(t, map[string]string{"K_SERVICE": "ryft-api", "CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "25",
-		"CONNECT_GARMIN_CLIENT_ID": "id", "CONNECT_GARMIN_CLIENT_SECRET": "secret", "CONNECT_CALLBACK_BASE": "https://api.ryftlab.de", "DATA_ENCRYPTION_KEY": "k"})
+	env := map[string]string{"K_SERVICE": "ryft-api", "CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1000",
+		"CONNECT_GARMIN_CLIENT_ID": "id", "CONNECT_GARMIN_CLIENT_SECRET": "secret", "CONNECT_CALLBACK_BASE": "https://api.ryftlab.de", "DATA_ENCRYPTION_KEY": "k"}
+	for _, k := range garminURLs {
+		env[k] = "https://provider.invalid/path"
+	}
+	connectEnv(t, env)
 	c, err := LoadConnect("api")
-	if err != nil || c.Caps["garmin"] != 25 || c.Clients["garmin"].ID != "id" {
-		t.Fatalf("%+v %v", c, err)
+	if err != nil || c.Caps["garmin"] != 1000 || c.Clients["garmin"].ID != "id" {
+		t.Fatal("valid settings refused")
+	}
+	reject := func(k, value string) {
+		t.Helper()
+		t.Setenv(k, value)
+		_, err := LoadConnect("api")
+		if err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "sensitive") {
+			t.Errorf("wrong refusal for %s", k)
+		} else if (strings.HasSuffix(k, "_URL") || k == "CONNECT_GARMIN_TOKEN_AUTH") && err.Error() != k {
+			t.Errorf("expected only the variable name for %s", k)
+		}
+		t.Setenv(k, env[k])
+	}
+	for _, k := range garminURLs {
+		for _, v := range []string{"", "relative", "//provider.invalid", "https:///sensitive", "https://provider.invalid/%sensitive", "https://sensitive@provider.invalid", "https://provider.invalid/#sensitive", "http://provider.invalid/sensitive", "ftp://provider.invalid"} {
+			reject(k, v)
+		}
+	}
+	reject("CONNECT_GARMIN_USER_CAP", "1001")
+	reject("CONNECT_GARMIN_CLIENT_ID", " ")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", "")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", " sensitive")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", "sensitive\n")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("CLOUD_RUN_JOB", "job")
+	reject(garminURLs[0], "http://provider.invalid/sensitive")
+	t.Setenv("CLOUD_RUN_JOB", "")
+	for _, mode := range []string{"", "basic", "form"} {
+		t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", mode)
+		if cfg, err := LoadConnect("api"); err != nil || cfg.Clients["garmin"].TokenAuth != mode {
+			t.Error("valid token authentication refused")
+		}
+	}
+	for _, mode := range []string{"sensitive", "Basic", " form "} {
+		reject("CONNECT_GARMIN_TOKEN_AUTH", mode)
+	}
+	t.Setenv(garminURLs[0], "http://provider.invalid/path")
+	if _, err := LoadConnect("api"); err != nil {
+		t.Fatal("compose URL refused")
 	}
 	// ingest needs none of the api's settings.
 	connectEnv(t, map[string]string{"K_SERVICE": "ryft-ingest", "CONNECT_PROVIDERS": "garmin"})
 	if c, err = LoadConnect("ingest"); err != nil || len(c.Providers) != 1 {
 		t.Fatalf("ingest: %+v %v", c, err)
+	}
+}
+
+func TestLoadConnectGarminCredentialErrors(t *testing.T) {
+	for _, missing := range []string{"CLIENT_ID", "CLIENT_SECRET"} {
+		connectEnv(t, map[string]string{
+			"CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1",
+			"CONNECT_CALLBACK_BASE": "https://api.invalid", "DATA_ENCRYPTION_KEY": "k",
+			"CONNECT_GARMIN_CLIENT_ID": "private-id", "CONNECT_GARMIN_CLIENT_SECRET": "private-secret",
+		})
+		t.Setenv("CONNECT_GARMIN_"+missing, "")
+		_, err := LoadConnect("api")
+		if err == nil || !strings.Contains(err.Error(), "Secret Manager") || strings.Contains(err.Error(), "private-") {
+			t.Errorf("missing %s should identify the secret source without exposing credentials", missing)
+		}
 	}
 }
 
@@ -140,5 +203,86 @@ func TestLoadConnectMinPolicyVersion(t *testing.T) {
 	connectEnv(t, map[string]string{"CONNECT_MIN_POLICY_VERSION": "garbage", "PRIVACY_POLICY_VERSION": "2026-10-26"})
 	if c, err := LoadConnect("api"); err != nil || c.MinPolicyVersion != "" {
 		t.Fatalf("api: %+v %v", c, err)
+	}
+}
+
+func TestGarminPushConfig(t *testing.T) {
+	const base = "CONNECT_GARMIN_PUSH_"
+	seg, prev := strings.Repeat("a", 48), strings.Repeat("b", 48)
+	const net = "192.0.2.0/24"
+	for i, tc := range []struct{ current, previous, cidrs, limit, bad string }{
+		{"", "", "", "", ""}, {seg, "", net, "", ""}, {seg, prev, net + ", 2001:db8::/32", "1", ""},
+		{seg, "", "", "", "CIDRS"}, {"", "", net, "", "SEGMENT"}, {"", prev, "", "", "SEGMENT"},
+		{seg, seg, net, "", "SEGMENT_PREVIOUS"}, {seg, prev + "a", net, "", "SEGMENT_PREVIOUS"},
+		{seg[1:], "", net, "", "SEGMENT"}, {strings.ToUpper(seg), "", net, "", "SEGMENT"}, {seg + " ", "", net, "", "SEGMENT"},
+		{seg, "", "::/0", "", "CIDRS"}, {seg, "", "0.0.0.0/0", "", "CIDRS"}, {seg, "", "bad", "", "CIDRS"},
+		{seg, "", net + ",", "", "CIDRS"}, {seg, "", strings.Repeat(net+",", 40) + net, "", "CIDRS"},
+		{seg, "", strings.Repeat(net+",", 39) + net, "4194304", ""},
+		{seg, "", net, "4194305", "MAX_BYTES"}, {seg, "", net, "0", "MAX_BYTES"}, {seg, "", net, "bad", "MAX_BYTES"},
+	} {
+		connectEnv(t, map[string]string{"CONNECT_PROVIDERS": "garmin", base + "TYPES": "deregistrations,permissions", base + "SEGMENT": tc.current, base + "SEGMENT_PREVIOUS": tc.previous, base + "CIDRS": tc.cidrs, base + "MAX_BYTES": tc.limit})
+		c, err := LoadConnect("ingest")
+		if tc.bad != "" {
+			if err == nil || err.Error() != base+tc.bad {
+				t.Errorf("case %d: missing or unsafe error", i)
+			}
+			continue
+		}
+		want := int64(4 << 20)
+		if tc.limit == "1" {
+			want = 1
+		}
+		if err != nil || c.GarminPush.Segment != tc.current || c.GarminPush.Previous != tc.previous || c.GarminPush.MaxBytes != want {
+			t.Errorf("case %d: wrong config", i)
+		}
+	}
+	connectEnv(t, map[string]string{base + "SEGMENT": "bad"})
+	if _, err := LoadConnect("api"); err != nil {
+		t.Fatal("api read receiver config")
+	}
+}
+
+func TestGarminPushTypes(t *testing.T) {
+	const key = "CONNECT_GARMIN_PUSH_TYPES"
+	const notices = "deregistrations,permissions"
+	for _, tc := range []struct {
+		types         string
+		active, valid bool
+	}{
+		{"", false, true}, {"", true, false}, {"  ", true, false},
+		{"permissions", true, true}, {"deregistrations", true, true},
+		{"sleeps,hrv," + notices, false, true},
+		{"sleeps,hrv,dailies,activities," + notices, true, true},
+		{"sleeps,permissions", true, false}, {"hrv,deregistrations", true, false},
+		{"dailies", false, false}, {"activities,permissions", false, false},
+		{"unknown," + notices, false, false}, {"daily," + notices, true, false},
+		{"hrv,hrv," + notices, true, false}, {notices + ",permissions", false, false},
+		{notices + ",", true, false}, {",permissions", false, false},
+	} {
+		connectEnv(t, map[string]string{key: tc.types})
+		if tc.active {
+			t.Setenv("CONNECT_GARMIN_PUSH_SEGMENT", strings.Repeat("a", 48))
+			t.Setenv("CONNECT_GARMIN_PUSH_CIDRS", "192.0.2.0/24")
+		}
+		c, err := LoadConnect("ingest")
+		if !tc.valid {
+			if err == nil || err.Error() != key {
+				t.Error("invalid delivery types accepted or unsafe error")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal("valid delivery types rejected")
+		}
+		if tc.types != "" {
+			if len(c.GarminPush.Types) != strings.Count(tc.types, ",")+1 {
+				t.Error("unexpected delivery type")
+			}
+			for name := range strings.SplitSeq(tc.types, ",") {
+				if !c.GarminPush.Types[name] {
+					t.Error("missing delivery type")
+				}
+			}
+		}
 	}
 }

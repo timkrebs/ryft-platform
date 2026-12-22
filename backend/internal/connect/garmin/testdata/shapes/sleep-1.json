@@ -1,0 +1,12 @@
+{
+  "userId":"synthetic-user", "summaryId":"synthetic-sleep", "changeTimeInSeconds":7,
+  "nightState":"FINAL",
+  "segments":[
+    {"startTimeInSeconds":1700000000,"durationInSeconds":60,"stage":"IN_BED"},
+    {"startTimeInSeconds":1700000060,"durationInSeconds":60,"stage":"ASLEEP"},
+    {"startTimeInSeconds":1700000120,"durationInSeconds":60,"stage":"LIGHT"},
+    {"startTimeInSeconds":1700000180,"durationInSeconds":60,"stage":"DEEP"},
+    {"startTimeInSeconds":1700000240,"durationInSeconds":60,"stage":"REM"},
+    {"startTimeInSeconds":1700000300,"durationInSeconds":60,"stage":"AWAKE"}
+  ]
+}

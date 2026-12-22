@@ -6417,6 +6417,7 @@ _Numbered after D248, which PR #228 (C2, draft) holds._
 
 ## D257 — Direct connections: OAuth in api, a push inbox in ingest, no token on the processing path, and a connection's data goes with it (2026-11-23; supersedes ARCHITECTURE "Why HealthKit and not the Garmin API" and "What to build next" item 6; amends D48, D69, D101, D218, D240, D242, D244)
 
+- **Amended by D456.** Pin `CONNECT_GARMIN_CLIENT_ID` to a numbered Secret Manager version in `deploy/run/api.yaml`.
 - **Context:**
   - A Garmin reaches RYFT only through Apple Health, and that path carries no HRV, respiration or SpO₂. HRV is 45 %
     of Recovery.
