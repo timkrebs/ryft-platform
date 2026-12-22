@@ -58,6 +58,9 @@ spec:
             # CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS to connect-garmin-push-segment version n-1.
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             - { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }
+            # D457 activation (RFT-111): the receiver's segment and Garmin's networks, by version number.
+            - { name: CONNECT_GARMIN_PUSH_SEGMENT, valueFrom: { secretKeyRef: { name: connect-garmin-push-segment, key: "1" } } }
+            - { name: CONNECT_GARMIN_PUSH_CIDRS, valueFrom: { secretKeyRef: { name: connect-garmin-push-cidrs, key: "2" } } }
             # The consent cutoff (D259), ingest only: empty means the policy in force; a date not after
             # PRIVACY_POLICY_VERSION keeps older health-processing consents' pushes (config.env says when to move it).
             - { name: CONNECT_MIN_POLICY_VERSION, value: "${CONNECT_MIN_POLICY_VERSION}" }
