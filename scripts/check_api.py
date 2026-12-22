@@ -541,6 +541,10 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey":
     status, _, err = raw("POST", "/v1/sync", jbody(tiny), base=INGEST, key=KEY_D)
     check(status == 403 and err.get("code") == "consent_required", f"sync after withdrawing: {status} {err}")
     check(get("/v1/me", key=KEY_D)["consent"] is None, "no consent after withdrawing")
+    if POLICY >= "2026-12-23":
+        # D442: from this policy a withdrawal erases the health data before it answers 204 (a failure would be retried
+        # by the tick, so a flake here is a real finding): the app's source list, read from the stored data, is empty.
+        check(get("/v1/me", key=KEY_D)["sources"] == [], "the withdrawal erased the health data (User.sources is empty)")
     if ADMIN:
         status, _, inv = raw("POST", "/v1/admin/invites", jbody({"note": "check_api", "max_uses": 1}), key=ADMIN)
         check(status == 201 and inv["code"].startswith("RYFT-") and len(inv["code"]) == 14, f"create invite: {status} {inv}")

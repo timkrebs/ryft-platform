@@ -97,6 +97,9 @@ func TestEngineLearnsSleepBase(t *testing.T) {
 	if _, err := st.UpdateUser(ctx, manual, model.UserPatch{TZ: ptrTo("UTC"), SleepBaseMin: ptrTo(450)}, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.GrantConsent(ctx, manual, "test", nil); err != nil { // the estimate is stored only under a grant
+		t.Fatal(err)
+	}
 	strain, recovery, asleep := 5.0, 80, 500
 	for _, id := range []uuid.UUID{auto, manual} {
 		for k := 0; k < 20; k++ {
@@ -133,6 +136,30 @@ func TestEngineLearnsSleepBase(t *testing.T) {
 	if out, _ := engine.LearnBaseline(ctx, auto, "2026-10-21"); out != LearnInsufficient {
 		// The rescore replaced the 7 fabricated nights with real (empty) ones: 13 nights left.
 		t.Fatalf("after the rescore: %s", out)
+	}
+}
+
+// With the consent gate on, an account without a current grant (a withdrawal after the caller admitted it) stores no
+// learned sleep need, however many nights it has.
+func TestEngineLearnsNothingWithoutAGrant(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := context.Background()
+	strain, recovery, asleep := 5.0, 80, 500
+	for k := 0; k < 20; k++ {
+		day := time.Date(2026, 10, 2+k, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		row := model.DailyScore{Day: day, Strain: &strain, Recovery: &recovery, SleepActualMin: &asleep}
+		if _, err := st.UpsertDailyScore(ctx, user, store.ScoreRow{DailyScore: row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := engine.LearnBaseline(ctx, user, "2026-10-21"); err != nil || out != LearnInsufficient {
+		t.Fatalf("without a grant: %s %v, want insufficient", out, err)
+	}
+	if u, _, _ := st.GetUser(ctx, user); u.SleepBaseLearnedMin != nil || u.SleepBaseLearnedAt != nil || u.SleepBaseSource == model.BaseLearned {
+		t.Fatalf("a learned sleep need was stored without a grant: %+v", u)
 	}
 }
 

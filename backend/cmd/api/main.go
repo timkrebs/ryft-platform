@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
@@ -204,17 +205,18 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	pool := d.Pool
 	list := loadWaitlist(st, os.Getenv, log)
 	tick, err := d.Tick(tickSteps{ // the metrics push is the tick's final step (app)
-		waitlist:  list,
-		ping:      func(ctx context.Context) error { return db.Ping(ctx, pool, "api") },
-		sweep:     ob.Sweep,
-		reconcile: acct.reconcile,
-		settings:  guard.Refresh,
-		purge:     func(ctx context.Context) error { return purgeInviteEmails(ctx, st, log) },
-		attest:    func(ctx context.Context) error { return purgeAppAttest(ctx, st, log) },
-		n2r:       h.refreshN2R,
-		coaching:  h.refreshCoaching,
-		wearables: h.processWearables,
-		ageSweep:  st.SweepRyftAgeWeeks,
+		waitlist:      list,
+		ping:          func(ctx context.Context) error { return db.Ping(ctx, pool, "api") },
+		sweep:         ob.Sweep,
+		reconcile:     acct.reconcile,
+		settings:      guard.Refresh,
+		purge:         func(ctx context.Context) error { return purgeInviteEmails(ctx, st, log) },
+		attest:        func(ctx context.Context) error { return purgeAppAttest(ctx, st, log) },
+		healthErasure: h.runDueErasures,
+		n2r:           h.refreshN2R,
+		coaching:      h.refreshCoaching,
+		wearables:     h.processWearables,
+		ageSweep:      st.SweepRyftAgeWeeks,
 		recognitionSpend: func(ctx context.Context) error {
 			return checkMealPhotoSpend(ctx, st.RecognitionMonthlySpend, log, h.photoConfig.MonthlyCeilingMicroUSD, time.Now())
 		},
@@ -466,6 +468,9 @@ type publisher interface {
 }
 
 type handler struct {
+	// inlineErasure lets one request at a time run the erasure after a withdrawal on this instance (D442, eraseInline).
+	inlineErasure sync.Mutex
+
 	photoConfig                       aigateway.Config
 	photoGateway                      *aigateway.Gateway
 	photoLimit, unsupportedPhotoLimit int

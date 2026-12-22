@@ -36,6 +36,7 @@ type tickSteps struct {
 	recognitionCleanup func(context.Context) error
 	recognitionSpend   func(context.Context) error
 	hydrationCleanup   func(context.Context) error
+	healthErasure      func(context.Context) error // D442: erasure of health data after a withdrawal, the retry of what failed inline
 	n2r                func(context.Context) error // bounded morning nutrition calibration (D268)
 	plus               []eventbus.Tick
 	connect            []eventbus.Tick // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
@@ -58,6 +59,17 @@ func (s tickSteps) ticks() []eventbus.Tick {
 		{Name: "invite settings", Run: func(ctx context.Context) error { s.settings(ctx); return nil }},
 		{Name: "invite email purge", Run: s.purge},
 		{Name: "app attest purge", Run: s.attest},
+	}
+	// D442: right after the database steps and before every optional, provider and Plus step, so the slow provider
+	// calls at the end of the tick cannot starve a pending erasure. It takes at most tickErasureBudget (25 s, like a
+	// provider step) and five accounts, and nothing when none waits (two cheap queries), so it does not starve the
+	// steps behind it either.
+	if s.healthErasure != nil {
+		steps = append(steps, eventbus.Tick{Name: "health data erasure", Run: func(ctx context.Context) error {
+			sctx, cancel := context.WithTimeout(ctx, tickErasureBudget)
+			defer cancel()
+			return s.healthErasure(sctx)
+		}})
 	}
 	if s.waitlist != nil {
 		steps = append(steps, eventbus.Tick{Name: "waitlist purge", Run: s.waitlist.purge})
