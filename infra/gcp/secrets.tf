@@ -39,6 +39,13 @@ locals {
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]
     # Production release marker (D418). The owner adds its only version at cutover.
     "plus-sandbox-cutover" = ["ryft-deployer"]
+    # The waitlist's Microsoft Graph mail credentials (D450, docs/WAITLIST-DEPLOY.md step 1), read by api
+    # alone as WAITLIST_TENANT_ID, WAITLIST_CLIENT_ID, WAITLIST_CLIENT_SECRET and WAITLIST_SENDER_OBJECT_ID.
+    # Containers only. The owner adds each version; deploy/run/api.yaml pins them in a separate PR.
+    "waitlist-tenant-id"        = ["ryft-api"]
+    "waitlist-client-id"        = ["ryft-api"]
+    "waitlist-client-secret"    = ["ryft-api"]
+    "waitlist-sender-object-id" = ["ryft-api"]
   }
 
   # Retired secrets, on their way out (docs/OPERATIONS.md -> GCP, step 11.6). prevent_destroy on
