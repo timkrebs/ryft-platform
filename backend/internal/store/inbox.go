@@ -117,7 +117,10 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			if rows, err = tx.Query(ctx, `SELECT t.u, c.id FROM unnest($1::uuid[]) AS t(u)
 				JOIN LATERAL (SELECT id, policy_version FROM consents
 				  WHERE user_id = t.u AND kind='health_processing' AND revoked_at IS NULL
-				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2 AND c.policy_version = ANY($3::text[])`, users, minPolicy, model.DirectConnectionPolicyVersions()); err != nil {
+				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2 AND (
+					($3::text <> 'garmin' AND c.policy_version = ANY($4::text[])) OR
+					($3::text = 'garmin' AND c.policy_version = ANY($5::text[])))`,
+				users, minPolicy, provider, model.DirectConnectionPolicyVersions(), model.GarminConnectionPolicyVersions()); err != nil {
 				return err
 			}
 			var grant int64

@@ -58,7 +58,7 @@ type connectStore interface {
 	OldestDeregistration(ctx context.Context) (time.Duration, error)
 
 	ClaimRefreshes(ctx context.Context, limit int) ([]store.RefreshDue, error)
-	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error)
+	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, provider string, consentID int64) (bool, error)
 	SaveRefresh(ctx context.Context, d store.RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (store.RefreshResult, error)
 	RefreshFailed(ctx context.Context, user uuid.UUID, provider, code string, attempts int, next time.Time) error
 	NeedsReauth(ctx context.Context, user uuid.UUID, provider, code string) error
@@ -184,7 +184,7 @@ func (c *connectAPI) open(enc []byte, ads ...[]byte) (string, error) {
 // has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
 func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID) (connect.Provider, bool, error) {
 	p, ok := c.reg.Get(provider)
-	if !ok || !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !ok || !model.NamesConnection(provider, c.beta.PrivacyPolicyVersion) {
 		return nil, false, nil
 	}
 	if provider == config.FakeName {
@@ -852,7 +852,7 @@ func (c *connectAPI) within(budget *time.Duration, step func(context.Context) er
 // refreshStep refreshes up to 20 due connections, oldest first. A refusal of the grant makes the link needs_reauth
 // (tokens kept); a transient failure backs off. Processing a push never waits for this.
 func (c *connectAPI) refreshStep(ctx context.Context) error {
-	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !model.NamesAnyConnection(c.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	due, err := c.st.ClaimRefreshes(ctx, refreshBatch)
@@ -880,10 +880,10 @@ func (c *connectAPI) roomForRefresh(ctx context.Context) bool {
 }
 
 func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
-	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !model.NamesConnection(d.Provider, c.beta.PrivacyPolicyVersion) {
 		return
 	}
-	current, err := c.st.RefreshConsentCurrent(ctx, d.UserID, d.ConsentID)
+	current, err := c.st.RefreshConsentCurrent(ctx, d.UserID, d.Provider, d.ConsentID)
 	if err != nil {
 		c.log.WarnContext(ctx, "connect refresh consent check failed", "provider", c.label(d.Provider))
 		metrics.ConnectRefreshes.WithLabelValues(c.label(d.Provider), "error").Inc()

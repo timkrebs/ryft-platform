@@ -864,3 +864,66 @@ func TestConfirmLocksRowsInUserIDOrder(t *testing.T) {
 		t.Fatalf("the holder was not relinked: %+v", rows)
 	}
 }
+
+func TestProviderConsentForRefreshAndInbox(t *testing.T) {
+	for _, tc := range []struct {
+		provider, version string
+		allowed           bool
+	}{
+		{"garmin", "2026-12-23", true},
+		{"garmin", "2026-12-08", false},
+		{"garmin", "2026-12-17", false},
+		{"fake", "2026-12-23", false},
+		{"fake", "2026-12-08", true},
+	} {
+		t.Run(tc.provider+"/"+tc.version, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool := testStore(t)
+			user := newAccount(t, st)
+			if err := st.GrantConsent(ctx, user, tc.version, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,policy_version)
+				VALUES ($1,$2,'p1','connected',$3)`, user, tc.provider, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connection_tokens (user_id,provider,access_enc,refresh_enc,refresh_due_at)
+				VALUES ($1,$2,'a','r',now())`, user, tc.provider); err != nil {
+				t.Fatal(err)
+			}
+			grant, err := currentConsent(ctx, pool, user)
+			if err != nil || grant == nil {
+				t.Fatalf("missing grant: %v", err)
+			}
+			due, err := st.ClaimRefreshes(ctx, 10)
+			if err != nil || len(due) > 1 || (len(due) == 1) != tc.allowed || (len(due) == 1 && due[0].ConsentID != grant.ID) {
+				t.Fatalf("claimed %d refreshes: %v", len(due), err)
+			}
+			if ok, err := st.RefreshConsentCurrent(ctx, user, tc.provider, grant.ID); err != nil || ok != tc.allowed {
+				t.Fatalf("refresh recheck = %v: %v", ok, err)
+			}
+			const cutoff = "2026-12-01"
+			got, err := st.StoreInbox(ctx, tc.provider, cutoff, []HookItem{item("sleep", "n1", "p1", 1, "{}")}, nil)
+			want, apply := HookStored, DirectApplied
+			if !tc.allowed {
+				want, apply = HookNoConsent, DirectNoConsent
+			}
+			if err != nil || len(got) != 1 || got[0] != want {
+				t.Fatalf("store = %v, want %s: %v", got, want, err)
+			}
+			if !tc.allowed {
+				// Model an already queued delivery so the transaction must reject it independently.
+				if _, err := pool.Exec(ctx, `INSERT INTO provider_inbox (user_id,provider,kind,record_id,payload,payload_sha256,consent_id)
+					VALUES ($1,$2,'sleep','n1','{}',sha256('{}'::bytea),$3)`, user, tc.provider, grant.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := inboxID(t, pool, "sleep", "n1")
+			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
+			r.Provider, r.MinPolicy = tc.provider, cutoff
+			if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != apply {
+				t.Fatalf("apply = %s, want %s: %v", res.Outcome, apply, err)
+			}
+		})
+	}
+}

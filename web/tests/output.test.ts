@@ -383,6 +383,7 @@ describe.skipIf(!built)('built site', () => {
     'privacy',
     'privacy/2026-12-08',
     'privacy/2026-12-17',
+    'privacy/2026-12-23',
     'terms',
     'terms/2026-11-26',
     'impressum',
@@ -416,8 +417,16 @@ describe.skipIf(!built)('built site', () => {
           (path === 'about' ? 'about-de' : path === 'beta' ? 'direction-de' : 'en') +
           '.png"',
       );
-      // The language link in the navigation: EN on the German page, DE on the English one once published.
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>EN</a>`));
+      // A German draft links to the English alias while the matching English version is also a draft.
+      const englishDraft =
+        english.startsWith('privacy/') && frontOf(`content/legal/en/${english}.mdx`).status === 'draft';
+      const target = englishDraft ? 'privacy' : english;
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${target}"[^>]*>EN</a>`));
+      if (englishDraft) {
+        expect(en, path).toMatch(/<meta name="robots" content="noindex/);
+        expect(en, path).toContain('id="dd-draft-label"');
+        expect(en, path).not.toContain('the app asks for your consent to this version');
+      }
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>DE</a>`);
       if (published) expect(en, path).toMatch(back);
       else expect(en, path).not.toMatch(/>DE<\/a>/);

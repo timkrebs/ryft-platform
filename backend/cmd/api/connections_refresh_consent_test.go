@@ -131,7 +131,7 @@ type refusedRefreshConsent struct {
 	err error
 }
 
-func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, int64) (bool, error) {
+func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
 	return false, s.err
 }
 
@@ -145,6 +145,7 @@ func TestRefreshConsentRefusalBeforeOpeningTokens(t *testing.T) {
 		name, serving string
 		err           error
 	}{
+		{"only Garmin named", "2026-12-23", nil},
 		{"serving policy changed", "2026-12-17", nil},
 		{"account grant changed", "2026-12-08", nil},
 		{"consent lookup failed", "2026-12-08", errors.New("private database detail")},

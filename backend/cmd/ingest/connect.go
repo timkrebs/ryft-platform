@@ -190,7 +190,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind = pushKind(items)
-	named := model.NamesDirectConnections(c.beta.PrivacyPolicyVersion)
+	named := model.NamesConnection(name, c.beta.PrivacyPolicyVersion)
 	badDeregistration := false
 	var hook []store.HookItem
 	for _, it := range items {
@@ -344,7 +344,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	}
 	// Consent, whatever CONSENT_ENFORCE says: health data from a source the user never agreed to is not stored
 	// (D257, GDPR Art. 9). Consent to the cutoff version or a later one counts, a withdrawn one never does (D259).
-	if row.Kind != connect.KindDeregistration && !c.consented(user) {
+	if row.Kind != connect.KindDeregistration && !c.consented(row.Provider, user) {
 		return c.finish(ctx, row, "dropped", "no_consent")
 	}
 	ps, ok := c.reg.Get(row.Provider)
@@ -443,11 +443,11 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 	return out
 }
 
-// Both the serving policy and the latest unrevoked grant must name direct connections.
+// Both the serving policy and the latest unrevoked grant must name this provider.
 // The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
-func (c *connectHook) consented(u model.User) bool {
-	return model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
-		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= c.minPolicy
+func (c *connectHook) consented(provider string, u model.User) bool {
+	return model.NamesConnection(provider, c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
+		model.NamesConnection(provider, u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= c.minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and

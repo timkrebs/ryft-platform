@@ -96,11 +96,24 @@ describe('legal content', () => {
       version: '2026-12-08',
       status: 'published',
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
       version: published.version,
       status: 'draft',
       effective: null,
     });
+  });
+
+  it.each(locales)('keeps the Garmin connection in the unpublished %s draft', async (locale) => {
+    const version = '2026-12-23';
+    const { data } = await loadLegal(locale, 'privacy', version);
+    if (locale === 'de') expect((await loadLegal(locale, 'privacy')).data).toEqual(data);
+    expect(data).toMatchObject({ version, status: 'draft', effective: null });
+    const { content } = read(locale, `privacy/${version}.mdx`);
+    const direct = content.split('## 4. ')[1].split('## 4b.')[0];
+    expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
+    expect(direct).toMatch(/train, evaluate or improve|trainieren, zu bewerten oder zu verbessern/);
+    expect(content).not.toContain('Suunto');
+    expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
   });
 
   it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {

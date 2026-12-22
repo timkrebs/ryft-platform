@@ -17,6 +17,7 @@ func TestNamesProfileBody(t *testing.T) {
 		"2026-12-01":  true,
 		"2026-12-08":  true,
 		"2026-12-17":  true,
+		"2026-12-23":  true,
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -29,7 +30,7 @@ func TestNamesProfileBody(t *testing.T) {
 	}
 }
 
-// Pin the published grants independently of the narrowed draft. Every listed version
+// Pin the published grants independently of the Garmin draft. Every listed version
 // must have an English privacy page, including drafts.
 func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
@@ -47,6 +48,8 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
+		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", true, NamesGarminConnection},
+		{"public meal photo", mealPhotoPublicPolicyVersions, "", false, NamesMealPhotoPublic},
 		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
@@ -58,7 +61,7 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 			func(v string) bool { _, listed := mealPhotoAIPolicies[v]; return listed }},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
-			if got := policy.names("2026-12-17"); got != policy.draft {
+			if got := policy.names("2026-12-23"); got != policy.draft {
 				t.Errorf("draft naming = %t, want %t", got, policy.draft)
 			}
 			for _, v := range strings.Fields(policy.versions) {
@@ -109,7 +112,7 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 			if !slices.Equal(tc.listed, want) {
 				t.Errorf("listed %v, want %v", tc.listed, want)
 			}
-			for _, version := range []string{"2026-12-17", "2027-01-01", ""} {
+			for _, version := range []string{"2026-12-17", "2026-12-23", "2027-01-01", ""} {
 				if tc.names(version) {
 					t.Errorf("unlisted version %q admitted", version)
 				}
@@ -152,6 +155,32 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 	for _, version := range RyftAgePolicyVersions() {
 		if !NamesProfileBody(version) {
 			t.Errorf("RYFT Age policy %s must also cover profile body", version)
+		}
+	}
+}
+
+func TestConnectionPolicyByProvider(t *testing.T) {
+	if !slices.Equal(GarminConnectionPolicyVersions(), []string{"2026-12-23"}) {
+		t.Errorf("unexpected Garmin policies: %v", GarminConnectionPolicyVersions())
+	}
+	for _, tc := range []struct {
+		version       string
+		garmin, other bool
+	}{
+		{"2026-12-23", true, false},
+		{"2026-12-17", false, false},
+		{"2026-12-08", false, true},
+		{"2026-12-01", false, true},
+		{"", false, false},
+		{"2027-01-01", false, false},
+	} {
+		if NamesGarminConnection(tc.version) != tc.garmin || NamesAnyConnection(tc.version) != (tc.garmin || tc.other) {
+			t.Errorf("unexpected connection scope for %q", tc.version)
+		}
+		for provider, want := range map[string]bool{"garmin": tc.garmin, "suunto": tc.other, "fake": tc.other} {
+			if NamesConnection(provider, tc.version) != want {
+				t.Errorf("NamesConnection(%q, %q) should be %t", provider, tc.version, want)
+			}
 		}
 	}
 }

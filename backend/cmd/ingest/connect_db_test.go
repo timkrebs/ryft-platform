@@ -224,3 +224,44 @@ func TestFullInboxStoresAndAppliesDeregistration(t *testing.T) {
 		})
 	}
 }
+
+func TestGarminPushLatestGrantOnPostgres(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	st := store.New(pool)
+	rg := newGarminHookRig(t)
+	rg.hook.st = st
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, policy_version)
+		VALUES ($1,'garmin','puid-1','connected','2026-12-23')`, user); err != nil {
+		t.Fatal(err)
+	}
+	push := func(body string, want int) {
+		t.Helper()
+		w := rg.post("garmin", body, fake.Sign(fakeSecret, []byte(body)))
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM provider_inbox WHERE user_id=$1", user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 200 || n != want || len(rg.events) != want {
+			t.Fatalf("status %d, rows %d, events %d, want 200 and %d of each", w.Code, n, len(rg.events), want)
+		}
+	}
+	grant := func(version string) {
+		t.Helper()
+		if err := st.GrantConsent(ctx, user, version, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant("2026-12-17")
+	push(goodPush, 0)
+	grant("2026-12-23")
+	push(goodPush, 2)
+	push(goodPush, 2)
+	grant("2026-12-17")
+	push(strings.ReplaceAll(goodPush, "n-1", "n-2"), 2)
+	push(deregistrationPush, 3)
+}

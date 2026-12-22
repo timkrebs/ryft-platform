@@ -594,7 +594,7 @@ func TestConsumerStates(t *testing.T) {
 	_ = rg.consume(wide)
 	// A provider that is no longer served.
 	gone := sleepRow(rg.now)
-	gone.Provider = "garmin"
+	gone.Provider = "offline"
 	_ = rg.consume(gone)
 	want := []string{"dropped/no_connection", "failed/parse", "dropped/stale", "failed/parse", "failed/provider_off"}
 	if strings.Join(rg.st.finished, ",") != strings.Join(want, ",") {
@@ -1115,5 +1115,55 @@ func TestDeregistrationRetryFlushesStoredSiblings(t *testing.T) {
 	}
 	if w := rg.signed(body); w.Code != 503 || w.Header().Get("Retry-After") != "30" || rg.flush != 1 || len(rg.events) != 1 {
 		t.Fatalf("status %d, Retry-After %q, flushes %d, events %d", w.Code, w.Header().Get("Retry-After"), rg.flush, len(rg.events))
+	}
+}
+
+type garminTestProvider struct{ *fake.Provider }
+
+func (garminTestProvider) Name() string { return "garmin" }
+
+func newGarminHookRig(t *testing.T) *hookRig {
+	t.Helper()
+	rg := newRig(t)
+	reg, err := connect.NewRegistry(garminTestProvider{fake.New(fakeSecret)}, fake.New(fakeSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg.hook.reg = reg.PushSide()
+	rg.hook.beta.PrivacyPolicyVersion = "2026-12-23"
+	// Leave the cutoff permissive to test naming independently of the date.
+	rg.hook.minPolicy = "2026-12-01"
+	return rg
+}
+
+func TestGarminPushAndConsumerPolicy(t *testing.T) {
+	rg := newGarminHookRig(t)
+	if w := rg.signed(goodPush); w.Code != 404 || len(rg.st.stored) != 0 {
+		t.Fatal("Garmin policy admitted a fake push")
+	}
+	push := func(body string) int { return rg.post("garmin", body, fake.Sign(fakeSecret, []byte(body))).Code }
+	if push(goodPush) != 200 || len(rg.st.stored) != 1 {
+		t.Fatal("Garmin push did not reach the store")
+	}
+	row := sleepRow(rg.now)
+	row.Provider = "garmin"
+	for _, version := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
+		rg.st.user.Consent = &model.Consent{PolicyVersion: version}
+		rg.st.applied = nil
+		rg.st.finished = nil
+		if err := rg.consume(row); err != nil {
+			t.Fatal(err)
+		}
+		if version == "2026-12-23" {
+			if len(rg.st.applied) != 1 || rg.st.applied[0].Provider != row.Provider {
+				t.Error("Garmin delivery was not applied")
+			}
+		} else if len(rg.st.applied) != 0 || strings.Join(rg.st.finished, ",") != "dropped/no_consent" {
+			t.Errorf("unexpected admission for %s", version)
+		}
+	}
+	rg.hook.beta.PrivacyPolicyVersion = "2026-12-08"
+	if push(goodPush) != 404 || push(deregistrationPush) != 200 || len(rg.st.stored) != 2 {
+		t.Fatal("the older policy should accept only deregistration for Garmin")
 	}
 }

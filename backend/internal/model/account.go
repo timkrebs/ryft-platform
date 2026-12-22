@@ -117,13 +117,13 @@ func NamesFoodDiary(version string) bool {
 	return false
 }
 
-// For direct connections, add a version in the same PR as its privacy text.
+// The earlier texts cover direct connections generally. Garmin requires its own list below.
 const directConnectionPolicyVersions = "2026-12-01 2026-12-08"
 
 // DirectConnectionPolicyVersions provides the naming list for transactional checks.
 func DirectConnectionPolicyVersions() []string { return strings.Fields(directConnectionPolicyVersions) }
 
-// NamesDirectConnections reports whether the policy version covers direct connections.
+// NamesDirectConnections reports whether the policy covers providers on the general list.
 func NamesDirectConnections(version string) bool {
 	for named := range strings.FieldsSeq(directConnectionPolicyVersions) {
 		if version == named {
@@ -131,6 +131,36 @@ func NamesDirectConnections(version string) bool {
 		}
 	}
 	return false
+}
+
+// The first text written to the five requirements of the Garmin program covers
+// Garmin only. Add each later naming version with its privacy text.
+const garminConnectionPolicyVersions = "2026-12-23"
+
+// GarminConnectionPolicyVersions provides the Garmin list for transactional checks.
+func GarminConnectionPolicyVersions() []string { return strings.Fields(garminConnectionPolicyVersions) }
+
+// NamesGarminConnection reports whether the policy covers the direct connection to Garmin.
+func NamesGarminConnection(version string) bool {
+	for named := range strings.FieldsSeq(garminConnectionPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// NamesConnection checks only the list for this provider.
+func NamesConnection(provider, version string) bool {
+	if provider == "garmin" {
+		return NamesGarminConnection(version)
+	}
+	return NamesDirectConnections(version)
+}
+
+// NamesAnyConnection is for checks before a provider is known.
+func NamesAnyConnection(version string) bool {
+	return NamesGarminConnection(version) || NamesDirectConnections(version)
 }
 
 // For the daily coach brief, add a version in the same PR as its privacy text.
@@ -151,7 +181,7 @@ func NamesCoachBrief(version string) bool {
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
 // Every later privacy policy PR must add its version here, in the same PR as its text:
 // a version missing from this list closes both gates for every account consenting to it.
-const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08 2026-12-17"
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08 2026-12-17 2026-12-23"
 
 // NamesProfileBody reports whether the policy version covers the profile body data.
 func NamesProfileBody(version string) bool {
@@ -167,7 +197,7 @@ func NamesProfileBody(version string) bool {
 // The 2026-12-17 text retains athlete status in the narrower beta scope (D433, D440).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
-const athleteStatusPolicyVersions = "2026-12-17"
+const athleteStatusPolicyVersions = "2026-12-17 2026-12-23"
 
 // NamesAthleteStatus reports whether the policy version covers athlete status.
 func NamesAthleteStatus(version string) bool {
@@ -210,7 +240,7 @@ func NamesNutritionPilot(version string) bool {
 
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
-const ryftAgePolicyVersions = "2026-12-01 2026-12-08 2026-12-17"
+const ryftAgePolicyVersions = "2026-12-01 2026-12-08 2026-12-17 2026-12-23"
 
 // RyftAgePolicyVersions returns the naming versions for the API's sweep.
 func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
@@ -229,7 +259,7 @@ func NamesRyftAge(version string) bool {
 // rated-workout load), a purpose of its own under Art. 9(2)(a). The 2026-12-17 text retains this use (D433, D440).
 // Add each later naming version with its text: a missing version
 // scores Strain at the midpoint for every account consenting to it (D310).
-const sexInStrainPolicyVersions = "2026-12-17"
+const sexInStrainPolicyVersions = "2026-12-17 2026-12-23"
 
 // NamesSexInStrain reports whether the policy version covers the profile sex as a Strain input.
 func NamesSexInStrain(version string) bool {
