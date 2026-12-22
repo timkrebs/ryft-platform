@@ -4811,6 +4811,32 @@ gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
 
 Use `-user` only for a local run. A local scoped run can print the date and count of each group.
 
+## Recovery stuck low (RL D.2)
+
+Run [low_recovery_counts.sql](../scripts/sql/low_recovery_counts.sql) in the Supabase SQL editor.
+The read-only query returns counts by date only (class 8). It excludes deleted accounts and the smoke
+account. No account identifiers or individual scores leave the query.
+
+| Column | Meaning |
+| --- | --- |
+| `day` | One of the last 28 dates through `current_date`, using each account's local score date. |
+| `scored` | Accounts with Recovery of at least 1 that day. A missing or zero score never counts. |
+| `low_5_of_7` | Accounts with Recovery of 1–33 on at least five of the seven calendar days ending that day, including days still calibrating. |
+| `never_left_low` | Accounts with a score in the seven days ending that day and at least seven calibrated scored days in their entire history through that date, all below 34. |
+
+The SQL editor uses UTC for `current_date`, while `day` is local to each account. East of UTC, a new
+local date appears only after midnight UTC. The last row is partial while morning syncs arrive.
+Read the trend from the preceding rows.
+
+For the last column, count days out of calibration and days marked `no_hrv` or `no_rhr`. Waiting alone
+cannot fill those gaps. Rows marked `calibrating` before migration 0027 have a NULL `calibrating_reason`
+and count as still calibrating until [rescored](#rescoring). Both low counts can include an account
+with no score on the report date. An account drops out of `never_left_low` seven days after its last score.
+
+If `never_left_low` is non-zero, investigate with the owner. For an account identified separately, run
+`scripts/user.sh <id>` and check how its nights were scored, including missing signals and the baselines
+behind each low score. Scoring constants require the owner's approval.
+
 ## Rescoring
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
