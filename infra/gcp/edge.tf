@@ -23,7 +23,7 @@ locals {
   edge_name = "ryft-edge"
 
   # End evaluation before preview WAF or the generic throttle can see the secret path (D453).
-  garmin_push = "request.headers['host'] == '${local.edge_hook.host}' && request.path.startsWith('/connect/garmin/')"
+  garmin_push = "request.path.startsWith('/connect/garmin/')"
 
   # Cloud Armor's preconfigured WAF rules, one rule per set (v33-stable, sensitivity 1), so each is
   # enforced on its own: set => preview. Enforcing one is its line here set to false, in a PR of one

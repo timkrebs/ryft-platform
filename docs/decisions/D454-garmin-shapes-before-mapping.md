@@ -6,7 +6,8 @@ on their own account. Keep the provider documentation private. Parse required fi
 count unknown fields, logging at most 20 identifier names once per revision. No values leave ingest.
 
 The operator tool reads retained items for one account. It replaces values in memory, orders synthetic
-epoch seconds, renames numeric keys and keeps at most five array elements. Only explicitly named
-uppercase enumerations may survive. Write under the adapter's testdata/shapes directory and review
-the result before committing fixtures. Never save a raw capture. A follow-up changes the provisional
+epoch seconds and keeps at most five array elements. Both boolean values become false. Replace every
+key outside `^[A-Za-z][A-Za-z0-9_]*$` before constructing any synthetic string from its name.
+Only explicitly named uppercase enumerations may survive. Write under the adapter's testdata/shapes
+directory and review the result before committing fixtures. Never save a raw capture. A follow-up changes the provisional
 tables and golden tests together. Recording a shape gives no permission to score it (D452).

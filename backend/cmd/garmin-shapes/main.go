@@ -129,7 +129,7 @@ func openShapes(dir string) (*os.Root, error) {
 }
 
 var enum = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,39}$`)
-var numeric = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+var identifier = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
 // UseNumber keeps integers distinct from fractions, including integers larger than a float can hold.
 // Assign synthetic seconds in chronological order even when a map sorts the end before the start.
@@ -205,8 +205,8 @@ func (s *substitutions) replace(key string, v any) any {
 		out := make(map[string]any, len(x))
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			name := k
-			if numeric.MatchString(k) {
-				name = s.number(k)
+			if !identifier.MatchString(k) {
+				name = s.number("")
 			}
 			out[name] = s.replace(name, x[k])
 		}
@@ -223,7 +223,7 @@ func (s *substitutions) replace(key string, v any) any {
 		}
 		return json.Number(s.number(x.String()))
 	case bool:
-		return !x
+		return false
 	case string:
 		if s.keep[key] && !strings.HasSuffix(strings.ToLower(key), "id") && enum.MatchString(x) {
 			return x

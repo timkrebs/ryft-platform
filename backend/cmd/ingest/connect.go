@@ -44,7 +44,7 @@ type connectStore interface {
 	HoldDirect(ctx context.Context, r store.DirectRecord) (store.DirectOutcome, error)
 	ApplyDirect(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
 	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
-	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool) (store.DirectOutcome, error)
+	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error)
 	RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error)
 	ExpireInbox(ctx context.Context, limit int) (int64, error)
 	PurgeInbox(ctx context.Context, limit int) (map[string]int64, error)
@@ -57,7 +57,7 @@ type connectStore interface {
 const (
 	maxHookInflight = 2
 	hookReadTimeout = 10 * time.Second
-	hookRetryAfter  = "5" // seconds, for the 503 of a full hook
+	hookRetryAfter  = "5" // seconds, for retries
 )
 
 // connectHook is the hook, the consumer and the tick step.
@@ -65,7 +65,7 @@ type connectHook struct {
 	garmin      config.GarminPush
 	clients     *httpx.ClientKeys
 	minPolicy   string        // the oldest privacy policy version whose consent the hook and the consumer accept (D259)
-	slots       chan struct{} // the hook's in-flight pushes: a push takes a slot or is answered 503
+	slots       chan struct{} // the hook's in-flight pushes: a push takes a slot or gets Retry-After
 	readTimeout time.Duration // the whole body's deadline
 	st          connectStore
 	reg         *connect.PushRegistry
@@ -110,7 +110,7 @@ func pushRegistry(cfg config.Connect) (*connect.PushRegistry, error) {
 }
 
 // itemOutcomes are the closed set of item outcomes the "connect push" line counts.
-var itemOutcomes = []string{"stored", "updated", "duplicate", "stale", "unknown_user", "not_shared", "no_consent", "id_collision", "over_cap", "bad_item"}
+var itemOutcomes = []string{"stored", "updated", "duplicate", "stale", "unknown_user", "not_shared", "no_consent", "id_collision", "over_cap", "bad_item", "unversioned"}
 
 // push is POST /connect/{provider}/push (design 7.2). It sits outside /v1/: no bearer, no App Attest, no invite
 // gate. The provider's verification is all that stands between the internet and an account's data, so nothing is
@@ -220,7 +220,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFound(w, r)
 		return
 	}
-	outs, err := c.storePush(ctx, name, hook)
+	outs, err := c.storePush(ctx, name, c.minPolicy, hook)
 	if err != nil {
 		c.log.ErrorContext(ctx, "connect push not stored", "provider", name, "err", err)
 		w.Header().Set("Retry-After", "30")
@@ -264,12 +264,12 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (c *connectHook) storePush(ctx context.Context, name string, hook []store.HookItem) ([]store.HookOutcome, error) {
+func (c *connectHook) storePush(ctx context.Context, name, minPolicy string, hook []store.HookItem) ([]store.HookOutcome, error) {
 	reqID := ""
 	if f := httpx.Info(ctx); f != nil {
 		reqID = f.RequestID
 	}
-	return c.st.StoreInbox(ctx, name, c.minPolicy, hook, func(tx pgx.Tx, ev model.InboxReceivedEvent) error {
+	return c.st.StoreInbox(ctx, name, minPolicy, hook, func(tx pgx.Tx, ev model.InboxReceivedEvent) error {
 		ev.RequestID = reqID
 		m, err := events.InboxReceived(ev)
 		if err != nil {
@@ -335,6 +335,14 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	if ev.Revision != row.Revision || ev.UserID != row.UserID || ev.Provider != row.Provider || ev.Kind != row.Kind {
 		return nil
 	}
+	minPolicy := c.minPolicy
+	if row.Provider == heldProvider {
+		route := garminRoutes[row.Kind]
+		if !route.enabled(row.Kind, c.beta.PrivacyPolicyVersion) {
+			return c.finish(ctx, row, "dropped", "no_consent")
+		}
+		minPolicy = max(minPolicy, route.minPolicy)
+	}
 	n, err := c.st.BumpInboxAttempt(ctx, row.ID, row.Revision)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -354,7 +362,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	}
 	// Consent, whatever CONSENT_ENFORCE says: health data from a source the user never agreed to is not stored
 	// (D257, GDPR Art. 9). Consent to the cutoff version or a later one counts, a withdrawn one never does (D259).
-	if !connect.LinkNotice(row.Provider, row.Kind) && !c.consented(user) {
+	if !connect.LinkNotice(row.Provider, row.Kind) && !c.consented(user, minPolicy) {
 		return c.finish(ctx, row, "dropped", "no_consent")
 	}
 	ps, ok := c.reg.Get(row.Provider)
@@ -389,6 +397,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		}
 		r.Covers = ps.Covers
 		if row.Provider == heldProvider {
+			r.MinPolicy = minPolicy
 			o, err := c.st.HoldDirect(ctx, r)
 			if err != nil {
 				return c.retry(ctx, row.Provider, row.Kind, err)
@@ -432,7 +441,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		return c.done(ctx, row, res.Outcome, res.Days)
 	case connect.KindPermissions:
 		missing := slices.ContainsFunc(ps.Required(), func(p string) bool { return !slices.Contains(rec.Permissions, p) })
-		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, rec.Permissions, missing)
+		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, rec.Permissions, missing, ps.Covers)
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}
@@ -469,9 +478,9 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 
 // Both the serving policy and the latest unrevoked grant must name direct connections.
 // The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
-func (c *connectHook) consented(u model.User) bool {
+func (c *connectHook) consented(u model.User, minPolicy string) bool {
 	return model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
-		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= c.minPolicy
+		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and
@@ -654,7 +663,11 @@ func dailyNoticeSlot(t time.Time) bool {
 func (c *connectHook) register(mux *http.ServeMux, tr *eventbus.Transport) error {
 	mux.HandleFunc("POST /connect/{provider}/push", c.push)
 	if ps, ok := c.reg.Get("garmin"); ok && c.garmin.Segment != "" {
-		mux.HandleFunc("/connect/garmin/{segment}/{summary}", c.garminReceiver(ps))
+		for kind, route := range garminRoutes {
+			if route.enabled(kind, c.beta.PrivacyPolicyVersion) {
+				mux.HandleFunc("/connect/garmin/{segment}/"+route.summary, c.garminReceiver(ps, kind))
+			}
+		}
 	}
 	if tr == nil {
 		return nil

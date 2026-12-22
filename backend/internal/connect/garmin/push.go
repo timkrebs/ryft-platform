@@ -18,6 +18,7 @@ import (
 
 // SplitPush reads only routing information. A zero item counts as bad_item at the hook.
 // An extra array is never interpreted as the requested type, even if it carries valid ids.
+// If only other arrays arrived, return their zero items with ErrBadPush for refusal counts.
 func SplitPush(kind string, body []byte) ([]connect.PushItem, error) {
 	key := envelopes[kind]
 	if key == "" || len(body) > connect.MaxPushBytes || !utf8.Valid(body) || !json.Valid(body) {
@@ -65,7 +66,7 @@ func SplitPush(kind string, body []byte) ([]connect.PushItem, error) {
 		}
 	}
 	if !found {
-		return nil, connect.ErrBadPush
+		return items, connect.ErrBadPush
 	}
 	return items, nil
 }

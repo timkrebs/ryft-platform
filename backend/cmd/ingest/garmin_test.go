@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -72,8 +73,12 @@ func TestGarminDarkAndRotation(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, r)
 			if on[0] && on[1] {
-				if w.Code != 200 {
-					t.Error("valid segment refused")
+				label := "current"
+				if seg == oldSegment {
+					label = "previous"
+				}
+				if w.Code != 200 || !strings.Contains(rg.log.String(), `"segment":"`+label+`"`) {
+					t.Error("valid segment refused or match missing")
 				}
 			} else if w.Code != 404 || strings.Contains(rg.log.String(), "connect push") {
 				t.Error("receiver registered while dark")
@@ -89,7 +94,7 @@ func TestGarminDarkAndRotation(t *testing.T) {
 }
 
 func TestGarminRefusals(t *testing.T) {
-	for _, reason := range []string{"method", "scheme", "segment", "summary", "address", "too_large", "chunked", "bad_body", "unknown_user", "not_shared", "no_consent", "busy", "error", "accepted", "mixed"} {
+	for _, reason := range []string{"method", "scheme", "segment", "timeout", "address", "too_large", "chunked", "bad_body", "unknown_user", "not_shared", "no_consent", "busy", "error", "accepted", "mixed"} {
 		t.Run(reason, func(t *testing.T) {
 			rg := newRig(t)
 			srv := garminMux(t, rg, true, true)
@@ -101,8 +106,8 @@ func TestGarminRefusals(t *testing.T) {
 				r.Header.Del("X-Forwarded-Proto")
 			case "segment":
 				r.URL.Path = strings.Replace(r.URL.Path, testSegment, testSegment+"0", 1)
-			case "summary":
-				r = delivery("not-a-route", testDelivery)
+			case "timeout":
+				r.Body = io.NopCloser(timeoutReader{})
 			case "address":
 				r.Header.Set("X-Forwarded-For", "192.0.2.9, 2001:db8::2, 198.51.100.1")
 			case "too_large":
@@ -133,11 +138,21 @@ func TestGarminRefusals(t *testing.T) {
 			log := rg.log.String()
 			switch reason {
 			case "busy", "error":
-				if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+				want := 503
+				if reason == "busy" {
+					want = 429
+					if len(rg.st.stored) != 0 {
+						t.Error("stored while busy")
+					}
+				}
+				if reason == "error" && !strings.Contains(log, `"error_class":"store"`) {
+					t.Error("missing safe failure class")
+				}
+				if w.Code != want || w.Header().Get("Retry-After") == "" {
 					t.Error("lost retry")
 				}
 			case "accepted", "mixed":
-				if w.Code != 200 || len(rg.st.stored) != 1 || rg.flush != 0 {
+				if w.Code != 200 || len(rg.st.stored) != 1 || rg.flush != 0 || !strings.Contains(log, `"unversioned":`) {
 					t.Error("not stored first")
 				}
 			default:
@@ -206,21 +221,24 @@ func TestGarminNoticesAndHold(t *testing.T) {
 		}
 		return e
 	}
-	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"steps":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
-	send("dailies", data, 404)
+	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"durationInSeconds":1200,"nightlyAverage":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
+	send("hrv", data, 404)
 	send("permissions", `{"userId":"synthetic-user","permissions":["HEALTH_EXPORT"]}`, 200)
-	e := send("dailies", data, 200)
+	e := send("hrv", data, 200)
 	if row, err := st.InboxRow(ctx, e.InboxID); err != nil || row.State != "held" || len(row.Payload) == 0 || strings.Count(rg.log.String(), "unexpected") != 1 || strings.Contains(rg.log.String(), "private-value") {
 		t.Fatal("hold or unknown field log")
 	}
 	if err := st.RevokeConsent(ctx, user); err != nil {
 		t.Fatal(err)
 	}
-	send("deregistrations", `{"userId":"synthetic-user"}`, 200)
 	if _, err := st.InboxRow(ctx, e.InboxID); !errors.Is(err, store.ErrNotFound) {
-		t.Error("held row survived deregistration")
+		t.Error("held row survived withdrawal")
 	}
-	send("dailies", data, 404)
+	notice := send("deregistrations", `{"userId":"synthetic-user"}`, 200)
+	if _, err := st.InboxRow(ctx, notice.InboxID); !errors.Is(err, store.ErrNotFound) {
+		t.Error("deregistration retained its key")
+	}
+	send("hrv", data, 404)
 }
 
 func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
@@ -228,6 +246,7 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			rg := newRig(t)
 			garminMux(t, rg, true, true)
+			rg.hook.minPolicy = "2026-12-01"
 			rg.st.user = consented()
 			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
 			if err != nil {
@@ -238,6 +257,12 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 			if err := rg.consume(row); err != nil {
 				t.Fatal(err)
 			}
+			if kind == "daily" || kind == "activity" {
+				if !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) || len(rg.st.held)+len(rg.st.applied) != 0 {
+					t.Fatal("disabled data reached processing")
+				}
+				return
+			}
 			row.State = "held"
 			if err := rg.consume(row); err != nil {
 				t.Fatal(err)
@@ -246,7 +271,7 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 				t.Fatal("data escaped hold or delivery repeated")
 			}
 			rec := rg.st.held[0]
-			if rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
+			if rec.MinPolicy != "2026-12-08" || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
 				t.Error("wrong hold checks")
 			}
 			row.State = "pending"
@@ -270,7 +295,7 @@ func TestGarminHeldGaugeOnly(t *testing.T) {
 }
 
 func TestGarminSegmentRemoval(t *testing.T) {
-	if !matchesSegment(testSegment, testSegment, "") || matchesSegment(oldSegment, testSegment, "") || matchesSegment("", testSegment, "") || matchesSegment(oldSegment[1:], testSegment, oldSegment) {
+	if matchedSegment(testSegment, testSegment, "") != "current" || matchedSegment(oldSegment, testSegment, "") != "" || matchedSegment("", testSegment, "") != "" || matchedSegment(oldSegment[1:], testSegment, oldSegment) != "" {
 		t.Error("retired or missing segment matched")
 	}
 }
@@ -294,8 +319,11 @@ type inboxOnly struct {
 	calls int
 }
 
-func (s *inboxOnly) StoreInbox(_ context.Context, provider, _ string, items []store.HookItem, _ func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
+func (s *inboxOnly) StoreInbox(ctx context.Context, provider, _ string, items []store.HookItem, _ func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
 	s.calls++
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
+		return nil, errors.New("missing delivery budget")
+	}
 	if provider != "garmin" || len(items) != 1 || items[0].Kind != "hrv" || items[0].Covers == nil {
 		return nil, errors.New("invalid split")
 	}
@@ -311,7 +339,7 @@ func TestGarminStoreFirst(t *testing.T) {
 	rg.hook.st = only
 	rg.hook.flush = nil
 	mux := http.NewServeMux()
-	mux.HandleFunc("/connect/garmin/{segment}/{summary}", rg.hook.garminReceiver(noAdapterCalls{}))
+	mux.HandleFunc("/connect/garmin/{segment}/hrv", rg.hook.garminReceiver(noAdapterCalls{}, connect.KindHRV))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, delivery("hrv", testDelivery))
 	if w.Code != http.StatusOK || only.calls != 1 {
@@ -332,6 +360,9 @@ func TestGarminNoticesThroughReceiver(t *testing.T) {
 			t.Fatal("notice admission")
 		}
 		it := rg.st.stored[0][0]
+		if route == "deregistrations" && string(it.Payload) != "{}" {
+			t.Error("raw notice retained")
+		}
 		ev, err := events.DecodeInboxReceived(rg.events[0].Key, rg.events[0].Body)
 		if err != nil || ev.Provider != "garmin" || ev.Kind != it.Kind {
 			t.Fatal("wrong notice event")
@@ -347,5 +378,79 @@ func TestGarminNoticesThroughReceiver(t *testing.T) {
 		if route == "permissions" && (len(rg.st.permCalls) != 1 || !rg.st.permCalls[0]) || route == "deregistrations" && rg.st.deregCalls != 1 || len(rg.st.held) > 0 {
 			t.Error("notice missed existing consumer")
 		}
+	}
+}
+
+type timeoutReader struct{}
+
+func (timeoutReader) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func TestGarminPolicyRoutes(t *testing.T) {
+	rg := newRig(t)
+	rg.hook.minPolicy = "2026-12-01"
+	srv := garminMux(t, rg, true, true)
+	for _, route := range []string{"dailies", "activities", "not-a-route"} {
+		r := delivery(route, `{"`+route+`":[{"userId":"synthetic","summaryId":"one"}]}`)
+		w, want := httptest.NewRecorder(), httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		want.Header().Set(httpx.RequestIDHeader, w.Header().Get(httpx.RequestIDHeader))
+		httpx.NotFound(want, r)
+		if w.Code != 404 || w.Body.String() != want.Body.String() || !reflect.DeepEqual(w.Header(), want.Header()) || strings.Contains(rg.log.String(), "connect push") || len(rg.st.stored) > 0 {
+			t.Errorf("registered %s", route)
+		}
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, delivery("hrv", strings.TrimSuffix(testDelivery, "}")+`,"activities":[{"userId":"synthetic","summaryId":"activity"}],"dailies":[{"userId":"synthetic","summaryId":"daily"}]}`))
+	if w.Code != 200 || len(rg.st.stored) != 1 || len(rg.st.stored[0]) != 1 || !strings.Contains(rg.log.String(), `"bad_item":2`) || rg.st.gotMin != "2026-12-08" {
+		t.Fatal("mixed delivery bypassed the kind cutoff or lost counts")
+	}
+	rg.st.user = consented()
+	rg.st.user.Consent.PolicyVersion = "2026-12-01"
+	if err := rg.consume(store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: "hrv"}); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
+		t.Fatal("older consent passed kind cutoff")
+	}
+}
+
+func TestGarminMixedRetry(t *testing.T) {
+	for _, o := range []store.HookOutcome{store.HookOverCap, store.HookCollision} {
+		rg := newRig(t)
+		srv := garminMux(t, rg, true, true)
+		body := strings.Replace(testDelivery, "[", `[{"userId":"synthetic","summaryId":"two","changeTimeInSeconds":3},`, 1)
+		for i, outcomes := range [][]store.HookOutcome{{store.HookStored, o}, {store.HookDuplicate, store.HookStored}} {
+			rg.st.outcomes = func([]store.HookItem) []store.HookOutcome { return outcomes }
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery("hrv", body))
+			if i == 0 && (w.Code != 503 || w.Header().Get("Retry-After") == "") || i == 1 && w.Code != 200 || len(rg.events) != i+1 || !strings.Contains(rg.log.String(), `"unversioned":1`) {
+				t.Errorf("mixed %s, attempt %d", o, i)
+			}
+		}
+	}
+}
+
+func TestGarminDataNeedsNamedVersion(t *testing.T) {
+	for _, kind := range []string{"sleep", "hrv", "daily", "activity"} {
+		route, ok := garminRoutes[kind]
+		if !ok || route.summary == "" {
+			t.Fatalf("missing route metadata for %s", kind)
+		}
+		if (kind == "daily" || kind == "activity") && route.minPolicy != "" {
+			t.Fatal("unapproved kind has a version")
+		}
+		for _, v := range []string{"", "2026-01-01", "2099-01-01"} {
+			route.minPolicy = v
+			if route.enabled(kind, "2026-12-08") {
+				t.Fatal("route enabled without a named, effective version")
+			}
+		}
+	}
+}
+
+func TestGarminDisabledItemsWithoutMatchingArray(t *testing.T) {
+	rg := newRig(t)
+	srv := garminMux(t, rg, true, true)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, delivery("hrv", `{"activities":[{"userId":"synthetic","summaryId":"one"}],"dailies":[{"userId":"synthetic","summaryId":"two"}]}`))
+	if w.Code != 404 || len(rg.st.stored) != 0 || !strings.Contains(rg.log.String(), `"bad_item":2`) {
+		t.Fatal("misrouted items were not counted and refused")
 	}
 }

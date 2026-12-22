@@ -73,3 +73,20 @@ func TestOutputGuard(t *testing.T) {
 		t.Fatal("followed directory link")
 	}
 }
+
+func TestSyntheticBooleansAndDynamicKeys(t *testing.T) {
+	raw := []byte(`{"trueFlag":true,"falseFlag":false,"nested":{"2026-12-20":"private","person@example.invalid":"other","_invalid":"hidden","é":"word","":"blank","key_1":"value","12":"numeric"}}`)
+	data, err := synthetic(raw, nil)
+	var got struct {
+		TrueFlag, FalseFlag *bool
+		Nested              map[string]string
+	}
+	if err != nil || json.Unmarshal(data, &got) != nil || got.TrueFlag == nil || got.FalseFlag == nil || *got.TrueFlag || *got.FalseFlag || len(got.Nested) != 7 || got.Nested["key_1"] == "" {
+		t.Fatal("shape or boolean substitution")
+	}
+	for _, key := range []string{"2026-12-20", "person@example.invalid", "_invalid", "é", `""`, `"12"`} {
+		if bytes.Contains(data, []byte(key)) {
+			t.Error("dynamic key survived in a name or value")
+		}
+	}
+}

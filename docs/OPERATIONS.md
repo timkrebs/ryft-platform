@@ -4262,7 +4262,7 @@ data stops, without a closing notice.
 | Policy | Fires when | First look |
 | --- | --- | --- |
 | RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-*`: Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
-| RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). A deploy just before: roll back (Deploy, roll back, rotate) |
+| RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). Garmin request entries are excluded even on 5xx. Read [the ingest push lines](#verify-garmin-direct). A deploy just before: roll back (Deploy, roll back, rotate) |
 | RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
 | RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others) (warning) | an event subscription's oldest unacked event is over 5 minutes old for scoring or 15 minutes old for other consumers, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
@@ -5752,7 +5752,7 @@ connection ends, **everything it brought is deleted and the touched days are res
 - policy 5 on `ingest-inbox-received` (a consumer that fails every push for 15 minutes) and policy 4
   on `dlq-ingest-hold` (20 failed deliveries): **The inbox's dead letters** below;
 - a database down at the hook is a `503` to the provider, so policy 2 (5xx over 2 %) on ingest. So
-  are a full hook (`busy`) and a verification that cannot run now (`rejected` with `503`): **The hook is
+  are a full generic hook (`busy`, Garmin direct returns 429) and a verification that cannot run now (`rejected` with `503`): **The hook is
   busy or slow** below.
 
 **api's tick, the connection steps** (every 15 minutes, after the other steps of `POST /internal/tick`,
@@ -5785,15 +5785,20 @@ Garmin's tools before any deploy or change that takes ingest down. Release them 
 healthy and the delivery checks pass.** Holds and retries last up to seven days. A failed delivery
 retries hourly. The receiver must commit and answer 200 within 30 seconds.
 
-**Report a breach or weakness that threatens Garmin's systems or data to Garmin within 24 hours.**
+**Report a leaked segment, a confirmed breach or a weakness that threatens Garmin's systems or
+data to Garmin within 24 hours.** Use the security contact in Garmin's developer portal. Keep the address,
+delivery URLs and network list out of the repo and incident tickets. On a leak, hold deliveries,
+replace the segment immediately and remove the compromised version from both slots.
 **Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
 to Garmin in step with Section 6 of the privacy policy.
 
-1. In HCP set the sensitive Terraform list `garmin_push_cidrs` to the owner's current delivery
-   networks (1–40 IPv4 or IPv6 prefixes, no catch-all). Keep them out of source, terminal output
-   and tickets. Use only the targeted plan below. A full plan includes an unrelated nutrition job
+1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
+   It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
+   activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,
+   terminal output and tickets. Use only the targeted plan below. A full plan includes an unrelated nutrition job
    destruction. The owner checks that only the two containers, their ingest bindings, the policy
-   and the logging sink change. Stop on any destruction. Use the same targets for the owner apply.
+   and the logging sink change. Expect 4 to add, 2 to change and 0 to destroy on the initial plan.
+   Stop on any destruction. Use the same targets for the owner apply.
 
    ```bash
    targets=(
@@ -5816,28 +5821,87 @@ to Garmin in step with Section 6 of the privacy policy.
 3. In the activation PR serve `garmin` with D451's api settings and pin `CONNECT_GARMIN_PUSH_SEGMENT`
    and `CONNECT_GARMIN_PUSH_CIDRS` in ingest.yaml to those numbered versions. Check `make cloudrun-check`
    and let the merge to main run deploy.yml. Enter only these URLs in Garmin's tools, substituting
-   the private segment there. Leave other types disabled.
+   the private segment there. Before activation the owner checks the privacy text for the
+   14-day retention period and the handling of access requests for data absent from the export.
+   Daily summaries and activities stay disabled until a policy version names them (D452).
 
    | Delivery | URL |
    | --- | --- |
    | Sleep | `https://ingest.ryftlab.de/connect/garmin/<segment>/sleeps` |
    | HRV | `https://ingest.ryftlab.de/connect/garmin/<segment>/hrv` |
-   | Daily | `https://ingest.ryftlab.de/connect/garmin/<segment>/dailies` |
-   | Activity | `https://ingest.ryftlab.de/connect/garmin/<segment>/activities` |
    | Deregistration | `https://ingest.ryftlab.de/connect/garmin/<segment>/deregistrations` |
    | Permissions | `https://ingest.ryftlab.de/connect/garmin/<segment>/permissions` |
 
 4. To change the segment, add a fresh version, pin it as `CONNECT_GARMIN_PUSH_SEGMENT` and pin
    the previous version of the same secret as `CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS`. After rollout,
-   change all six URLs, verify successful deliveries, then remove PREVIOUS by PR and retire the old
-   version. Never paste a full URL into logs or a support request.
-5. Connect the owner's own account, wait for a night and an activity, then allow one tick for
-   processing. Check accepted deliveries and the held gauge. Data stays outside scoring until
-   RFT-110. From `backend/` with a read-only `DATABASE_URL` supplied privately, run
-   `go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState,activityType`.
-   The tool replaces numbered fixtures of each kind in `internal/connect/garmin/testdata/shapes/`
-   from held, pending or failed items. Review keys, types and enumeration choices, then commit
-   only the reviewed synthetic files. Raw deliveries never enter git, logs or local files.
+   change all four URLs and verify successful deliveries on the current slot. Check the previous
+   slot below. After 24 hours without a previous match, remove PREVIOUS by PR and retire that
+   version. Wait seven days without a match if retries reuse the old URL.
+5. Connect the owner's own account. After the first test delivery check **Cloud Trace** in the
+   project for an ingest span at that time. In a private session inspect URL and path attributes
+   for the segment without copying or searching for its value. Logging exclusions do not cover
+   traces. If exposed, hold deliveries, follow the leak procedure above and disable the Cloud
+   Trace API before retesting. Otherwise document the check and result without values. If there
+   is no sampled delivery, repeat the check on a sampled one or disable Trace before wider use.
+6. Wait for a night and allow one tick for processing. Check accepted deliveries and holds below.
+   Data stays outside scoring until RFT-110. From `backend/` use a privately supplied
+   `DATABASE_URL` for `ryft_ingest` with a read-only session. This role can read inbox payloads.
+   Run `go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState`.
+   The tool replaces numbered fixtures in `internal/connect/garmin/testdata/shapes/` from held,
+   pending or failed items. Boolean values become false and non-identifier keys are renamed.
+   Review the keys, types and selected enumerations before committing any synthetic file.
+   Never save a raw delivery.
+
+#### Verify Garmin direct
+
+Before entering URLs, check the edge and sink. These commands print priorities, actions, preview
+flags and exclusion names only. Expect one enforced allow per network starting at 900, then an
+enforced 404 at 950 on every host. With an empty list expect only 950. Check that the enabled
+exclusions include `connect-garmin-push`.
+
+```bash
+gcloud compute security-policies describe ryft-edge --project=ryftlab-prod --format=json |
+  jq -e '[.rules[] | select(.priority >= 900 and .priority <= 950) |
+          {priority,action,preview}] | sort_by(.priority)'
+gcloud logging sinks describe ryft-logs --project=ryftlab-prod --format=json |
+  jq -e '[.exclusions[] | select(.disabled != true) | .name]'
+gcloud run services describe ingest --region=europe-west1 --project=ryftlab-prod \
+  --format='value(status.latestReadyRevisionName,status.traffic.percent)'
+```
+
+After a test delivery, read the `connect push` line. The sink excludes Garmin request entries
+from Cloud Run and the load balancer even on a 5xx. Look for `accepted` and then `held` for
+data within one 15-minute tick. A full receiver answers 429. Storage failure, `over_cap` or
+`id_collision` returns 503 even if some items committed. Both responses include `Retry-After`.
+The receiver allows 20 seconds including the body read. A read timeout is a 404 with reason
+`timeout`. The last query should return no timestamps before retiring the previous slot.
+Use `--freshness=7d` for retries to old URLs.
+
+```bash
+L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
+G='resource.type="cloud_run_revision" AND resource.labels.service_name="ingest" AND jsonPayload.provider="garmin"'
+gcloud logging read "$G"' AND (jsonPayload.message="connect push" OR jsonPayload.message="connect inbox" OR jsonPayload.message="connect push not stored")' \
+  "${L[@]}" --freshness=1h --limit=50 \
+  --format='table(timestamp,jsonPayload.kind,jsonPayload.outcome,jsonPayload.reason,jsonPayload.error_class,jsonPayload.over_cap,jsonPayload.id_collision,jsonPayload.unversioned)'
+gcloud logging read "$G"' AND jsonPayload.message="connect push" AND jsonPayload.segment="previous"' \
+  "${L[@]}" --freshness=24h --limit=1 --format='value(timestamp)'
+```
+
+#### Roll back Garmin direct
+
+Put all four delivery types on hold in Garmin's tools. Re-pin the previous known-good images
+through the deployment PR and let `deploy.yml` roll them out. Leave migration 0120 in place.
+An older ingest may never purge held rows. The owner runs this in the SQL editor now and daily
+until no held rows remain or the purge is running again. Never replay a hold.
+
+```sql
+DELETE FROM provider_inbox
+WHERE provider = 'garmin' AND state = 'held'
+  AND received_at < now() - interval '14 days';
+```
+
+Verify readiness and the delivery checks above, then release the hold. If the previous image
+lacks the receiver, keep delivery types disabled until a compatible image passes the checks.
 
 ### The monitoring part of the apply (PR 2)
 
@@ -6043,12 +6107,12 @@ the direct connector's pinned secrets and provider-specific procedure below.
 
 Each ingest instance takes at most **2** pushes at once (`maxHookInflight` in
 `backend/cmd/ingest/connect.go`). The rest of the instance's 4 requests (`containerConcurrency` in
-`deploy/run/ingest.yaml`) stay free for `/v1/sync`. A third push is answered `503` with `Retry-After:
-5` before its body is read. The outcome is `busy` and the provider retries. If the body misses the
-10 s deadline (`hookReadTimeout`), the generic hook answers `408` (`timeout`). Garmin direct answers
-`404` (`rejected`, reason `bad_body`). Neither stores the incomplete delivery.
-Check **RYFT · Connections** on the tile "Hook requests per hour". `busy` is a 5xx, so a burst
-of it can open policy 2 on ingest.
+`deploy/run/ingest.yaml`) stay free for `/v1/sync`. A third push gets `Retry-After: 5` before its body is read.
+Garmin direct returns `429` and the generic hook returns `503`. The outcome is `busy` and the provider
+retries. If the body misses the 10 s deadline (`hookReadTimeout`), the generic hook answers `408` (`timeout`). Garmin direct answers
+`404` (`rejected`, reason `timeout`). Neither stores the incomplete delivery.
+Check **RYFT · Connections** on the tile "Hook requests per hour". Only generic hook
+`busy` responses can open policy 2 on ingest. For Garmin see [Verify Garmin direct](#verify-garmin-direct).
 
 A few `busy` in a burst are normal: the provider retries. **A sustained `busy`** (every hour, or with
 policy 2 open) means the provider pushes faster than 2 slots per instance drain. Cloud Run does not

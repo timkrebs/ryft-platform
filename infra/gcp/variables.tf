@@ -283,9 +283,9 @@ variable "garmin_push_cidrs" {
   nullable    = false
 
   validation {
-    condition = length(var.garmin_push_cidrs) >= 1 && length(var.garmin_push_cidrs) <= 40 && alltrue([
+    condition = length(var.garmin_push_cidrs) <= 40 && alltrue([
       for prefix in var.garmin_push_cidrs : can(cidrhost(prefix, 0)) && try(tonumber(split("/", prefix)[1]) > 0, false)
     ])
-    error_message = "garmin_push_cidrs needs 1 to 40 IPv4 or IPv6 networks with a nonzero prefix length."
+    error_message = "garmin_push_cidrs needs 0 to 40 IPv4 or IPv6 networks with a nonzero prefix length."
   }
 }

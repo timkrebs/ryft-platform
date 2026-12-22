@@ -216,3 +216,112 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	}
 	check(0)
 }
+
+func garminInboxItem(t *testing.T, st *Store, kind string) DirectRecord {
+	t.Helper()
+	covers := garmin.New(garmin.Config{}).Covers
+	it := HookItem{Kind: kind, ProviderUserID: "synthetic-owner", RecordID: "synthetic-key", Payload: []byte("{}"), Covers: covers}
+	var ev model.InboxReceivedEvent
+	outs, err := st.StoreInbox(t.Context(), "garmin", policy, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+	if err != nil || len(outs) != 1 || outs[0] != HookStored || ev.InboxID == 0 {
+		t.Fatalf("store %s: %v %v", kind, outs, err)
+	}
+	return DirectRecord{UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: kind, Provider: "garmin", MinPolicy: policy, Covers: covers}
+}
+
+func TestGarminHeldWithdrawal(t *testing.T) {
+	for _, op := range []string{"consent", "permissions", "stale"} {
+		t.Run(op, func(t *testing.T) {
+			st, pool := testStore(t)
+			ctx := t.Context()
+			u := newAccount(t, st)
+			linkGarmin(t, st, u, "synthetic-owner")
+			if _, err := pool.Exec(ctx, `UPDATE connections SET permissions='{HEALTH_EXPORT,ACTIVITY_EXPORT}' WHERE user_id=$1`, u); err != nil {
+				t.Fatal(err)
+			}
+			// Seed both permission groups directly, including a kind currently disabled at the receiver.
+			for _, kind := range []string{"hrv", "activity"} {
+				r := garminInboxItem(t, st, kind)
+				if o, err := st.HoldDirect(ctx, r); err != nil || o != DirectHeld {
+					t.Fatalf("hold %s: %v %v", kind, o, err)
+				}
+			}
+			notice := garminInboxItem(t, st, "permissions")
+			garminInboxItem(t, st, "deregistration")
+			want, activity := 0, 0
+			switch op {
+			case "stale":
+				if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET version=1 WHERE id=$1`, notice.InboxID); err != nil {
+					t.Fatal(err)
+				}
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, nil, true, notice.Covers); err != nil || o != DirectStale {
+					t.Fatalf("stale notice: %v %v", o, err)
+				}
+				want, activity = 1, 1
+			case "consent":
+				if err := st.RevokeConsent(ctx, u); err != nil {
+					t.Fatal(err)
+				}
+			case "permissions":
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, []string{"HEALTH_EXPORT"}, false, notice.Covers); err != nil || o != DirectApplied {
+					t.Fatalf("permissions: %v %v", o, err)
+				}
+				want = 1
+			}
+			if countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND state='held' AND kind='hrv'`, u) != want ||
+				countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND kind='activity'`, u) != activity ||
+				countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND kind IN ('permissions','deregistration')`, u) != 2 {
+				t.Fatal("withdrawal deleted the wrong rows")
+			}
+		})
+	}
+}
+
+func TestGarminDeregistrationMove(t *testing.T) {
+	st, _ := testStore(t)
+	ctx := t.Context()
+	first, second := newAccount(t, st), newAccount(t, st)
+	linkGarmin(t, st, first, "synthetic-owner")
+	n := garminInboxItem(t, st, "deregistration")
+	apply := func(want DirectOutcome) {
+		t.Helper()
+		if r, err := st.ApplyDeregistration(ctx, n.InboxID, n.Revision, first, "garmin", policy, nil); err != nil || r.Outcome != want {
+			t.Fatalf("deregistration: %v %v", r.Outcome, err)
+		}
+	}
+	apply(DirectApplied)
+	linkGarmin(t, st, second, "synthetic-owner")
+	next := garminInboxItem(t, st, "deregistration")
+	apply(DirectNotPending)
+	if next.UserID != second || next.InboxID == n.InboxID {
+		t.Fatal("notice reused after move")
+	}
+}
+
+func TestGarminHoldUpdatesLastData(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	linkGarmin(t, st, u, "synthetic-owner")
+	r := garminInboxItem(t, st, "hrv")
+	if o, err := st.HoldDirect(ctx, r); err != nil || o != DirectHeld {
+		t.Fatal("hold")
+	}
+	if countRows(t, pool, `SELECT count(*) FROM connections c JOIN provider_inbox p USING (user_id,provider)
+		WHERE c.user_id=$1 AND c.last_data_at=p.processed_at AND p.state='held'`, u) != 1 {
+		t.Fatal("held row did not advance last data")
+	}
+}
+
+func TestGarminCannotHoldLinkNotices(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	linkGarmin(t, st, u, "synthetic-owner")
+	for _, kind := range []string{"permissions", "deregistration"} {
+		r := garminInboxItem(t, st, kind)
+		if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET state='held' WHERE id=$1`, r.InboxID); err == nil {
+			t.Errorf("allowed held %s", kind)
+		}
+	}
+}

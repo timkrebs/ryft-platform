@@ -18,3 +18,24 @@ code-reviewer and security-privacy-reviewer: no blocker.
 | A10 | code | fake `Refresh` strips with `LastIndexByte('.')` | fix (compose only) |
 | A11 | sec | the five endpoint URLs would be plain values in `api.yaml` at activation | owner's question (are Garmin's endpoint URLs confidential?); no change now |
 | A12 | sec | activation needs the Garmin privacy version (RFT-238) and the agreement | already an owner step |
+
+## PR B (f23aa1dd), 2026-12-22
+
+code-reviewer, security-privacy-reviewer, sre. One blocker (B1).
+
+| # | From | Finding | Decision |
+|---|---|---|---|
+| B1 | sec, **blocker** | `dailies` and `activities` are accepted, but the privacy text in force (2026-12-08) names only sleep and nightly HRV from a direct source and says a new version comes before any further data: steps, resting heart rate and workouts would be stored without consent that covers them (Art. 9) | fix: a per-kind minimum policy version in code; `daily` and `activity` have none yet, so their routes are **not registered** and their items are dropped; mapping and fixtures stay; a later PR with a privacy version naming them turns them on. D452 says so |
+| B2 | sec | held rows survive a consent withdrawal and a permission withdrawal for up to 14 days | fix: the consent withdrawal deletes the account's held data rows (not link notices); the permissions write deletes held rows whose kind is no longer covered; a test each |
+| B3 | code, sec | garmin-shapes: booleans written as `!x` (recoverable); non-identifier keys (dates) copied and reused in replacement strings | fix: constant booleans; rename every key not matching `^[A-Za-z][A-Za-z0-9_]*$`; tests; runbook names the role to read payloads |
+| B4 | code | a deregistration's record id is per Garmin account; a row kept 30 days collides when the account moved to another RYFT account (`id_collision`, 503 for 7 days) | fix: `ApplyDeregistration` deletes its own inbox row; test the move |
+| B5 | code | `over_cap` / `id_collision` items in a delivery that also stored something answer 200 and are lost | fix: 503 with `Retry-After` when any item is `over_cap` or `id_collision` (the store is idempotent) |
+| B6 | code, sre | `garmin_push_cidrs` without a default blocks every plan from the merge on | keep no default (the head architect's rule); allow an empty list (rule 950 then refuses the prefix); the owner sets it **before** the merge |
+| B7 | code | held rows not in the export (Art. 15); 14 days unprocessed retention | D452 note; owner checks the privacy text |
+| B8 | sec | Cloud Trace may record the URL with the segment (outside the log sink) | runbook: check Trace after the first test delivery; disable the API or document |
+| B9 | sre | `HoldDirect` never sets `last_data_at`: the stale-connection notice fires daily | fix: set `last_data_at` when a row is held |
+| B10 | sre | `busy` answers 503 and counts toward the 5xx alert, whose text points at excluded logs | fix: `busy` answers 429 with `Retry-After`; runbook: Garmin's request entries are excluded, read the `connect push` line |
+| B11 | sre | rotation cannot see which segment matched | fix: closed attribute `segment=current|previous` on the `connect push` line; runbook: drop PREVIOUS after 24 h without `previous` (7 days if retries reuse the old URL) |
+| B12 | sre | runbook gaps: rollback (old image never purges held rows), verification commands, breach trigger and contact | fix |
+| B13 | nits | deregistration payloads stored raw (generic hook stores `{}`); store failure not logged; no signal for items without a version; read timeout logged as `bad_body`; 25 s deadline close to Garmin's 30 s with a cold start; edge rules match an exact Host | fix all: `{}`; log the error class; count `unversioned`; reason `timeout`; 20 s; drop the host condition from rules 900–950 (path prefix on every host) |
+| B14 | sre | `-target` plan: 4 to add, 2 to change, 0 to destroy | in the PR body and the report |

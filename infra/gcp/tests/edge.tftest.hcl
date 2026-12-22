@@ -333,9 +333,9 @@ run "the_policy" {
     condition = { for r in google_compute_security_policy.edge[0].rule :
       tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
       } == {
-      "900" = ["allow", false, "request.headers['host'] == 'ingest.ryftlab.de' && request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '192.0.2.0/24')"]
-      "901" = ["allow", false, "request.headers['host'] == 'ingest.ryftlab.de' && request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '2001:db8::/32')"]
-      "950" = ["deny(404)", false, "request.headers['host'] == 'ingest.ryftlab.de' && request.path.startsWith('/connect/garmin/')"]
+      "900" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '192.0.2.0/24')"]
+      "901" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '2001:db8::/32')"]
+      "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
     }
     error_message = "Only listed networks may reach the Garmin prefix, before WAF preview and throttling."
   }
@@ -770,12 +770,20 @@ run "an_unknown_phase_is_refused" {
   expect_failures = [var.edge]
 }
 
-run "garmin_refuses_empty" {
+run "garmin_empty_denies_all" {
   command = plan
   variables {
+    edge              = "built"
     garmin_push_cidrs = []
   }
-  expect_failures = [var.garmin_push_cidrs]
+  assert {
+    condition = { for r in google_compute_security_policy.edge[0].rule :
+      tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
+      } == {
+      "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
+    }
+    error_message = "An empty network list must leave only the enforced prefix denial before WAF."
+  }
 }
 
 run "garmin_refuses_many" {

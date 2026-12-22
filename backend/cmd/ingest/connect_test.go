@@ -143,7 +143,7 @@ func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uui
 	_ = emit(nil, []string{"2026-11-24"})
 	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
-func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool) (store.DirectOutcome, error) {
+func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
 	s.permCalls = append(s.permCalls, missing)
 	if s.applyOut != "" {
 		return s.applyOut, nil

@@ -149,19 +149,30 @@ overview's Cloud Armor tile once the edge is built.
 
 #### Garmin direct (D452–D454)
 
-Filter `ryft_connect_pushes` by `provider=garmin`, grouped by `kind` and `outcome`. Kinds are
-`sleep`, `hrv`, `daily`, `activity`, `deregistration`, `permissions` or `unknown`. An accepted
-delivery has at least one stored, updated, duplicate or stale item. Busy and storage errors return
-503 for retry. For a rejected delivery (404), group the `connect push` lines by `reason` using
-`method`, `scheme`, `segment`, `summary`, `address`, `too_large`, `bad_body`, `unknown_user`,
-`not_shared` or `no_consent`. Check the item counts for partial refusals on accepted deliveries.
-The sink excludes both request logs on the delivery prefix. No segment, address, provider user id,
-summary id or health value belongs in a log or label. The consumer logs only a count and up to
-20 unfamiliar field names on the first attempt.
+Filter `ryft_connect_pushes` by `provider=garmin` and group by `kind` and `outcome`.
+Only `sleep`, `hrv`, `deregistration` and `permissions` have routes. Daily and activity have no
+policy version. Their paths return a plain 404 without a push line. In other deliveries they
+count as `bad_item`. The consumer drops disabled kinds as `no_consent`.
+
+A 200 needs at least one stored, updated, duplicate or stale item. Any `over_cap` or
+`id_collision` forces 503 even for a partial success. Storage errors also return 503 and log
+`connect push not stored` with `error_class` of `store`, `timeout`, `canceled` or `outcome_count`.
+Busy returns 429. Both retry responses set `Retry-After`. The sink excludes Cloud Run and load
+balancer request entries even for 5xx. Read ingest's `connect push` line instead. A matched
+slot logs only `segment=current` or `segment=previous`. For a refusal (404), group by `reason`
+using `method`, `scheme`, `segment`, `address`, `too_large`, `timeout`, `bad_body`, `unknown_user`,
+`not_shared` or `no_consent`. Check the item counts for partial refusals. The additional
+`unversioned` count (also in `ryft_connect_push_items_total`) overlaps the item outcomes.
+It counts valid headers without a change time. Exclude it when summing outcomes.
+
+Keep secret values, addresses, provider user ids, summary ids and health values out of logs
+and labels. The consumer logs only a count and up to 20 unfamiliar field names on the first attempt.
 
 At the ingest tick, `ryft_connect_inbox_oldest_seconds{state="pending"}` measures the oldest
 unprocessed delivery from receipt. Allow one 15-minute relay interval. The `held` series measures
-screened deliveries waiting outside scoring and never contributes to the failed notice. Check
+screened deliveries waiting outside scoring and never contributes to the failed notice.
+Holding advances `last_data_at`. Consent withdrawal clears holds and permission loss clears the
+affected kinds. Remaining holds purge 14 days from receipt. Check
 `ryft_connect_token_refreshes_total{provider="garmin"}` on api for `error` (retry) and
 `needs_reauth` (grant refused, D451).
 
@@ -598,7 +609,7 @@ test).
 
 | Message | Keys | When |
 | --- | --- | --- |
-| `connect push` | `provider`, `kind`, `outcome` (`accepted`, `rejected`, `too_large`, `bad_body`, `error`, `busy`, `timeout`), the item counts per outcome and Garmin refusal `reason` | ingest, one per hook request to a served provider: the log-based `ryft_connect_pushes` |
+| `connect push` | `provider`, `kind`, `outcome` (`accepted`, `rejected`, `too_large`, `bad_body`, `error`, `busy`, `timeout`), the item counts per outcome and Garmin refusal `reason`, matched slot `segment` and overlapping `unversioned` count | ingest, one per hook request to a served provider: the log-based `ryft_connect_pushes` |
 | `connect record id collision` (ERROR) | `provider`, `kind` | ingest: an item's record id is another account's row (`id_collision`): an adapter bug; `ryft_errors` counts it |
 | `connect callback` | `provider`, `status`, `reason` (`ok`, `access_denied`, `missing_permission`, `state_unknown`, `state_expired`, `exchange_failed`, `no_account`, `no_consent`, `cap`, `provider_unknown`), `user_id` when the state resolved one | api, one per callback |
 | `connect capacity`, `connect no data`, `connect deregistration stuck` | counts and providers only, never an id | api's tick step `connect gauges`, at most once a day (06:00–06:14 UTC) while it holds: `ryft_notices`, policy 6 |

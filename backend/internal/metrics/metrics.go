@@ -373,11 +373,11 @@ var (
 	ConnectPushes = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_pushes_total",
 		Help: "Provider pushes to ingest's hook, by provider, kind (the records' kind when all items share one: sleep, hrv, daily, activity, deregistration, permissions; mixed; unknown; none for a push refused before its body was parsed) and outcome: " +
-			"accepted (200), rejected (404 for Garmin, 401 or 503 from the provider's verification), too_large (413), bad_body (400), busy (503: the hook's in-flight cap, nothing read), timeout (408: the body did not arrive in time), error (503).",
+			"accepted (200), rejected (404 for Garmin, 401 or 503 from the provider's verification), too_large (413), bad_body (400), busy (429 for Garmin, otherwise 503, nothing read), timeout (408: the body did not arrive in time), error (503).",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectPushItems = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_push_items_total",
-		Help: "Items of accepted pushes, by provider, kind (sleep, hrv, daily, activity, deregistration, permissions) and outcome: stored, updated, duplicate, stale, unknown_user, no_consent, not_shared, id_collision, over_cap, bad_item.",
+		Help: "Push items, by provider, kind (sleep, hrv, daily, activity, deregistration, permissions) and outcome: stored, updated, duplicate, stale, unknown_user, no_consent, not_shared, id_collision, over_cap, bad_item. Garmin also counts unversioned items independently.",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxProcessed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_inbox_processed_total",

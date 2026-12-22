@@ -878,7 +878,7 @@ func assertAbsent(t *testing.T, value any, private ...string) {
 func TestGarminURLNeverSent(t *testing.T) {
 	m, _, tr := testMonitor(t)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/connect/garmin/{segment}/{summary}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/connect/garmin/{segment}/hrv", func(w http.ResponseWriter, r *http.Request) {
 		httpx.MarkVerified(r)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})

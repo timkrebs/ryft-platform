@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/connect"
@@ -19,34 +20,56 @@ import (
 // RFT-110 replaces the hold. There is deliberately no runtime switch.
 const heldProvider = "garmin"
 
-var garminRoutes = map[string]string{
-	"sleeps": connect.KindSleep, "hrv": connect.KindHRV, "dailies": connect.KindDaily,
-	"activities": connect.KindActivity, "deregistrations": connect.KindDeregistration, "permissions": connect.KindPermissions,
+// A data route needs an explicit floor named in the policy list. Add one only
+// with the privacy text covering that kind. Link maintenance needs no grant.
+type garminRoute struct {
+	summary, minPolicy string
+}
+
+var garminRoutes = map[string]garminRoute{
+	connect.KindSleep:          {"sleeps", "2026-12-08"},
+	connect.KindHRV:            {"hrv", "2026-12-08"},
+	connect.KindDaily:          {summary: "dailies"},
+	connect.KindActivity:       {summary: "activities"},
+	connect.KindDeregistration: {summary: "deregistrations"},
+	connect.KindPermissions:    {summary: "permissions"},
+}
+
+func (route garminRoute) enabled(kind, current string) bool {
+	return connect.LinkNotice(heldProvider, kind) ||
+		model.NamesDirectConnections(route.minPolicy) && model.NamesDirectConnections(current) && current >= route.minPolicy
 }
 
 // Compare fixed-size digests, including a dummy when there is no previous version.
 // A short or long path still goes through both comparisons.
-func matchesSegment(got, current, previous string) bool {
+func matchedSegment(got, current, previous string) string {
 	a, b, c := connect.Hash(got), connect.Hash(current), connect.Hash(previous)
 	first := subtle.ConstantTimeCompare(a[:], b[:])
 	second := subtle.ConstantTimeCompare(a[:], c[:])
-	return first|second&subtle.ConstantTimeEq(int32(len(previous)), 48) == 1
+	second &= subtle.ConstantTimeEq(int32(len(previous)), 48)
+	if first|second == 0 {
+		return ""
+	}
+	if first == 1 {
+		return "current"
+	}
+	return "previous"
 }
 
 // garminReceiver commits the inbox and its outbox events before answering. The tick sweeps
 // the outbox. No provider request, mapping, consumer or inline publisher belongs here (D452).
-func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
+func (c *connectHook) garminReceiver(ps connect.PushSide, kind string) http.HandlerFunc {
 	g := c.garmin
 	return func(w http.ResponseWriter, r *http.Request) {
-		kind, known := garminRoutes[r.PathValue("summary")]
-		if !known {
-			kind = "unknown"
-		}
+		segment := matchedSegment(r.PathValue("segment"), g.Segment, g.Previous)
 		outcome, reason := "error", ""
 		counts := map[string]int{}
 		defer func() {
 			metrics.ConnectPushes.WithLabelValues("garmin", kind, outcome).Inc()
 			attrs := []any{"provider", "garmin", "kind", kind, "outcome", outcome}
+			if segment != "" {
+				attrs = append(attrs, "segment", segment)
+			}
 			if reason != "" {
 				attrs = append(attrs, "reason", reason)
 			}
@@ -58,11 +81,10 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 			c.log.InfoContext(r.Context(), "connect push", attrs...)
 		}()
 		reject := func(why string) { reason, outcome = why, "rejected"; httpx.NotFound(w, r) }
-		retry := func() {
+		retry := func(status int) {
 			w.Header().Set("Retry-After", hookRetryAfter)
-			httpx.WriteError(w, 503, "temporarily unavailable")
+			httpx.WriteError(w, status, "temporarily unavailable")
 		}
-		match := matchesSegment(r.PathValue("segment"), g.Segment, g.Previous)
 		switch {
 		case r.Method != http.MethodPost:
 			reject("method")
@@ -70,11 +92,8 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 		case g.CloudRun && (len(r.Header.Values("X-Forwarded-Proto")) != 1 || r.Header.Get("X-Forwarded-Proto") != "https"):
 			reject("scheme")
 			return
-		case !match:
+		case segment == "":
 			reject("segment")
-			return
-		case !known:
-			reject("summary")
 			return
 		case !c.clients.InRanges(r, g.CIDRs):
 			reject("address")
@@ -86,11 +105,10 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 			defer func() { <-c.slots }()
 		default:
 			outcome = "busy"
-			httpx.MarkExpectedUnavailable(r)
-			retry()
+			retry(http.StatusTooManyRequests)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		limit := min(g.MaxBytes, connect.MaxPushBytes)
 		if r.ContentLength > limit {
@@ -104,11 +122,10 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 			reject("too_large")
 			return
 		}
-		if err != nil {
-			reject("bad_body")
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			reject("timeout")
 			return
 		}
-		items, err := garmin.SplitPush(kind, body)
 		if err != nil {
 			reject("bad_body")
 			return
@@ -117,22 +134,42 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 			counts[string(o)]++
 			metrics.ConnectPushItems.WithLabelValues("garmin", kind, string(o)).Inc()
 		}
+		items, err := garmin.SplitPush(kind, body)
+		if err != nil {
+			for range items {
+				count(store.HookBadItem)
+			}
+			reject("bad_body")
+			return
+		}
 		var hook []store.HookItem
 		for _, it := range items {
 			if it.Kind != kind || !boundedItem(it) {
 				count(store.HookBadItem)
 				continue
 			}
-			if !connect.LinkNotice("garmin", kind) && !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
-				count(store.HookNoConsent)
-				continue
+			if it.Version == 0 {
+				count("unversioned") // Additional signal, independent of the store outcome.
+			}
+			if kind == connect.KindDeregistration {
+				it.Payload = []byte("{}")
 			}
 			hook = append(hook, store.HookItem{Kind: kind, ProviderUserID: it.ProviderUserID, RecordID: it.RecordID, Version: it.Version, Payload: it.Payload, Covers: ps.Covers})
 		}
 		if len(hook) > 0 {
-			outs, err := c.storePush(ctx, "garmin", hook)
+			outs, err := c.storePush(ctx, heldProvider, max(c.minPolicy, garminRoutes[kind].minPolicy), hook)
 			if err != nil || len(outs) != len(hook) {
-				retry()
+				class := "store"
+				switch {
+				case err == nil:
+					class = "outcome_count"
+				case errors.Is(err, context.DeadlineExceeded):
+					class = "timeout"
+				case errors.Is(err, context.Canceled):
+					class = "canceled"
+				}
+				c.log.ErrorContext(ctx, "connect push not stored", "provider", heldProvider, "kind", kind, "error_class", class)
+				retry(http.StatusServiceUnavailable)
 				return
 			}
 			for _, o := range outs {
@@ -140,11 +177,11 @@ func (c *connectHook) garminReceiver(ps connect.PushSide) http.HandlerFunc {
 			}
 		}
 		switch {
+		case counts["over_cap"]+counts["id_collision"] > 0:
+			retry(http.StatusServiceUnavailable)
 		case counts["stored"]+counts["updated"]+counts["duplicate"]+counts["stale"] > 0:
 			outcome = "accepted"
 			w.WriteHeader(http.StatusOK)
-		case counts["over_cap"]+counts["id_collision"] > 0:
-			retry()
 		case counts["no_consent"] > 0:
 			reject("no_consent")
 		case counts["not_shared"] > 0:
