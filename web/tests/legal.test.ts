@@ -105,14 +105,46 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
   });
 
-  // The next version, for the training import and drinks by NFC tag: the owner approves the wording and
-  // puts it in force. The step that does so replaces this test.
-  describe('the privacy draft for the training import and drinks by NFC tag', () => {
-    const draft = 'privacy/2026-12-22.mdx';
+  // The next version, for the training import, drinks by NFC tag and the Garmin connection (D458: 2026-12-23
+  // takes 2026-12-22's place): the owner approves the wording and puts it in force. The step that does so
+  // replaces this test.
+  describe('the privacy draft for the training import, drinks by NFC tag and the Garmin connection', () => {
+    const version = '2026-12-23';
+    const draft = `privacy/${version}.mdx`;
 
     it.each(locales)('is a draft without an effective date in %s', (locale) => {
-      const front = { version: '2026-12-22', status: 'draft', effective: null };
+      const front = { version, status: 'draft', effective: null };
       expect(read(locale, draft).data).toMatchObject(front);
+    });
+
+    // D458: 2026-12-22 was withdrawn before it was published; no text of it remains.
+    it.each(locales)('leaves no 2026-12-22 text in %s', (locale) => {
+      expect(existsSync(join(LEGAL, locale, 'privacy/2026-12-22.mdx'))).toBe(false);
+    });
+
+    it.each(locales)('keeps the Garmin connection in the unpublished %s draft', async (locale) => {
+      const { data } = await loadLegal(locale, 'privacy', version);
+      if (locale === 'de') expect((await loadLegal(locale, 'privacy')).data).toEqual(data);
+      expect(data).toMatchObject({ version, status: 'draft', effective: null });
+      const { content } = read(locale, draft);
+      const direct = content.split('## 4. ')[1].split('## 4b.')[0];
+      expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
+      expect(direct).toMatch(
+        /train, test, evaluate, benchmark or improve|trainieren, zu testen, zu bewerten, zu vergleichen \(Benchmarking\) oder zu verbessern/,
+      );
+      expect(content).not.toContain('Suunto');
+      expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
+    });
+
+    // Both change entries of 2026-12-23 against 2026-12-17 stay word for word until the owner merges them.
+    it.each(locales)('keeps both change entries against 2026-12-17 in %s', (locale) => {
+      const changed = locale === 'en' ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const notes = read(locale, draft)
+        .content.split('\n\n')
+        .filter((p) => p.startsWith(`${changed} ${version}`));
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toMatch(/training history|Trainingsverlauf/);
+      expect(notes[1]).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
     });
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
@@ -137,7 +169,7 @@ describe('legal content', () => {
       const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
       const note = (version: string) =>
         content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
-      expect(note('2026-12-22')).toContain(
+      expect(note(version)).toContain(
         en
           ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
           : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
