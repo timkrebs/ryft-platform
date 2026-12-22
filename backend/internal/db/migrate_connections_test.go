@@ -137,8 +137,8 @@ func testMigrateConnections(t *testing.T, supabase bool) {
 	must(api, "api stores a pending grant", `INSERT INTO connection_pending (user_id, provider, provider_user_id, permissions, access_enc, refresh_enc,
 		confirm_hash, confirm_expires_at) VALUES ($1, 'fake', 'p-1', '{HEALTH_EXPORT}', $2, $3, $4, now() + interval '10 minutes')`,
 		user, blob(3, 40), blob(4, 40), blob(5, 32))
-	must(api, "api confirms: the connection", `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
-		VALUES ($1, 'fake', 'p-1', 'connected', '{HEALTH_EXPORT}', '2026-11-02')`, user)
+	must(api, "api confirms: the connection", `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, permissions_at)
+		VALUES ($1, 'fake', 'p-1', 'connected', '{HEALTH_EXPORT}', '2026-11-02', now())`, user)
 	must(api, "api confirms: the tokens", `INSERT INTO connection_tokens (user_id, provider, access_enc, refresh_enc, refresh_due_at)
 		VALUES ($1, 'fake', $2, $3, now() + interval '1 hour')`, user, blob(6, 40), blob(7, 40))
 	must(api, "api confirms: the pending row keeps its hash, drops its tokens",
@@ -152,13 +152,15 @@ func testMigrateConnections(t *testing.T, supabase bool) {
 	}
 
 	// ingest: the inbox, the lookup, the status; nothing of the OAuth side.
+	must(ingest, "ingest reads the current permissions", `SELECT permissions, permissions_at FROM connections FOR UPDATE`)
+	must(ingest, "ingest dates the notice", `UPDATE connections SET permissions_at = now() WHERE user_id = $1 AND permissions_at IS NOT NULL`, user)
 	var resolved string
 	if err := ingest.QueryRow(ctx, `SELECT user_id::text FROM connections
 		WHERE provider = 'fake' AND provider_user_id = ANY ($1) AND status IN ('connected', 'needs_reauth')`, []string{"p-1"}).Scan(&resolved); err != nil || resolved != user {
 		t.Fatalf("ingest resolves a provider user: %q %v", resolved, err)
 	}
 	for _, q := range []string{
-		`SELECT policy_version FROM connections`, `SELECT permissions FROM connections`, `SELECT * FROM connections`,
+		`SELECT policy_version FROM connections`, `SELECT * FROM connections`,
 		`SELECT 1 FROM connection_tokens`, `SELECT 1 FROM connection_pending`, `SELECT 1 FROM connection_states`,
 		`SELECT 1 FROM connection_deregistrations`,
 		`UPDATE connections SET policy_version = 'x'`,

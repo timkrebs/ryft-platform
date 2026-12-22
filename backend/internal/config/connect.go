@@ -37,8 +37,13 @@ type Connect struct {
 	DataKey      string
 }
 
-// ConnectClient is a provider's OAuth client.
-type ConnectClient struct{ ID, Secret string }
+// ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's ID and Secret from
+// numbered Secret Manager versions of connect-garmin-client-id and connect-garmin-client-secret (D456).
+type ConnectClient struct {
+	ID, Secret                                                         string
+	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
+	Scope                                                              string
+}
 
 // FakeName is the fake provider's id.
 const FakeName = "fake"
@@ -122,13 +127,24 @@ func LoadConnect(service string) (Connect, error) {
 		if err != nil || n < 1 || n > 1_000_000 {
 			return c, fmt.Errorf("CONNECT_%s_USER_CAP must be a whole number from 1 (the provider's user cap), got %q", name, raw)
 		}
+		if p == "garmin" && n > 1000 {
+			return c, errors.New("CONNECT_GARMIN_USER_CAP must be at most 1000")
+		}
 		c.Caps[p] = n
 		if p == FakeName {
 			continue
 		}
 		cl := ConnectClient{ID: strings.TrimSpace(os.Getenv("CONNECT_" + name + "_CLIENT_ID")), Secret: os.Getenv("CONNECT_" + name + "_CLIENT_SECRET")}
+		if cl.Secret != strings.TrimSpace(cl.Secret) {
+			return c, fmt.Errorf("CONNECT_%s_CLIENT_SECRET from Secret Manager must not have surrounding whitespace", name)
+		}
 		if cl.ID == "" || cl.Secret == "" {
-			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET", p, name, name)
+			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET from pinned Secret Manager versions", p, name, name)
+		}
+		if p == "garmin" {
+			if err := cl.loadGarminURLs(); err != nil {
+				return c, err
+			}
 		}
 		c.Clients[p] = cl
 	}
@@ -168,5 +184,27 @@ func originHTTPSOrLocal(s string) error {
 	default:
 		return fmt.Errorf("%q must be https (http only for localhost, 127.0.0.1 and [::1])", s)
 	}
+	return nil
+}
+
+func (cl *ConnectClient) loadGarminURLs() error {
+	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"AUTHORIZE", &cl.AuthorizeURL}, {"TOKEN", &cl.TokenURL}, {"USER_ID", &cl.UserIDURL},
+		{"PERMISSIONS", &cl.PermissionsURL}, {"REGISTRATION", &cl.RegistrationURL},
+	} {
+		key := "CONNECT_GARMIN_" + field.name + "_URL"
+		raw := strings.TrimSpace(os.Getenv(key))
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") ||
+			(u.Scheme != "https" && (cloud || u.Scheme != "http")) {
+			return fmt.Errorf("%s must be an absolute https URL without user info or fragment (http only outside Cloud Run)", key)
+		}
+		*field.dest = raw
+	}
+	cl.Scope = strings.TrimSpace(os.Getenv("CONNECT_GARMIN_SCOPE"))
 	return nil
 }

@@ -12,6 +12,10 @@ func connectEnv(t *testing.T, kv map[string]string) {
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
+	for _, key := range garminURLs {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CONNECT_GARMIN_SCOPE", "")
 	for k, v := range kv {
 		t.Setenv(k, v)
 	}
@@ -84,17 +88,65 @@ func TestLoadConnectRefusals(t *testing.T) {
 	}
 }
 
+var garminURLs = []string{"CONNECT_GARMIN_AUTHORIZE_URL", "CONNECT_GARMIN_TOKEN_URL", "CONNECT_GARMIN_USER_ID_URL", "CONNECT_GARMIN_PERMISSIONS_URL", "CONNECT_GARMIN_REGISTRATION_URL"}
+
 func TestLoadConnectRealProvider(t *testing.T) {
-	connectEnv(t, map[string]string{"K_SERVICE": "ryft-api", "CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "25",
-		"CONNECT_GARMIN_CLIENT_ID": "id", "CONNECT_GARMIN_CLIENT_SECRET": "secret", "CONNECT_CALLBACK_BASE": "https://api.ryftlab.de", "DATA_ENCRYPTION_KEY": "k"})
+	env := map[string]string{"K_SERVICE": "ryft-api", "CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1000",
+		"CONNECT_GARMIN_CLIENT_ID": "id", "CONNECT_GARMIN_CLIENT_SECRET": "secret", "CONNECT_CALLBACK_BASE": "https://api.ryftlab.de", "DATA_ENCRYPTION_KEY": "k"}
+	for _, k := range garminURLs {
+		env[k] = "https://provider.invalid/path"
+	}
+	connectEnv(t, env)
 	c, err := LoadConnect("api")
-	if err != nil || c.Caps["garmin"] != 25 || c.Clients["garmin"].ID != "id" {
-		t.Fatalf("%+v %v", c, err)
+	if err != nil || c.Caps["garmin"] != 1000 || c.Clients["garmin"].ID != "id" {
+		t.Fatal("valid settings refused")
+	}
+	reject := func(k, value string) {
+		t.Helper()
+		t.Setenv(k, value)
+		if _, err := LoadConnect("api"); err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "sensitive") {
+			t.Errorf("wrong refusal for %s", k)
+		}
+		t.Setenv(k, env[k])
+	}
+	for _, k := range garminURLs {
+		for _, v := range []string{"", "relative", "//provider.invalid", "https:///path", "https://sensitive@provider.invalid", "https://provider.invalid/#sensitive", "http://localhost/path", "ftp://provider.invalid"} {
+			reject(k, v)
+		}
+	}
+	reject("CONNECT_GARMIN_USER_CAP", "1001")
+	reject("CONNECT_GARMIN_CLIENT_ID", " ")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", "")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", " sensitive")
+	reject("CONNECT_GARMIN_CLIENT_SECRET", "sensitive\n")
+	t.Setenv("K_SERVICE", "")
+	t.Setenv("CLOUD_RUN_JOB", "job")
+	reject(garminURLs[0], "http://localhost/path")
+	t.Setenv("CLOUD_RUN_JOB", "")
+	t.Setenv("CONNECT_GARMIN_SCOPE", "optional")
+	t.Setenv(garminURLs[0], "http://compose/path")
+	if local, err := LoadConnect("api"); err != nil || local.Clients["garmin"].Scope != "optional" {
+		t.Fatal("compose URL or scope refused")
 	}
 	// ingest needs none of the api's settings.
 	connectEnv(t, map[string]string{"K_SERVICE": "ryft-ingest", "CONNECT_PROVIDERS": "garmin"})
 	if c, err = LoadConnect("ingest"); err != nil || len(c.Providers) != 1 {
 		t.Fatalf("ingest: %+v %v", c, err)
+	}
+}
+
+func TestLoadConnectGarminCredentialErrors(t *testing.T) {
+	for _, missing := range []string{"CLIENT_ID", "CLIENT_SECRET"} {
+		connectEnv(t, map[string]string{
+			"CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1",
+			"CONNECT_CALLBACK_BASE": "https://api.invalid", "DATA_ENCRYPTION_KEY": "k",
+			"CONNECT_GARMIN_CLIENT_ID": "private-id", "CONNECT_GARMIN_CLIENT_SECRET": "private-secret",
+		})
+		t.Setenv("CONNECT_GARMIN_"+missing, "")
+		_, err := LoadConnect("api")
+		if err == nil || !strings.Contains(err.Error(), "Secret Manager") || strings.Contains(err.Error(), "private-") {
+			t.Errorf("missing %s should identify the secret source without exposing credentials", missing)
+		}
 	}
 }
 

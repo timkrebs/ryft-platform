@@ -49,7 +49,7 @@ var (
 	ErrBadPush = errors.New("connect: bad push body")
 	// ErrBadRecord: a stored item does not map to records (the inbox row fails, kept 7 days).
 	ErrBadRecord = errors.New("connect: bad record")
-	// ErrInvalidGrant: the provider refuses the refresh token or the code: the grant is gone (needs_reauth).
+	// ErrInvalidGrant: the provider refused a credential. This does not confirm deregistration.
 	ErrInvalidGrant = errors.New("connect: invalid grant")
 	// ErrDenied: the user declined at the provider.
 	ErrDenied = errors.New("connect: access denied")
@@ -97,8 +97,13 @@ type Records struct {
 	Permissions []string             // KindPermissions: what the user holds now
 }
 
+// OwnRoutes marks providers whose deliveries bypass the generic signed hook.
+type OwnRoutes interface{ OwnRoutes() bool }
+
 // PushSide is the half of a provider that receives: ingest's. It holds no token and cannot reach one.
 type PushSide interface {
+	// Covers checks a data kind against the current permissions. Notices always pass.
+	Covers(kind string, permissions []string) bool
 	// MaxPushBytes is the most of a body the hook reads, at most MaxPushBytes.
 	MaxPushBytes() int64
 	// VerifyPush is the provider's own origin check over the raw headers and body. The body has not been parsed.

@@ -381,7 +381,7 @@ var (
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxProcessed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_inbox_processed_total",
-		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, no_consent, no_connection, stale, failed, retry (a transient error: Pub/Sub delivers again).",
+		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, no_consent, no_connection, not_shared, stale, failed, retry (a transient error: Pub/Sub delivers again).",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxOldest = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "ryft_connect_inbox_oldest_seconds",
@@ -422,6 +422,6 @@ var (
 	ConnectDeregistrations = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_deregistrations_total",
 		Help: "Attempts to end a grant at the provider, by provider, reason (disconnect, account_deleted, confirm_expired, cap, missing_permission, replaced) and outcome: " +
-			"ok, gone (the provider no longer knew it), retry, given_up (30 days), skipped_live (another account holds that provider account live: nothing called).",
+			"ok, gone (the provider no longer knew it), invalid_grant (retry), retry, given_up (30 days), skipped_live (another account holds that provider account live: nothing called).",
 	}, []string{"provider", "reason", "outcome"})
 )

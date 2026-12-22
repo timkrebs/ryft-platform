@@ -74,11 +74,11 @@ run "secret_accessors_exactly" {
     condition = toset(keys(google_secret_manager_secret.this)) == toset([
       "db-password-api", "db-password-ingest", "db-password-scoring", "db-password-notify", "db-password-owner",
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
-      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
+      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-id", "connect-garmin-client-secret", "appstore-key-p8",
       "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
       "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388), plus-sandbox-cutover (D418) and the four waitlist mail containers (D450); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-id and connect-garmin-client-secret (D456), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388), plus-sandbox-cutover (D418) and the four waitlist mail containers (D450); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -111,12 +111,12 @@ run "secret_accessors_exactly" {
   assert {
     condition = alltrue([
       for s in [
-        "supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-secret", "appstore-key-p8", "anthropic-api-key",
+        "supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-id", "connect-garmin-client-secret", "appstore-key-p8", "anthropic-api-key",
         "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
       ] :
       google_secret_manager_secret_iam_binding.accessor[s].members == toset(["serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com"])
     ])
-    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's client secret (D257), the App Store in-app purchase key (D378), the Anthropic key (D384) and the four waitlist mail secrets (D450) are for api only"
+    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's client id and secret (D456), the App Store in-app purchase key (D378), the Anthropic key (D384) and the four waitlist mail secrets (D450) are for api only"
   }
 
   # The waitlist's mail credentials (D450): containers that keep prevent_destroy (`this`, not `retired`),

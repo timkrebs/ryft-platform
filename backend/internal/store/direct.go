@@ -69,6 +69,8 @@ const (
 	DirectNotPending   DirectOutcome = "not_pending"   // already handled: a repeat of the event (D100)
 	DirectNoConnection DirectOutcome = "no_connection" // the link ended meanwhile: the row is dropped
 	DirectNoConsent    DirectOutcome = "no_consent"
+	DirectNotShared    DirectOutcome = "not_shared"
+	DirectStale        DirectOutcome = "stale"
 )
 
 // DirectRecord is one parsed inbox record to store. The consumer has screened its rows (window, stages, types,
@@ -82,8 +84,9 @@ type DirectRecord struct {
 	UserID    uuid.UUID
 	Provider  string
 	Kind      string
-	RecordID  string // the provider's record id (the inbox row's)
-	MinPolicy string // consent must still meet this cutoff when the write lock is held
+	RecordID  string                                       // the provider's record id (the inbox row's)
+	Covers    func(kind string, permissions []string) bool // provider rule for this record and its batch
+	MinPolicy string                                       // consent must still meet this cutoff when the write lock is held
 	Sleep     []model.SleepSegment
 	Samples   []model.Sample
 	// NightState is the provider's validation state of a night: model.RecordProvisional or RecordFinal.
@@ -111,6 +114,8 @@ type DirectResult struct {
 	Days    []string
 	// Also are the inbox ids of DirectRecord.Also that this transaction stored.
 	Also []int64
+	// NotShared are the other inbox rows dropped for lack of permission.
+	NotShared []int64
 }
 
 // ApplyDirect stores one record in one transaction under the user's apply lock: the record's earlier rows go (the
@@ -125,7 +130,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy)
+		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Covers)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -142,9 +147,12 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 			if x.UserID != r.UserID || x.Provider != r.Provider || x.InboxID == r.InboxID {
 				continue // not this account's: the caller's bug, never stored
 			}
-			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy); err != nil {
+			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy, r.Covers); err != nil {
 				return err
 			} else if o != "" {
+				if o == DirectNotShared {
+					out.NotShared = append(out.NotShared, x.InboxID)
+				}
 				continue
 			}
 			if err := storeDirect(ctx, tx, x, days); err != nil {
@@ -295,7 +303,7 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
 // A row without a grant id (stored before migration 0074 or by an ingest revision rolled back since) keeps the
 // time check on an eligible grant that predates arrival. Verified deregistrations only erase the bound link.
-func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string) (DirectOutcome, error) {
+func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, covers func(string, []string) bool) (DirectOutcome, error) {
 	var state string
 	var rev int
 	var consented bool
@@ -321,7 +329,9 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 	}
 	var status string
 	var puid *string
-	err = tx.QueryRow(ctx, `SELECT status, provider_user_id FROM connections WHERE user_id=$1 AND provider=$2`, user, provider).Scan(&status, &puid)
+	var permissions []string
+	err = tx.QueryRow(ctx, `SELECT status, provider_user_id, permissions FROM connections
+		WHERE user_id=$1 AND provider=$2 FOR UPDATE`, user, provider).Scan(&status, &puid, &permissions)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
@@ -336,6 +346,9 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 			return "", err
 		}
 		return DirectNoConsent, nil
+	}
+	if kind != connect.KindDeregistration && kind != connect.KindPermissions && (covers == nil || !covers(kind, permissions)) {
+		return DirectNotShared, markInbox(ctx, tx, id, "dropped", string(DirectNotShared))
 	}
 	return "", nil
 }
@@ -360,7 +373,7 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy, nil)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -370,7 +383,7 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE connections SET status='revoked', status_reason='provider_revoked', provider_user_id=NULL,
-			permissions='{}', status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
+			permissions='{}', permissions_at=NULL, status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
 			return fmt.Errorf("revoke: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM provider_inbox WHERE user_id=$1 AND provider=$2 AND id <> $3`, user, provider, inboxID); err != nil {
@@ -395,19 +408,41 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 
 // ApplyPermissions is the provider's notice of what the user now permits. missing says a permission RYFT needs is
 // gone: a connected link becomes needs_reauth / permissions; with nothing missing a link that a permission change
-// suspended becomes connected again. A needs_reauth for another reason (a failed refresh) is left alone. The
-// changed permissions list itself is written by the api at the next confirm.
-func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, missing bool) (DirectOutcome, error) {
+// suspended becomes connected again. A needs_reauth for another reason (a failed refresh) is left alone. The list
+// and status commit together. A change of provider account deletes the old inbox rows under the same lock.
+func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool) (DirectOutcome, error) {
 	var out DirectOutcome
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy, nil)
 		if err != nil || o != "" {
 			out = o
 			return err
 		}
+		granted := slices.Clone(permissions)
+		slices.Sort(granted)
+		granted = slices.Compact(granted)
+		if len(granted) > model.MaxProviderPermissions {
+			return connect.ErrBadRecord
+		}
+		// The locked revision supplies the change time, in Unix seconds. Without one,
+		// follow arrival order without moving the timestamp backwards (D451).
+		tag, err := tx.Exec(ctx, `UPDATE connections c SET permissions=$3,
+			permissions_at=CASE WHEN p.version=0 THEN GREATEST(c.permissions_at, p.received_at)
+				ELSE to_timestamp(p.version) END
+			FROM provider_inbox p WHERE c.user_id=$1 AND c.provider=$2 AND p.id=$4
+			AND (p.version=0 OR c.permissions_at IS NULL OR to_timestamp(p.version)>c.permissions_at)`,
+			user, provider, nonNil(granted), inboxID)
+		if err != nil {
+			return fmt.Errorf("store permissions: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			out = DirectStale
+			return markInbox(ctx, tx, inboxID, "dropped", string(out))
+		}
+		// Keep status_at when only the list changes. Ingest cannot read that column.
 		if missing {
 			_, err = tx.Exec(ctx, `UPDATE connections SET status='needs_reauth', status_reason='permissions', status_at=now()
 				WHERE user_id=$1 AND provider=$2 AND status='connected'`, user, provider)

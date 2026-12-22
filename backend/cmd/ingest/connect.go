@@ -19,6 +19,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
@@ -42,7 +43,7 @@ type connectStore interface {
 	GetUser(ctx context.Context, id uuid.UUID) (model.User, *time.Location, error)
 	ApplyDirect(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
 	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
-	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, missing bool) (store.DirectOutcome, error)
+	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool) (store.DirectOutcome, error)
 	RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error)
 	ExpireInbox(ctx context.Context, limit int) (int64, error)
 	PurgeInbox(ctx context.Context, limit int) (map[string]int64, error)
@@ -85,12 +86,13 @@ func newConnectHook(st connectStore, reg *connect.PushRegistry, beta config.Beta
 		flush: func(ctx context.Context) { ob.Flush(ctx) }}
 }
 
-// pushRegistry is the push halves of the providers cfg serves. Phase 1 has the fake only; a real provider's
-// adapter arrives with phase 2, so naming one without an adapter stops the start.
+// pushRegistry builds only the push halves. Ingest has no OAuth settings.
 func pushRegistry(cfg config.Connect) (*connect.PushRegistry, error) {
 	var ps []connect.Provider
 	for _, name := range cfg.Providers {
 		switch name {
+		case "garmin":
+			ps = append(ps, garmin.New(garmin.Config{}))
 		case config.FakeName:
 			ps = append(ps, fake.New(cfg.FakePushSecret))
 		default:
@@ -114,7 +116,8 @@ var itemOutcomes = []string{"stored", "updated", "duplicate", "stale", "unknown_
 func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
 	ps, ok := c.reg.Get(name)
-	if !ok {
+	own, _ := ps.(connect.OwnRoutes)
+	if !ok || (own != nil && own.OwnRoutes()) {
 		httpx.NotFound(w, r)
 		return
 	}
@@ -374,6 +377,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 			}
 			return c.finish(ctx, row, state, code)
 		}
+		r.Covers = ps.Covers
 		r.Emit = emit(model.ReasonConnect)
 		r.Also = c.alsoPending(ctx, row, ps, loc)
 		if afterDirectParse != nil {
@@ -396,6 +400,9 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		for _, id := range res.Also {
 			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), "processed").Inc()
 		}
+		for _, id := range res.NotShared {
+			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), string(store.DirectNotShared)).Inc()
+		}
 		if len(res.Also) > 0 {
 			c.log.InfoContext(ctx, "connect inbox batch", "provider", row.Provider, "records", 1+len(res.Also))
 		}
@@ -408,7 +415,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		return c.done(ctx, row, res.Outcome, res.Days)
 	case connect.KindPermissions:
 		missing := slices.ContainsFunc(ps.Required(), func(p string) bool { return !slices.Contains(rec.Permissions, p) })
-		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, missing)
+		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, rec.Permissions, missing)
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}
@@ -511,7 +518,7 @@ func (c *connectHook) done(ctx context.Context, row store.InboxItem, o store.Dir
 		}
 		metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, "processed").Inc()
 		c.log.InfoContext(ctx, "connect inbox", "provider", row.Provider, "kind", row.Kind, "outcome", "processed", "days", len(days))
-	case store.DirectNoConnection, store.DirectNoConsent:
+	case store.DirectNoConnection, store.DirectNoConsent, store.DirectNotShared, store.DirectStale:
 		metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, string(o)).Inc()
 		c.log.InfoContext(ctx, "connect inbox", "provider", row.Provider, "kind", row.Kind, "outcome", string(o))
 	}
@@ -537,10 +544,10 @@ func (c *connectHook) finish(ctx context.Context, row store.InboxItem, state, co
 }
 
 // labelOutcome keeps ryft_connect_inbox_processed_total's closed outcomes: a dropped row's code is its outcome
-// (no_consent, no_connection, stale), every failure is "failed".
+// (no_consent, no_connection, not_shared, stale), every failure is "failed".
 func labelOutcome(o string) string {
 	switch o {
-	case "no_consent", "no_connection", "stale", "failed":
+	case "no_consent", "no_connection", "not_shared", "stale", "failed":
 		return o
 	}
 	return "failed"
