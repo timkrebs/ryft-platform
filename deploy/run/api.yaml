@@ -93,6 +93,15 @@ spec:
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             - { name: CONNECT_GARMIN_USER_CAP, value: "${CONNECT_GARMIN_USER_CAP}" }
             - { name: CONNECT_CALLBACK_BASE, value: "https://api.ryftlab.de" }
+            # D457 activation (RFT-111): the seven Garmin pins, by version number. Token authentication is
+            # at its default (basic); a refused exchange is a one-line PR adding CONNECT_GARMIN_TOKEN_AUTH=form here.
+            - { name: CONNECT_GARMIN_CLIENT_ID, valueFrom: { secretKeyRef: { name: connect-garmin-client-id, key: "1" } } }
+            - { name: CONNECT_GARMIN_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: connect-garmin-client-secret, key: "1" } } }
+            - { name: CONNECT_GARMIN_AUTHORIZE_URL, valueFrom: { secretKeyRef: { name: connect-garmin-authorize-url, key: "1" } } }
+            - { name: CONNECT_GARMIN_TOKEN_URL, valueFrom: { secretKeyRef: { name: connect-garmin-token-url, key: "1" } } }
+            - { name: CONNECT_GARMIN_USER_ID_URL, valueFrom: { secretKeyRef: { name: connect-garmin-user-id-url, key: "1" } } }
+            - { name: CONNECT_GARMIN_PERMISSIONS_URL, valueFrom: { secretKeyRef: { name: connect-garmin-permissions-url, key: "1" } } }
+            - { name: CONNECT_GARMIN_REGISTRATION_URL, valueFrom: { secretKeyRef: { name: connect-garmin-registration-url, key: "1" } } }
             - { name: ADMIN_WEB_ORIGINS, value: "https://ryftlab.de" }
             - { name: ADMIN_API_KEY, valueFrom: { secretKeyRef: { name: admin-api-key, key: "1" } } }
             - { name: APPLE_TEAM_ID, value: M77SKHKG63 }
