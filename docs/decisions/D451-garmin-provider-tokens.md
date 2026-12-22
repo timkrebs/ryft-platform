@@ -1,10 +1,11 @@
 ## D451 — Garmin grants and permission changes (2026-12-22)
 
 Garmin uses the existing direct provider interface. The api builds the PKCE authorization URL and exchanges
-the code, then reads the provider account and its permissions. The client id and five endpoint URLs come
-from the environment. The activation PR must pin the client secret to a numbered Secret Manager version
-and set a cap from 1 to 1,000. Until then the provider list stays empty and the cap stays zero. Ingest has
-no OAuth credentials. The generic push hook returns 404 for this provider. Dedicated routes come separately.
+the code, then reads the provider account and its permissions. The five public endpoint URLs come from
+the environment. The activation PR must pin both the client id and the client secret to numbered
+Secret Manager versions (D456) and set a cap from 1 to 1,000. Until then the provider list stays empty
+and the cap stays zero. Ingest has no OAuth credentials. The generic push hook returns 404 for this
+provider. Dedicated routes come separately.
 
 The api replaces both sealed tokens on every successful refresh. It schedules the next rotation seven days
 from now or thirty days before refresh expiry, whichever comes first, with a minimum delay of one hour.

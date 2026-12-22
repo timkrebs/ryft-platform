@@ -195,7 +195,8 @@ func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestExchangeErrorRedacted(t *testing.T) {
-	cfg := Config{ClientSecret: "private-client", TokenURL: "https://provider.invalid/?q=private-query", Client: &http.Client{Transport: failingTransport{}}}
+	cfg := Config{ClientID: "private-id", ClientSecret: "private-client",
+		TokenURL: "https://provider.invalid/?q=private-query", Client: &http.Client{Transport: failingTransport{}}}
 	_, err := New(cfg).Exchange(t.Context(), "private-code", "private-verifier", "redirect")
 	if err == nil || strings.Contains(err.Error(), "private-") {
 		t.Fatal("exchange exposed request details or succeeded")

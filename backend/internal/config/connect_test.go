@@ -135,6 +135,21 @@ func TestLoadConnectRealProvider(t *testing.T) {
 	}
 }
 
+func TestLoadConnectGarminCredentialErrors(t *testing.T) {
+	for _, missing := range []string{"CLIENT_ID", "CLIENT_SECRET"} {
+		connectEnv(t, map[string]string{
+			"CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1",
+			"CONNECT_CALLBACK_BASE": "https://api.invalid", "DATA_ENCRYPTION_KEY": "k",
+			"CONNECT_GARMIN_CLIENT_ID": "private-id", "CONNECT_GARMIN_CLIENT_SECRET": "private-secret",
+		})
+		t.Setenv("CONNECT_GARMIN_"+missing, "")
+		_, err := LoadConnect("api")
+		if err == nil || !strings.Contains(err.Error(), "Secret Manager") || strings.Contains(err.Error(), "private-") {
+			t.Errorf("missing %s should identify the secret source without exposing credentials", missing)
+		}
+	}
+}
+
 func TestLoadConnectErrorsHoldNoSecret(t *testing.T) {
 	const secret = "never-print-me-0123456789"
 	connectEnv(t, map[string]string{"CONNECT_FAKE": "on", "CONNECT_PROVIDERS": "fake,fake", "CONNECT_FAKE_PUSH_SECRET": secret, "DATA_ENCRYPTION_KEY": secret})

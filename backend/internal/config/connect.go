@@ -37,7 +37,8 @@ type Connect struct {
 	DataKey      string
 }
 
-// ConnectClient is a provider's OAuth client.
+// ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's ID and Secret from
+// numbered Secret Manager versions of connect-garmin-client-id and connect-garmin-client-secret (D456).
 type ConnectClient struct {
 	ID, Secret                                                         string
 	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
@@ -135,10 +136,10 @@ func LoadConnect(service string) (Connect, error) {
 		}
 		cl := ConnectClient{ID: strings.TrimSpace(os.Getenv("CONNECT_" + name + "_CLIENT_ID")), Secret: os.Getenv("CONNECT_" + name + "_CLIENT_SECRET")}
 		if cl.Secret != strings.TrimSpace(cl.Secret) {
-			return c, fmt.Errorf("CONNECT_%s_CLIENT_SECRET must not have surrounding whitespace", name)
+			return c, fmt.Errorf("CONNECT_%s_CLIENT_SECRET from Secret Manager must not have surrounding whitespace", name)
 		}
 		if cl.ID == "" || cl.Secret == "" {
-			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET", p, name, name)
+			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET from pinned Secret Manager versions", p, name, name)
 		}
 		if p == "garmin" {
 			if err := cl.loadGarminURLs(); err != nil {
