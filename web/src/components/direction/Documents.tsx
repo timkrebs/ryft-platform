@@ -75,7 +75,13 @@ export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, v
     locale,
     path,
     canonicalPath: canonical,
-    title: data.title,
+    ...(doc === 'support' && locale === 'en' && !noindex
+      ? {
+          title: 'RYFT Support — Sign in, sync Apple Health and get help',
+          description:
+            'Learn how to sign in with Apple, check for missing Apple Health data and report a problem in RYFT. Find out how to export your data or delete your account.',
+        }
+      : { title: data.title }),
     noindex,
     translations,
   });
