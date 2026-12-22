@@ -17,8 +17,9 @@ import (
 type Connect struct {
 	// Providers are the served providers (CONNECT_PROVIDERS, comma-separated ids, sorted, each once); empty serves
 	// none, which is production until phase 2. api and ingest must be given the same list (check_cloudrun.py).
-	Providers  []string
-	GarminPush GarminPush // ingest only (D453)
+	Providers     []string
+	GarminPreview bool       // D459, api and ingest
+	GarminPush    GarminPush // ingest only (D453)
 	// Fake is CONNECT_FAKE=on: the fake provider may be served. Compose only; refused on Cloud Run.
 	Fake bool
 	// FakePushSecret signs and verifies the fake's pushes (CONNECT_FAKE_PUSH_SECRET, ingest and the smoke).
@@ -92,6 +93,16 @@ func LoadConnect(service string) (Connect, error) {
 		}
 		slices.Sort(c.Providers)
 	}
+	switch os.Getenv("CONNECT_GARMIN_PREVIEW") {
+	case "", "off":
+	case "on":
+		if !slices.Contains(c.Providers, "garmin") {
+			return c, errors.New("CONNECT_GARMIN_PREVIEW=on requires garmin in CONNECT_PROVIDERS")
+		}
+		c.GarminPreview = true
+	default:
+		return c, errors.New("CONNECT_GARMIN_PREVIEW must be on or off")
+	}
 	if slices.Contains(c.Providers, FakeName) && !c.Fake {
 		return c, errors.New("CONNECT_PROVIDERS names fake, which needs CONNECT_FAKE=on (compose only)")
 	}
@@ -131,6 +142,9 @@ func LoadConnect(service string) (Connect, error) {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 1_000_000 {
 			return c, fmt.Errorf("CONNECT_%s_USER_CAP must be a whole number from 1 (the provider's user cap), got %q", name, raw)
+		}
+		if p == "garmin" && c.GarminPreview && n != 1 {
+			return c, errors.New("CONNECT_GARMIN_PREVIEW=on requires CONNECT_GARMIN_USER_CAP=1")
 		}
 		if p == "garmin" && n > 1000 {
 			return c, errors.New("CONNECT_GARMIN_USER_CAP must be at most 1000")

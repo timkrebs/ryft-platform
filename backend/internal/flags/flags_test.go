@@ -139,3 +139,10 @@ func TestMealPhotoRecognitionRollout(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectGarminIgnoresRollout(t *testing.T) {
+	f := model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}
+	if On(f, bob) || !On(f, alice) {
+		t.Fatal("only explicit accounts may connect")
+	}
+}

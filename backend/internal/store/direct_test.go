@@ -24,7 +24,7 @@ func inboxID(t *testing.T, pool *pgxpool.Pool, kind, rec string) int64 {
 }
 
 func nightRecord(user uuid.UUID, id int64, night time.Time, state string, stages ...string) DirectRecord {
-	r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
+	r := DirectRecord{Gate: model.ConnectGate{Policy: policy}, Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: connect.KindSleep, RecordID: "n1", NightState: state, Loc: time.UTC}
 	at := night
 	for _, st := range stages {
 		r.Sleep = append(r.Sleep, model.SleepSegment{Start: at, End: at.Add(2 * time.Hour), Stage: st})

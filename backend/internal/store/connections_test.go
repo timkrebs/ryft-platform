@@ -79,7 +79,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 	t.Helper()
 	ctx := context.Background()
 	for _, kind := range []string{connect.KindSleep, connect.KindHRV} {
-		outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
+		outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", model.ConnectGate{Policy: policy}, []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
 			Payload: []byte(`{"n":"` + night.String() + kind + `"}`)}}, nil)
 		if err != nil || (outs[0] != HookStored && outs[0] != HookUpdated) {
 			t.Fatalf("store inbox: %v %v", outs, err)
@@ -88,7 +88,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 		if err := pool.QueryRow(ctx, `SELECT id FROM provider_inbox WHERE provider=$1 AND kind=$2 AND record_id=$3`, testProvider, kind, puid+recordID+kind).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
+		r := DirectRecord{Gate: model.ConnectGate{Policy: policy}, Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
 		if kind == connect.KindSleep {
 			r.NightState = model.RecordFinal
 			r.Sleep = []model.SleepSegment{{Start: night, End: night.Add(4 * time.Hour), Stage: "core"}, {Start: night.Add(4 * time.Hour), End: night.Add(7 * time.Hour), Stage: "deep"}}
@@ -618,23 +618,23 @@ func TestRefreshClaimsAndFailures(t *testing.T) {
 	ctx := context.Background()
 	u := newAccount(t, st)
 	connectAs(t, st, u, "r1")
-	if got, _ := st.ClaimRefreshes(ctx, 10); len(got) != 0 {
+	if got, _ := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(got) != 0 {
 		t.Fatalf("refresh not due yet: %+v", got)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at = now() - interval '1 minute'`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.ClaimRefreshes(ctx, 10)
+	got, err := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy})
 	if err != nil || len(got) != 1 || got[0].UserID != u {
 		t.Fatalf("claim: %+v %v", got, err)
 	}
-	if again, _ := st.ClaimRefreshes(ctx, 10); len(again) != 0 {
+	if again, _ := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(again) != 0 {
 		t.Fatal("claimed twice")
 	}
 	if err := st.RefreshFailed(ctx, got[0], "unreachable", 1, time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = st.ClaimRefreshes(ctx, 10); len(got) != 1 || got[0].Attempts != 1 {
+	if got, _ = st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(got) != 1 || got[0].Attempts != 1 {
 		t.Fatalf("after a failure: %+v", got)
 	}
 	if err := st.NeedsReauth(ctx, got[0], "invalid_grant"); err != nil {
@@ -899,7 +899,7 @@ func TestLateRefreshFailureLeavesReplacementAlone(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at=now()`); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.ClaimRefreshes(ctx, 1)
+	claims, err := st.ClaimRefreshes(ctx, 1, model.ConnectGate{Policy: policy})
 	if err != nil || len(claims) != 1 {
 		t.Fatal("missing claim")
 	}

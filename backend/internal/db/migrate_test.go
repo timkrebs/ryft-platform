@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -364,10 +365,9 @@ func TestMigrationVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range files {
-		if file.name == "0107_plus_sandbox_testers.sql" && file.version == 107 {
-			return
+	for version, name := range map[int]string{107: "0107_plus_sandbox_testers.sql", 121: "0121_ingest_reads_connect_garmin_flag.sql"} {
+		if !slices.ContainsFunc(files, func(f migrationFile) bool { return f.name == name && f.version == version }) {
+			t.Errorf("missing migration %s", name)
 		}
 	}
-	t.Fatal("migration 0107_plus_sandbox_testers.sql is missing")
 }

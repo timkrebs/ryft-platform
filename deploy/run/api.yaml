@@ -91,6 +91,7 @@ spec:
             - { name: MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK, value: "${MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK}" }
             - { name: ANTHROPIC_API_KEY, valueFrom: { secretKeyRef: { name: anthropic-api-key, key: "1" } } }
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
+            - { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }
             - { name: CONNECT_GARMIN_USER_CAP, value: "${CONNECT_GARMIN_USER_CAP}" }
             - { name: CONNECT_CALLBACK_BASE, value: "https://api.ryftlab.de" }
             # D457 activation (RFT-111): the seven Garmin pins, by version number. Token authentication is

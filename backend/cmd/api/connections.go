@@ -37,6 +37,7 @@ import (
 
 // connectStore is what the routes and the tick need of the store (*store.Store; a fake in tests).
 type connectStore interface {
+	ConnectPreviewAccount(context.Context, uuid.UUID) (bool, error)
 	Flags(ctx context.Context) ([]model.FeatureFlag, error)
 	Connections(ctx context.Context, user uuid.UUID) ([]store.ConnectionRow, error)
 	Accepting(ctx context.Context, user uuid.UUID, provider string, cap int) (bool, error)
@@ -59,8 +60,8 @@ type connectStore interface {
 	GiveUpDeregistrations(ctx context.Context) ([]store.ExpiredDeregistration, error)
 	OldestDeregistration(ctx context.Context) (time.Duration, error)
 
-	ClaimRefreshes(ctx context.Context, limit int) ([]store.RefreshDue, error)
-	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error)
+	ClaimRefreshes(ctx context.Context, limit int, gate model.ConnectGate) ([]store.RefreshDue, error)
+	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64, provider string, gate model.ConnectGate) (bool, error)
 	SaveRefresh(ctx context.Context, d store.RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (store.RefreshResult, error)
 	RefreshFailed(ctx context.Context, d store.RefreshDue, code string, attempts int, next time.Time) error
 	NeedsReauth(ctx context.Context, d store.RefreshDue, code string) error
@@ -186,11 +187,15 @@ func (c *connectAPI) open(enc []byte, ads ...[]byte) (string, error) {
 
 // ---- who may connect what ---------------------------------------------------------------------------------------
 
+func (c *connectAPI) connectGate() model.ConnectGate {
+	return model.ConnectGate{Policy: c.beta.PrivacyPolicyVersion, Preview: c.cfg.GarminPreview}
+}
+
 // served is the provider when this server serves it and its flag connect.<provider> is on for the account; the fake
 // has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
 func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID) (connect.Provider, bool, error) {
 	p, ok := c.reg.Get(provider)
-	if !ok || !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !ok || store.ConnectVersions(ctx, c.connectGate(), provider, user, c.st.ConnectPreviewAccount) == nil {
 		return nil, false, nil
 	}
 	if provider == config.FakeName {
@@ -207,9 +212,13 @@ func (c *connectAPI) redirectURI(provider string) string {
 	return c.cfg.CallbackBase + "/v1/connect/" + provider + "/callback"
 }
 
-// consentOK is the consent gate of start and confirm: CONSENT_ENFORCE warn acts as on (D141); off asks nothing.
+// A preview always requires current consent, even with general enforcement off.
+func (c *connectAPI) requiresConsent(provider string) bool {
+	return c.beta.Consent != config.ModeOff || c.connectGate().PreviewOn(provider)
+}
+
 func (c *connectAPI) consentOK(w http.ResponseWriter, r *http.Request) bool {
-	if c.beta.Consent == config.ModeOff || gate.Consented(c.beta, userOf(r)) {
+	if !c.requiresConsent(providerParam(r)) || gate.Consented(c.beta, userOf(r)) {
 		return true
 	}
 	metrics.GateRefusals.WithLabelValues(model.CodeConsentRequired, string(config.ModeOn), "api").Inc()
@@ -457,7 +466,7 @@ func (c *connectAPI) callback(w http.ResponseWriter, r *http.Request) {
 		reason = reasonExchange
 		c.log.ErrorContext(ctx, "connect callback user", "err", err)
 		return
-	case c.beta.Consent != config.ModeOff && !gate.Consented(c.beta, user):
+	case c.requiresConsent(name) && !gate.Consented(c.beta, user):
 		reason = reasonNoConsent
 		return
 	}
@@ -886,10 +895,10 @@ func (c *connectAPI) within(budget *time.Duration, step func(context.Context) er
 // refreshStep refreshes up to 20 due connections, oldest first. A refusal of the grant makes the link needs_reauth
 // (tokens kept); a transient failure backs off. Processing a push never waits for this.
 func (c *connectAPI) refreshStep(ctx context.Context) error {
-	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !slices.ContainsFunc(c.reg.Names(), c.connectGate().Open) {
 		return nil
 	}
-	due, err := c.st.ClaimRefreshes(ctx, refreshBatch)
+	due, err := c.st.ClaimRefreshes(ctx, refreshBatch, c.connectGate())
 	if err != nil {
 		return err
 	}
@@ -914,10 +923,10 @@ func (c *connectAPI) roomForRefresh(ctx context.Context) bool {
 }
 
 func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
-	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+	if !c.connectGate().Open(d.Provider) {
 		return
 	}
-	current, err := c.st.RefreshConsentCurrent(ctx, d.UserID, d.ConsentID)
+	current, err := c.st.RefreshConsentCurrent(ctx, d.UserID, d.ConsentID, d.Provider, c.connectGate())
 	if err != nil {
 		c.log.WarnContext(ctx, "connect refresh consent check failed", "provider", c.label(d.Provider))
 		metrics.ConnectRefreshes.WithLabelValues(c.label(d.Provider), "error").Inc()

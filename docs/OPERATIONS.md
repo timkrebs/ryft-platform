@@ -5740,8 +5740,9 @@ row and up to 24 more pending sleep and HRV rows of that account in one transact
 connection ends, **everything it brought is deleted and the touched days are rescored** (D257, design
 §8). Since RFT-111's activation PR (D457) `CONNECT_PROVIDERS=garmin` with a cap of 1, and the flag
 `connect.garmin` allow-lists the owner's account only, at 0 % (**First connection (the owner's
-account)** below). A connection still needs a policy in force that names it, so until privacy
-2026-12-23 is in force every query below returns nothing on production. The fake provider runs in
+account)** below). A connection still needs a policy in force that names it. Until privacy
+2026-12-23 is in force, only the owner's preview account can connect (D459, `CONNECT_GARMIN_PREVIEW=on`),
+so every query below returns that account's rows or nothing. The fake provider runs in
 compose only (config refuses it on Cloud Run).
 
 **Signals** (OBSERVABILITY → Cloud Monitoring; no policy of their own, D244's cap):
@@ -5942,17 +5943,22 @@ lacks the receiver, keep delivery types disabled until a compatible image passes
 
 ### First connection (the owner's account)
 
-D457: Garmin is served for one account, the owner's, with a cap of 1. In this order:
+D457: Garmin is served for one account, the owner's, with a cap of 1. D459: until privacy 2026-12-23 is
+in force, that account connects under the **preview**. Every connection gate asks one rule
+(`model.ConnectGate`). While the policy in force (2026-12-17) names no connection, it lets through only
+the account that is the single entry on the `connect.garmin` allow-list (enabled, 0 %), and only when:
+- `CONNECT_GARMIN_PREVIEW=on` and `CONNECT_GARMIN_USER_CAP=1`;
+- the kind is sleep, HRV or a link notice;
+- the account's health-data consent is to the policy in force.
 
-0. **Wait for the policy.** Every connection gate requires a privacy version in force that names the
-   connection (`internal/model/account.go`). 2026-12-17 names none. Until privacy 2026-12-23 is published
-   and in force (#462, D455, then its publication PR), the app shows no Garmin entry even for the owner,
-   and steps 3 onwards cannot start. Steps 1 and 2 can run before.
-1. **Merge and deploy.** Before the merge, keep the four summary types on hold in Garmin's tools.
-   The merge runs `deploy.yml`: the migrate job (no new migration), api and ingest roll, the site job
-   does nothing new. Then run **Verify Garmin direct** above (edge, sink, ingest's ready revision) and
-   release the hold. If api or ingest does not become ready, a pinned secret version is wrong: the old
-   revision keeps the traffic; read the revision's startup error, never the secret.
+In this order:
+
+1. **Merge and deploy.** Before the merge, keep the four summary types on hold in Garmin's tools. The
+   merge runs `deploy.yml`: the migrate job applies 0121, then api and ingest roll; the site job does
+   nothing new. 0121 lets ingest read the `connect.garmin` row only. Then run **Verify Garmin direct**
+   above (edge, sink, ingest's ready revision) and release the hold. If api or ingest does not become
+   ready, read the revision's startup error: a switch refused by config, or a pinned secret version.
+   The old revision keeps the traffic.
 2. **The flag**, from the repository root on an up-to-date `main`. The script reads the admin key from
    Secret Manager at the version `api.yaml` pins (or from `ADMIN_API_KEY`), never prints it, previews
    without `--apply` and reads the flag back after the write. It prints a `previous:` line, the command
@@ -5964,9 +5970,13 @@ D457: Garmin is served for one account, the owner's, with a cap of 1. In this or
    ```
 
    `scripts/beta_flags.py --apply` keeps this row as it is (it only holds the rollout at 0 %, D457).
-3. **Connect in the app:** Profile → Devices & sync → Direct connections → Garmin. The app reloads
-   its flags at its next start (at most 6 h into a running session), so close and reopen it first. Sign
-   in at Garmin, allow the health export, and come back to the app.
+   The preview needs exactly this one id on the list: a second id, or a rollout (the admin route refuses
+   one for this key), closes it for both accounts. The account's consent must be to 2026-12-17. If the
+   app has not asked for it since the 17th, open the app first and accept.
+3. **Connect in the app:** Profile → Devices & sync → Direct connections → Garmin. The app shows Garmin
+   from the flag and from what `GET /v1/me/connections` answers; it has no policy check of its own. It
+   reloads both at its next start (at most 6 h into a running session), so close and reopen it first.
+   Sign in at Garmin, allow the health export, and come back to the app.
 4. **What to read** (and paste, if asked: none of these carries a health value or a Garmin user id).
    - api's lines for the flow, within minutes:
 
@@ -6037,9 +6047,25 @@ D457: Garmin is served for one account, the owner's, with a cap of 1. In this or
       'garmin';` is 0). Garmin is told only while the provider is served.
    3. The flag: `python3 -I scripts/garmin_flag.py --apply off` (enabled false, 0 %, an empty
       allow-list). It deletes nothing and sends nothing; a disconnect never needs it.
-   4. Hold the summary types at Garmin, then a config PR: `CONNECT_PROVIDERS=` and
-      `CONNECT_GARMIN_USER_CAP=0` in `deploy/run/config.env`, and the seven pins out of `api.yaml` and the
-      two out of `ingest.yaml` (`make cloudrun-check` refuses any other mix). Its merge rolls api and ingest.
+   4. Hold the summary types at Garmin, then a config PR: `CONNECT_PROVIDERS=`,
+      `CONNECT_GARMIN_USER_CAP=0` and `CONNECT_GARMIN_PREVIEW=off` in `deploy/run/config.env`, and the seven
+      pins out of `api.yaml` and the two out of `ingest.yaml` (`make cloudrun-check` refuses any other
+      mix). Its merge rolls api and ingest.
+
+   To stop only the preview and keep everything else, set `CONNECT_GARMIN_PREVIEW=off` (a one-line
+   config PR). His deliveries are then dropped as `no_consent`, and refreshes wait. Nothing is deleted
+   until he disconnects.
+10. **The end of the preview: publication day** (privacy 2026-12-23 in force, by 2 January 2027). Under
+    a naming policy the rule ignores the preview, so the switch has no effect. `make cloudrun-check`
+    refuses `CONNECT_GARMIN_PREVIEW=on` beside it, so **the publication PR sets it to `off`** in
+    `deploy/run/config.env`. Then the normal rule holds for the owner too:
+    - his connection stays `connected` and its tokens stay;
+    - until he consents to 2026-12-23 in the app (it asks at its next start), his deliveries are
+      dropped as `no_consent` (lost: there is no history at Garmin) and refreshes wait;
+    - after he consents, they flow again.
+
+    Have him open the app that day. A later cleanup may remove the switch, and migration 0121's grant
+    and policy with it (a new migration; never edit 0121).
 
 **Still to read from the first deliveries** (D454; each one lands in one place, and a change is a
 follow-up PR with its golden tests):

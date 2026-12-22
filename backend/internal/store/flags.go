@@ -141,3 +141,33 @@ func deleteFlag(ctx context.Context, q sqlExecutor, key string) error {
 	}
 	return err
 }
+
+// D459. Only static SQL expressions are passed to these helpers. Array equality
+// rejects a second entry, even a duplicate. Missing and disabled flags are off.
+func previewAccountSQL(user string) string {
+	return `EXISTS (SELECT 1 FROM public.feature_flags WHERE key='` + model.FlagConnectGarmin + `'
+		AND enabled AND rollout_pct=0 AND allow_user_ids=ARRAY[` + user + `::uuid])`
+}
+
+// ConnectPreviewAccount is a preflight check. Writes repeat it in their own transaction.
+func (s *Store) ConnectPreviewAccount(ctx context.Context, user uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, "SELECT "+previewAccountSQL("$1"), user).Scan(&ok)
+	return err == nil && ok, err
+}
+
+// Check the flag in the same snapshot as the grant, including for mixed refresh batches.
+func connectConsentSQL(version, provider, user, named, preview string) string {
+	return `(` + version + ` = ANY(` + named + `::text[]) OR
+		(` + provider + ` = 'garmin' AND ` + version + ` = ANY(` + preview + `::text[]) AND ` + previewAccountSQL(user) + `))`
+}
+
+// ConnectVersions resolves the preview only when needed. A failed preflight
+// never authorizes a connection, even if a reader returned true with an error.
+func ConnectVersions(ctx context.Context, gate model.ConnectGate, provider string, user uuid.UUID, lookup func(context.Context, uuid.UUID) (bool, error)) []string {
+	if !gate.PreviewOn(provider) {
+		return gate.Versions(provider, false)
+	}
+	ok, err := lookup(ctx, user)
+	return gate.Versions(provider, err == nil && ok)
+}

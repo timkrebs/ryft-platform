@@ -107,8 +107,8 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	if err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "connect config", Err: err}
 	}
-	h.connect = newConnectHook(h.st, reg, beta, conn.MinPolicyVersion, d.Outbox, d.Log)
-	h.connect.garmin, h.connect.clients = conn.GarminPush, d.Clients
+	h.connect = newConnectHook(h.st, reg, beta, conn, d.Outbox, d.Log)
+	h.connect.clients = d.Clients
 	tick, err := d.Tick(ingestTicks( // the metrics push is the tick's final step (app)
 		func(ctx context.Context) error { return db.Ping(ctx, pool, "ingest") }, d.Outbox.Sweep,
 		eventbus.Tick{Name: "connect inbox", Run: h.connect.tick})...)

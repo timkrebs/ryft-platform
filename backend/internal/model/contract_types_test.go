@@ -227,6 +227,7 @@ var contractTypes = map[string]reflect.Type{
 	"RecoveryStatus":     reflect.TypeOf(RecoveryStatus{}),
 	"WorkoutRPEPut":      reflect.TypeOf(WorkoutRPEPut{}),
 
+	"ConnectGate":         reflect.TypeFor[ConnectGate](), // internal only, no JSON fields
 	"Connection":          reflect.TypeOf(Connection{}),
 	"AvailableConnection": reflect.TypeOf(AvailableConnection{}),
 	"ConnectionProvider":  reflect.TypeOf(ConnectionProvider{}),
