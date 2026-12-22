@@ -333,6 +333,8 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 	var rev int
 	var consented bool
 	eligible := connectConsentSQL("policy_version", "p.provider", "p.user_id", "$5", "$8")
+	// Keep erasure available after withdrawal. Preview permissions must still pass the account gate (D459).
+	bypassConsent := connect.LinkNotice(provider, kind) && (kind != connect.KindPermissions || !gate.PreviewOn(provider))
 	preview := gate.Versions(provider, true)
 	if !gate.PreviewKind(kind) {
 		preview = nil
@@ -350,7 +352,7 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 				AND policy_version >= $4 AND `+eligible+` AND granted_at <= p.received_at)
 			END))
 		FROM provider_inbox p
-		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, gate.Versions(provider, false), kind, connect.LinkNotice(provider, kind), preview).Scan(&state, &rev, &consented)
+		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, gate.Versions(provider, false), kind, bypassConsent, preview).Scan(&state, &rev, &consented)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
 		return DirectNotPending, nil
 	}
@@ -396,14 +398,14 @@ func markInbox(ctx context.Context, tx pgx.Tx, id int64, state, code string) err
 // lock the link becomes revoked / provider_revoked (provider user id and permissions cleared, S6), the direct data
 // and the direct source go, the days are queued and Emit runs. Delete the notice with the rest of the
 // inbox so its provider account key is free for a new owner. The tokens stay for api's purge.
-func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string,
+func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate,
 	emit func(tx pgx.Tx, days []string) error) (DirectResult, error) {
 	var out DirectResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy, model.ConnectGate{}, nil)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy, gate, nil)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -440,13 +442,13 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 // gone: a connected link becomes needs_reauth / permissions; with nothing missing a link that a permission change
 // suspended becomes connected again. A needs_reauth for another reason (a failed refresh) is left alone. The list
 // and status commit together. A change of provider account deletes the old inbox rows under the same lock.
-func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool, covers func(string, []string) bool) (DirectOutcome, error) {
+func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, permissions []string, missing bool, covers func(string, []string) bool) (DirectOutcome, error) {
 	var out DirectOutcome
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy, model.ConnectGate{}, nil)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy, gate, nil)
 		if err != nil || o != "" {
 			out = o
 			return err

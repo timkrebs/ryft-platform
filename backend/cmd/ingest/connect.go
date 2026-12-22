@@ -44,8 +44,8 @@ type connectStore interface {
 	GetUser(ctx context.Context, id uuid.UUID) (model.User, *time.Location, error)
 	HoldDirect(ctx context.Context, r store.DirectRecord) (store.DirectOutcome, error)
 	ApplyDirect(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
-	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
-	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error)
+	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
+	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, permissions []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error)
 	RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error)
 	ExpireInbox(ctx context.Context, limit int) (int64, error)
 	PurgeInbox(ctx context.Context, limit int) (map[string]int64, error)
@@ -445,14 +445,14 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		}
 		return c.done(ctx, row, res.Outcome, res.Days)
 	case connect.KindDeregistration:
-		res, err := c.st.ApplyDeregistration(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, emit(model.ReasonDisconnect))
+		res, err := c.st.ApplyDeregistration(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, c.gate, emit(model.ReasonDisconnect))
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}
 		return c.done(ctx, row, res.Outcome, res.Days)
 	case connect.KindPermissions:
 		missing := slices.ContainsFunc(ps.Required(), func(p string) bool { return !slices.Contains(rec.Permissions, p) })
-		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, rec.Permissions, missing, ps.Covers)
+		o, err := c.st.ApplyPermissions(ctx, row.ID, row.Revision, row.UserID, row.Provider, c.minPolicy, c.gate, rec.Permissions, missing, ps.Covers)
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}

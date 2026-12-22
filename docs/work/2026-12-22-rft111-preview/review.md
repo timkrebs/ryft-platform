@@ -21,3 +21,15 @@ Holds: every bound (second account, switch, cap, naming policy, flag shape, fail
 dailies/activities, consent at write time and withdrawal, an older named grant (2026-12-08) refused under
 the preview, static SQL inputs, the grant's least privilege, no new log attribute or metric label, inert on
 publication day.
+
+## CI round 1 (run 51123875182): class `code`, fixed
+
+- `test` and `pooler`: permission and deregistration notices came back `no_consent`. `ApplyPermissions` and
+  `ApplyDeregistration` passed a zero `ConnectGate`, so the named list was empty. Both now take the consumer's
+  gate. Under the preview a Garmin permissions notice must also pass the allow-list. New test: `TestConnectPreviewPermissions`.
+- `test`: `TestMigrateFitnessTypesFlag` assumed ingest has no grant on `feature_flags`. After 0121 it asserts
+  that RLS hides `sync.fitness_types` and that columns outside the grant fail. It runs on the Supabase fixture,
+  because 0014 enables RLS on `feature_flags` only there.
+- Finding: RLS on `feature_flags` exists only in Supabase mode (0014). Production and the pooler job are Supabase.
+  In local compose (non-Supabase), ryft_ingest can read the four granted columns of every flag. That is
+  local-only synthetic data. Recorded, no migration.

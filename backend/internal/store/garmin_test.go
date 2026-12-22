@@ -254,7 +254,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 				if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET version=1 WHERE id=$1`, notice.InboxID); err != nil {
 					t.Fatal(err)
 				}
-				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, nil, true, notice.Covers); err != nil || o != DirectStale {
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, notice.Gate, nil, true, notice.Covers); err != nil || o != DirectStale {
 					t.Fatalf("stale notice: %v %v", o, err)
 				}
 				want, activity = 1, 1
@@ -263,7 +263,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "permissions":
-				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, []string{"HEALTH_EXPORT"}, false, notice.Covers); err != nil || o != DirectApplied {
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, notice.Gate, []string{"HEALTH_EXPORT"}, false, notice.Covers); err != nil || o != DirectApplied {
 					t.Fatalf("permissions: %v %v", o, err)
 				}
 				want = 1
@@ -285,7 +285,7 @@ func TestGarminDeregistrationMove(t *testing.T) {
 	n := garminInboxItem(t, st, "deregistration")
 	apply := func(want DirectOutcome) {
 		t.Helper()
-		if r, err := st.ApplyDeregistration(ctx, n.InboxID, n.Revision, first, "garmin", policy, nil); err != nil || r.Outcome != want {
+		if r, err := st.ApplyDeregistration(ctx, n.InboxID, n.Revision, first, "garmin", policy, n.Gate, nil); err != nil || r.Outcome != want {
 			t.Fatalf("deregistration: %v %v", r.Outcome, err)
 		}
 	}
@@ -323,6 +323,39 @@ func TestGarminCannotHoldLinkNotices(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET state='held' WHERE id=$1`, r.InboxID); err == nil {
 			t.Errorf("allowed held %s", kind)
 		}
+	}
+}
+
+func TestConnectPreviewPermissions(t *testing.T) {
+	st, _ := testStore(t)
+	ctx := t.Context()
+	owner, other := newAccount(t, st), newAccount(t, st)
+	gate := model.ConnectGate{Policy: "2026-12-17", Preview: true}
+	const minPolicy = "2026-12-08"
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagConnectGarmin, Enabled: true, AllowUserIDs: []uuid.UUID{owner}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		account string
+		user    uuid.UUID
+		want    DirectOutcome
+	}{{"synthetic-owner", owner, DirectApplied}, {"synthetic-other", other, DirectNoConsent}} {
+		t.Run(tc.account, func(t *testing.T) {
+			linkGarmin(t, st, tc.user, tc.account)
+			if err := st.GrantConsent(ctx, tc.user, gate.Policy, nil); err != nil {
+				t.Fatal(err)
+			}
+			it := item(connect.KindPermissions, tc.account, tc.account, 0, `{}`)
+			var ev model.InboxReceivedEvent
+			out, err := st.StoreInbox(ctx, "garmin", minPolicy, gate, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+			if err != nil || len(out) != 1 || out[0] != HookStored || ev.UserID != tc.user {
+				t.Fatalf("store permissions: %v %v", out, err)
+			}
+			got, err := st.ApplyPermissions(ctx, ev.InboxID, ev.Revision, tc.user, "garmin", minPolicy, gate, nil, true, garmin.New(garmin.Config{}).Covers)
+			if err != nil || got != tc.want {
+				t.Fatalf("permissions: %v %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 

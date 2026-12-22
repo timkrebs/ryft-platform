@@ -146,12 +146,14 @@ func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.
 	}
 	return store.DirectResult{Outcome: o, Days: []string{"2026-11-24"}, Also: also}, nil
 }
-func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
+func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
+	s.gate = gate
 	s.deregCalls++
 	_ = emit(nil, []string{"2026-11-24"})
 	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
-func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
+func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
+	s.gate = gate
 	s.permCalls = append(s.permCalls, missing)
 	if s.applyOut != "" {
 		return s.applyOut, nil
@@ -659,6 +661,9 @@ func TestConsumerDeregistrationAndPermissions(t *testing.T) {
 	if err := rg.consume(row); err != nil || rg.st.deregCalls != 1 {
 		t.Fatalf("%v %d", err, rg.st.deregCalls)
 	}
+	if rg.st.gate != rg.hook.gate {
+		t.Fatal("deregistration did not receive the configured gate")
+	}
 	if len(rg.events) != 1 || rg.events[0].Reason != model.ReasonDisconnect {
 		t.Fatalf("events %+v", rg.events)
 	}
@@ -667,8 +672,12 @@ func TestConsumerDeregistrationAndPermissions(t *testing.T) {
 		missing bool
 	}{{`["read_hrv","read_sleep"]`, false}, {`["read_sleep"]`, true}, {`[]`, true}} {
 		p := store.InboxItem{ID: 9, UserID: uuid.New(), Provider: "fake", Kind: "permissions", RecordID: "p", State: "pending", Payload: []byte(`{"permissions":` + c.perms + `}`)}
+		rg.st.gate = model.ConnectGate{}
 		if err := rg.consume(p); err != nil {
 			t.Fatal(err)
+		}
+		if rg.st.gate != rg.hook.gate {
+			t.Fatal("permissions did not receive the configured gate")
 		}
 		if got := rg.st.permCalls[len(rg.st.permCalls)-1]; got != c.missing {
 			t.Errorf("permissions %s: missing %v, want %v", c.perms, got, c.missing)
