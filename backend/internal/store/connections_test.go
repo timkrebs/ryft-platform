@@ -883,6 +883,12 @@ func TestInlineDeregistrationClaimExcludesTick(t *testing.T) {
 	if rows, err := st.ClaimDeregistrations(ctx, 1); err != nil || len(rows) != 0 {
 		t.Fatal("tick claimed the inline attempt")
 	}
+	if err := st.RotateDeregistration(ctx, d, []byte("a2"), []byte("b2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RotateDeregistration(ctx, d, []byte("a3"), []byte("b3")); !errors.Is(err, ErrNotFound) {
+		t.Fatal("a late save overwrote the rotated credentials")
+	}
 }
 
 func TestLateRefreshFailureLeavesReplacementAlone(t *testing.T) {

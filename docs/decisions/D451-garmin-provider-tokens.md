@@ -10,14 +10,29 @@ The api replaces both sealed tokens on every successful refresh. It schedules th
 from now or thirty days before refresh expiry, whichever comes first, with a minimum delay of one hour.
 Assume a 90-day refresh lifetime when none is given. Only deregistration needs the access token after
 exchange. Refreshing daily would add unnecessary opportunities to lose the rotated token in a crash.
-A permanent grant refusal uses the existing `needs_reauth` status and `refresh_failed` reason.
-Successes and failures compare the claimed token so late replies cannot change a replacement grant.
-An inline deregistration claims its queue row like the tick. After a 401 it persists the rotated pair
-before retrying DELETE so a temporary failure leaves usable credentials for the next attempt.
+If identity or permission lookup fails after exchange, the adapter makes one bounded attempt to end the
+grant with the issued access token before returning the original error.
 
-Permission notices share one inbox record per provider account. A change time orders them when present.
-Without one the version is zero and two unversioned notices can only follow arrival order. Ingest stores
-the sorted, distinct list with the status change. Losing a required permission sets `needs_reauth` with
+Consent gates the refresh claim and the check immediately before the provider call. If consent changes
+during the call, the api still saves the rotated credentials because the provider has spent the old pair.
+Health writes still require consent under the apply lock. Successes and failures compare the claimed
+`refresh_enc` so late replies cannot change a replacement grant. A permanent refusal during scheduled
+refresh sets `needs_reauth` with reason `refresh_failed`.
+
+An inline deregistration claims its queue row like the tick. After a 401 the api attempts to persist the
+rotated pair and retries DELETE with the new access token even if sealing or saving failed. If saving the pair
+and deleting the registration both fail, the api tries once more to save the pair under the same
+comparison before backing off. Only a successful DELETE or confirmation that the registration is gone
+counts as ended. A credential refusal during
+deregistration counts as `invalid_grant`, reports `deregistered: false` and stays on the normal retry
+schedule until the 30-day limit.
+
+Permission notices share one inbox record per provider account. Disconnect clears that inbox, so confirm
+sets `connections.permissions_at` to the exchange time (`connection_pending.created_at`). Ingest drops a
+dated notice as `stale` unless its change time is strictly newer, then records that time with the list.
+A version of zero means no change time. Those notices follow arrival order, even after a dated notice.
+Ingest uses receipt time without moving the timestamp backwards and stores the sorted, distinct list
+with the status change. Losing a required permission sets `needs_reauth` with
 reason `permissions`. Restoring it cannot clear a failed refresh. Under the same lock as the write, ingest
 checks each data kind against the current list and discards an unshared payload with `not_shared` (0119).
 

@@ -70,6 +70,7 @@ const (
 	DirectNoConnection DirectOutcome = "no_connection" // the link ended meanwhile: the row is dropped
 	DirectNoConsent    DirectOutcome = "no_consent"
 	DirectNotShared    DirectOutcome = "not_shared"
+	DirectStale        DirectOutcome = "stale"
 )
 
 // DirectRecord is one parsed inbox record to store. The consumer has screened its rows (window, stages, types,
@@ -382,7 +383,7 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE connections SET status='revoked', status_reason='provider_revoked', provider_user_id=NULL,
-			permissions='{}', status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
+			permissions='{}', permissions_at=NULL, status_at=now() WHERE user_id=$1 AND provider=$2`, user, provider); err != nil {
 			return fmt.Errorf("revoke: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM provider_inbox WHERE user_id=$1 AND provider=$2 AND id <> $3`, user, provider, inboxID); err != nil {
@@ -426,11 +427,22 @@ func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision in
 		if len(granted) > model.MaxProviderPermissions {
 			return connect.ErrBadRecord
 		}
-		// Keep status_at when only the list changes. Ingest cannot read that column.
-		if _, err := tx.Exec(ctx, `UPDATE connections SET permissions=$3 WHERE user_id=$1 AND provider=$2
-			AND status IN ('connected','needs_reauth') AND provider_user_id IS NOT NULL`, user, provider, nonNil(granted)); err != nil {
+		// The locked revision supplies the change time, in Unix seconds. Without one,
+		// follow arrival order without moving the timestamp backwards (D451).
+		tag, err := tx.Exec(ctx, `UPDATE connections c SET permissions=$3,
+			permissions_at=CASE WHEN p.version=0 THEN GREATEST(c.permissions_at, p.received_at)
+				ELSE to_timestamp(p.version) END
+			FROM provider_inbox p WHERE c.user_id=$1 AND c.provider=$2 AND p.id=$4
+			AND (p.version=0 OR c.permissions_at IS NULL OR to_timestamp(p.version)>c.permissions_at)`,
+			user, provider, nonNil(granted), inboxID)
+		if err != nil {
 			return fmt.Errorf("store permissions: %w", err)
 		}
+		if tag.RowsAffected() == 0 {
+			out = DirectStale
+			return markInbox(ctx, tx, inboxID, "dropped", string(out))
+		}
+		// Keep status_at when only the list changes. Ingest cannot read that column.
 		if missing {
 			_, err = tx.Exec(ctx, `UPDATE connections SET status='needs_reauth', status_reason='permissions', status_at=now()
 				WHERE user_id=$1 AND provider=$2 AND status='connected'`, user, provider)

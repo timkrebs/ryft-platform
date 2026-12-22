@@ -121,7 +121,7 @@ func (p *Provider) AuthorizeURL(state, codeChallenge, redirectURI string) (strin
 
 // The fake's tokens carry the provider user id, so a refresh and a deregistration know whose they are.
 func access(puid string, n int) string       { return fmt.Sprintf("fake-access.%s.%d", puid, n) }
-func refreshToken(puid string, n int) string { return fmt.Sprintf("fake-refresh.%s.%d", puid, n) }
+func refreshToken(puid string, n int) string { return fmt.Sprintf("fake-refresh-v2.%d.%s", n, puid) }
 
 func (p *Provider) grant(puid string) connect.Grant {
 	p.mu.Lock()
@@ -151,13 +151,14 @@ func (p *Provider) Refresh(_ context.Context, refresh string) (connect.Grant, er
 	if p.RefreshErr != nil {
 		return connect.Grant{}, p.RefreshErr
 	}
+	// Put the rotation number first. Legacy compose grants carry the entire id after
+	// the prefix, including any dots or trailing digits.
 	puid, ok := strings.CutPrefix(refresh, "fake-refresh.")
+	if rotated, found := strings.CutPrefix(refresh, "fake-refresh-v2."); found {
+		_, puid, ok = strings.Cut(rotated, ".")
+	}
 	if !ok || puid == "" {
 		return connect.Grant{}, connect.ErrInvalidGrant
-	}
-	// Older compose grants had no rotation suffix.
-	if i := strings.LastIndexByte(puid, '.'); i > 0 {
-		puid = puid[:i]
 	}
 	p.record("refresh", puid)
 	return p.grant(puid), nil

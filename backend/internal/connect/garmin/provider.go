@@ -123,6 +123,18 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, redirect string
 	if err != nil {
 		return connect.Grant{}, err
 	}
+	complete, err := p.readGrant(ctx, g)
+	if err != nil {
+		// The exchange succeeded but the api cannot queue an unidentified grant.
+		// Make one bounded attempt even if the lookup timed out.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = p.Deregister(cleanup, g)
+	}
+	return complete, err
+}
+
+func (p *Provider) readGrant(ctx context.Context, g connect.Grant) (connect.Grant, error) {
 	status, raw, err := p.request(ctx, http.MethodGet, p.cfg.UserIDURL, g.Access, nil)
 	var id identityAnswer
 	if err != nil || status/100 != 2 || json.Unmarshal(raw, &id) != nil || !validID(id.UserID) {

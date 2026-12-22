@@ -1638,3 +1638,17 @@ func TestUnnamedServingPolicySkipsRefreshClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeleteMeRespectsDeregistrationBackoff(t *testing.T) {
+	rg := newConnRig(t)
+	user := rg.account()
+	rg.connectAccount(user, "fake")
+	rg.fake.DeregisterErr = errors.New("unreachable")
+	rg.do(user, "DELETE", "/v1/me/connections/fake", nil)
+	rg.fake.DeregisterErr = nil
+	got := decode[AccountDeleted](t, rg.do(user, "DELETE", "/v1/me", nil), 200)
+	if got.ConnectionsDeregistered == nil || *got.ConnectionsDeregistered ||
+		rowsOf(t, rg.pool, `SELECT count(*) FROM connection_deregistrations WHERE user_id=$1 AND attempts=1 AND next_attempt_at>now()`, user) != 1 {
+		t.Fatal("account deletion bypassed backoff or reported a queued grant as ended")
+	}
+}

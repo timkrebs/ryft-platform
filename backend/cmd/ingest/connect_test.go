@@ -140,6 +140,9 @@ func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uui
 }
 func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool) (store.DirectOutcome, error) {
 	s.permCalls = append(s.permCalls, missing)
+	if s.applyOut != "" {
+		return s.applyOut, nil
+	}
 	return store.DirectApplied, nil
 }
 func (s *stubStore) RepublishInbox(_ context.Context, _ int, emit func(pgx.Tx, model.InboxReceivedEvent) error) (int, error) {
@@ -1155,5 +1158,17 @@ func TestConsumerNotShared(t *testing.T) {
 	r := rg.st.applied[0]
 	if r.Covers == nil || r.Covers(r.Kind, []string{"read_hrv"}) || !r.Covers(r.Kind, []string{"read_sleep"}) {
 		t.Fatal("provider rule missing from the write")
+	}
+}
+
+func TestConsumerStalePermissions(t *testing.T) {
+	rg := newRig(t)
+	rg.st.user = consented()
+	rg.st.applyOut = "stale"
+	counter := metrics.ConnectInboxProcessed.WithLabelValues("fake", "permissions", "stale")
+	before := testutil.ToFloat64(counter)
+	row := store.InboxItem{ID: 1, UserID: uuid.New(), Provider: "fake", Kind: "permissions", State: "pending", Payload: []byte(`{"permissions":[]}`)}
+	if err := rg.consume(row); err != nil || len(rg.events) != 0 || rg.flush != 0 || testutil.ToFloat64(counter) != before+1 {
+		t.Fatal("stale notice was not counted as dropped")
 	}
 }

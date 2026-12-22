@@ -324,7 +324,11 @@ def check_connect(cfg, pins):
     if "api" not in plains:
         return
     api = plains["api"]
-    cap = api.get("CONNECT_GARMIN_USER_CAP", cfg["CONNECT_GARMIN_USER_CAP"])
+    configured_cap = cfg.get("CONNECT_GARMIN_USER_CAP")
+    if configured_cap is None:
+        fail("config.env", "CONNECT_GARMIN_USER_CAP is missing")
+        return
+    cap = api.get("CONNECT_GARMIN_USER_CAP", configured_cap)
     if "garmin" not in provider_ids(cfg["CONNECT_PROVIDERS"]):
         for key in (*GARMIN_PLAIN, GARMIN_SECRET_ENV):
             if key in api or key in pins.get("api", {}):

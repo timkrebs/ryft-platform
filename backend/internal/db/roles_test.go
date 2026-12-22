@@ -341,7 +341,7 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("ryft_scoring UPDATE users.%s: %v, want %v", col, has, want)
 		}
 	}
-	// 0042, 0119 (D257, D451): ingest reads permissions and the provider-user lookup of a connection and marks its status and last data,
+	// 0042, 0119 (D257, D451): ingest reads and dates permissions, reads the provider-user lookup and marks status and last data,
 	// never its consent version or times; the api reads the inbox's bookkeeping, never a payload; scoring
 	// reads the new raw and score columns through its table grants and notify sees none of them. ingest's
 	// UPDATE on provider_user_id stays granted; the trigger connections_ingest_puid_guard lets it only clear
@@ -353,6 +353,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_ingest", "connections", "user_id", "SELECT", true}, {"ryft_ingest", "connections", "provider", "SELECT", true},
 		{"ryft_ingest", "connections", "provider_user_id", "SELECT", true}, {"ryft_ingest", "connections", "status", "SELECT", true},
 		{"ryft_ingest", "connections", "status_reason", "SELECT", true},
+		{"ryft_ingest", "connections", "permissions_at", "SELECT", true}, {"ryft_ingest", "connections", "permissions_at", "UPDATE", true},
 		{"ryft_ingest", "connections", "permissions", "SELECT", true}, {"ryft_ingest", "connections", "policy_version", "SELECT", false},
 		{"ryft_ingest", "connections", "connected_at", "SELECT", false}, {"ryft_ingest", "connections", "last_data_at", "SELECT", false},
 		{"ryft_ingest", "connections", "status", "UPDATE", true}, {"ryft_ingest", "connections", "status_reason", "UPDATE", true},

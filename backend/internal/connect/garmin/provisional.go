@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/timkrebs/ryft/internal/connect"
@@ -61,7 +62,7 @@ func (*Provider) Covers(kind string, permissions []string) bool {
 }
 
 func validID(s string) bool {
-	return len(s) > 0 && len(s) <= 128 && utf8.ValidString(s) && !strings.ContainsAny(s, "\x00\uFFFD")
+	return len(s) > 0 && len(s) <= 128 && utf8.ValidString(s) && !strings.ContainsRune(s, utf8.RuneError) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func readPermissions(raw []byte) (permissionsAnswer, error) {
@@ -70,7 +71,7 @@ func readPermissions(raw []byte) (permissionsAnswer, error) {
 		return permissionsAnswer{}, connect.ErrBadRecord
 	}
 	for _, p := range a.Permissions {
-		if p == "" || strings.ContainsAny(p, "\x00\uFFFD") {
+		if p == "" || len(p) > 64 || strings.IndexFunc(p, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
 			return permissionsAnswer{}, connect.ErrBadRecord
 		}
 	}

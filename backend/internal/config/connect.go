@@ -134,7 +134,10 @@ func LoadConnect(service string) (Connect, error) {
 			continue
 		}
 		cl := ConnectClient{ID: strings.TrimSpace(os.Getenv("CONNECT_" + name + "_CLIENT_ID")), Secret: os.Getenv("CONNECT_" + name + "_CLIENT_SECRET")}
-		if cl.ID == "" || strings.TrimSpace(cl.Secret) == "" {
+		if cl.Secret != strings.TrimSpace(cl.Secret) {
+			return c, fmt.Errorf("CONNECT_%s_CLIENT_SECRET must not have surrounding whitespace", name)
+		}
+		if cl.ID == "" || cl.Secret == "" {
 			return c, fmt.Errorf("serving %s needs CONNECT_%s_CLIENT_ID and CONNECT_%s_CLIENT_SECRET", p, name, name)
 		}
 		if p == "garmin" {
