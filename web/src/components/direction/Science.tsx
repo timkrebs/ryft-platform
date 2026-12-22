@@ -40,8 +40,8 @@ export async function directionScienceMetadata(): Promise<Metadata> {
   return directionMetadata({
     locale: 'en',
     path: '/science',
-    title: brand(data.title),
-    description: data.description,
+    title: 'How RYFT calculates recovery, strain and sleep scores',
+    description: `${data.description} Model ${data.model}.`,
   });
 }
 

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { runnerCard } from '@/lib/direction-home';
 import type { Locale } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import { brand } from './copy';
@@ -23,10 +24,22 @@ type DirectionMeta = {
  */
 export function directionMetadata({ title, description, ...page }: DirectionMeta): Metadata {
   const text = brand(description ?? `${title} · RYFT`);
+  const absolute = /\bRYFT\b/.test(title) ? title : `${title} · RYFT`;
+  const useRunner =
+    ['/beta', '/science', '/faq'].includes(page.path) ||
+    (page.path === '/support' && page.locale === 'en' && !page.noindex);
+  const card = useRunner ? { images: [runnerCard(page.locale)] } : {};
+  const metadata = pageMetadata({
+    ...page,
+    title,
+    description: text,
+    siteName: 'RYFT',
+  });
   return {
-    ...pageMetadata({ ...page, title, description: text, siteName: 'RYFT' }),
-    // The tab names the site, as every page did before the switch ("Privacy policy · RYFT").
-    title: { absolute: /\bRYFT\b/.test(title) ? title : `${title} · RYFT` },
+    ...metadata,
+    title: { absolute },
+    openGraph: { ...metadata.openGraph, ...card, title: absolute },
+    twitter: { ...metadata.twitter, ...card, title: absolute },
     applicationName: 'RYFT',
   };
 }
