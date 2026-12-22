@@ -16,7 +16,7 @@
 //   - Direct rows carry the reserved source ryft-direct-<provider> (SourceName); a sync record with that prefix is
 //     dropped at ingest (IsReservedSource).
 //   - Nothing about a real provider's wire format is written here: that is each adapter's, from its programme's
-//     documentation (phase 2). The fake adapter (internal/connect/fake) is the only one, for tests, compose and the smoke.
+//     documentation. The fake adapter runs in tests, compose and the smoke.
 //
 // See docs/ARCHITECTURE.md → Direct connections; D257.
 package connect

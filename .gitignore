@@ -35,3 +35,6 @@ scripts/load/out/
 
 # The BLS workbook is downloaded for scripts/etl/bls_convert.py and never committed; only its CSV extract is
 scripts/etl/**/*.xlsx
+
+# Local delivery captures must never enter git (D454).
+/backend/internal/connect/garmin/testdata/raw/

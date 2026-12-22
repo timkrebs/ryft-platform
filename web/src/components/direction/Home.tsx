@@ -9,6 +9,7 @@ import '@/styles/direction-device.css';
 export function DirectionHome({ locale }: { locale: Locale }) {
   return (
     <div className="dl-page">
+      <link rel="describedby" type="text/plain" href="/llms.txt" />
       <DirectionNav
         home={homes[locale]}
         locale={locale}

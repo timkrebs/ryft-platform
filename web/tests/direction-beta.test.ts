@@ -192,6 +192,36 @@ describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) 
     }
   });
 
+  it('uses invitation or open TestFlight metadata under the same gate as the page', () => {
+    for (const [enabled, url] of [
+      [false, null],
+      [false, URL],
+      [true, null],
+      [true, URL],
+    ] as const) {
+      const metadata = directionBetaMetadata(locale, enabled, url);
+      const open = enabled && !!url;
+      const title = metadata.openGraph?.title;
+      expect(title).toMatch(/RYFT.*iPhone.*TestFlight/);
+      expect(metadata.title).toEqual({ absolute: title });
+      expect(metadata.twitter?.title).toBe(title);
+      for (const description of [
+        metadata.description,
+        metadata.openGraph?.description,
+        metadata.twitter?.description,
+      ]) {
+        expect(description).toMatch(/Apple Health/);
+        if (open) {
+          expect(description).toMatch(/TestFlight/);
+          expect(description).not.toMatch(/20\d\d|invitation|Einladung/i);
+        } else {
+          expect(description).toContain(date);
+          expect(description).toMatch(locale === 'en' ? /by invitation only/ : /nur mit Einladung/);
+        }
+      }
+    }
+  });
+
   it('keeps the before state, body and description, when the switch is on but no link exists', () => {
     const doc = parseDocument(
       renderToStaticMarkup(createElement(DirectionBeta, { locale, open: true, testflightUrl: null })),

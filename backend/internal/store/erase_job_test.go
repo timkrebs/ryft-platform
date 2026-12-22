@@ -20,7 +20,7 @@ import (
 // need RYFT_TEST_POSTGRES_URL like the other store tests.
 
 // jobPolicy is the first privacy policy version that says a withdrawal erases the health data.
-const jobPolicy = "2026-12-22"
+const jobPolicy = "2026-12-23"
 
 // policyStore is a store as the api serves under a policy version, on the role that serves the routes: a missing grant
 // on the new columns fails here.
@@ -162,7 +162,7 @@ func TestWithdrawalMakesAJobOnlyUnderAPolicyThatErases(t *testing.T) {
 			s := New(pool)
 			s.PrivacyPolicyVersion = serving
 			id := jobAccount(t, root, pool) // a 2026-12-01 consent
-			for _, version := range []string{jobPolicy, "2026-12-22x"} {
+			for _, version := range []string{jobPolicy, "2026-12-23x"} {
 				if err := root.GrantConsent(ctx, id, version, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -171,10 +171,10 @@ func TestWithdrawalMakesAJobOnlyUnderAPolicyThatErases(t *testing.T) {
 				t.Fatal(err)
 			}
 			if due, _, _ := jobMarks(t, pool, id); due != 1 {
-				t.Fatalf("serving %q: %d rows have a job, want only the 2026-12-22 consent's", serving, due)
+				t.Fatalf("serving %q: %d rows have a job, want only the 2026-12-23 consent's", serving, due)
 			}
 			if n := count(t, pool, `SELECT count(*) FROM consents WHERE user_id=$1 AND erase_due_at IS NOT NULL AND policy_version=$2`, id, jobPolicy); n != 1 {
-				t.Fatalf("serving %q: the job is not on the 2026-12-22 row", serving)
+				t.Fatalf("serving %q: the job is not on the 2026-12-23 row", serving)
 			}
 			if _, ran, err := s.RunDueHealthErasure(ctx, id, erasureRules); err != nil || !ran || samplesOf(t, pool, id) != 0 {
 				t.Fatalf("serving %q: run ran %v err %v, samples %d", serving, ran, err, samplesOf(t, pool, id))
@@ -334,7 +334,7 @@ func TestSessionWritesRecheckTheirGrant(t *testing.T) {
 	}
 	// A newer grant given without a withdrawal in between does not lapse the grant that admitted a request: its row is
 	// not revoked, the consent never lapsed.
-	if err := root.GrantConsent(ctx, id, "2026-12-23", nil); err != nil {
+	if err := root.GrantConsent(ctx, id, "2026-12-24", nil); err != nil {
 		t.Fatal(err)
 	}
 	newer := save(held, bodyweight, day, ptr(82.0))
@@ -724,7 +724,7 @@ func TestAPendingJobNextToACurrentConsentIsRefused(t *testing.T) {
 	if _, _, tried := jobMarks(t, pool, a); tried == 0 {
 		t.Error("the refused run left no trace on the job")
 	}
-	if err := api.GrantConsent(ctx, a, "2026-12-23", nil); !errors.Is(err, ErrErasurePending) {
+	if err := api.GrantConsent(ctx, a, "2026-12-24", nil); !errors.Is(err, ErrErasurePending) {
 		t.Errorf("a grant of another version next to a pending job: %v", err)
 	}
 }

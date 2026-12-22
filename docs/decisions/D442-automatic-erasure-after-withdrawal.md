@@ -1,5 +1,8 @@
 ## D442 — Automatic erasure of health data after a withdrawal (2026-12-17)
 
+Amended 2026-12-22 by D458: the first version that erases is `2026-12-23`, which takes the place of the withdrawn
+`2026-12-22`.
+
 - **Decision (the owner, 2026-12-17).** When an account withdraws the health-data consent
   (`DELETE /v1/me/consent`), the server erases that account's health data without a request. The list is the one the
   operator's route already erases (`EraseHealthData`, unchanged). The operator's route
@@ -14,12 +17,12 @@
   takes the usual locks, finds the job under them, erases and sets `erased_at` together, so two runners erase once and
   a failure rolls back both. The consent row is the place because a committed withdrawal always has its job, it needs
   no new table, grant or event, and the restore runbook already carries it. `consents` stays `kept` in the erasure table.
-- **Gate: privacy 2026-12-22, by the consent row.** `model.ErasesHealthDataOnWithdrawal` is true for a valid version of
-  2026-12-22 or later. A revoked row gets its job when the serving `PRIVACY_POLICY_VERSION` says so **or** the row's own
+- **Gate: privacy 2026-12-23, by the consent row.** `model.ErasesHealthDataOnWithdrawal` is true for a valid version of
+  2026-12-23 or later. A revoked row gets its job when the serving `PRIVACY_POLICY_VERSION` says so **or** the row's own
   `policy_version` does (evaluated in Go, under the apply lock, so an invalid version never passes). The text in force
   today (2026-12-17) tells users that stored data stays until they ask, so merging this deletes nothing before a text
   that says otherwise is in force. A service rolled back to the 2026-12-17 config still erases the withdrawal of a
-  consent given under 2026-12-22. `DELETE /v1/me/consent` therefore does not read the serving version: it looks for a
+  consent given under 2026-12-23. `DELETE /v1/me/consent` therefore does not read the serving version: it looks for a
   pending job with a cheap read without locks and runs the erasure on the request only if there is one. Later versions
   keep the behaviour by default. A withdrawal made under an older version never gets a job afterwards (no backfill).
 - **Rolling back below this change.** Before the services go to an image older than this change, **pause grants**
@@ -27,7 +30,7 @@
   account has a current consent and a pending job together. The erasure then refuses it (`ErrConsentActive`, reported
   every tick) and never erases, because that would erase data the new consent covers. The way out is a second withdrawal
   by the user, which erases everything and closes the old job too; or the owner closes the stale job by SQL. A withdrawal
-  that an older image records has no job; OPERATIONS gives the SQL that finds withdrawals from 2026-12-22 on without one.
+  that an older image records has no job; OPERATIONS gives the SQL that finds withdrawals from 2026-12-23 on without one.
 - **A re-grant never brings data back.** While an account has a pending job, a grant records nothing
   (`ErrErasurePending`). `POST /v1/me/consent` then runs the erasure and asks again once, on a context of its own (the
   request's 15 s may be spent); if the erasure fails it answers `503` with `Retry-After` (no new code for the app). The

@@ -4,17 +4,21 @@ You are the **platform agent** for RYFT, working in VS Code with a terminal. The
 is built by a separate agent in Xcode under `../app`; you never edit files there.
 
 ## What this folder is
-Go services (`backend/cmd/{ingest,scoring,api}` + later `notify`, `coach`), Postgres via
+Go services and commands in `backend/cmd/` (the services `api`, `ingest`, `scoring` and `notify`; the
+`migrate` job, the `nutrition-import` loader and the `pubsub-topology` generator), Postgres via
 Supabase (local: docker compose or Podman), Pub/Sub for events (a topic per key, push to the
 services, D218; locally the emulator, `deploy/pubsub-emulator`), the Cloud Run templates in
 `deploy/run` (rendered from `deploy/run/config.env`, applied by `deploy.yml`, D223), Terraform
 for GCP in `infra/gcp` (HCP org `ryft-lab`, workspace `ryft-gcp`), scripts in `scripts/`, and
 the website `web/` (ryftlab.de: a static Next.js export with the legal texts and the AASA,
-served by Firebase Hosting in the project `ryftlab-site`; D107, D233). Read the status view (`make status`), `docs/STATUS.md`,
-`docs/DECISIONS.md`, `docs/decisions/`, `docs/ARCHITECTURE.md` and `docs/API.md` before changing anything; add a decision file
+served by Firebase Hosting in the project `ryftlab-site`; D107, D233). `docs/STATUS.md`, `docs/DECISIONS.md`,
+`docs/ARCHITECTURE.md` and `docs/API.md` run to megabytes together: do not read them whole. Before changing anything,
+read the head of the status view (`make status` prints the newest fragments in `docs/status/` first), the recent
+decisions (the newest files in `docs/decisions/`), and the sections of `docs/ARCHITECTURE.md` (with
+`docs/architecture/`) and `docs/API.md` that the change touches. Add a decision file
 `docs/decisions/D<n>-<slug>.md` (the number from the head architect) for every judgement call; `docs/DECISIONS.md`
-keeps D1–D420 and is not appended to. The
-roadmap is `../ROADMAP.md`; the user pastes one milestone per session.
+keeps D1–D420 and is not appended to. The roadmap is `../ROADMAP.md`; work arrives as a brief from the head
+architect.
 
 ## Rules
 - Go only, stdlib `net/http`, `pgx`, Pub/Sub over REST on the stdlib; add a dependency only when it clearly
