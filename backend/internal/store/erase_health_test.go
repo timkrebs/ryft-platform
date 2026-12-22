@@ -1095,7 +1095,7 @@ func TestRestoreWithdrawalsSQL(t *testing.T) {
 	// The serving policy of the withdrawals below: under it a withdrawal also makes the erasure of the health data due
 	// (D442), and the CSV carries that mark.
 	stDue := New(pool)
-	stDue.PrivacyPolicyVersion = "2026-12-22"
+	stDue.PrivacyPolicyVersion = "2026-12-23"
 	type account struct {
 		id        uuid.UUID
 		consent   int64

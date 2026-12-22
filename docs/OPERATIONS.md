@@ -5619,7 +5619,7 @@ the merge carries over is an open point (D141).
 ## Erasure by email
 
 **When:** someone writes to `support@ryftlab.de` that they withdrew the health-data consent and want their health data
-erased, without deleting the account. This is the manual path. From the privacy version `2026-12-22` on, a withdrawal
+erased, without deleting the account. This is the manual path. From the privacy version `2026-12-23` on, a withdrawal
 erases the data by itself (**Erasure after a withdrawal (automatic)**, next section), so this runbook is for two cases: a
 user who withdrew under an older version, and a user who writes anyway (for example because the automatic erasure is
 stuck). Under an older version withdrawing in the app deletes only some derived data (RYFT Age, the heart-zone minutes,
@@ -5735,9 +5735,9 @@ account that wants its history re-uploaded, never after an erasure unless the us
 ## Erasure after a withdrawal (automatic)
 
 **What runs (D442).** `DELETE /v1/me/consent` marks the consent rows it revokes as due for the erasure (`erase_due_at`)
-when the served privacy version (`PRIVACY_POLICY_VERSION` in `deploy/run/config.env`) is `2026-12-22` or later, **or** when
+when the served privacy version (`PRIVACY_POLICY_VERSION` in `deploy/run/config.env`) is `2026-12-23` or later, **or** when
 the withdrawn consent itself was given under such a version (so a service rolled back to an older config still erases the
-withdrawal of a newer consent). **Never set the served version to `2026-12-22` or later before that text is
+withdrawal of a newer consent). **Never set the served version to `2026-12-23` or later before that text is
 published**: the text in force before it tells users that stored data stays. When a job exists, the api erases the
 account's health data before it answers (up to 40 seconds), with the same list as the manual route (API.md, Erasure of
 an account's health data), and marks the job done (`erased_at`) in the same transaction. What fails is retried by the
@@ -5761,11 +5761,11 @@ has this change. Then check two things:
   has a pending row and a consent row without `revoked_at`. Ask the user to withdraw again in the app: that erases
   everything and closes the old job. If the user cannot, the owner decides; closing the stale job by SQL is
   `UPDATE consents SET erased_at = now() WHERE id = <the pending row's id>`.
-- **Withdrawals without a job** (an older image recorded them after the text of `2026-12-22` was in force). Find them
+- **Withdrawals without a job** (an older image recorded them after the text of `2026-12-23` was in force). Find them
   and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor). Two parts of
-  the query are not negotiable. Replace `<LIVE_AT>` with the moment the `2026-12-22` text really went live (the time
+  the query are not negotiable. Replace `<LIVE_AT>` with the moment the `2026-12-23` text really went live (the time
   `deploy.yml` finished the merge that served it, as a timestamp with its zone, for example
-  `2026-12-22 09:30:00+00`; the quotes are in the query), not with the date: users who withdrew before that moment were told that their data
+  `2026-12-23 09:30:00+00`; the quotes are in the query), not with the date: users who withdrew before that moment were told that their data
   stays until they ask, and must not be erased by a query. And the accounts with a current consent are left out
   (`NOT EXISTS`): a current consent next to a job blocks the erasure, merges and every later grant, and a user who has
   consented again has new data that a job would erase.
@@ -5833,7 +5833,7 @@ details. A server cannot tell which those are. Once a week, list the feedback of
 ```sql
 SELECT f.user_id, f.id, f.created_at, f.category, f.message
   FROM feedback f
- WHERE f.user_id IN (SELECT user_id FROM consents WHERE kind = 'health_processing' AND erased_at > '2026-12-22')
+ WHERE f.user_id IN (SELECT user_id FROM consents WHERE kind = 'health_processing' AND erased_at > '2026-12-23')
  ORDER BY f.user_id, f.id;
 ```
 

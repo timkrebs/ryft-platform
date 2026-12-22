@@ -211,10 +211,10 @@ func NamesNutritionPilot(version string) bool {
 // healthErasureFrom is the first privacy policy version whose text tells users that withdrawing the health-data
 // consent erases their health data (D442). The text in force on 2026-12-17 says that stored data stays until the user
 // asks, so nothing may be erased by itself before this version is in force.
-const healthErasureFrom = "2026-12-22"
+const healthErasureFrom = "2026-12-23"
 
 // ErasesHealthDataOnWithdrawal reports whether a withdrawal under the serving policy version erases the account's
-// health data by itself (D442): a valid YYYY-MM-DD version that is not before 2026-12-22. Later versions keep it unless
+// health data by itself (D442): a valid YYYY-MM-DD version that is not before 2026-12-23. Later versions keep it unless
 // their PR changes this. An empty or older version, and anything that is not a date, does not.
 func ErasesHealthDataOnWithdrawal(version string) bool {
 	if _, err := time.Parse(time.DateOnly, version); err != nil {
