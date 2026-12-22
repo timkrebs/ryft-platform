@@ -46,6 +46,8 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 		{"training import", NamesTrainImport, false},
 		{"food diary", NamesFoodDiary, false},
 		{"direct connections", NamesDirectConnections, false},
+		{"Garmin connection", NamesGarminConnection, false},
+		{"any connection", NamesAnyConnection, false},
 		{"coach brief", NamesCoachBrief, false},
 		{"coach decisions", NamesCoachDecisions, false},
 		{"nutrition pilot", NamesNutritionPilot, false},

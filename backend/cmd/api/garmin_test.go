@@ -48,7 +48,7 @@ func TestGarminDisconnect(t *testing.T) {
 		{"refresh refused", []int{401, 401}, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rg := newConnRig(t)
+			rg := newConnRig(t, withGarminPolicy)
 			ctx := t.Context()
 			var deletes, refreshes, exchanges atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

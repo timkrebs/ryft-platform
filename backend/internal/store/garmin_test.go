@@ -15,13 +15,18 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
+const garminPolicy = "2026-12-23"
+
 func linkGarmin(t *testing.T, st *Store, u uuid.UUID, account string) {
 	t.Helper()
+	if err := st.GrantConsent(t.Context(), u, garminPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
 	hash := connect.Hash(connect.NewTicket())
 	if err := st.PutPendingCapped(t.Context(), Pending{UserID: u, Provider: "garmin", ProviderUserID: account, Permissions: []string{"HEALTH_EXPORT"}, AccessEnc: []byte("synthetic"), RefreshEnc: []byte("synthetic"), RefreshDue: time.Now().Add(time.Hour), ConfirmHash: hash, Expires: time.Now().Add(StateTTL)}, 100); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ConfirmConnection(t.Context(), ConfirmIn{UserID: u, Provider: "garmin", TicketHash: hash, Cap: 100, PolicyVersion: policy, Reseal: identityReseal}); err != nil {
+	if _, err := st.ConfirmConnection(t.Context(), ConfirmIn{UserID: u, Provider: "garmin", TicketHash: hash, Cap: 100, PolicyVersion: garminPolicy, Reseal: identityReseal}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,7 +40,7 @@ func garminDelivery(t *testing.T, st *Store, account string, v int, want HookOut
 	it := items[0]
 	var ev model.InboxReceivedEvent
 	covers := garmin.New(garmin.Config{}).Covers
-	out, err := st.StoreInbox(t.Context(), "garmin", policy, []HookItem{{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload, Covers: covers}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error {
+	out, err := st.StoreInbox(t.Context(), "garmin", garminPolicy, []HookItem{{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload, Covers: covers}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error {
 		if ev.InboxID != 0 {
 			t.Error("event repeated")
 		}
@@ -45,7 +50,7 @@ func garminDelivery(t *testing.T, st *Store, account string, v int, want HookOut
 	if err != nil || len(out) != 1 || out[0] != want || (ev.InboxID != 0) != (want == HookStored || want == HookUpdated) {
 		t.Fatalf("outcome %v want %s, error %v", out, want, err)
 	}
-	return DirectRecord{UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: it.Kind, Provider: "garmin", MinPolicy: policy, Covers: covers}
+	return DirectRecord{UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: it.Kind, Provider: "garmin", MinPolicy: garminPolicy, Covers: covers}
 }
 
 func TestGarminRevisions(t *testing.T) {
@@ -107,7 +112,7 @@ func TestGarminHoldLifecycle(t *testing.T) {
 			case "withdraw":
 				must(st.RevokeConsent(ctx, u))
 				garminDelivery(t, st, "owner", 2, HookNoConsent)
-				must(st.GrantConsent(ctx, u, policy, nil))
+				must(st.GrantConsent(ctx, u, garminPolicy, nil))
 				hold(DirectNoConsent)
 			case "permission":
 				exec("UPDATE connections SET permissions='{}'")
@@ -222,11 +227,11 @@ func garminInboxItem(t *testing.T, st *Store, kind string) DirectRecord {
 	covers := garmin.New(garmin.Config{}).Covers
 	it := HookItem{Kind: kind, ProviderUserID: "synthetic-owner", RecordID: "synthetic-key", Payload: []byte("{}"), Covers: covers}
 	var ev model.InboxReceivedEvent
-	outs, err := st.StoreInbox(t.Context(), "garmin", policy, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+	outs, err := st.StoreInbox(t.Context(), "garmin", garminPolicy, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
 	if err != nil || len(outs) != 1 || outs[0] != HookStored || ev.InboxID == 0 {
 		t.Fatalf("store %s: %v %v", kind, outs, err)
 	}
-	return DirectRecord{UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: kind, Provider: "garmin", MinPolicy: policy, Covers: covers}
+	return DirectRecord{UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: kind, Provider: "garmin", MinPolicy: garminPolicy, Covers: covers}
 }
 
 func TestGarminHeldWithdrawal(t *testing.T) {
@@ -254,7 +259,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 				if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET version=1 WHERE id=$1`, notice.InboxID); err != nil {
 					t.Fatal(err)
 				}
-				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, nil, true, notice.Covers); err != nil || o != DirectStale {
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", garminPolicy, nil, true, notice.Covers); err != nil || o != DirectStale {
 					t.Fatalf("stale notice: %v %v", o, err)
 				}
 				want, activity = 1, 1
@@ -263,7 +268,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "permissions":
-				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", policy, []string{"HEALTH_EXPORT"}, false, notice.Covers); err != nil || o != DirectApplied {
+				if o, err := st.ApplyPermissions(ctx, notice.InboxID, notice.Revision, u, "garmin", garminPolicy, []string{"HEALTH_EXPORT"}, false, notice.Covers); err != nil || o != DirectApplied {
 					t.Fatalf("permissions: %v %v", o, err)
 				}
 				want = 1
@@ -285,7 +290,7 @@ func TestGarminDeregistrationMove(t *testing.T) {
 	n := garminInboxItem(t, st, "deregistration")
 	apply := func(want DirectOutcome) {
 		t.Helper()
-		if r, err := st.ApplyDeregistration(ctx, n.InboxID, n.Revision, first, "garmin", policy, nil); err != nil || r.Outcome != want {
+		if r, err := st.ApplyDeregistration(ctx, n.InboxID, n.Revision, first, "garmin", garminPolicy, nil); err != nil || r.Outcome != want {
 			t.Fatalf("deregistration: %v %v", r.Outcome, err)
 		}
 	}

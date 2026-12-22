@@ -809,14 +809,16 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, er
 			JOIN connections c USING (user_id, provider)
 			JOIN LATERAL (SELECT id, policy_version FROM consents
 				WHERE user_id=t.user_id AND kind='health_processing' AND revoked_at IS NULL
-				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON g.policy_version = ANY($2::text[])
+				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON
+				(t.provider <> 'garmin' AND g.policy_version = ANY($2::text[])) OR
+				(t.provider = 'garmin' AND g.policy_version = ANY($3::text[]))
 			WHERE t.refresh_due_at <= now() AND t.refresh_enc IS NOT NULL AND c.status='connected'
 			ORDER BY t.refresh_due_at LIMIT $1 FOR UPDATE OF t SKIP LOCKED
 		)
 		UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'
 		FROM due WHERE t.user_id=due.user_id AND t.provider=due.provider
 		RETURNING t.user_id, due.consent_id, t.provider, COALESCE(due.provider_user_id, ''),
-		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, model.DirectConnectionPolicyVersions())
+		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, model.DirectConnectionPolicyVersions(), model.GarminConnectionPolicyVersions())
 	if err != nil {
 		return nil, err
 	}
@@ -827,9 +829,13 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, er
 }
 
 // RefreshConsentCurrent checks the claim immediately before sending credentials to the provider.
-func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error) {
-	grant, err := currentConsent(ctx, s.pool, user)
-	return grant != nil && grant.ID == consentID && model.NamesDirectConnections(grant.PolicyVersion), err
+func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, provider string, consentID int64) (bool, error) {
+	return refreshConsentCurrent(ctx, s.pool, user, provider, consentID)
+}
+
+func refreshConsentCurrent(ctx context.Context, q querier, user uuid.UUID, provider string, consentID int64) (bool, error) {
+	grant, err := currentConsent(ctx, q, user)
+	return grant != nil && grant.ID == consentID && model.NamesConnection(provider, grant.PolicyVersion), err
 }
 
 // RefreshResult tells the worker how to handle the credentials returned by the provider.
@@ -837,8 +843,9 @@ type RefreshResult string
 
 // A token change or disconnect during the call needs provider cleanup.
 const (
-	RefreshSaved         RefreshResult = "saved"
-	RefreshTokensChanged RefreshResult = "tokens_changed"
+	RefreshSaved          RefreshResult = "saved"
+	RefreshConsentChanged RefreshResult = "consent_changed"
+	RefreshTokensChanged  RefreshResult = "tokens_changed"
 )
 
 // SaveRefresh replaces only the claimed credentials. Consent gates the provider call and health writes,
@@ -851,14 +858,27 @@ func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refres
 		if _, err := tx.Exec(ctx, lockApply, d.UserID); err != nil {
 			return err
 		}
+		current, err := refreshConsentCurrent(ctx, tx, d.UserID, d.Provider, d.ConsentID)
+		if err != nil {
+			return err
+		}
+		// Without a replacement refresh token there is no spent pair to preserve.
+		if !current && refreshEnc == nil {
+			result = RefreshConsentChanged
+			return nil
+		}
 		tag, err := tx.Exec(ctx, `UPDATE connection_tokens SET access_enc=$4, refresh_enc=COALESCE($5, refresh_enc), access_expires_at=$6,
 			refresh_due_at=$7, refresh_attempts=0, last_error=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2 AND refresh_enc = $3`,
 			d.UserID, d.Provider, d.RefreshEnc, accessEnc, refreshEnc, nullTime(accessExp), nullTime(due))
 		if err != nil {
 			return err
 		}
-		result = RefreshTokensChanged
-		if tag.RowsAffected() == 1 {
+		switch {
+		case tag.RowsAffected() == 0:
+			result = RefreshTokensChanged
+		case !current:
+			result = RefreshConsentChanged
+		default:
 			result = RefreshSaved
 		}
 		return nil

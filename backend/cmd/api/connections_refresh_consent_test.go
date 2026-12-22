@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -136,12 +137,26 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 	}
 }
 
+func TestRefreshConsentChangedWithoutRotation(t *testing.T) {
+	rg, grants, due := claimRefreshBatch(t, 1)
+	d := due[0]
+	ctx := t.Context()
+	before := tokenSnapshot(t, rg, d.UserID)
+	if err := grants.GrantConsent(ctx, d.UserID, "2026-12-23", nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err := rg.st.SaveRefresh(ctx, d, []byte("unused"), nil, time.Time{}, time.Time{})
+	if err != nil || result != store.RefreshConsentChanged || tokenSnapshot(t, rg, d.UserID) != before {
+		t.Fatal("saved an unrotated refresh under a different grant")
+	}
+}
+
 type refusedRefreshConsent struct {
 	connectStore
 	err error
 }
 
-func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, int64) (bool, error) {
+func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
 	return false, s.err
 }
 
@@ -155,6 +170,7 @@ func TestRefreshConsentRefusalBeforeOpeningTokens(t *testing.T) {
 		name, serving string
 		err           error
 	}{
+		{"only Garmin named", "2026-12-23", nil},
 		{"serving policy changed", "2026-12-17", nil},
 		{"account grant changed", "2026-12-08", nil},
 		{"consent lookup failed", "2026-12-08", errors.New("private database detail")},

@@ -230,6 +230,52 @@ func TestFullInboxStoresAndAppliesDeregistration(t *testing.T) {
 	}
 }
 
+func TestGarminPushLatestGrantOnPostgres(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	st := store.New(pool)
+	rg := newGarminHookRig(t)
+	srv := garminMux(t, rg, true, true)
+	rg.hook.st = st
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
+		VALUES ($1,'garmin','synthetic-user','connected','{HEALTH_EXPORT}','2026-12-23')`, user); err != nil {
+		t.Fatal(err)
+	}
+	push := func(route, body string, status, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery(route, body))
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM provider_inbox WHERE user_id=$1", user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != status || n != want || len(rg.events) != want {
+			t.Fatalf("status %d, rows %d, events %d, want %d and %d of each", w.Code, n, len(rg.events), status, want)
+		}
+	}
+	grant := func(version string) {
+		t.Helper()
+		if err := st.GrantConsent(ctx, user, version, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []string{"2026-12-08", "2026-12-17"} {
+		grant(version)
+		push("hrv", testDelivery, 404, 0)
+	}
+	grant("2026-12-23")
+	for range 2 {
+		push("hrv", testDelivery, 200, 1)
+	}
+	grant("2026-12-17")
+	push("hrv", strings.Replace(testDelivery, "synthetic-record", "another", 1), 404, 1)
+	push("deregistrations", `{"deregistrations":[{"userId":"synthetic-user"}]}`, 200, 2)
+}
+
 // Deliver through the store so the tests exercise the inbox version and revision guards.
 func TestPermissionNoticeOrderAndErasure(t *testing.T) {
 	for _, provider := range []string{"fake", "garmin"} {

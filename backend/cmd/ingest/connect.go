@@ -63,7 +63,7 @@ const (
 // connectHook is the hook, the consumer and the tick step.
 type connectHook struct {
 	garmin      config.GarminPush
-	namesDirect func(string) bool // Policy versions that name direct connections.
+	names       func(provider, version string) bool
 	clients     *httpx.ClientKeys
 	minPolicy   string        // the oldest privacy policy version whose consent the hook and the consumer accept (D259)
 	slots       chan struct{} // the hook's in-flight pushes: a push takes a slot or gets Retry-After
@@ -82,7 +82,7 @@ func newConnectHook(st connectStore, reg *connect.PushRegistry, beta config.Beta
 	if minPolicy == "" {
 		minPolicy = beta.PrivacyPolicyVersion
 	}
-	return &connectHook{st: st, reg: reg, beta: beta, log: log, now: time.Now, minPolicy: minPolicy, namesDirect: model.NamesDirectConnections,
+	return &connectHook{st: st, reg: reg, beta: beta, log: log, now: time.Now, minPolicy: minPolicy, names: model.NamesConnection,
 		slots: make(chan struct{}, maxHookInflight), readTimeout: hookReadTimeout,
 		insert: func(ctx context.Context, tx pgx.Tx, m events.Message) error {
 			return outbox.Insert(ctx, tx, "ingest", m)
@@ -197,11 +197,11 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind = pushKind(items)
-	named := c.namesDirect(c.beta.PrivacyPolicyVersion)
+	named := c.names(name, c.beta.PrivacyPolicyVersion)
 	badDeregistration := false
 	var hook []store.HookItem
 	for _, it := range items {
-		if !named && it.Kind != connect.KindDeregistration {
+		if !named && !connect.LinkNotice(name, it.Kind) {
 			continue
 		}
 		if !boundedItem(it) {
@@ -364,7 +364,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	}
 	// Consent, whatever CONSENT_ENFORCE says: health data from a source the user never agreed to is not stored
 	// (D257, GDPR Art. 9). Consent to the cutoff version or a later one counts, a withdrawn one never does (D259).
-	if !connect.LinkNotice(row.Provider, row.Kind) && !c.consented(user, minPolicy) {
+	if !connect.LinkNotice(row.Provider, row.Kind) && !c.consented(row.Provider, user, minPolicy) {
 		return c.finish(ctx, row, "dropped", "no_consent")
 	}
 	ps, ok := c.reg.Get(row.Provider)
@@ -478,11 +478,11 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 	return out
 }
 
-// Both the serving policy and the latest unrevoked grant must name direct connections.
+// Both the serving policy and the latest unrevoked grant must name this provider.
 // The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
-func (c *connectHook) consented(u model.User, minPolicy string) bool {
-	return c.namesDirect(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
-		c.namesDirect(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= minPolicy
+func (c *connectHook) consented(provider string, u model.User, minPolicy string) bool {
+	return c.names(provider, c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
+		c.names(provider, u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and

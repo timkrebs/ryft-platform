@@ -47,6 +47,8 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
+		// D455/D458: Garmin is named first by the draft 2026-12-23, which no published version precedes.
+		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", false, NamesGarminConnection},
 		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
@@ -152,6 +154,33 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 	for _, version := range RyftAgePolicyVersions() {
 		if !NamesProfileBody(version) {
 			t.Errorf("RYFT Age policy %s must also cover profile body", version)
+		}
+	}
+}
+
+func TestConnectionPolicyByProvider(t *testing.T) {
+	if !slices.Equal(GarminConnectionPolicyVersions(), []string{"2026-12-23"}) {
+		t.Errorf("unexpected Garmin policies: %v", GarminConnectionPolicyVersions())
+	}
+	for _, tc := range []struct {
+		version       string
+		garmin, other bool
+	}{
+		{"2026-12-23", true, false},
+		{"2026-12-22", false, false}, // withdrawn before publication (D458)
+		{"2026-12-17", false, false},
+		{"2026-12-08", false, true},
+		{"2026-12-01", false, true},
+		{"", false, false},
+		{"2027-01-01", false, false},
+	} {
+		if NamesGarminConnection(tc.version) != tc.garmin || NamesAnyConnection(tc.version) != (tc.garmin || tc.other) {
+			t.Errorf("unexpected connection scope for %q", tc.version)
+		}
+		for provider, want := range map[string]bool{"garmin": tc.garmin, "suunto": tc.other, "fake": tc.other} {
+			if NamesConnection(provider, tc.version) != want {
+				t.Errorf("NamesConnection(%q, %q) should be %t", provider, tc.version, want)
+			}
 		}
 	}
 }

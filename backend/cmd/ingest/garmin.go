@@ -26,22 +26,22 @@ type garminRoute struct {
 }
 
 var garminRoutes = map[string]garminRoute{
-	connect.KindSleep:          {"sleeps", "2026-12-08"},
-	connect.KindHRV:            {"hrv", "2026-12-08"},
+	connect.KindSleep:          {"sleeps", "2026-12-23"},
+	connect.KindHRV:            {"hrv", "2026-12-23"},
 	connect.KindDaily:          {"dailies", "2026-12-23"},
 	connect.KindActivity:       {"activities", "2026-12-23"},
 	connect.KindDeregistration: {summary: "deregistrations"},
 	connect.KindPermissions:    {summary: "permissions"},
 }
 
-func (route garminRoute) enabled(kind, current string, namesDirect func(string) bool) bool {
+func (route garminRoute) enabled(kind, current string, names func(provider, version string) bool) bool {
 	return connect.LinkNotice(heldProvider, kind) ||
-		namesDirect(route.minPolicy) && namesDirect(current) && current >= route.minPolicy
+		names(heldProvider, route.minPolicy) && names(heldProvider, current) && current >= route.minPolicy
 }
 
 func (c *connectHook) garminEnabled(kind string) bool {
 	route := garminRoutes[kind]
-	return c.garmin.Types[route.summary] && route.enabled(kind, c.beta.PrivacyPolicyVersion, c.namesDirect)
+	return c.garmin.Types[route.summary] && route.enabled(kind, c.beta.PrivacyPolicyVersion, c.names)
 }
 
 // Compare fixed-size digests, including a dummy when there is no previous version.

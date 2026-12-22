@@ -600,10 +600,9 @@ func TestConsumerStates(t *testing.T) {
 	wide.Payload = []byte(`{"night":{"state":"final","segments":[{"start":"2026-11-20T00:00:00Z","end":"2026-11-22T00:00:00Z","stage":"deep"}]}}`)
 	rg.now = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
 	_ = rg.consume(wide)
-	// A provider that is no longer served, with its delivery type still listed.
-	rg.hook.garmin.Types = map[string]bool{"sleeps": true, "deregistrations": true, "permissions": true}
+	// A provider that is no longer served.
 	gone := sleepRow(rg.now)
-	gone.Provider = "garmin"
+	gone.Provider = "offline"
 	_ = rg.consume(gone)
 	want := []string{"dropped/no_connection", "failed/parse", "dropped/stale", "failed/parse", "failed/provider_off"}
 	if strings.Join(rg.st.finished, ",") != strings.Join(want, ",") {
@@ -980,7 +979,7 @@ func TestHookSlowBodyIsCutAndNothingIsStored(t *testing.T) {
 }
 
 func TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem(t *testing.T) {
-	for _, version := range []string{"2026-12-17", "2027-01-01"} {
+	for _, version := range []string{"2026-12-17", "2026-12-23", "2027-01-01"} {
 		t.Run(version, func(t *testing.T) {
 			rig := newRig(t)
 			rig.hook.beta.PrivacyPolicyVersion = version
@@ -1015,6 +1014,7 @@ func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 		"older than the policy, after the cutoff": {"2026-06-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, true},
 		"the policy in force":                     {"2026-12-01", consented(), true},
 		"below the cutoff":                        {"2026-12-08", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, false},
+		"Garmin-only grant":                       {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-23"}}, false},
 		"unnamed later grant":                     {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2027-01-01"}}, false},
 		"withdrawn (no current consent)":          {"2026-06-01", model.User{}, false},
 	} {
@@ -1124,6 +1124,53 @@ func TestDeregistrationRetryFlushesStoredSiblings(t *testing.T) {
 	}
 	if w := rg.signed(body); w.Code != 503 || w.Header().Get("Retry-After") != "30" || rg.flush != 1 || len(rg.events) != 1 {
 		t.Fatalf("status %d, Retry-After %q, flushes %d, events %d", w.Code, w.Header().Get("Retry-After"), rg.flush, len(rg.events))
+	}
+}
+
+func newGarminHookRig(t *testing.T) *hookRig {
+	t.Helper()
+	rg := newRig(t)
+	rg.hook.beta.PrivacyPolicyVersion = "2026-12-23"
+	rg.hook.minPolicy = "2026-12-01"
+	return rg
+}
+
+func TestGarminPushAndConsumerPolicy(t *testing.T) {
+	for _, serving := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
+		t.Run(serving, func(t *testing.T) {
+			rg := newGarminHookRig(t)
+			rg.hook.beta.PrivacyPolicyVersion = serving
+			srv := garminMux(t, rg, true, true)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery("hrv", testDelivery))
+			if serving == "2026-12-23" {
+				if w.Code != 200 || len(rg.st.stored) != 1 || rg.st.gotMin != serving {
+					t.Fatal("eligible delivery did not reach the store with its floor")
+				}
+			} else if w.Code != 404 || len(rg.st.stored) != 0 {
+				t.Fatal("older serving policy admitted data")
+			}
+			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/hrv-1.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rg.hook.now = func() time.Time { return time.Unix(1700000000, 0).Add(12 * time.Hour) }
+			row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindHRV, Payload: raw}
+			for _, grant := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
+				rg.st.user.Consent = &model.Consent{PolicyVersion: grant}
+				rg.st.held, rg.st.finished = nil, nil
+				if err := rg.consume(row); err != nil {
+					t.Fatal(err)
+				}
+				if serving == "2026-12-23" && grant == serving {
+					if len(rg.st.held) != 1 || len(rg.st.applied) != 0 {
+						t.Error("eligible delivery was not held")
+					}
+				} else if len(rg.st.held)+len(rg.st.applied) != 0 || strings.Join(rg.st.finished, ",") != "dropped/no_consent" {
+					t.Errorf("unexpected admission for %s", grant)
+				}
+			}
+		})
 	}
 }
 
