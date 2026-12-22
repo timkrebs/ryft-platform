@@ -17,7 +17,6 @@ func TestNamesProfileBody(t *testing.T) {
 		"2026-12-01":  true,
 		"2026-12-08":  true,
 		"2026-12-17":  true,
-		"2026-12-23":  true,
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -30,7 +29,7 @@ func TestNamesProfileBody(t *testing.T) {
 	}
 }
 
-// Pin the published grants independently of the Garmin draft. Every listed version
+// Pin the published grants independently of the narrowed draft. Every listed version
 // must have an English privacy page, including drafts.
 func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
@@ -48,8 +47,8 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
-		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", true, NamesGarminConnection},
-		{"public meal photo", mealPhotoPublicPolicyVersions, "", false, NamesMealPhotoPublic},
+		// D455/D458: Garmin is named first by the draft 2026-12-23, which no published version precedes.
+		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", false, NamesGarminConnection},
 		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
@@ -61,7 +60,7 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 			func(v string) bool { _, listed := mealPhotoAIPolicies[v]; return listed }},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
-			if got := policy.names("2026-12-23"); got != policy.draft {
+			if got := policy.names("2026-12-17"); got != policy.draft {
 				t.Errorf("draft naming = %t, want %t", got, policy.draft)
 			}
 			for _, v := range strings.Fields(policy.versions) {
@@ -70,11 +69,8 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 				}
 			}
 			for _, v := range published {
-				// 2026-12-23 keeps the scope of 2026-12-17 and adds only the Garmin connection.
-				if !policy.draft && (v == "2026-12-17" || v == "2026-12-23") {
-					continue
-				}
-				if policy.first != "" && v >= policy.first && !policy.names(v) {
+				if policy.first != "" && v >= policy.first && (policy.draft || v != "2026-12-17") && !policy.names(v) {
+					// 2026-12-17 leaves hydration and the meal photo out (D433); any other published version must decide.
 					t.Errorf("published privacy policy %s missing from the code list", v)
 				}
 			}
@@ -104,8 +100,7 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 		t.Run(tc.use, func(t *testing.T) {
 			var want []string
 			for _, version := range published {
-				// 2026-12-23 keeps the scope of 2026-12-17 and adds only the Garmin connection.
-				listed := version >= tc.first && version != "2026-12-17" && version != "2026-12-23"
+				listed := version >= tc.first && version != "2026-12-17"
 				if listed {
 					want = append(want, version)
 				}
@@ -116,7 +111,7 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 			if !slices.Equal(tc.listed, want) {
 				t.Errorf("listed %v, want %v", tc.listed, want)
 			}
-			for _, version := range []string{"2026-12-17", "2026-12-23", "2027-01-01", ""} {
+			for _, version := range []string{"2026-12-17", "2027-01-01", ""} {
 				if tc.names(version) {
 					t.Errorf("unlisted version %q admitted", version)
 				}
@@ -172,6 +167,7 @@ func TestConnectionPolicyByProvider(t *testing.T) {
 		garmin, other bool
 	}{
 		{"2026-12-23", true, false},
+		{"2026-12-22", false, false}, // withdrawn before publication (D458)
 		{"2026-12-17", false, false},
 		{"2026-12-08", false, true},
 		{"2026-12-01", false, true},

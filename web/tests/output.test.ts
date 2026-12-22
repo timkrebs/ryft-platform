@@ -391,8 +391,17 @@ describe.skipIf(!built)('built site', () => {
     'support',
     'support/2026-11-26',
   ];
-  /** The English page of a German path: a single document's permalink pairs with its alias. */
-  const englishOf = (path: string) => (/^(?:privacy|terms)\//.test(path) ? path : path.split('/')[0]);
+  /** The draft banner of a legal page (Documents.tsx, the Direction layout since #439). */
+  const DRAFT_BANNER = 'id="dd-draft-label"';
+  /**
+   * The English page of a German path: a single document's permalink pairs with its alias, and so does a
+   * version that is still a draft in English (nothing links a draft).
+   */
+  const englishOf = (path: string) =>
+    /^(?:privacy|terms)\//.test(path) &&
+    !readFileSync(join(OUT, `${path}.html`), 'utf8').includes(DRAFT_BANNER)
+      ? path
+      : path.split('/')[0];
   const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
 
   it('exports the German pages, with language links only to published ones and indexable beta alternates', () => {
@@ -417,16 +426,8 @@ describe.skipIf(!built)('built site', () => {
           (path === 'about' ? 'about-de' : path === 'beta' ? 'direction-de' : 'en') +
           '.png"',
       );
-      // A German draft links to the English alias while the matching English version is also a draft.
-      const englishDraft =
-        english.startsWith('privacy/') && frontOf(`content/legal/en/${english}.mdx`).status === 'draft';
-      const target = englishDraft ? 'privacy' : english;
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${target}"[^>]*>EN</a>`));
-      if (englishDraft) {
-        expect(en, path).toMatch(/<meta name="robots" content="noindex/);
-        expect(en, path).toContain('id="dd-draft-label"');
-        expect(en, path).not.toContain('the app asks for your consent to this version');
-      }
+      // The language link in the navigation: EN on the German page, DE on the English one once published.
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>EN</a>`));
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>DE</a>`);
       if (published) expect(en, path).toMatch(back);
       else expect(en, path).not.toMatch(/>DE<\/a>/);
@@ -515,7 +516,7 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('Version 2026-12-17');
       expect(page).toContain('In force since 16 December 2026');
       expect(page).toContain('the app asks for your consent to this version');
-      expect(page).not.toContain('id="draft-title"');
+      expect(page).not.toContain(DRAFT_BANNER);
       expect(page).not.toContain('noindex');
       expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
       expect(page).toContain('href="/privacy/2026-12-08"');
@@ -531,6 +532,17 @@ describe.skipIf(!built)('built site', () => {
     expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');
     expect(sitemap).not.toContain('/de/privacy');
+  });
+
+  it('serves the next English privacy draft at its permalink only, and nothing links it', () => {
+    const draft = '/privacy/2026-12-23';
+    const own = [join(OUT, `${draft}.html`), join(OUT, `de${draft}.html`)];
+    const page = readFileSync(own[0], 'utf8');
+    expect(page).toMatch(/<meta name="robots" content="noindex/);
+    expect(page).toContain(DRAFT_BANNER);
+    expect(page).not.toContain('In force since');
+    expect(html.filter((f) => !own.includes(f) && readFileSync(f, 'utf8').includes(draft))).toEqual([]);
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain(draft);
   });
 
   it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {

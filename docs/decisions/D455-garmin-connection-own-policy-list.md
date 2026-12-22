@@ -12,3 +12,9 @@ one gate in Go; the SQL of refresh claims, the inbox and the apply lock applies 
 Nothing changes while 2026-12-17 is served: it is on neither list. Withdrawal, disconnect, deregistration, account
 deletion and the purge are not gated by these lists. Each later version that names the Garmin connection joins the
 Garmin list in the same PR as its text.
+
+Amended 2026-12-22 by D458: 2026-12-23 is the one next text. It holds the training import and drinks by NFC tag as
+well as the Garmin connection (2026-12-22 was withdrawn before publication and is on no list). Its text sits in #430;
+this list and the provider-aware gates are #462's, and the other naming lists gain 2026-12-23 with its publication
+(#431). The ingest receiver's route gate uses the Garmin list too, so the Garmin sleep and HRV floors are 2026-12-23,
+like dailies and activities.
