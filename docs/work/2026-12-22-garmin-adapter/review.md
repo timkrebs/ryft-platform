@@ -19,6 +19,10 @@ code-reviewer and security-privacy-reviewer: no blocker.
 | A11 | sec | the five endpoint URLs would be plain values in `api.yaml` at activation | owner's question (are Garmin's endpoint URLs confidential?); no change now |
 | A12 | sec | activation needs the Garmin privacy version (RFT-238) and the agreement | already an owner step |
 
+Re-verification of 2da167db (code-reviewer): A1, A2, A3, A5 fixed. A4 fixed, with one gap: a reconnect of the same
+provider account while live lets the confirm overwrite a newer notice. Fixed by the lead: the confirm keeps a newer
+stored list, its time and a permission suspension (`keepNewerPermissions`, `TestConfirmKeepsNewerNoticeOfSameAccount`).
+
 ## PR B (f23aa1dd), 2026-12-22
 
 code-reviewer, security-privacy-reviewer, sre. One blocker (B1).

@@ -286,6 +286,11 @@ type ConfirmOut struct {
 	Relinked   bool    // another account lost the provider account (its days are queued, its event written)
 }
 
+// keepNewerPermissions is the confirm's condition (inside its ON CONFLICT) for keeping the stored permission list:
+// the same provider account stays linked and a notice stored a list newer than the exchange.
+const keepNewerPermissions = `(connections.provider_user_id = EXCLUDED.provider_user_id
+	AND connections.permissions_at IS NOT NULL AND connections.permissions_at > EXCLUDED.permissions_at)`
+
 // holderSQL finds, unlocked, the other account that holds a provider account live.
 const holderSQL = `SELECT user_id FROM connections WHERE provider=$1 AND provider_user_id=$2
 	AND status IN ('connected','needs_reauth') AND user_id <> $3`
@@ -457,11 +462,17 @@ func swap(ctx context.Context, tx pgx.Tx, in ConfirmIn, lockedOther uuid.UUID, p
 	if err != nil {
 		return fmt.Errorf("reseal: %w", err)
 	}
-	// The pending row dates the exchange. A notice between exchange and confirm can be newer.
+	// The pending row dates the exchange. A notice between exchange and confirm can be newer: when the same provider
+	// account stays linked and its stored list is newer than the exchange, the list, its time and a permission
+	// suspension stay (review of #463, A4). A revoked or replaced link has no provider user id, so it never keeps.
 	if _, err := tx.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version, connected_at, status_at, permissions_at)
 		SELECT $1,$2,$3,'connected',$4,$5,now(),now(),created_at FROM connection_pending WHERE user_id=$1 AND provider=$2
-		ON CONFLICT (user_id, provider) DO UPDATE SET provider_user_id=EXCLUDED.provider_user_id, status='connected', status_reason=NULL,
-		  permissions=EXCLUDED.permissions, permissions_at=EXCLUDED.permissions_at, policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
+		ON CONFLICT (user_id, provider) DO UPDATE SET provider_user_id=EXCLUDED.provider_user_id,
+		  status=CASE WHEN `+keepNewerPermissions+` AND connections.status_reason='permissions' THEN connections.status ELSE 'connected' END,
+		  status_reason=CASE WHEN `+keepNewerPermissions+` AND connections.status_reason='permissions' THEN connections.status_reason END,
+		  permissions=CASE WHEN `+keepNewerPermissions+` THEN connections.permissions ELSE EXCLUDED.permissions END,
+		  permissions_at=CASE WHEN `+keepNewerPermissions+` THEN connections.permissions_at ELSE EXCLUDED.permissions_at END,
+		  policy_version=EXCLUDED.policy_version, connected_at=now(), status_at=now(),
 		  last_data_at = CASE WHEN connections.status = 'revoked' THEN NULL ELSE connections.last_data_at END`,
 		in.UserID, in.Provider, puid, nonNil(perms), in.PolicyVersion); err != nil {
 		return fmt.Errorf("write connection: %w", err)
