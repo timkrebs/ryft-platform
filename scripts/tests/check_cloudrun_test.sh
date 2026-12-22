@@ -651,17 +651,21 @@ bad "a base that cannot be read" "cannot read it"
 
 # Direct connections (D257, design §9): CONNECT_PROVIDERS from config.env's one line in api and ingest
 # (equal, never fake), Garmin's cap from config.env and the callback base in api only; the fake provider's
-# env never on Cloud Run; garmin served only with api's client-secret pin (by number, api alone reads it),
-# its client id, five URLs and a cap from 1 to 1000. Every case starts from fresh's dark state, so they hold after phase 2.
+# env never on Cloud Run; garmin served only with both api-only credential pins (D456),
+# five URLs and a cap from 1 to 1000. Every case starts from fresh's dark state, so they hold after phase 2.
 providers() { baseline config.env '^CONNECT_PROVIDERS=' "CONNECT_PROVIDERS=$1"; }
 cap() { baseline config.env '^CONNECT_GARMIN_USER_CAP=' "CONNECT_GARMIN_USER_CAP=$1"; }
-# gsecret [<file> [<secret> [<version>]]], gid [<value>]: Garmin's phase-2 rows (after the callback base in api).
+# gsecret and gid [<file> [<secret> [<version>]]]: Garmin's phase-2 rows (after the callback base in api).
 gsecret() {
   local f=${1:-api.yaml} at='name: CONNECT_CALLBACK_BASE,'
   [ "$f" = api.yaml ] || at='name: CONNECT_PROVIDERS,'
   add "$f" "$at" "- { name: CONNECT_GARMIN_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: ${2:-connect-garmin-client-secret}, key: \"${3:-1}\" } } }"
 }
-gid() { add api.yaml 'name: CONNECT_CALLBACK_BASE,' "- { name: CONNECT_GARMIN_CLIENT_ID, value: \"${1-client-id-0}\" }"; }
+gid() {
+  local f=${1:-api.yaml} at='name: CONNECT_CALLBACK_BASE,'
+  [ "$f" = api.yaml ] || at='name: CONNECT_PROVIDERS,'
+  add "$f" "$at" "- { name: CONNECT_GARMIN_CLIENT_ID, valueFrom: { secretKeyRef: { name: ${2:-connect-garmin-client-id}, key: \"${3:-7}\" } } }"
+}
 drop api.yaml 'name: CONNECT_PROVIDERS,'
 bad "api without the providers" "api.yaml env: CONNECT_PROVIDERS is missing"
 drop ingest.yaml 'name: CONNECT_PROVIDERS,'
@@ -746,7 +750,7 @@ providers garmin; gsecret; gid; cap 1000; gurls
 add api.yaml 'name: CONNECT_CALLBACK_BASE,' '- { name: CONNECT_GARMIN_SCOPE, value: "optional" }'
 ok "full cap and optional scope"
 providers garmin
-bad "garmin without its pin, id or cap" "api.yaml: garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned"
+bad "garmin without its pins or cap" "api.yaml: garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned"
 providers garmin; gid; cap 500
 bad "garmin without the client secret" "garmin in CONNECT_PROVIDERS without CONNECT_GARMIN_CLIENT_SECRET pinned" \
   "without CONNECT_GARMIN_CLIENT_ID"
@@ -757,7 +761,7 @@ providers garmin; gsecret; gid
 bad "garmin at cap 0" "config.env: garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP=0: a cap above 0" \
   "CLIENT_SECRET pinned"
 providers garmin; gsecret; gid; cap 500; gurls
-ok "garmin with its pin, id and cap"
+ok "garmin with both credentials pinned by number, URLs and cap"
 # D453: previous is present only while changing URLs. Both versions use one secret.
 pushpin() {
   add "${4:-ingest.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_PUSH_$1, valueFrom: { secretKeyRef: { name: connect-garmin-push-$2, key: \"$3\" } } }"
@@ -855,9 +859,17 @@ edit ingest.yaml 'name: CONNECT_MIN_POLICY_VERSION,' '${CONNECT_MIN_POLICY_VERSI
 bad "a later cutoff written into ingest's template" "ingest.yaml: CONNECT_MIN_POLICY_VERSION=2999-12-31 is after"
 edit ingest.yaml 'name: CONNECT_MIN_POLICY_VERSION,' '${CONNECT_MIN_POLICY_VERSION}' 2026-02-30
 bad "a malformed cutoff written into ingest's template" "ingest.yaml: CONNECT_MIN_POLICY_VERSION='2026-02-30': empty, or a YYYY-MM-DD calendar date"
-providers garmin; gsecret; gid ''; cap 500
-bad "an empty client id" "CONNECT_GARMIN_CLIENT_ID is empty"
-# The client secret: by number, from its secret, read by api alone; the id in api alone.
+# D456: change only the client id in an otherwise valid activation. Never echo the rejected value.
+providers garmin; gsecret; cap 500; gurls
+add api.yaml 'name: CONNECT_CALLBACK_BASE,' '- { name: CONNECT_GARMIN_CLIENT_ID, value: "synthetic-inline-id" }'
+bad "the client id as a plain value" "CONNECT_GARMIN_CLIENT_ID is not in ticket-b.md's env table for api" "synthetic-inline-id"
+providers garmin; gsecret; cap 500; gurls; gid api.yaml connect-garmin-client-id latest
+bad "the client id at latest" "CONNECT_GARMIN_CLIENT_ID pins connect-garmin-client-id at 'latest'"
+providers garmin; gsecret; cap 500; gurls; gid api.yaml connect-garmin-client-secret
+bad "the client id from another secret" "CONNECT_GARMIN_CLIENT_ID reads secret connect-garmin-client-secret, want connect-garmin-client-id"
+gid ingest.yaml
+bad "ingest with the client id pin" "CONNECT_GARMIN_CLIENT_ID from connect-garmin-client-id is not in ticket-b.md's secret table for ingest"
+# The client secret: by number, from its secret, read by api alone.
 gsecret api.yaml connect-garmin-client-secret latest
 bad "the client secret at latest" "pins connect-garmin-client-secret at 'latest'"
 gsecret api.yaml data-key
@@ -1029,4 +1041,4 @@ bad "a placeholder outside the list" "placeholder(s) outside the fixed list: HOM
 add migrate.yaml 'name: LOG_LEVEL,' '- { name: PUSH_AUDIENCE, value: "${PUSH_AUDIENCE}" }'
 bad "migrate with an audience" "migrate is no push target"
 
-echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with its client-secret pin (api alone), id, URLs and a cap from 1 to 1000, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"
+echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with both credential pins (api alone), URLs and a cap from 1 to 1000, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"

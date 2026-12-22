@@ -6153,6 +6153,28 @@ network or bodies near `too_large`. From elsewhere, it is a slow sender holding 
 hook throttle (priority 1900) applies once the edge is built. Each one is answered `408`, nothing is
 stored, and the provider sends it again (phase 2: check that its retry policy covers `408`).
 
+### Provision Garmin credentials before activation (D456)
+
+The owner added version 1 of `connect-garmin-client-secret` on 22 Dec 2026. After merge, the owner
+plans only the new client id container and its `ryft-api` accessor. A full plan would destroy the
+nutrition job. Stop unless the plan shows 2 to add, 0 to change and 0 to destroy.
+
+```bash
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["connect-garmin-client-id"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-client-id"]' \
+  -out=connect-garmin-client-id.tfplan
+```
+
+After applying the reviewed plan, the owner runs `put connect-garmin-client-id` with the hidden
+zsh prompt from GCP step 5 and clears the clipboard with `pbcopy < /dev/null`. Record only the
+version number. Keep both values out of Terraform, git, logs, metric labels and PRs.
+
+Only the activation PR adds the two `secretKeyRef` rows shown in `deploy/run/api.yaml`. Pin
+`CONNECT_GARMIN_CLIENT_ID` to the returned version and `CONNECT_GARMIN_CLIENT_SECRET` to version 1.
+Set the five public URLs, provider list and cap together and run `make cloudrun-check`. Until then
+leave both rows absent, `CONNECT_PROVIDERS` empty and `CONNECT_GARMIN_USER_CAP=0`.
+
 ### Rotating a provider's secret
 
 The client secret is api's (`CONNECT_GARMIN_CLIENT_SECRET`, secret `connect-garmin-client-secret`,

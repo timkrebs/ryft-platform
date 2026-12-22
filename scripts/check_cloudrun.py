@@ -34,8 +34,8 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     --base-config the order rule is skipped with a note (a push to main, a local run);
   - direct connections (D257, design §9): CONNECT_PROVIDERS (from config.env) in api and ingest, equal in
     both, never fake; CONNECT_GARMIN_USER_CAP (config.env) and CONNECT_CALLBACK_BASE (https://api.ryftlab.de)
-    in api; garmin in CONNECT_PROVIDERS only with api pinning CONNECT_GARMIN_CLIENT_SECRET
-    (connect-garmin-client-secret, by version), setting the client id, five https URLs and a cap of 1 to 1000; the
+    in api; garmin in CONNECT_PROVIDERS only with api pinning both the client id and client secret
+    by version (D456), setting five https URLs and a cap of 1 to 1000; the
     fake provider's CONNECT_FAKE* never in a template or config.env (compose only); the consent cutoff
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
@@ -150,9 +150,9 @@ SECRET_ENV = {
 # under APP_ATTEST=off (without it the routes answer 501), required under warn and on (check_app_attest).
 RING_ENV, RING = "APP_ATTEST_TOKEN_KEYS", "app-attest-token-key"
 RING_SERVICES = ("api", "ingest")
-# CONNECT_GARMIN_CLIENT_SECRET (D257), phase 2: pinned once connect-garmin-client-secret has a version (a pin
-# to a missing version keeps the revision from starting), required while garmin is served (check_connect).
-GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garmin-client-secret"
+# D456: only api may pin these credentials, and only while garmin is served (check_connect).
+GARMIN_SECRETS = {"CONNECT_GARMIN_CLIENT_ID": "connect-garmin-client-id",
+                  "CONNECT_GARMIN_CLIENT_SECRET": "connect-garmin-client-secret"}
 PUSH_SEGMENT = "CONNECT_GARMIN_PUSH_SEGMENT"
 PUSH_PREVIOUS = PUSH_SEGMENT + "_PREVIOUS"
 PUSH_CIDRS = "CONNECT_GARMIN_PUSH_CIDRS"
@@ -167,16 +167,15 @@ WAITLIST_MODE, WAITLIST_URL = "WAITLIST_MODE", "WAITLIST_TESTFLIGHT_URL"
 # Same full match as cmd/api/waitlist.go and internal/waitlistmail/client.go.
 TESTFLIGHT = re.compile(r"https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}")
 OPTIONAL_SECRET_ENV = {"api": {**WAITLIST_SECRETS, "POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
-                               GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
+                               **GARMIN_SECRETS, APPSTORE_KEY_ENV: APPSTORE_SECRET},
                        "ingest": {RING_ENV: RING, **PUSH_SECRETS}}
 # D388: only the serving services can read the dedicated server DSN.
 SENTRY_ENV, SENTRY_SECRET = "SENTRY_DSN", "sentry-dsn-server"
 for service in SERVICES:
     OPTIONAL_SECRET_ENV.setdefault(service, {})[SENTRY_ENV] = SENTRY_SECRET
 # Optional plain values must be non-empty. check_waitlist further restricts D450.
-GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
 GARMIN_URLS = tuple(f"CONNECT_GARMIN_{part}_URL" for part in ("AUTHORIZE", "TOKEN", "USER_ID", "PERMISSIONS", "REGISTRATION"))
-GARMIN_PLAIN = (GARMIN_ID_ENV, *GARMIN_URLS, "CONNECT_GARMIN_SCOPE")
+GARMIN_PLAIN = (*GARMIN_URLS, "CONNECT_GARMIN_SCOPE")
 # APPSTORE_BUNDLE_ID is not here on purpose: on Cloud Run the api uses its default, dev.timkrebs.ryft, the
 # bundle Apple's signed data must name (D363), so no template can point verification at another app.
 OPTIONAL_PLAIN = {"api": (*GARMIN_PLAIN, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES",
@@ -188,10 +187,10 @@ FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-password-owner": {"migrate"},
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
-             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
+             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), APPSTORE_SECRET: {"api"},
              ANTHROPIC_SECRET: {"api"}, SENTRY_SECRET: set(SERVICES),
              **{secret: {"ingest"} for secret in PUSH_SECRETS.values()},
-             **{secret: {"api"} for secret in WAITLIST_SECRETS.values()}}
+             **{secret: {"api"} for secret in (*GARMIN_SECRETS.values(), *WAITLIST_SECRETS.values())}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -321,7 +320,7 @@ def provider_ids(v):
 
 def check_connect(cfg, pins):
     """D257, design §9: api and ingest serve the same providers, never the fake, and garmin only with its
-    client secret pinned in api, its client id, five https URLs and a cap of 1 to 1000 (D451).
+    client id and secret pinned in api, five https URLs and a cap of 1 to 1000 (D451, D456).
     Every comparison is on provider_ids, so "garmin, fake" names fake and " garmin " equals "garmin" (P2-9)."""
     raw = {s: plains[s].get("CONNECT_PROVIDERS") for s in ("api", "ingest") if s in plains}
     served = {s: provider_ids(v) for s, v in raw.items()}
@@ -373,17 +372,15 @@ def check_connect(cfg, pins):
         return
     cap = api.get("CONNECT_GARMIN_USER_CAP", configured_cap)
     if "garmin" not in provider_ids(cfg["CONNECT_PROVIDERS"]):
-        for key in (*GARMIN_PLAIN, GARMIN_SECRET_ENV):
+        for key in (*GARMIN_PLAIN, *GARMIN_SECRETS):
             if key in api or key in pins.get("api", {}):
                 fail("api.yaml", f"{key} must be absent while garmin is off")
         if cap != "0":
             fail("config.env", "CONNECT_GARMIN_USER_CAP must be 0 while garmin is off")
         return
-    if GARMIN_SECRET_ENV not in pins.get("api", {}):
-        fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {GARMIN_SECRET_ENV} pinned ({GARMIN_SECRET}, by version "
-             "number): api refuses to start without it (D257), so the deploy goes red; pin it in the same PR")
-    if not str(api.get(GARMIN_ID_ENV, "")).strip():
-        fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {GARMIN_ID_ENV}: api refuses to start without it (D257)")
+    for key, secret in GARMIN_SECRETS.items():
+        if key not in pins.get("api", {}):
+            fail("api.yaml", f"garmin in CONNECT_PROVIDERS without {key} pinned ({secret}, by version number, D456)")
     for key in GARMIN_URLS:
         value = api.get(key)
         if not value:
@@ -900,7 +897,7 @@ def report(based=False):
     order = ", APP_ATTEST's order against the base" if based else ""
     print("check_cloudrun: api, ingest, scoring, notify and migrate render; limits, ingress (against the gate edge), "
           "accounts, h2c, probes, env, secret pins (by number, migrate = the services), accessors, P5, the "
-          "connection switch (api = ingest, no fake, garmin only with its pin, id, URLs and cap), the smoke identity "
+          "connection switch (api = ingest, no fake, garmin only with both credential pins, URLs and cap), the smoke identity "
           "(four rows, equal in api and ingest, nowhere else), the consent cutoff "
           "(ingest only, not after the policy version) and App Attest's ring "
           f"under warn and on{order} hold")
