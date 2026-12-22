@@ -10,6 +10,11 @@ github_repository_owner_id = "<owner id, digits>"
 # Search Console -> add the domain property ryftlab.de -> the TXT value it shows (public).
 google_site_verification = "google-site-verification=<value from Search Console>"
 
+# Loops -> Settings -> Domain -> the TXT value for _loops-verification.mail, without outer quotes
+# (loops_dns.tf, D460). A workspace variable only (HCL off, Sensitive on); no default, so every plan
+# fails until it is set.
+loops_domain_verification = "<value from Loops' domain records page>"
+
 # From runbook step 11.1: the Google Cloud app's channel, by its resource name. Until it is set, no
 # alert policy exists and no channel is read (alerts.tf). Unset is unset, never "".
 # alert_app_channel = "projects/<project>/notificationChannels/<number>"

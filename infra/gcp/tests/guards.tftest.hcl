@@ -40,6 +40,7 @@ variables {
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
+  loops_domain_verification  = "loops-example-only"
   # The keep list and the sink as before D242, whatever gates.auto.tfvars holds; the edge's phases are
   # tests/edge.tftest.hcl.
   edge = "off"
