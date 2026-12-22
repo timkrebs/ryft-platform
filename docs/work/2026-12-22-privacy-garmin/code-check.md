@@ -4,12 +4,13 @@ Checked on 2026-12-22. Backend paths below start in `backend/`. App references s
 
 | Section | [English](../../../web/content/legal/en/privacy/2026-12-23.mdx) | [Deutsch](../../../web/content/legal/de/privacy/2026-12-23.mdx) |
 | --- | --- | --- |
-| §2 Availability | 18 | 21 |
-| §4 Authorization, uses, retention, AI, disconnect and terms | 42–50 | 45–53 |
-| §5 Explicit consent | 72 | 75 |
-| §6 Recipients and sale | 88–99 | 91–102 |
-| §8 Deletion and revoked connections | 142–143 | 145–146 |
-| §9 Access and disconnect | 161–165 | 164–168 |
+| §2 Availability | 19 | 21 |
+| §4 Authorization, uses, retention, AI, disconnect and terms | 43–51 | 45–53 |
+| §5 Explicit consent | 73 | 75 |
+| §6 Recipients and sale | 89–100 | 91–102 |
+| §8 Deletion and revoked connections | 143–144 | 145–146 |
+| §9 Access and disconnect | 162–166 | 164–168 |
+| §13 Changes | 190 | 192 |
 
 ## Availability and consent (§§2, 4 and 5)
 
@@ -27,13 +28,14 @@ Checked on 2026-12-22. Backend paths below start in `backend/`. App references s
 | Daily summaries, resting heart rate, steps and activities | differs: there is no such direct record or activity display path. The separate parser in `internal/wearables/partner.go:105-125,135-186` recognizes daily and activity messages including resting heart rate, with no steps field. Its coaching relay is restricted by `cmd/api/coaching.go:223-231,292-310`, `internal/store/coach_brief.go:85-89` and `internal/model/account.go:229`. §4 retains the original requirement for a new policy before receiving further kinds of data, including activities for coaching. |
 | History check (outside the ported §4 wording) | `docs/API.md:2181-2182,2317`, `cmd/api/connections.go:262,296-297` and `DirectProviderDetailView.swift:78-80` specify no history. differs: `cmd/ingest/connect.go:456-462` checks a rolling time window. It does not reject every pushed timestamp before connection. The ported §4 makes no independent promise about a timestamp cutoff. |
 | Recovery, sleep, readiness, personal baselines and private display | Sleep feeds scoring and personal baselines through `internal/store/store.go:961-965`, `internal/scoring/compute_steps.go:90-104,156-170,487`, `internal/scoring/compute.go:355-356`, `internal/scoring/learn.go:46-66,82-95` and `cmd/scoring/main.go:115-131`. Day and sleep reads are scoped to the signed-in user (`cmd/api/days.go:85,476-498`, `internal/store/store.go:1778`). “Only you” refers to the in-app view. differs: the test adapter records RMSSD (`internal/connect/fake/fake.go:265`), while scoring reads SDNN (`internal/scoring/compute_steps.go:100`). The scoring claim covers sleep. |
+| RYFT Age (§4) | `internal/store/ryft_age.go:239-264,290-303` reads sleep duration, start and end from `daily_scores` and constructs the night. `internal/ryftage/window.go:161-175,193-195,241-245` derives average duration and variability in sleep midpoints. Both duration and regularity contribute to RYFT Age (`internal/ryftage/compute.go:99`). |
 | Notifications | The optional morning notification for a processed night can be sent when the first recovery score is ready (`cmd/scoring/service.go:74-103`, `internal/notify/coach.go:26-46`, `internal/notify/service.go:178-234`, `cmd/scoring/main.go:78-87`). differs: `internal/notify/service.go:775-804` can find previously scored workouts, but the direct interface cannot ingest an activity. Omitted activity alerts. |
 | Connection record and credentials | Account identifier, permissions, connection time, latest delivery and encrypted access and refresh credentials are handled in `cmd/api/connections.go:32-35,482-502,576-595`, `internal/store/connections.go:460-478` and `internal/store/direct.go:220-223`. Only the API service receives the connection key in `deploy/run/api.yaml:102`. |
-| Delivery retention | `internal/store/inbox.go:26-32,202-220,319-329,363-383` and `internal/store/direct.go:164,349-352` clear processed payloads and retain receipts for 30 days. The receipt includes kind, record ID, checksum and timestamps. The 14 days in §4 combine seven days pending and seven more after failure. differs: failure can occur earlier and both sweeps run periodically in batches, so 14 days is the retention schedule, without an exact deletion deadline. Sleep and HRV use the same health tables as Apple Health records (`internal/store/direct.go:177-223`). Direct records are separately identifiable for deletion. |
+| Delivery retention | `internal/store/inbox.go:26-32,202-220,319-329,363-383` and `internal/store/direct.go:164,349-352` clear processed payloads and retain receipts for 30 days. The receipt includes kind, record ID, checksum and timestamps. The 14 days in §4 combine seven days pending and seven more after failure. differs: failure can occur earlier and both sweeps run periodically in batches, so the code alone cannot guarantee the absolute 14-day deadline restored from the earlier policy. Sleep and HRV use the same health tables as Apple Health records (`internal/store/direct.go:177-223`). Direct records are separately identifiable for deletion. |
 
 ## Recipients, sale and AI (§§4 and 6)
 
-- Google Cloud, Supabase and the Apple push service, including notification text, were already covered. See `web/content/legal/en/privacy/2026-12-23.mdx:88-93` and `internal/notify/service.go:178-234`. No missing service was identified. Garmin is the only recipient added. The no-sale and no-advertising statement at line 99 now explicitly covers the data and its derivatives.
+- Google Cloud, Supabase and the Apple push service, including notification text, were already covered. See `web/content/legal/en/privacy/2026-12-23.mdx:89-94` and `internal/notify/service.go:178-234`. No missing service was identified. Garmin is the only recipient added. The no-sale and no-advertising statement at line 100 now explicitly covers the data and its derivatives.
 - No current model path for these records was found. The 2026-12-23 draft is absent from the coach brief, coach decision, nutrition pilot, sex in coaching and meal photo lists, including public meal photos (`internal/model/account.go:167,213,229,277,356-367`). See `internal/coach/day.go:95`, `internal/store/coach_decisions.go:25`, `internal/store/coach_brief.go:88`, `internal/store/nutrition_recognition.go:62-81` and `cmd/api/meal_photo_routes.go:33-69`.
 - Never training, evaluating or improving models with these data or their derivatives, separate revocable consent before any future AI use, and the ban on sale and advertising are policy commitments. The code check covers current routes and grants. There is no Garmin AI feature or associated consent screen today.
 
@@ -45,7 +47,7 @@ Checked on 2026-12-22. Backend paths below start in `backend/`. App references s
 | Up to 30 days for revocation, including account deletion | `internal/store/store.go:251-264,300-307`, `internal/store/connections.go:35,497-561,716-734` and `cmd/api/connections.go:753-790,966-983` cover active and pending credentials, retry and expiry. The queue retains both account identifiers, encrypted credentials and operational retry fields. §§4 and 8 name both identifiers and the same period. Reconnection can prevent revoking a live grant. |
 | End at Garmin | A verified deregistration can pass with consent withdrawn. When processed, it removes direct health data and other inbox records, clears the provider identifier and permissions, queues recalculation and records the revocation (`cmd/ingest/connect.go:174-215,347,403-411`, `internal/store/direct.go:361-394`). The API purge removes leftover credentials on its next run (`internal/store/connections.go:885-892`). §9 specifies when the deletion described in §4 takes place. |
 | 90-day revoked listing (§8) | `internal/store/connections.go:36,432-452,541-555,885-892` covers the purge interval and moving the same provider account to another RYFT account. differs: replacing the Garmin account on the same RYFT account deletes the old link. §8 limits the 90-day listing to termination at Garmin or moving the same Garmin account to another RYFT account. Cleanup timing depends on the purge run. |
-| Export | differs: `DataExport.swift:13-42,161-210` exports account, day, workout and manual data. It does not include raw direct samples, sleep segments or connection records. §9 retains the right to request a copy under the existing access provision (`web/content/legal/en/privacy/2026-12-23.mdx:161,165`). It makes no promise that the JSON export contains every delivery. |
+| Export | differs: `DataExport.swift:13-42,161-210` exports account, day, workout and manual data. It does not include raw direct samples, sleep segments or connection records. §9 retains the right to request a copy under the existing access provision (`web/content/legal/en/privacy/2026-12-23.mdx:162,166`). It makes no promise that the JSON export contains every delivery. |
 
 ## Gate review
 
@@ -55,7 +57,7 @@ Checked on 2026-12-22. Backend paths below start in `backend/`. App references s
 
 ## Verification
 
-The Go results below are from round 1. Round 2 changed only the two drafts and the two reports.
+In round 3, both model checks passed against the current list and a temporary publication fixture that included 2026-12-23. The model and store packages and vet passed. The new PostgreSQL cases compiled and skipped locally. The full suite again encountered sandbox restrictions on local listeners. The detailed runs below are from round 1.
 
 `cd backend && go vet ./... && go test ./...` ran with a writable temporary Go cache and downloads disabled. **Vet passed. The full test run failed.** The sandbox denied local listener binds, including HTTP test servers. Listener-dependent tests also timed out. A bounded rerun showed failures in the same 14 packages. Focused tests in `internal/model`, `internal/store`, `cmd/ingest` and `cmd/api` passed with PostgreSQL cases skipped. **DB** below means skipped locally, awaiting CI.
 
@@ -69,7 +71,7 @@ A temporary in-memory test, `TestGarminOfflineStart`, exercised the real start h
 | 2. Stale state | tested: `TestRefreshConsentRefusalBeforeOpeningTokens`. DB — `TestRefreshConsentChangesDuringProviderCall`. |
 | 3. Account switch | tested: `TestConsumerIgnoresMismatchedEvents`. DB — `TestConfirmRelinkMovesTheProviderAccount`. |
 | 4. Once only | tested: `TestConsumerIsIdempotent`. DB — `TestApplyDirectIsIdempotentAndReplacesTheNight`, repeated delivery in `TestGarminPushLatestGrantOnPostgres`. |
-| 5. Offline queue | tested: `TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem`. DB — `TestInboxRevisionNotRevivedByRegrant`. |
+| 5. Offline queue | tested: `TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem`. DB — `TestInboxRevisionNotRevivedByRegrant`, `TestGarminInboxAdmittingGrant`. |
 | 6. Failure paths | tested: `TestHookStoreFailureIs503AndFlushesNothing`, `TestRefreshConsentRefusalBeforeOpeningTokens`. |
 | 7. Flags, rollouts and configuration | tested: `TestPrivacyPolicyInForce`, `TestConnectRegistryRefusesAProviderWithoutAnAdapter`, `TestConnectionPolicyByProvider`, `TestGarminOfflineStart`. DB — `TestGarminStartRequiresNamingPolicyAndGrant`, `TestSyncStatusProviderListing`. |
 | 8. Secrets and logs | tested: `TestHookLogLineCarriesNoIdentity`, `TestConsumerLogCarriesNoPayload`. |

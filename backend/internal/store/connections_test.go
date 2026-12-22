@@ -927,3 +927,57 @@ func TestProviderConsentForRefreshAndInbox(t *testing.T) {
 		})
 	}
 }
+
+func TestGarminInboxAdmittingGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name, version   string
+		legacy, upgrade bool
+		want            DirectOutcome
+	}{
+		{"older admitting grant despite current Garmin grant", "2026-12-08", false, true, DirectNoConsent},
+		{"no grant ID with Garmin grant before arrival", "2026-12-23", true, false, DirectApplied},
+		{"no grant ID with only a general grant", "2026-12-08", true, false, DirectNoConsent},
+		{"no grant ID with Garmin grant only after arrival", "2026-12-08", true, true, DirectNoConsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool := testStore(t)
+			user := newAccount(t, st)
+			// Remove the fixture's active grant so only the grant under test predates arrival.
+			if err := st.RevokeConsent(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, user, tc.version, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,policy_version)
+				VALUES ($1,'garmin','p1','connected',$2)`, user, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			grant, err := currentConsent(ctx, pool, user)
+			if err != nil || grant == nil {
+				t.Fatalf("missing grant: %v", err)
+			}
+			var consentID *int64
+			if !tc.legacy {
+				consentID = &grant.ID
+			}
+			// Seed a queued revision directly so the hook cannot reject it before lockInbox runs.
+			if _, err := pool.Exec(ctx, `INSERT INTO provider_inbox (user_id,provider,kind,record_id,payload,payload_sha256,consent_id)
+				VALUES ($1,'garmin','sleep','n1','{}',sha256('{}'::bytea),$2)`, user, consentID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.upgrade {
+				if err := st.GrantConsent(ctx, user, "2026-12-23", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := inboxID(t, pool, "sleep", "n1")
+			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
+			r.Provider, r.MinPolicy = "garmin", "2026-12-01"
+			if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != tc.want {
+				t.Fatalf("apply = %s, want %s: %v", res.Outcome, tc.want, err)
+			}
+		})
+	}
+}

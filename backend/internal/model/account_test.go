@@ -70,8 +70,11 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 				}
 			}
 			for _, v := range published {
-				if policy.first != "" && v >= policy.first && (policy.draft || v != "2026-12-17") && !policy.names(v) {
-					// 2026-12-17 leaves hydration and the meal photo out (D433); any other published version must decide.
+				// 2026-12-23 keeps the scope of 2026-12-17 and adds only the Garmin connection.
+				if !policy.draft && (v == "2026-12-17" || v == "2026-12-23") {
+					continue
+				}
+				if policy.first != "" && v >= policy.first && !policy.names(v) {
 					t.Errorf("published privacy policy %s missing from the code list", v)
 				}
 			}
@@ -101,7 +104,8 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 		t.Run(tc.use, func(t *testing.T) {
 			var want []string
 			for _, version := range published {
-				listed := version >= tc.first && version != "2026-12-17"
+				// 2026-12-23 keeps the scope of 2026-12-17 and adds only the Garmin connection.
+				listed := version >= tc.first && version != "2026-12-17" && version != "2026-12-23"
 				if listed {
 					want = append(want, version)
 				}
