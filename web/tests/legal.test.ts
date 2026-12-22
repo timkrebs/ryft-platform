@@ -86,15 +86,16 @@ describe('legal content', () => {
     );
   });
 
-  // D440: English 2026-12-17 (the beta-scope text) is in force from 16 December 2026 (the owner moved the
-  // effective day forward; the version ID stays); German stays a draft.
-  it('serves the published English 2026-12-17 policy and keeps the German one a draft', async () => {
-    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-16' };
+  // English 2026-12-23 (the beta scope with the training import and drinks by NFC tag) is in force from
+  // 23 December 2026 (D458: it takes the place of 2026-12-22, withdrawn before publication); German stays a draft.
+  it('serves the published English 2026-12-23 policy and keeps the German one a draft', async () => {
+    const published = { version: '2026-12-23', status: 'published', effective: '2026-12-23' };
     expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
-    expect((await loadLegal('en', 'privacy', '2026-12-08')).data).toMatchObject({
-      version: '2026-12-08',
+    expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
+      version: '2026-12-17',
       status: 'published',
+      effective: '2026-12-16',
     });
     const draft = { status: 'draft', effective: null };
     expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
@@ -105,28 +106,16 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
   });
 
-  // The next version, for the training import, drinks by NFC tag and the Garmin connection (D458: 2026-12-23
-  // takes 2026-12-22's place): the owner approves the wording and puts it in force. The step that does so
-  // replaces this test.
-  describe('the privacy draft for the training import, drinks by NFC tag and the Garmin connection', () => {
-    const version = '2026-12-23';
-    const draft = `privacy/${version}.mdx`;
-
-    it.each(locales)('is a draft without an effective date in %s', (locale) => {
-      const front = { version, status: 'draft', effective: null };
-      expect(read(locale, draft).data).toMatchObject(front);
-    });
+  describe('privacy 2026-12-23, the training import, drinks by NFC tag and the Garmin connection', () => {
+    const text = 'privacy/2026-12-23.mdx';
 
     // D458: 2026-12-22 was withdrawn before it was published; no text of it remains.
     it.each(locales)('leaves no 2026-12-22 text in %s', (locale) => {
       expect(existsSync(join(LEGAL, locale, 'privacy/2026-12-22.mdx'))).toBe(false);
     });
 
-    it.each(locales)('keeps the Garmin connection in the unpublished %s draft', async (locale) => {
-      const { data } = await loadLegal(locale, 'privacy', version);
-      if (locale === 'de') expect((await loadLegal(locale, 'privacy')).data).toEqual(data);
-      expect(data).toMatchObject({ version, status: 'draft', effective: null });
-      const { content } = read(locale, draft);
+    it.each(locales)('keeps the Garmin connection in the %s text', (locale) => {
+      const { content } = read(locale, text);
       const direct = content.split('## 4. ')[1].split('## 4b.')[0];
       expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
       expect(direct).toMatch(
@@ -139,23 +128,24 @@ describe('legal content', () => {
     // One change entry against 2026-12-17, approved by the owner on 22 December (D458; #430's table, row 3).
     it.each(locales)('keeps one change entry against 2026-12-17 in %s', (locale) => {
       const changed = locale === 'en' ? 'Changed in the version of' : 'Geändert in der Fassung vom';
-      const notes = read(locale, draft)
+      const notes = read(locale, text)
         .content.split('\n\n')
-        .filter((p) => p.startsWith(`${changed} ${version}`));
+        .filter((p) => p.startsWith(`${changed} 2026-12-23`));
       expect(notes).toHaveLength(1);
       expect(notes[0]).toMatch(/training history|Trainingsverlauf/);
       expect(notes[0]).toMatch(/The direct connection to Garmin|Die direkte Verbindung zu Garmin/);
     });
 
-    // The draft banner the owner approved on 22 December: the Garmin connection named, no date.
-    it.each(locales)('names the Garmin connection in the %s draft banner, without a date', (locale) => {
-      const note = read(locale, draft).data.draftNote as string;
+    // The draft banner the owner approved on 22 December: the Garmin connection named, no date. English is
+    // published here, so only the German text still carries it.
+    it('names the Garmin connection in the de draft banner, without a date', () => {
+      const note = read('de', text).data.draftNote as string;
       expect(note).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
       expect(note).not.toMatch(/December|Dezember|2026/);
     });
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
-      const body = read(locale, draft).content.split(/^(?:Changed|Geändert) /m)[0];
+      const body = read(locale, text).content.split(/^(?:Changed|Geändert) /m)[0];
       expect(body).toMatch(/\*\*(?:Training import|Trainingsimport)\.\*\*/);
       expect(body).toMatch(/\*\*(?:Drinks and NFC tags|Getränke und NFC-Tags)\.\*\*/);
       // The owner's answers of 2026-12-17: the source app stays unnamed, and the erasure covers imports.
@@ -165,18 +155,25 @@ describe('legal content', () => {
       expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
     });
 
+    it('names the same erasure scope in the German support page', () => {
+      const scope =
+        'deine Getränke und NFC-Tags, deine importierten Trainingsdaten und das Körpergewicht darin, dein Geschlecht und dein Gewicht (Art. 17 Abs. 1 lit. b DSGVO)';
+      expect(read('de', text).content).toContain(scope);
+      expect(read('de', 'support.mdx').content).toContain(scope);
+    });
+
     // RYFT Lab is in the commercial register (owner, 2026-12-20: HRB 36005): section 1 names the company
     // without "i. G." and the change note says so. The note on 2026-12-17 keeps the name it recorded.
     it.each(locales)('names the registered company as the controller in %s', (locale) => {
       const en = locale === 'en';
-      const { content } = read(locale, draft);
+      const { content } = read(locale, text);
       const controller = content.split('\n## 1. ')[1].split('\n## ')[0];
       expect(controller).toContain('RYFT Lab UG (haftungsbeschränkt), Feldwieser Straße 52');
       expect(controller).not.toContain('i. G.');
       const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
       const note = (version: string) =>
         content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
-      expect(note(version)).toContain(
+      expect(note('2026-12-23')).toContain(
         en
           ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
           : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
@@ -184,22 +181,23 @@ describe('legal content', () => {
       expect(note('2026-12-17')).toContain('RYFT Lab UG (haftungsbeschränkt) i. G.');
     });
 
+    // A text with an open question must not go live.
     it.each(locales)('has no open question to the owner in %s', (locale) => {
-      expect(read(locale, draft).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
+      expect(read(locale, text).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
     });
 
     // The owner's answer of 2026-12-17: the app's export carries the drinks and the tags.
     it('says in both languages that drinks and NFC tags are in the export file', () => {
-      expect(read('en', draft).content).toContain(
+      expect(read('en', text).content).toContain(
         'Your drinks and the settings of your NFC tags (a sticker or, later, a bottle with a tag) are in the JSON file too.',
       );
-      expect(read('de', draft).content).toContain(
+      expect(read('de', text).content).toContain(
         'Deine Getränke und die Einstellungen deiner NFC-Tags (ein Sticker oder später eine Flasche mit NFC-Tag) sind ebenfalls in der JSON-Datei.',
       );
     });
   });
 
-  it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
+  it.each(locales)('keeps the core beta scope in the %s text of 2026-12-17', (locale) => {
     const { content } = read(locale, 'privacy/2026-12-17.mdx');
     expect(content).toMatch(/morning check-in|Morgen-Check-in/i);
     expect(content).toMatch(/athlete status|Athletenstatus/i);
@@ -211,7 +209,7 @@ describe('legal content', () => {
     );
   });
 
-  it.each(locales)('describes earlier imports, sync analytics and deletion in the %s draft', (locale) => {
+  it.each(locales)('describes earlier imports, sync and deletion in the %s text of 2026-12-17', (locale) => {
     const { content } = read(locale, 'privacy/2026-12-17.mdx');
     expect(content).not.toMatch(/you can import training history|Trainingsverlauf und Pläne kannst du/i);
     expect(content).not.toMatch(/an import that has not been sent|ein Import, der noch nicht gesendet/i);
@@ -269,19 +267,23 @@ describe('legal content', () => {
 
     // #312 r1: support's deletion and withdrawal paragraphs say what privacy §8 says (the German
     // privacy text is the reviewed port of the English one): the exceptions after deletion, what
-    // withdrawal deletes at once, and erasure on request.
+    // withdrawal deletes at once, and the erasure after it (privacy-copy.test.ts pins its sentences).
     it('de/support agrees with privacy §8 on deletion and withdrawal', () => {
       const support = mdxText(read('de', 'support.mdx').content);
-      const privacy = files('de').find((f) => f.startsWith('privacy/'));
+      const privacy = files('de')
+        .filter((f) => f.startsWith('privacy/'))
+        .sort()
+        .at(-1);
       expect(privacy).toBeDefined();
       const section8 = mdxText(read('de', privacy!).content.split('## 8.')[1].split('## 9.')[0]);
       expect(support).not.toContain('entfernt sofort alles');
       expect(support).not.toMatch(/die Daten bleiben, bis du das Konto löschst/);
+      expect(support).toContain('RYFT-Age-Wochenwerte');
       for (const phrase of [
-        'RYFT-Age-Wochenwerte',
+        'Wochenwerte',
         'Herzfrequenzzonen-Minuten',
         'werden sofort gelöscht',
-        'ohne dein Konto zu löschen',
+        'ohne dass du darum bitten musst',
         'innerhalb eines Monats',
         'Art. 17 Abs. 1 lit. b DSGVO',
         'höchstens 30 Tage',
@@ -339,12 +341,15 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  // The imprint and the December 17 privacy policy use the registered company name.
+  // The company is in the commercial register since December 2026 (HRB 36005): the imprint, privacy 2026-12-17
+  // and privacy 2026-12-23 name it without "i. G."; the copy of the 2026-12-17 change note in 2026-12-23 keeps
+  // the name it was written with.
   const company = 'RYFT Lab UG (haftungsbeschränkt)';
   const register = en
     ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
     : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
-  const { content: draft, orig } = read(locale, 'privacy/2026-12-17.mdx');
+  const { content: draft } = read(locale, 'privacy/2026-12-23.mdx');
+  const { content: previous, orig: previousFile } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
   it('identifies the registered provider and credits the photographs in the December 20 imprint', () => {
@@ -379,7 +384,9 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   it('names the controller and discloses the absence of a data protection officer', () => {
     const controller = section(draft, 1);
     expect(controller).toContain(`${company}, `);
-    expect(orig.toString()).not.toContain('i. G');
+    expect(controller).not.toContain('i. G.');
+    expect(section(previous, 1)).toContain(`${company}, `);
+    expect(previousFile.toString()).not.toContain('i. G');
     expect(controller).toContain(
       en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
     );
@@ -445,11 +452,15 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
 
   it('records the controller and both rights in the December 17 change note', () => {
     const prefix = en ? 'Changed in the version of 2026-12-17' : 'Geändert in der Fassung vom 2026-12-17';
-    const note = section(draft, 13)
-      .split('\n\n')
-      .find((p) => p.startsWith(prefix));
-    expect(note).toContain(`${company}. `);
-    expect(note).toContain('Art. 19');
-    expect(note).toContain('Art. 21');
+    const note = (body: string) =>
+      section(body, 13)
+        .split('\n\n')
+        .find((p) => p.startsWith(prefix));
+    expect(note(previous)).toContain(`${company}. `);
+    expect(note(draft)).toContain(`${company} i. G. `);
+    for (const text of [previous, draft]) {
+      expect(note(text)).toContain('Art. 19');
+      expect(note(text)).toContain('Art. 21');
+    }
   });
 });

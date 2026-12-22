@@ -756,7 +756,7 @@ func TestTrainImportLogsCountsOnly(t *testing.T) {
 }
 
 func TestTrainImportPolicyCutover(t *testing.T) {
-	for _, version := range []string{"2026-12-08", "2026-12-17"} {
+	for _, version := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
 		t.Run(version, func(t *testing.T) {
 			beta := defaultBeta()
 			beta.PrivacyPolicyVersion = version
@@ -767,7 +767,7 @@ func TestTrainImportPolicyCutover(t *testing.T) {
 			}
 			res := b.call(token, "POST", "/v1/train/import", request(nil, done(daysAgo(2), squatID, 100)))
 			n := b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user)
-			if version == "2026-12-08" {
+			if version != "2026-12-17" {
 				if res.Code != 200 || n != 1 {
 					t.Fatalf("import: HTTP %d, rows %d", res.Code, n)
 				}

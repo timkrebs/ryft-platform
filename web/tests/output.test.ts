@@ -507,42 +507,31 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
-  // D440: English 2026-12-17 is in force from 16 December 2026; 2026-12-08 stays at its permalink.
+  // English 2026-12-23 is in force from 23 December 2026; 2026-12-17 stays at its permalink.
   it('publishes the English privacy alias and permalink and preserves the archived version', () => {
     const alias = readFileSync(join(OUT, 'privacy.html'), 'utf8');
-    const current = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
-    const archived = readFileSync(join(OUT, 'privacy/2026-12-08.html'), 'utf8');
+    const current = readFileSync(join(OUT, 'privacy/2026-12-23.html'), 'utf8');
+    const archived = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
     for (const page of [alias, current]) {
-      expect(page).toContain('Version 2026-12-17');
-      expect(page).toContain('In force since 16 December 2026');
+      expect(page).toContain('Version 2026-12-23');
+      expect(page).toContain('In force since 23 December 2026');
       expect(page).toContain('the app asks for your consent to this version');
       expect(page).not.toContain(DRAFT_BANNER);
       expect(page).not.toContain('noindex');
       expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
-      expect(page).toContain('href="/privacy/2026-12-08"');
+      expect(page).toContain('href="/privacy/2026-12-17"');
     }
     // The German translation stays a draft (RFT-156): banner, noindex, its alias a 301.
-    const german = readFileSync(join(OUT, 'de/privacy/2026-12-17.html'), 'utf8');
+    const german = readFileSync(join(OUT, 'de/privacy/2026-12-23.html'), 'utf8');
     expect(german).toMatch(/<meta name="robots" content="noindex/);
     expect(german).toContain('Entwurf – noch nicht in Kraft');
-    expect(archived).toContain('Version 2026-12-08');
-    expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-08"');
-    expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17<');
+    expect(archived).toContain('Version 2026-12-17');
+    expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-17"');
+    expect(archived).toContain('href="/privacy/2026-12-23">2026-12-23<');
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');
     expect(sitemap).not.toContain('/de/privacy');
-  });
-
-  it('serves the next English privacy draft at its permalink only, and nothing links it', () => {
-    const draft = '/privacy/2026-12-23';
-    const own = [join(OUT, `${draft}.html`), join(OUT, `de${draft}.html`)];
-    const page = readFileSync(own[0], 'utf8');
-    expect(page).toMatch(/<meta name="robots" content="noindex/);
-    expect(page).toContain(DRAFT_BANNER);
-    expect(page).not.toContain('In force since');
-    expect(html.filter((f) => !own.includes(f) && readFileSync(f, 'utf8').includes(draft))).toEqual([]);
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain(draft);
   });
 
   it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {
@@ -579,10 +568,11 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
-  it('renders the bilingual sticker fallback without scripts or referrers', () => {
+  it('renders the bilingual NFC tag fallback without scripts or referrers', () => {
     const page = readFileSync(join(OUT, 'sticker.html'), 'utf8');
-    expect(page).toContain('Hydration stickers are not part of this beta');
-    expect(page).toContain('Trink-Sticker sind nicht Teil dieser Beta');
+    expect(page).toContain('This is a RYFT NFC tag for drinks.');
+    expect(page).toContain('Das ist ein RYFT-NFC-Tag für Getränke.');
+    expect(page).not.toMatch(/not part of this beta|nicht Teil dieser Beta/);
     expect(page).toContain('lang="de"');
     expect(page).toContain('name="referrer" content="no-referrer"');
     expect(page).toContain('href="/"');

@@ -13,7 +13,8 @@ from typing import NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-# D433, beta scope of 2026-12-10. This order is also the PUT order.
+# D433, beta scope of 2026-12-10; training import and hydration joined it with privacy 2026-12-23.
+# This order is also the PUT order.
 SCOPE = {
     "today.strain_target": "on",
     "recovery.checkin": "policy",
@@ -40,18 +41,23 @@ SCOPE = {
     "nutrition.recognition_memory": "off",
     "plus.enabled": "off",
     "nutrition.diary_enabled": "off",
-    "hydration.enabled": "off",
+    "hydration.enabled": "policy",
     "activities.recording": "off",
     "activity.live_hr": "off",
     "activities.manual": "off",
-    "train.import": "off",
+    "train.import": "policy",
     # D457: the owner's account only, by scripts/garmin_flag.py; never a rollout.
     "connect.garmin": "listed",
     "app.glass": "off",
 }
 
 FLAGS = "/v1/admin/flags"
-CHECKIN_POLICY = "2026-12-17"
+# The first beta privacy text that names the data behind each "policy" flag.
+POLICY_FOR = {
+    "recovery.checkin": "2026-12-17",
+    "hydration.enabled": "2026-12-23",
+    "train.import": "2026-12-23",
+}
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
@@ -64,9 +70,15 @@ def policy_date(value):
     raise ValueError("policy version must be a calendar date in YYYY-MM-DD format")
 
 
+def repo_root():
+    # Piped (python3 -I - < scripts/beta_flags.py), __file__ is "<stdin>" or missing: run it from the repository root.
+    source = Path(globals().get("__file__", "<stdin>"))
+    return source.resolve().parents[1] if source.is_file() else Path.cwd()
+
+
 def effective_date(version):
     version = policy_date(version)
-    privacy_dir = Path(__file__).resolve().parents[1] / "web/content/legal/en/privacy"
+    privacy_dir = repo_root() / "web/content/legal/en/privacy"
     fields = {}
     try:
         with (privacy_dir / f"{version}.mdx").open(encoding="utf-8") as source:
@@ -101,14 +113,11 @@ class Change(NamedTuple):
     before: Optional[dict]
     after: Optional[dict]
     reason: str
-
-    @property
-    def held(self):
-        return self.reason in HOLDS.values()
+    held: bool = False
 
 
 HOLDS = {
-    "policy": f"privacy {CHECKIN_POLICY} not in force",
+    "policy": "privacy {} not in force",
     "push": "on only after the device test of the five morning cases",
     "direction": "on at the cutover, the owner's flip, plan G2",
 }
@@ -131,16 +140,18 @@ def flag_bodies(rows):
     return result
 
 
-def plan(before: list[dict], policy_in_force: bool, options) -> list[Change]:
+def plan(before: list[dict], policy_in_force: Optional[str], options) -> list[Change]:
+    """policy_in_force: the confirmed policy version, None while it is not confirmed."""
     rows = flag_bodies(before)
-    ready = {"policy": policy_in_force,
-             "push": options.push, "direction": options.design_direction}
     changes = []
     for key, target in SCOPE.items():
+        ready = {"policy": policy_in_force is not None and policy_in_force >= POLICY_FOR.get(key, ""),
+                 "push": options.push, "direction": options.design_direction}
         old = rows.get(key)
         new = old
-        if target in ready and not ready[target]:
-            reason = HOLDS[target]
+        held = target in ready and not ready[target]
+        if held:
+            reason = HOLDS[target].format(POLICY_FOR.get(key))
         elif target in ("off", "nobody", "listed") and old is None:
             reason = "absent, off, unchanged"
         elif target == "listed":
@@ -156,7 +167,7 @@ def plan(before: list[dict], policy_in_force: bool, options) -> list[Change]:
             reason = "outside beta" if target == "off" else "on for beta"
             if new == old:
                 reason = "unchanged"
-        changes.append(Change(key, old, new, reason))
+        changes.append(Change(key, old, new, reason, held))
     changes.extend(Change(key, body, body, "not in the beta scope, unchanged")
                    for key, body in sorted(rows.items()) if key not in SCOPE)
     return changes
@@ -271,25 +282,27 @@ def run(options):
     before = request(FLAGS)
     today = date.today().isoformat()
     policy = options.policy_in_force
-    version = policy if policy is not None else CHECKIN_POLICY
+    version = policy if policy is not None else min(POLICY_FOR.values())
+    gated = "/".join(POLICY_FOR)
+    confirmed = None
     try:
         effective = effective_date(version)
     except ValueError:
-        print(f"recovery.checkin: effective date of privacy {version} unreadable, held")
-        confirmed = False
+        print(f"{gated}: effective date of privacy {version} unreadable, held (a piped script runs from the repository root)")
     else:
-        confirmed = policy is not None and CHECKIN_POLICY <= policy and effective <= today
-        if today < effective:
-            print("recovery.checkin: calendar vetoed release")
+        if effective <= today:
+            confirmed = policy
+        else:
+            print(f"{gated}: calendar vetoed release")
     try:
         deployed = policy_date(request("/v1/config")["privacy_policy_version"])
         if policy is not None and deployed != policy:
-            print("recovery.checkin: deployed policy vetoed release")
-            confirmed = False
+            print(f"{gated}: deployed policy vetoed release")
+            confirmed = None
     except RequestFailed as err:
         if err.status not in (401, 403):
             raise
-        print(f"recovery.checkin: deployed-policy check skipped (GET /v1/config answered {err.status}; "
+        print(f"{gated}: deployed-policy check skipped (GET /v1/config answered {err.status}; "
               "the owner's --policy-in-force is the only confirmation)")
     changes = plan(before, confirmed, options)
     print("Plan (before -> target)")

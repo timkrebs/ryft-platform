@@ -12,7 +12,7 @@ import (
 const FlagHydration = "hydration.enabled"
 
 // Add every later naming policy version in the same PR as its privacy text. Retain published naming versions (D396, D433).
-const hydrationPolicyVersions = "2026-12-08"
+const hydrationPolicyVersions = "2026-12-08 2026-12-23"
 
 // NamesHydration reports whether the policy version covers hydration.
 func NamesHydration(version string) bool {

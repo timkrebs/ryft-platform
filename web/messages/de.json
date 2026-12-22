@@ -171,7 +171,7 @@
     "photos": "Wir verwenden unter anderem Fotos von Pexels."
   },
   "sticker": {
-    "title": "ryft-Trink-Sticker",
-    "body": "Das ist ein ryft-Trink-Sticker. Trink-Sticker sind nicht Teil dieser Beta. Die App kann dieses Getränk deshalb noch nicht erfassen."
+    "title": "ryft-NFC-Tag für Getränke",
+    "body": "Das ist ein ryft-NFC-Tag für Getränke. Die Person, die ihn eingerichtet hat, erfasst damit ein Getränk in der ryft-App auf ihrem iPhone."
   }
 }
