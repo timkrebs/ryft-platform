@@ -7090,6 +7090,61 @@ pair of quotes (the first hand-made record's fault in 2026-10: its SPF did not c
 is configured at the provider only; it never appears in a DNS record, this repository or a
 Terraform variable.
 
+### Loops on mail.ryftlab.de (D460)
+
+List mail (the beta launch note, product updates) goes out through Loops from `mail.ryftlab.de`.
+Loops delivers through Amazon SES in `us-east-1`. `infra/gcp/loops_dns.tf` holds its six record sets,
+each with a TTL of 300. Nothing at the apex, none of Microsoft 365's records above and not `_dmarc`
+changes: Loops already showed DMARC for the name as confirmed, through `_dmarc.ryftlab.de`.
+
+| Record | Name | Value |
+| --- | --- | --- |
+| CNAME | `74764f3nflomcga2dkrbdcdpz5wqtucb._domainkey.mail.ryftlab.de` | `74764f3nflomcga2dkrbdcdpz5wqtucb.dkim.amazonses.com.` |
+| CNAME | `hwjk4q5js4wwgbyua4vztlg7vzqwyrjp._domainkey.mail.ryftlab.de` | `hwjk4q5js4wwgbyua4vztlg7vzqwyrjp.dkim.amazonses.com.` |
+| CNAME | `nxhrnn7wlmemwh43jgbhwsiag2m63x7g._domainkey.mail.ryftlab.de` | `nxhrnn7wlmemwh43jgbhwsiag2m63x7g.dkim.amazonses.com.` |
+| TXT | `_loops-verification.mail.ryftlab.de` | the workspace variable `loops_domain_verification` (not in the repository) |
+| MX | `envelope.mail.ryftlab.de` | `10 feedback-smtp.us-east-1.amazonses.com.` |
+| TXT | `envelope.mail.ryftlab.de` | `v=spf1 include:amazonses.com ~all` |
+
+**The owner's steps, in order:**
+
+1. **The variable.** HCP Terraform → org `ryft-lab` → workspace `ryft-gcp` → Variables → Add variable:
+   category Terraform variable, key `loops_domain_verification`, value from Loops' domain records page
+   (the TXT value for `_loops-verification.mail`) **without its outer quotes**, HCL off, Sensitive on.
+   Do this before the merge: from the merge on, **every plan of `ryft-gcp` fails until it is set**.
+2. **Merge** the PR. Nothing deploys: `deploy.yml` doesn't touch DNS.
+3. **The targeted plan, then apply.** Never a full plan of this workspace: it destroys the nutrition job.
+   ```bash
+   terraform -chdir=infra/gcp plan \
+     -target='google_dns_record_set.loops_dkim' \
+     -target='google_dns_record_set.loops_verification' \
+     -target='google_dns_record_set.loops_envelope_mx' \
+     -target='google_dns_record_set.loops_envelope_spf' \
+     -out=loops-dns.tfplan
+   ```
+   Expect **6 to add, 0 to change, 0 to destroy**: `loops_dkim["74764f3nflomcga2dkrbdcdpz5wqtucb"]`,
+   `loops_dkim["hwjk4q5js4wwgbyua4vztlg7vzqwyrjp"]`, `loops_dkim["nxhrnn7wlmemwh43jgbhwsiag2m63x7g"]`,
+   `loops_verification`, `loops_envelope_mx`, `loops_envelope_spf`. **Stop if** anything else is
+   listed, anything changes or is destroyed, or a name is not below `mail.ryftlab.de.`. A `409`
+   "already exists" at apply means one of the sets was made by hand: import it
+   (`terraform -chdir=infra/gcp import 'google_dns_record_set.<name>' 'projects/ryftlab-prod/managedZones/ryftlab-de/rrsets/<fqdn>./<TYPE>'`),
+   then plan again. Then:
+   ```bash
+   terraform -chdir=infra/gcp apply loops-dns.tfplan
+   rm infra/gcp/loops-dns.tfplan
+   ```
+4. **Check** against the zone's own name server (from **Check every record** above), then Loops' domain
+   page: all records verified (DNS can take some minutes).
+   ```bash
+   for t in 74764f3nflomcga2dkrbdcdpz5wqtucb hwjk4q5js4wwgbyua4vztlg7vzqwyrjp nxhrnn7wlmemwh43jgbhwsiag2m63x7g; do d CNAME "$t._domainkey.mail.ryftlab.de"; done
+   d TXT _loops-verification.mail.ryftlab.de; d MX envelope.mail.ryftlab.de; d TXT envelope.mail.ryftlab.de
+   ```
+
+**Before the first send** (the owner's): Loops, and Amazon SES behind it in the US, receive each
+recipient's address and the mail's content. That is a recipient and a transfer to a third country that
+the privacy text has to name, in a new policy text and version, before the first list mail goes out.
+No sending is set up in this repository, and no Loops key is in it.
+
 ## App Review demo account
 
 App Review signs in with an email account: `review@ryftlab.de`, filled by
