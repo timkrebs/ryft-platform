@@ -44,20 +44,20 @@ flowchart TB
 
 | Agent | Real-team role | Writes | Model | Typical trigger |
 | --- | --- | --- | --- | --- |
-| `platform-lead` | Tech lead | glue | session's | any brief spanning > 1 specialist |
-| `platform-architect` | Staff engineer | `docs/work`, `docs/decisions/` | opus | new service/event/table family, repo layout, failure modes |
-| `api-contract-owner` | API owner | `docs/API.md` | sonnet | app request, shape/code/header change |
-| `backend-engineer` | Go engineer | `backend/` (not scoring, not migrations) | session's | handlers, store, events, notify, admin |
-| `scoring-scientist` | Data scientist | `internal/scoring`, `insights`, `behavior`, `SCORING.md` | opus | anything that moves a number |
-| `database-engineer` | DBA | migrations, grants, RLS | sonnet | schema, slow query, retention |
-| `gitops-engineer` | Deployment engineer | `deploy/`, workflows | sonnet | Cloud Run templates (`deploy/run`), CI, `deploy.yml`, images |
-| `infra-engineer` | Cloud/IaC engineer | `infra/gcp` (never applies) | sonnet | Terraform on GCP: IAM, secrets, Pub/Sub, DNS, the edge |
-| `web-engineer` | Frontend engineer | `web/` | sonnet | site, legal pages, AASA |
-| `test-engineer` | QA engineer | tests | sonnet | every behaviour change |
-| `code-reviewer` | Senior reviewer | — | opus | every PR |
-| `security-privacy-reviewer` | AppSec / DPO | — | opus | auth, data, logs, secrets, network, processors |
-| `sre` | SRE | alerts, dashboards, runbooks | sonnet | runtime/metrics/rollout changes, "is prod OK?" |
-| `debugger` | On-call | minimal fixes | sonnet | red CI, failed sync, crash loop, request-ID errors |
+| `platform-lead` | Tech lead | glue | `claude-opus-5-5` | any brief spanning > 1 specialist |
+| `platform-architect` | Staff engineer | `docs/work`, `docs/decisions/` | `claude-opus-5-5` | new service/event/table family, repo layout, failure modes |
+| `api-contract-owner` | API owner | `docs/API.md` | `claude-opus-5-5` | app request, shape/code/header change |
+| `backend-engineer` | Go engineer | `backend/` (not scoring, not migrations) | `claude-opus-5-5` | handlers, store, events, notify, admin |
+| `scoring-scientist` | Data scientist | `internal/scoring`, `insights`, `behavior`, `SCORING.md` | `claude-opus-5-5` | anything that moves a number |
+| `database-engineer` | DBA | migrations, grants, RLS | `claude-opus-5-5` | schema, slow query, retention |
+| `gitops-engineer` | Deployment engineer | `deploy/`, workflows | `claude-opus-5-5` | Cloud Run templates (`deploy/run`), CI, `deploy.yml`, images |
+| `infra-engineer` | Cloud/IaC engineer | `infra/gcp` (never applies) | `claude-opus-5-5` | Terraform on GCP: IAM, secrets, Pub/Sub, DNS, the edge |
+| `web-engineer` | Frontend engineer | `web/` | `claude-opus-5-5` | site, legal pages, AASA |
+| `test-engineer` | QA engineer | tests | `claude-opus-5-5` | every behaviour change |
+| `code-reviewer` | Senior reviewer | — | `claude-opus-5-5` | every PR |
+| `security-privacy-reviewer` | AppSec / DPO | — | `claude-opus-5-5` | auth, data, logs, secrets, network, processors |
+| `sre` | SRE | alerts, dashboards, runbooks | `claude-opus-5-5` | runtime/metrics/rollout changes, "is prod OK?" |
+| `debugger` | On-call | minimal fixes | `claude-opus-5-5` | red CI, failed sync, crash loop, request-ID errors |
 
 Adapted from agents in [lecole/claude-code-agents](https://github.com/lecole/claude-code-agents)
 (MIT © Seth Hobson) — `golang-pro`, `backend-architect`, `architect-review`, `cloud-architect`,

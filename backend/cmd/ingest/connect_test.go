@@ -61,6 +61,7 @@ type stubStore struct {
 	finished   []string // "state/code"
 	user       model.User
 	userErr    error
+	held       []store.DirectRecord
 	applied    []store.DirectRecord
 	applyErr   error
 	alsoErr    bool // ApplyDirect fails while it is given other records, and works on its own
@@ -73,7 +74,7 @@ type stubStore struct {
 	ages        store.InboxAges
 }
 
-func (s *stubStore) StoreInbox(_ context.Context, _, minPolicy string, items []store.HookItem, emit func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
+func (s *stubStore) StoreInbox(_ context.Context, provider, minPolicy string, items []store.HookItem, emit func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gotMin = minPolicy
@@ -90,7 +91,7 @@ func (s *stubStore) StoreInbox(_ context.Context, _, minPolicy string, items []s
 	}
 	for i, o := range outs {
 		if o == store.HookStored || o == store.HookUpdated {
-			if err := emit(nil, model.InboxReceivedEvent{InboxID: int64(i + 1), UserID: uuid.New(), Provider: "fake", Kind: items[i].Kind, Revision: 1}); err != nil {
+			if err := emit(nil, model.InboxReceivedEvent{InboxID: int64(i + 1), UserID: uuid.New(), Provider: provider, Kind: items[i].Kind, Revision: 1}); err != nil {
 				return nil, err
 			}
 		}
@@ -112,6 +113,10 @@ func (s *stubStore) FinishInbox(_ context.Context, _ int64, _ int, state, code s
 func (s *stubStore) GetUser(context.Context, uuid.UUID) (model.User, *time.Location, error) {
 	return s.user, time.UTC, s.userErr
 }
+func (s *stubStore) HoldDirect(_ context.Context, r store.DirectRecord) (store.DirectOutcome, error) {
+	s.held = append(s.held, r)
+	return store.DirectHeld, nil
+}
 func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.DirectResult, error) {
 	s.applied = append(s.applied, r)
 	if s.applyErr != nil || (s.alsoErr && len(r.Also) > 0) {
@@ -120,7 +125,7 @@ func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.
 		}
 		return store.DirectResult{}, s.applyErr
 	}
-	if r.Emit != nil {
+	if r.Emit != nil && (s.applyOut == "" || s.applyOut == store.DirectApplied) {
 		_ = r.Emit(nil, []string{"2026-11-24"})
 	}
 	o := s.applyOut
@@ -138,8 +143,11 @@ func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uui
 	_ = emit(nil, []string{"2026-11-24"})
 	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
-func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, missing bool) (store.DirectOutcome, error) {
+func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
 	s.permCalls = append(s.permCalls, missing)
+	if s.applyOut != "" {
+		return s.applyOut, nil
+	}
 	return store.DirectApplied, nil
 }
 func (s *stubStore) RepublishInbox(_ context.Context, _ int, emit func(pgx.Tx, model.InboxReceivedEvent) error) (int, error) {
@@ -592,7 +600,8 @@ func TestConsumerStates(t *testing.T) {
 	wide.Payload = []byte(`{"night":{"state":"final","segments":[{"start":"2026-11-20T00:00:00Z","end":"2026-11-22T00:00:00Z","stage":"deep"}]}}`)
 	rg.now = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
 	_ = rg.consume(wide)
-	// A provider that is no longer served.
+	// A provider that is no longer served, with its delivery type still listed.
+	rg.hook.garmin.Types = map[string]bool{"sleeps": true, "deregistrations": true, "permissions": true}
 	gone := sleepRow(rg.now)
 	gone.Provider = "garmin"
 	_ = rg.consume(gone)
@@ -667,7 +676,7 @@ func TestConsumerLogCarriesNoPayload(t *testing.T) {
 	_ = rg.consume(bad)
 	lines := logcheck.Lines{
 		"connect inbox": {"provider": logcheck.Enum("fake"), "kind": logcheck.Enum("sleep", "hrv", "deregistration", "permissions"),
-			"outcome": logcheck.Enum("processed", "no_consent", "no_connection", "stale", "failed"), "days": logcheck.Count, "code": logcheck.Pattern(codeRe)},
+			"outcome": logcheck.Enum("processed", "no_consent", "no_connection", "not_shared", "stale", "failed"), "days": logcheck.Count, "code": logcheck.Pattern(codeRe)},
 	}
 	_, problems := logcheck.Check(rg.log.String(), logcheck.Standard("ingest"), lines,
 		logcheck.Forbidden{Texts: []string{"secret-state", "n-1", "deep", rg.st.row.UserID.String()}})
@@ -759,7 +768,7 @@ func TestSyncScreenDropsReservedWorkoutSources(t *testing.T) {
 }
 
 func TestPushRegistry(t *testing.T) {
-	if _, err := pushRegistry(config.Connect{Providers: []string{"garmin"}}); err == nil {
+	if _, err := pushRegistry(config.Connect{Providers: []string{"absent"}}); err == nil {
 		t.Fatal("a provider without an adapter started")
 	}
 	reg, err := pushRegistry(config.Connect{})
@@ -1115,5 +1124,57 @@ func TestDeregistrationRetryFlushesStoredSiblings(t *testing.T) {
 	}
 	if w := rg.signed(body); w.Code != 503 || w.Header().Get("Retry-After") != "30" || rg.flush != 1 || len(rg.events) != 1 {
 		t.Fatalf("status %d, Retry-After %q, flushes %d, events %d", w.Code, w.Header().Get("Retry-After"), rg.flush, len(rg.events))
+	}
+}
+
+func TestGarminSkipsGenericHook(t *testing.T) {
+	rg := newRig(t)
+	reg, err := pushRegistry(config.Connect{Providers: []string{"garmin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg.hook.reg = reg
+	p, ok := reg.Get("garmin")
+	if !ok {
+		t.Fatal("missing push adapter")
+	}
+	if _, ok := p.(connect.OAuth); ok {
+		t.Fatal("OAuth reachable from ingest")
+	}
+	if w := rg.post("garmin", goodPush, ""); w.Code != 404 || len(rg.st.stored) != 0 {
+		t.Fatal("generic hook reachable")
+	}
+	if labelOutcome("not_shared") != "not_shared" {
+		t.Fatal("missing outcome")
+	}
+}
+
+func TestConsumerNotShared(t *testing.T) {
+	rg := newRig(t)
+	rg.st.user = consented()
+	rg.st.applyOut = store.DirectNotShared
+	counter := metrics.ConnectInboxProcessed.WithLabelValues("fake", "sleep", "not_shared")
+	before := testutil.ToFloat64(counter)
+	if err := rg.consume(sleepRow(rg.now)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.st.applied) != 1 || len(rg.events) != 0 || rg.flush != 0 || testutil.ToFloat64(counter) != before+1 {
+		t.Fatal("wrong outcome for an unshared row")
+	}
+	r := rg.st.applied[0]
+	if r.Covers == nil || r.Covers(r.Kind, []string{"read_hrv"}) || !r.Covers(r.Kind, []string{"read_sleep"}) {
+		t.Fatal("provider rule missing from the write")
+	}
+}
+
+func TestConsumerStalePermissions(t *testing.T) {
+	rg := newRig(t)
+	rg.st.user = consented()
+	rg.st.applyOut = "stale"
+	counter := metrics.ConnectInboxProcessed.WithLabelValues("fake", "permissions", "stale")
+	before := testutil.ToFloat64(counter)
+	row := store.InboxItem{ID: 1, UserID: uuid.New(), Provider: "fake", Kind: "permissions", State: "pending", Payload: []byte(`{"permissions":[]}`)}
+	if err := rg.consume(row); err != nil || len(rg.events) != 0 || rg.flush != 0 || testutil.ToFloat64(counter) != before+1 {
+		t.Fatal("stale notice was not counted as dropped")
 	}
 }

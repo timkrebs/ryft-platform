@@ -3,7 +3,7 @@
 # credentials, and a real provider here could create what it tests.
 #   off     as before D242: no edge resource, 16 APIs, the sink with private URL exclusions, today's dashboard,
 #           api. and ingest. CNAMEs to the mappings
-#   built   the load balancer, Cloud Armor, the certificates, 18 APIs, the sink's four exclusions, the
+#   built   the load balancer, Cloud Armor, the certificates, 18 APIs, the sink's five exclusions, the
 #           metrics and tiles; DNS still CNAMEs, the mappings stay
 #   live    api. and ingest. A records at the address; the mappings stay
 #   locked  no mapping; the A records stay
@@ -55,6 +55,7 @@ override_resource {
 }
 
 variables {
+  garmin_push_cidrs          = ["192.0.2.0/24", "2001:db8::/32"]
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
@@ -104,8 +105,8 @@ run "off_is_as_before_the_edge" {
   }
 
   assert {
-    condition     = [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "plus-unbind"] && google_logging_project_sink.ryft_logs.filter == null
-    error_message = "edge off: the sink takes everything but the direct-connection callback (D257), no edge exclusion"
+    condition     = [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "connect-garmin-push", "plus-unbind"] && google_logging_project_sink.ryft_logs.filter == null
+    error_message = "edge off: the sink excludes only the three private request URLs"
   }
 
   # Today's tiles, in today's order (tests/monitoring.tftest.hcl pins their positions).
@@ -323,9 +324,20 @@ run "the_policy" {
       google_compute_security_policy.edge[0].name == "ryft-edge" &&
       google_compute_security_policy.edge[0].type == "CLOUD_ARMOR" &&
       [for a in google_compute_security_policy.edge[0].advanced_options_config : [a.json_parsing, a.log_level]] == [["STANDARD", "NORMAL"]] &&
-      length([for r in google_compute_security_policy.edge[0].rule : r.priority]) == 9
+      length([for r in google_compute_security_policy.edge[0].rule : r.priority]) == 12
     )
-    error_message = "the policy: Cloud Armor, JSON parsing STANDARD, log level NORMAL (never VERBOSE: body snippets), 9 rules"
+    error_message = "the policy: Cloud Armor, JSON parsing STANDARD, log level NORMAL (never VERBOSE: body snippets), 12 rules"
+  }
+
+  assert {
+    condition = { for r in google_compute_security_policy.edge[0].rule :
+      tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
+      } == {
+      "900" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '192.0.2.0/24')"]
+      "901" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '2001:db8::/32')"]
+      "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
+    }
+    error_message = "Only listed networks may reach the Garmin prefix, before WAF preview and throttling."
   }
 
   # The rate rule, enforced, keyed on the address the load balancer sees, exactly D242's values.
@@ -446,11 +458,11 @@ run "built_logs_keep_only_denials_and_preview_matches" {
 
   assert {
     condition = (
-      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "lb-requests-unflagged", "plus-unbind", "run-requests"] &&
+      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "connect-garmin-push", "lb-requests-unflagged", "plus-unbind", "run-requests"] &&
       google_logging_project_sink.ryft_logs.filter == null &&
       google_logging_project_sink.ryft_logs.destination == "logging.googleapis.com/projects/ryftlab-prod/locations/europe-west1/buckets/ryft-logs"
     )
-    error_message = "edge built: everything into ryft-logs but exactly the four exclusions"
+    error_message = "edge built: everything into ryft-logs but exactly the five exclusions"
   }
 
   # Review S4 (D257): the callback's URL (OAuth state and code) is kept in no log, the load balancer's
@@ -579,7 +591,7 @@ run "built_connect_exemptions_are_anchored" {
       )
       if length(r.match[0].expr) > 0 && startswith(try(r.match[0].expr[0].expression, ""), "evaluatePreconfiguredWaf(")
     ])
-    error_message = "each WAF set skips only ingest.ryftlab.de's POST /connect/<provider>/push and the exact callback path, in 5 subexpressions (Cloud Armor's limit); every other host, method or /connect/ path is inspected (P2-5)"
+    error_message = "each WAF set skips only ingest.ryftlab.de's POST /connect/<provider>/push and the exact callback path, in 5 subexpressions (Cloud Armor's limit); all other traffic reaching the WAF is inspected (P2-5, D453)"
   }
 }
 
@@ -720,7 +732,7 @@ run "locked_drops_the_mappings" {
       alltrue([for r in google_dns_record_set.host : r.type == "A" && r.ttl == 300 && r.rrdatas == tolist(["203.0.113.10"])]) &&
       length(google_compute_backend_service.edge) == 2 &&
       length(google_compute_global_forwarding_rule.edge_https) == 1 &&
-      length(google_logging_project_sink.ryft_logs.exclusions) == 4
+      length(google_logging_project_sink.ryft_logs.exclusions) == 5
     )
     error_message = "edge locked: the A records, the edge and the sink's exclusions stay"
   }
@@ -756,4 +768,52 @@ run "an_unknown_phase_is_refused" {
   }
 
   expect_failures = [var.edge]
+}
+
+run "garmin_empty_denies_all" {
+  command = plan
+  variables {
+    edge              = "built"
+    garmin_push_cidrs = []
+  }
+  assert {
+    condition = { for r in google_compute_security_policy.edge[0].rule :
+      tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
+      } == {
+      "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
+    }
+    error_message = "An empty network list must leave only the enforced prefix denial before WAF."
+  }
+}
+
+run "garmin_refuses_many" {
+  command = plan
+  variables {
+    garmin_push_cidrs = [for i in range(41) : "192.0.2.0/24"]
+  }
+  expect_failures = [var.garmin_push_cidrs]
+}
+
+run "garmin_refuses_catchall" {
+  command = plan
+  variables {
+    garmin_push_cidrs = ["::/0"]
+  }
+  expect_failures = [var.garmin_push_cidrs]
+}
+
+run "garmin_refuses_catchall4" {
+  command = plan
+  variables {
+    garmin_push_cidrs = ["0.0.0.0/0"]
+  }
+  expect_failures = [var.garmin_push_cidrs]
+}
+
+run "garmin_refuses_invalid" {
+  command = plan
+  variables {
+    garmin_push_cidrs = ["invalid"]
+  }
+  expect_failures = [var.garmin_push_cidrs]
 }

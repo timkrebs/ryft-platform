@@ -44,6 +44,8 @@ for (const locale of ['en', 'de'] as const) {
     }
   }
 }
+// The published support page has its own search title and runner card.
+const supportTitle = 'RYFT Support — Sign in, sync Apple Health and get help';
 const pages = [...legalPages, { path: 'licenses', locale: 'en' as const }];
 
 async function source({ locale, doc, version }: LegalPage) {
@@ -64,7 +66,9 @@ describe.skipIf(!built)('built Direction documents', () => {
     // The title is legal text: unchanged, in the heading and the document title, which adds the site's
     // name after it as every page did before the switch (web D38).
     expect(textOf(tags('h1', body.children)[0])).toBe(normalize(data.title));
-    expect(textOf(tags('title', page.children)[0])).toBe(`${normalize(data.title)} · RYFT`);
+    expect(textOf(tags('title', page.children)[0])).toBe(
+      path === 'support' ? supportTitle : `${normalize(data.title)} · RYFT`,
+    );
     // The Markdown is rendered whole (tests/legal-output.test.ts compares its text): here its structure.
     const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, body.children);
     expect(bodies.flatMap((el) => tags('h2', el.children)).length).toBe(content.match(/^## /gm)?.length ?? 0);
@@ -133,7 +137,7 @@ describe.skipIf(!built)('built Direction documents', () => {
     // The alias is the canonical of the newest version it shows; a permalink is its own otherwise.
     expect([`${SITE_URL}/${legal.path}`, `${SITE_URL}${alias}`]).toContain(canonical.attribs.href);
     expect(meta.find((tag) => tag.attribs.property === 'og:image')?.attribs.content, 'og:image').toBe(
-      `${SITE_URL}/og/en.png`,
+      legal.path === 'support' ? `${SITE_URL}/og/direction-en.png` : `${SITE_URL}/og/en.png`,
     );
     // hreflang only between two published texts, and always with its x-default.
     const alternates = links.filter((link) => link.attribs.rel === 'alternate');
@@ -153,7 +157,7 @@ describe.skipIf(!built)('built Direction documents', () => {
     // The tab: the heading, then the site's name unless the heading already says it (web D38).
     const heading = textOf(titles[0]);
     expect(textOf(tags('title', page.children)[0])).toBe(
-      /\bRYFT\b/.test(heading) ? heading : `${heading} · RYFT`,
+      path === 'support' ? supportTitle : /\bRYFT\b/.test(heading) ? heading : `${heading} · RYFT`,
     );
     expect(body.attribs).toMatchObject({ id: 'main', tabindex: '-1' });
     const skip = DomUtils.findOne((el) => hasClass(el, 'dx-skip'), page.children)!;

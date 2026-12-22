@@ -1,0 +1,5 @@
+{
+  "userId":"synthetic-user", "summaryId":"synthetic-hrv", "changeTimeInSeconds":7,
+  "startTimeInSeconds":1700000000, "durationInSeconds":28800,
+  "nightlyAverage":33.5, "highestFiveMinuteAverage":45, "values":{"0":31,"300":36}
+}

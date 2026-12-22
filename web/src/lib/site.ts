@@ -2,6 +2,7 @@
 // into the static HTML (docs/README → "Build-time settings").
 
 export const SITE_URL = 'https://ryftlab.de';
+export const PUBLISHER_ID = absoluteUrl('/about#company');
 export const SITE_NAME = 'ryft';
 
 /** The public TestFlight link. While unset, every "Open in TestFlight" button is hidden. */

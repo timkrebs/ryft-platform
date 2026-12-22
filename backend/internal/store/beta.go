@@ -339,6 +339,8 @@ func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, erase bool)
 		return err
 	}
 	for _, query := range []string{
+		// D452: 0120 excludes link notices from held. The api cannot read kind or payload.
+		`DELETE FROM provider_inbox WHERE user_id=$1 AND state='held'`,
 		`DELETE FROM coach_decisions WHERE user_id=$1`,
 		`DELETE FROM coach_decision_pending WHERE user_id=$1`,
 		`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
