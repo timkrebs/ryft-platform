@@ -40,9 +40,9 @@ SMTP plan (D239) does not establish that a sender exists today.
    [application RBAC instructions](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac).
    If the reseller restricts these operations, stop and resolve access. Leave
    SMTP AUTH, MFA, security defaults and the support mailbox alone.
-2. Provision or verify a dedicated Exchange Online mailbox with **both**
-   user principal name and primary SMTP address `no-reply@ryftlab.de`, display
-   name RYFT. Check licensing and domain authentication (SPF, DKIM, DMARC).
+2. Verify a dedicated Exchange Online shared mailbox with primary SMTP
+   address `no-reply@ryftlab.de` and display name RYFT. The user principal name
+   (UPN) can differ. Check licensing and domain authentication (SPF, DKIM, DMARC).
    An alias on support is insufficient. Verify the mailbox has no automatic
    forwarding or auto-replies. The application needs no mailbox password.
 3. In the correct directory, [register a single-tenant app](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
@@ -59,8 +59,9 @@ SMTP plan (D239) does not establish that a sender exists today.
 ## Scope Exchange to one mailbox
 
 Owner only, after approval, in an authenticated Exchange Online PowerShell
-session for the intended tenant. Use fresh names and inspect any existing
-objects before proceeding. The [recipient filter](https://learn.microsoft.com/en-us/powershell/exchange/recipientfilter-properties?view=exchange-ps#externaldirectoryobjectid)
+session for the intended tenant. Inspect existing objects first. If the role
+is already provisioned, skip the three `New-*` commands and verify the
+existing scope and authorization. The [recipient filter](https://learn.microsoft.com/en-us/powershell/exchange/recipientfilter-properties?view=exchange-ps#externaldirectoryobjectid)
 binds the [management scope](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/new-managementscope?view=exchange-ps)
 to the sender's directory object. Recreating the mailbox requires a new review.
 
@@ -71,11 +72,13 @@ $spId = [guid](Read-Host 'Enterprise application object ID')
 $sender = 'no-reply@ryftlab.de'
 $scope = 'RYFT waitlist sender'
 $mailbox = Get-Mailbox -Identity $sender
-if ($mailbox.UserPrincipalName -ne $sender -or $mailbox.PrimarySmtpAddress -ne $sender) {
+if ($mailbox.RecipientTypeDetails -ne 'SharedMailbox' -or $mailbox.PrimarySmtpAddress -ne $sender) {
     throw 'Check sender identity'
 }
 $id = [guid]$mailbox.ExternalDirectoryObjectId
-if ($id -eq [guid]::Empty) { throw 'Missing mailbox object ID' }
+if ($id -eq [guid]::Empty -or $id -eq $spId -or $id -eq $appId) {
+    throw 'Check mailbox object ID'
+}
 $filter = "ExternalDirectoryObjectId -eq '$id'"
 $matchesForSender = @(Get-Recipient -Filter $filter -ResultSize Unlimited)
 if ($matchesForSender.Count -ne 1 -or $matchesForSender[0].PrimarySmtpAddress -ne $sender) {
@@ -87,6 +90,12 @@ New-ManagementRoleAssignment -Name 'RYFT waitlist send only' -Role 'Application 
 Test-ServicePrincipalAuthorization -Identity $spId -Resource $sender
 Test-ServicePrincipalAuthorization -Identity $spId -Resource 'support@ryftlab.de'
 ```
+
+Use the same sender mailbox `ExternalDirectoryObjectId` (`$id`) for the scope
+and `WAITLIST_SENDER_OBJECT_ID`. The enterprise application object ID (`$spId`)
+identifies the service principal receiving the role. Both confirmation and
+launch post to `https://graph.microsoft.com/v1.0/users/{id}/sendMail` with
+the mailbox GUID. There is no directory lookup or fallback to SMTP or UPN.
 
 Require **only** `Application Mail.Send` in scope for the sender and **no**
 in-scope permission for support. Both tests must resolve a mailbox. The tests
@@ -105,9 +114,9 @@ the cache. Allow for propagation on revocation too.
   implementation.
 - Owner only, if approved, create a short-lived client secret under the app's
   **Certificates & secrets**. Transfer its value directly into managed secret
-  storage. Map pinned versions for `WAITLIST_TENANT_ID`, `WAITLIST_CLIENT_ID`
-  and `WAITLIST_CLIENT_SECRET` to the backend sender only. Limit read access to
-  the required runtime identity. Never put values into a file, command line,
+  storage. Pin `WAITLIST_TENANT_ID`, `WAITLIST_CLIENT_ID`, `WAITLIST_CLIENT_SECRET`
+  and `WAITLIST_SENDER_OBJECT_ID` for the API only during collection and launch.
+  Follow the [deployment preflight](WAITLIST-DEPLOY.md). Never put values into a file, command line,
   ticket, browser build, transcript or log. Rotate by provisioning a new
   version, switching the pin through the reviewed rollout and retiring the
   old credential once old instances have drained.
@@ -117,8 +126,8 @@ the cache. Allow for propagation on revocation too.
   GOPROXY=off go test -race ./internal/waitlistmail
   ```
 - The sender posts only to `login.microsoftonline.com` and `graph.microsoft.com`
-  over HTTPS without redirects. Never enable HTTP body or authorization
-  tracing. Keep throughput within [Exchange limits](https://learn.microsoft.com/en-us/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits)
+  over HTTPS without redirects. Keep request URLs, bodies and authorization headers out of
+  traces. Keep throughput within [Exchange limits](https://learn.microsoft.com/en-us/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits)
   and tenant policy. Monitor aggregate counts only. Graph 202 means accepted
   for processing. Delivery can still fail. The client never retries. Only a direct
   `waitlistmail.Retryable(err)` result of true proves submission never
