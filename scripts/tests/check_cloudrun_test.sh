@@ -63,7 +63,7 @@ fresh() {
     if grep -qF -- "$r" "$d/api.yaml"; then drop api.yaml "$r"; fi
   done
   # D450: start with no waitlist rows even after the owner's activation PR.
-  awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|TESTFLIGHT_URL),/' \
+  awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|SENDER_OBJECT_ID|TESTFLIGHT_URL),/' \
     "$d/api.yaml" > "$d/api.yaml.new"
   mv "$d/api.yaml.new" "$d/api.yaml"
   base=
@@ -151,10 +151,12 @@ ok() {
 waitlist_mode() { add api.yaml 'name: LOG_LEVEL,' "- { name: WAITLIST_MODE, value: \"$1\" }"; }
 waitlist_url() { add api.yaml 'name: LOG_LEVEL,' "- { name: WAITLIST_TESTFLIGHT_URL, value: \"$1\" }"; }
 waitlist_client='- { name: WAITLIST_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: waitlist-client-secret, key: "13" } } }'
+waitlist_sender='- { name: WAITLIST_SENDER_OBJECT_ID, valueFrom: { secretKeyRef: { name: waitlist-sender-object-id, key: "17" } } }'
 waitlist_pins() {
   add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_TENANT_ID, valueFrom: { secretKeyRef: { name: waitlist-tenant-id, key: "7" } } }'
   add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_CLIENT_ID, valueFrom: { secretKeyRef: { name: waitlist-client-id, key: "9" } } }'
   add api.yaml 'name: LOG_LEVEL,' "$waitlist_client"
+  add api.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
 }
 fresh
 for mode in off cleanup; do
@@ -166,12 +168,22 @@ for mode in off cleanup; do
 done
 add api.yaml 'name: LOG_LEVEL,' "$waitlist_client"
 bad "waitlist pin without mode" "waitlist secret pins must be absent"
+add api.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
+bad "sender pin without mode" "waitlist secret pins must be absent"
+add ingest.yaml 'name: LOG_LEVEL,' "$waitlist_sender"
+bad "ingest with sender pin" "ingest reads waitlist-sender-object-id, which only api can access"
+add api.yaml 'name: LOG_LEVEL,' '- { name: WAITLIST_SENDER_OBJECT_ID, value: "synthetic" }'
+bad "inline sender" "WAITLIST_SENDER_OBJECT_ID is not in"
+waitlist_mode collect
+waitlist_pins
+pinkey api.yaml waitlist-sender-object-id 'key: "latest"'
+bad "floating sender pin" "a version number, never latest"
 waitlist_mode enabled
 bad "unknown waitlist mode" "WAITLIST_MODE must be"
 waitlist_mode collect
 waitlist_pins
 ok "waitlist collect"
-for key in WAITLIST_CLIENT_ID WAITLIST_TENANT_ID WAITLIST_CLIENT_SECRET; do
+for key in WAITLIST_CLIENT_ID WAITLIST_TENANT_ID WAITLIST_CLIENT_SECRET WAITLIST_SENDER_OBJECT_ID; do
   waitlist_mode collect
   waitlist_pins
   drop api.yaml "name: $key,"
@@ -206,6 +218,11 @@ bad "launch without link" "launch requires WAITLIST_TESTFLIGHT_URL"
 waitlist_mode launch
 waitlist_url "${flight}Demo42"
 bad "launch without pins" "requires WAITLIST_TENANT_ID"
+waitlist_mode launch
+waitlist_pins
+waitlist_url "${flight}Demo42"
+drop api.yaml "name: WAITLIST_SENDER_OBJECT_ID,"
+bad "launch without sender pin" "requires WAITLIST_SENDER_OBJECT_ID"
 printf -v code '%064d' 0
 for url in "https://testflight.apple.com.example.org/join/Demo42" "${flight}Demo42?x" "${flight}Demo-42" "${flight}${code}0"; do
   waitlist_mode launch
