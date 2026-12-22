@@ -1,0 +1,12 @@
+## D454 — Confirm delivery shapes on the owner's account (2026-12-22)
+
+Treat wire names, units, stage codes, permission names and time ordering as provisional. Pin the
+assumptions on handwritten synthetic items, then confirm each against deliveries the owner records
+on their own account. Keep the provider documentation private. Parse required fields strictly and
+count unknown fields, logging at most 20 identifier names once per revision. No values leave ingest.
+
+The operator tool reads retained items for one account. It replaces values in memory, orders synthetic
+epoch seconds, renames numeric keys and keeps at most five array elements. Only explicitly named
+uppercase enumerations may survive. Write under the adapter's testdata/shapes directory and review
+the result before committing fixtures. Never save a raw capture. A follow-up changes the provisional
+tables and golden tests together. Recording a shape gives no permission to score it (D452).

@@ -1,0 +1,124 @@
+package garmin
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/model"
+)
+
+func TestSyntheticShapes(t *testing.T) {
+	p := New(Config{})
+	for route, kind := range map[string]string{"sleeps": "sleep", "hrv": "hrv", "dailies": "daily", "activities": "activity", "deregistrations": "deregistration", "permissions": "permissions"} {
+		t.Run(kind, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/shapes/" + kind + "-1.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := SplitPush(kind, fmt.Appendf(nil, `{"%s":[%s]}`, route, raw))
+			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != 7 || items[0].ProviderUserID != "synthetic-user" {
+				t.Fatal("header")
+			}
+			rec, err := p.ParseRecord(kind, items[0].Payload)
+			if err != nil || rec.UnknownFields != 0 {
+				t.Fatal("parse")
+			}
+			at := time.Unix(1700000000, 0).UTC()
+			switch kind {
+			case "sleep":
+				if len(rec.Sleep) != 6 || rec.NightState != model.RecordFinal {
+					t.Fatal("night")
+				}
+				for i, stage := range []string{model.SleepInBed, model.SleepAsleep, model.SleepCore, model.SleepDeep, model.SleepREM, model.SleepAwake} {
+					s := rec.Sleep[i]
+					if s.Stage != stage || !s.Start.Equal(at.Add(time.Duration(i)*time.Minute)) || s.End.Sub(s.Start) != time.Minute {
+						t.Fatal("stage")
+					}
+				}
+			case "hrv":
+				if len(rec.Samples) != 3 || rec.Samples[0].Type != model.SampleHRVRMSSD || rec.Samples[0].Value != 33.5 || rec.Samples[1].Value != 31 || rec.Samples[2].Value != 36 || rec.Samples[2].Start.Sub(at) != 5*time.Minute || rec.Samples[0].Unit != "ms" {
+					t.Fatal("hrv")
+				}
+			case "daily":
+				if len(rec.Samples) != 2 || rec.Samples[0].Type != model.SampleRestingHR || rec.Samples[0].Value != 51 || rec.Samples[1].Type != model.SampleSteps || rec.Samples[1].Value != 1234 || !rec.Samples[1].Start.Equal(at) {
+					t.Fatal("daily")
+				}
+			case "activity":
+				if len(rec.Workouts) != 1 || rec.Workouts[0].Activity != "running" || !rec.Workouts[0].Start.Equal(at) || rec.Workouts[0].End.Sub(at) != time.Hour {
+					t.Fatal("activity")
+				}
+			case "permissions":
+				if len(rec.Permissions) != 1 || rec.Permissions[0] != health {
+					t.Fatal("permissions")
+				}
+			case "deregistration":
+				if len(rec.Samples)+len(rec.Sleep)+len(rec.Workouts) != 0 {
+					t.Fatal("notice")
+				}
+			}
+		})
+	}
+}
+
+func TestGarminSplitBoundsAndIdentity(t *testing.T) {
+	const row = `{"userId":"synthetic","summaryId":"one"}`
+	envelope := func(item string) []byte { return []byte(`{"hrv":[` + item + `]}`) }
+	for _, body := range [][]byte{nil, []byte(`{"sleeps":[]}`), []byte(`{"hrv":null}`), envelope(""), envelope(strings.Repeat(row+",", connect.MaxItems) + row), envelope(row[:len(row)-1] + `,"padding":"` + strings.Repeat("x", connect.MaxItemBytes) + `"}`)} {
+		if _, err := SplitPush("hrv", body); err == nil {
+			t.Error("accepted malformed or excessive delivery")
+		}
+	}
+	items, err := SplitPush("hrv", envelope(row+","+strings.Replace(row, "one", strings.Repeat("x", 200), 1)))
+	if err != nil || len(items) != 2 || items[0].RecordID != fmt.Sprintf("%x", connect.Hash("synthetic"))[:16]+":one" || items[0].Version != 0 || len(items[1].RecordID) != 81 {
+		t.Fatal("record key")
+	}
+}
+func TestGarminUnknownFields(t *testing.T) {
+	m := map[string]any{"startTimeInSeconds": 1700000000, "steps": 0}
+	for i := range 25 {
+		m[fmt.Sprintf("extra%d", i)] = "private"
+	}
+	raw, _ := json.Marshal(m)
+	r, err := New(Config{}).ParseRecord("daily", raw)
+	if err != nil || r.UnknownFields != 25 || len(r.UnknownNames) != 20 || len(r.Samples) != 1 {
+		t.Fatal("unknown fields")
+	}
+	for _, k := range []string{"sleep", "daily", "hrv", "activity", "permissions"} {
+		if _, err := New(Config{}).ParseRecord(k, []byte("{}")); !errors.Is(err, connect.ErrBadRecord) {
+			t.Error(k)
+		}
+	}
+}
+
+func TestGarminEnvelopeSelection(t *testing.T) {
+	const row = `{"userId":"synthetic","summaryId":"one"}`
+	for _, body := range []string{
+		`{"sleeps":[` + row + `]}`, `{"hrv":[]}`, `{"hrv":[` + row + `],"hrv":[` + row + `]}`, `{"hrv":[` + row + `]}{}`,
+	} {
+		if _, err := SplitPush("hrv", []byte(body)); !errors.Is(err, connect.ErrBadPush) {
+			t.Error("wrong envelope accepted")
+		}
+	}
+	mixed := []byte(`{"other":[` + row + `],"hrv":[` + row + `,{"kind":"activity","userId":"synthetic","summaryId":"two"}]}`)
+	items, err := SplitPush("hrv", mixed)
+	if err != nil || len(items) != 3 {
+		t.Fatal("mixed delivery")
+	}
+	good := 0
+	for _, item := range items {
+		if item.Kind == connect.KindHRV {
+			good++
+		} else if item.Kind != "" {
+			t.Error("wrong kind passed")
+		}
+	}
+	if good != 1 {
+		t.Error("unexpected item count")
+	}
+}

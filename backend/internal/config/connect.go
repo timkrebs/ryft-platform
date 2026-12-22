@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -16,7 +17,8 @@ import (
 type Connect struct {
 	// Providers are the served providers (CONNECT_PROVIDERS, comma-separated ids, sorted, each once); empty serves
 	// none, which is production until phase 2. api and ingest must be given the same list (check_cloudrun.py).
-	Providers []string
+	Providers  []string
+	GarminPush GarminPush // ingest only (D453)
 	// Fake is CONNECT_FAKE=on: the fake provider may be served. Compose only; refused on Cloud Run.
 	Fake bool
 	// FakePushSecret signs and verifies the fake's pushes (CONNECT_FAKE_PUSH_SECRET, ingest and the smoke).
@@ -100,6 +102,9 @@ func LoadConnect(service string) (Connect, error) {
 	}
 	if service == "ingest" {
 		var err error
+		if c.GarminPush, err = loadGarminPush(); err != nil {
+			return c, err
+		}
 		if c.MinPolicyVersion, err = minPolicyVersion(os.Getenv("CONNECT_MIN_POLICY_VERSION"), os.Getenv("PRIVACY_POLICY_VERSION")); err != nil {
 			return c, err
 		}
@@ -203,4 +208,50 @@ func (cl *ConnectClient) loadGarminURLs() error {
 	}
 	cl.Scope = strings.TrimSpace(os.Getenv("CONNECT_GARMIN_SCOPE"))
 	return nil
+}
+
+// GarminPush is the unsigned delivery gate. Empty Segment leaves the mux unchanged.
+type GarminPush struct {
+	Segment, Previous string
+	CIDRs             []netip.Prefix
+	MaxBytes          int64
+	CloudRun          bool
+}
+
+func loadGarminPush() (GarminPush, error) {
+	const (
+		segment  = "CONNECT_GARMIN_PUSH_SEGMENT"
+		previous = "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS"
+		cidrs    = "CONNECT_GARMIN_PUSH_CIDRS"
+		limit    = "CONNECT_GARMIN_PUSH_MAX_BYTES"
+		// R9 keeps config a leaf. Ingest also caps its reader at connect.MaxPushBytes.
+		maxBytes = 4 << 20
+	)
+	g := GarminPush{Segment: os.Getenv(segment), Previous: os.Getenv(previous), MaxBytes: maxBytes, CloudRun: os.Getenv("K_SERVICE") != ""}
+	raw := os.Getenv(cidrs)
+	if v := os.Getenv(limit); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 || n > maxBytes {
+			return GarminPush{}, errors.New(limit)
+		}
+		g.MaxBytes = n
+	}
+	if g.Segment == "" && g.Previous == "" && raw == "" {
+		return g, nil
+	}
+	valid := regexp.MustCompile("^[0-9a-f]{48}$")
+	if !valid.MatchString(g.Segment) {
+		return GarminPush{}, errors.New(segment)
+	}
+	if g.Previous != "" && (!valid.MatchString(g.Previous) || g.Previous == g.Segment) {
+		return GarminPush{}, errors.New(previous)
+	}
+	for v := range strings.SplitSeq(raw, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(v))
+		if err != nil || p.Bits() == 0 || len(g.CIDRs) >= 40 {
+			return GarminPush{}, errors.New(cidrs)
+		}
+		g.CIDRs = append(g.CIDRs, p)
+	}
+	return g, nil
 }

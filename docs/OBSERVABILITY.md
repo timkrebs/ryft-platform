@@ -147,6 +147,24 @@ and the access lines of its `hook_limit` refusals (`msg="http"`, `code` `hook_li
 query), from `ryft-logs`. The edge's rule 1900 (the hook's throttle, D257) is a priority on the
 overview's Cloud Armor tile once the edge is built.
 
+#### Garmin direct (D452–D454)
+
+Filter `ryft_connect_pushes` by `provider=garmin`, grouped by `kind` and `outcome`. Kinds are
+`sleep`, `hrv`, `daily`, `activity`, `deregistration`, `permissions` or `unknown`. An accepted
+delivery has at least one stored, updated, duplicate or stale item. Busy and storage errors return
+503 for retry. For a rejected delivery (404), group the `connect push` lines by `reason` using
+`method`, `scheme`, `segment`, `summary`, `address`, `too_large`, `bad_body`, `unknown_user`,
+`not_shared` or `no_consent`. Check the item counts for partial refusals on accepted deliveries.
+The sink excludes both request logs on the delivery prefix. No segment, address, provider user id,
+summary id or health value belongs in a log or label. The consumer logs only a count and up to
+20 unfamiliar field names on the first attempt.
+
+At the ingest tick, `ryft_connect_inbox_oldest_seconds{state="pending"}` measures the oldest
+unprocessed delivery from receipt. Allow one 15-minute relay interval. The `held` series measures
+screened deliveries waiting outside scoring and never contributes to the failed notice. Check
+`ryft_connect_token_refreshes_total{provider="garmin"}` on api for `error` (retry) and
+`needs_reauth` (grant refused, D451).
+
 ### The edge (D242)
 
 From `edge = "built"` on (`infra/gcp/edge.tf`, runbook GCP 16) api and ingest can sit behind a
@@ -163,7 +181,7 @@ here, and nothing at `off`:
   (`resource.type="http_load_balancer"`): `ryft_edge_denials` (`enforcedSecurityPolicy.outcome`
   DENY: an enforced WAF rule's 403, the rate rule's 429 and ban) and `ryft_edge_preview_matches`
   (`previewSecurityPolicy.outcome` DENY: what a preview rule would have refused). One label,
-  `priority`, a closed set: 1000 to 1005 the WAF sets (sqli, xss, lfi, rce, scannerdetection,
+  `priority`, a closed set: 950 the Garmin prefix denial, 1000 to 1005 the WAF sets (sqli, xss, lfi, rce, scannerdetection,
   protocolattack), 2000 the rate rule. Never the IP (`rateLimitAction.key` holds it), a URL or a
   user agent.
 - **No alert policy** (the cap, D236, D244). A WAF rule's preview matches decide when it is
@@ -379,11 +397,11 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_meal_photo_latency_seconds` | histogram | `provider` | api | Model call latency in seconds. |
 | `ryft_meal_photo_drafts_total` | counter | `state` | api | Meal-photo drafts by state. |
 | `ryft_meal_photo_refusals_total` | counter | `gate` | api | Meal-photo requests refused by a gate. |
-| `ryft_connect_pushes_total` | counter | `provider`, `kind`, `outcome` | ingest | Requests to the hook `POST /connect/{provider}/push` of a served provider (D257, design §7.2): `accepted`, `rejected` (the provider's verification refused it, `401`, or could not run, `503`), `too_large` (`413`), `bad_body` (`400`), `error` (the database, `503`), `busy` (`503` with `Retry-After`: the instance's 2 hook slots taken, nothing read), `timeout` (`408`: no whole body within 10 s, nothing stored). On Cloud Run the log-based `ryft_connect_pushes` counts the same line (`connect push`). |
-| `ryft_connect_push_items_total` | counter | `provider`, `kind`, `outcome` | ingest | The hook's items (`kind` `sleep`, `hrv`, `deregistration`, `permissions`): `stored` (new inbox row), `updated` (changed payload, version not lower: back to pending), `duplicate` (same digest), `stale` (lower version), `unknown_user` (no live connection, a pending grant included), `no_consent` (consent withdrawn, or older than ingest's cutoff `CONNECT_MIN_POLICY_VERSION`, empty = the policy in force, D259; OPERATIONS → Direct connections → Moving the consent cutoff), `id_collision` (the record id is another account's row: nothing written, an adapter bug, also an ERROR line), `over_cap` (the account already has 500 pending rows), `bad_item`. Only `stored` and `updated` write a row. Every outcome answers `200`. |
-| `ryft_connect_inbox_processed_total` | counter | `provider`, `kind`, `outcome` | ingest | The consumer of `inbox.received` (`/push/inbox.received`): `processed` (applied), `no_consent` (as the hook's, D259), `no_connection`, `not_shared` (the current provider permissions exclude this kind, D451), `stale` (dropped, payload deleted), `failed` (a record that does not parse, or 20 attempts), `retry` (a transient error: `500`, Pub/Sub retries). One event can store its row and up to 24 more pending sleep and HRV rows of the account (25 records, 1,500 rows, one transaction, one `ingested` event for all their days): each applied row counts `processed` once, each unshared row counts `not_shared` once, and its own later event changes nothing. |
-| `ryft_connect_inbox_oldest_seconds` | gauge | `state` | ingest | Age of the oldest inbox row in `pending` and in `failed`, set by the tick step `connect inbox`. `failed` above 0 is the notice `connect inbox failed` (once a day). |
-| `ryft_connect_inbox_purged_total` | counter | `state` | ingest | Inbox rows the tick deleted: `processed` and `dropped` 30 days, `failed` 7 days after they left `pending`. |
+| `ryft_connect_pushes_total` | counter | `provider`, `kind`, `outcome` | ingest | For the dedicated receiver see **Garmin direct** above. Requests to the generic hook `POST /connect/{provider}/push` of a served provider (D257, design §7.2): `accepted`, `rejected` (the provider's verification refused it, `401`, or could not run, `503`), `too_large` (`413`), `bad_body` (`400`), `error` (the database, `503`), `busy` (`503` with `Retry-After`: the instance's 2 hook slots taken, nothing read), `timeout` (`408`: no whole body within 10 s, nothing stored). On Cloud Run the log-based `ryft_connect_pushes` counts the same line (`connect push`). |
+| `ryft_connect_push_items_total` | counter | `provider`, `kind`, `outcome` | ingest | The hook's items (`kind` `sleep`, `hrv`, `daily`, `activity`, `deregistration`, `permissions`): `stored` (new inbox row), `updated` (changed payload, version not lower: back to pending), `duplicate` (same digest), `stale` (lower version), `not_shared` (permission missing), `unknown_user` (no live connection, a pending grant included), `no_consent` (consent withdrawn, or older than ingest's cutoff `CONNECT_MIN_POLICY_VERSION`, empty = the policy in force, D259; OPERATIONS → Direct connections → Moving the consent cutoff), `id_collision` (the record id is another account's row: nothing written, an adapter bug, also an ERROR line), `over_cap` (the account already has 500 pending rows), `bad_item`. Only `stored` and `updated` write a row. For Garmin see **Garmin direct** above. |
+| `ryft_connect_inbox_processed_total` | counter | `provider`, `kind`, `outcome` | ingest | The consumer of `inbox.received` (`/push/inbox.received`): `processed` (applied), `held` (D452), `no_consent` (as the hook's, D259), `no_connection`, `not_shared` (the current provider permissions exclude this kind, D451), `stale` (dropped, payload deleted), `failed` (a record that does not parse, or 20 attempts), `retry` (a transient error: `500`, Pub/Sub retries). One event can store its row and up to 24 more pending sleep and HRV rows of the account (25 records, 1,500 rows, one transaction, one `ingested` event for all their days): each applied row counts `processed` once, each unshared row counts `not_shared` once, and its own later event changes nothing. |
+| `ryft_connect_inbox_oldest_seconds` | gauge | `state` | ingest | Age of the oldest inbox row in `pending`, `held` and `failed`, set by the tick step `connect inbox`. `failed` above 0 is the notice `connect inbox failed` (once a day). |
+| `ryft_connect_inbox_purged_total` | counter | `state` | ingest | Inbox rows the tick deleted: `processed` and `dropped` 30 days, `failed` 7 days after they left `pending`, `held` 14 days from receipt. |
 | `ryft_connect_connections` | gauge | `provider`, `status` | api | Connections by `status` (a closed set, design §10), set by the tick step `connect gauges`. `needs_reauth` is a user the app asks to reconnect. |
 | `ryft_connect_capacity_ratio` | gauge | `provider` | api | Counted links over `CONNECT_<PROVIDER>_USER_CAP` (design §6.1). 0.8 or more is the notice `connect capacity`. |
 | `ryft_connect_stale_connections` | gauge | `provider` | api | `connected` connections, connected over 36 hours ago, that stored nothing for 36 hours. Above 0 is the notice `connect no data`. |
@@ -580,7 +598,7 @@ test).
 
 | Message | Keys | When |
 | --- | --- | --- |
-| `connect push` | `provider`, `kind`, `outcome` (`accepted`, `rejected`, `too_large`, `bad_body`, `error`, `busy`, `timeout`), the item counts per outcome | ingest, one per hook request to a served provider: the log-based `ryft_connect_pushes` |
+| `connect push` | `provider`, `kind`, `outcome` (`accepted`, `rejected`, `too_large`, `bad_body`, `error`, `busy`, `timeout`), the item counts per outcome and Garmin refusal `reason` | ingest, one per hook request to a served provider: the log-based `ryft_connect_pushes` |
 | `connect record id collision` (ERROR) | `provider`, `kind` | ingest: an item's record id is another account's row (`id_collision`): an adapter bug; `ryft_errors` counts it |
 | `connect callback` | `provider`, `status`, `reason` (`ok`, `access_denied`, `missing_permission`, `state_unknown`, `state_expired`, `exchange_failed`, `no_account`, `no_consent`, `cap`, `provider_unknown`), `user_id` when the state resolved one | api, one per callback |
 | `connect capacity`, `connect no data`, `connect deregistration stuck` | counts and providers only, never an id | api's tick step `connect gauges`, at most once a day (06:00–06:14 UTC) while it holds: `ryft_notices`, policy 6 |

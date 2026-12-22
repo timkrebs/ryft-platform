@@ -372,24 +372,24 @@ var (
 var (
 	ConnectPushes = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_pushes_total",
-		Help: "Provider pushes to ingest's hook, by provider, kind (the records' kind when all items share one: sleep, hrv, deregistration, permissions; mixed; unknown; none for a push refused before its body was parsed) and outcome: " +
-			"accepted (200), rejected (401 or 503 from the provider's verification), too_large (413), bad_body (400), busy (503: the hook's in-flight cap, nothing read), timeout (408: the body did not arrive in time), error (503).",
+		Help: "Provider pushes to ingest's hook, by provider, kind (the records' kind when all items share one: sleep, hrv, daily, activity, deregistration, permissions; mixed; unknown; none for a push refused before its body was parsed) and outcome: " +
+			"accepted (200), rejected (404 for Garmin, 401 or 503 from the provider's verification), too_large (413), bad_body (400), busy (503: the hook's in-flight cap, nothing read), timeout (408: the body did not arrive in time), error (503).",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectPushItems = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_push_items_total",
-		Help: "Items of accepted pushes, by provider, kind (sleep, hrv, deregistration, permissions) and outcome: stored, updated, duplicate, stale, unknown_user, no_consent, id_collision, over_cap, bad_item.",
+		Help: "Items of accepted pushes, by provider, kind (sleep, hrv, daily, activity, deregistration, permissions) and outcome: stored, updated, duplicate, stale, unknown_user, no_consent, not_shared, id_collision, over_cap, bad_item.",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxProcessed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_inbox_processed_total",
-		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, no_consent, no_connection, not_shared, stale, failed, retry (a transient error: Pub/Sub delivers again).",
+		Help: "Inbox rows ingest's consumer handled, by provider, kind and outcome: processed, held, no_consent, no_connection, not_shared, stale, failed, retry (a transient error: Pub/Sub delivers again).",
 	}, []string{"provider", "kind", "outcome"})
 	ConnectInboxOldest = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "ryft_connect_inbox_oldest_seconds",
-		Help: "Age of the oldest inbox row by state (pending, failed); 0 when none. Set by ingest's tick.",
+		Help: "Age of the oldest inbox row by state (pending, held, failed); 0 when none. Set by ingest's tick.",
 	}, []string{"state"})
 	ConnectInboxPurged = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_inbox_purged_total",
-		Help: "Inbox rows deleted by ingest's tick, by state (processed and dropped after 30 days, failed after 7).",
+		Help: "Inbox rows deleted by ingest's tick, by state (processed and dropped after 30 days, failed after 7, held 14 days from receipt).",
 	}, []string{"state"})
 	ConnectConnections = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "ryft_connect_connections",

@@ -52,8 +52,10 @@ spec:
             - { name: APP_ATTEST_EXEMPT_USERS, value: "${APP_ATTEST_EXEMPT_USERS}" }
             - { name: APP_ATTEST_TOKEN_KEYS, valueFrom: { secretKeyRef: { name: app-attest-token-key, key: "1" } } }
             # Direct connections (D257, design §9): the providers whose pushes the hook takes, the same line of
-            # config.env as api's (check_cloudrun.py refuses a difference). A push secret comes in phase 2 only
-            # if the programme's verification needs one; the fake (CONNECT_FAKE*) is compose only.
+            # config.env as api's (check_cloudrun.py refuses a difference).
+            # D453 activation pins CONNECT_GARMIN_PUSH_SEGMENT to connect-garmin-push-segment version n,
+            # CONNECT_GARMIN_PUSH_CIDRS to connect-garmin-push-cidrs by number and, during rotation only,
+            # CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS to connect-garmin-push-segment version n-1.
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             # The consent cutoff (D259), ingest only: empty means the policy in force; a date not after
             # PRIVACY_POLICY_VERSION keeps older health-processing consents' pushes (config.env says when to move it).

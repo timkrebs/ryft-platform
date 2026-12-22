@@ -8,7 +8,7 @@ import (
 // env sets the variables of one case and clears the others this package reads.
 func connectEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
+	for _, k := range []string{"CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
@@ -175,5 +175,41 @@ func TestLoadConnectMinPolicyVersion(t *testing.T) {
 	connectEnv(t, map[string]string{"CONNECT_MIN_POLICY_VERSION": "garbage", "PRIVACY_POLICY_VERSION": "2026-10-26"})
 	if c, err := LoadConnect("api"); err != nil || c.MinPolicyVersion != "" {
 		t.Fatalf("api: %+v %v", c, err)
+	}
+}
+
+func TestGarminPushConfig(t *testing.T) {
+	const base = "CONNECT_GARMIN_PUSH_"
+	seg, prev := strings.Repeat("a", 48), strings.Repeat("b", 48)
+	const net = "192.0.2.0/24"
+	for i, tc := range []struct{ current, previous, cidrs, limit, bad string }{
+		{"", "", "", "", ""}, {seg, "", net, "", ""}, {seg, prev, net + ", 2001:db8::/32", "1", ""},
+		{seg, "", "", "", "CIDRS"}, {"", "", net, "", "SEGMENT"}, {"", prev, "", "", "SEGMENT"},
+		{seg, seg, net, "", "SEGMENT_PREVIOUS"}, {seg, prev + "a", net, "", "SEGMENT_PREVIOUS"},
+		{seg[1:], "", net, "", "SEGMENT"}, {strings.ToUpper(seg), "", net, "", "SEGMENT"}, {seg + " ", "", net, "", "SEGMENT"},
+		{seg, "", "::/0", "", "CIDRS"}, {seg, "", "0.0.0.0/0", "", "CIDRS"}, {seg, "", "bad", "", "CIDRS"},
+		{seg, "", net + ",", "", "CIDRS"}, {seg, "", strings.Repeat(net+",", 40) + net, "", "CIDRS"},
+		{seg, "", strings.Repeat(net+",", 39) + net, "4194304", ""},
+		{seg, "", net, "4194305", "MAX_BYTES"}, {seg, "", net, "0", "MAX_BYTES"}, {seg, "", net, "bad", "MAX_BYTES"},
+	} {
+		connectEnv(t, map[string]string{"CONNECT_PROVIDERS": "garmin", base + "SEGMENT": tc.current, base + "SEGMENT_PREVIOUS": tc.previous, base + "CIDRS": tc.cidrs, base + "MAX_BYTES": tc.limit})
+		c, err := LoadConnect("ingest")
+		if tc.bad != "" {
+			if err == nil || err.Error() != base+tc.bad {
+				t.Errorf("case %d: missing or unsafe error", i)
+			}
+			continue
+		}
+		want := int64(4 << 20)
+		if tc.limit == "1" {
+			want = 1
+		}
+		if err != nil || c.GarminPush.Segment != tc.current || c.GarminPush.Previous != tc.previous || c.GarminPush.MaxBytes != want {
+			t.Errorf("case %d: wrong config", i)
+		}
+	}
+	connectEnv(t, map[string]string{base + "SEGMENT": "bad"})
+	if _, err := LoadConnect("api"); err != nil {
+		t.Fatal("api read receiver config")
 	}
 }

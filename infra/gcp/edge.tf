@@ -22,6 +22,9 @@ locals {
 
   edge_name = "ryft-edge"
 
+  # End evaluation before preview WAF or the generic throttle can see the secret path (D453).
+  garmin_push = "request.headers['host'] == '${local.edge_hook.host}' && request.path.startsWith('/connect/garmin/')"
+
   # Cloud Armor's preconfigured WAF rules, one rule per set (v33-stable, sensitivity 1), so each is
   # enforced on its own: set => preview. Enforcing one is its line here set to false, in a PR of one
   # line, after 7 days of real traffic without a preview match at its priority (runbook step 16 ->
@@ -51,7 +54,7 @@ locals {
   # callback's query carries the OAuth state and the provider's code; the hook's body is a provider's
   # payload, verified before it is parsed. The callback checks its two parameters itself (hex state,
   # bounded code). The hook's skip is only ingest's host, POST and the exact push path (review P2-5):
-  # every other host, method or path under /connect/ is inspected. Any other spelling of either path
+  # the Garmin prefix has already been decided by rules 900–950 (D453). Any other spelling of either path
   # (a trailing /, an escape, upper case) or of the Host header is inspected as before, so this opens
   # no bypass. Cloud Armor allows 5 subexpressions per expression: the set's call, the callback's and
   # the hook's three are exactly 5, so a further condition here needs a rule of its own. Enforcing a
@@ -161,12 +164,40 @@ resource "google_compute_security_policy" "edge" {
 
   project     = var.project_id
   name        = local.edge_name
-  description = "api and ingest: WAF in preview, a rate rule per address, allow by default (infra/gcp, D242)"
+  description = "api and ingest: Garmin delivery allow-list, preview WAF, hook throttle, per-address rate rule, default allow (D242, D453)"
   type        = "CLOUD_ARMOR"
 
   advanced_options_config {
     json_parsing = "STANDARD"
     log_level    = "NORMAL"
+  }
+
+  # Only the number of rules is public. Addresses stay sensitive, including in the CEL expressions.
+  dynamic "rule" {
+    for_each = range(nonsensitive(length(var.garmin_push_cidrs)))
+    content {
+      description = "Garmin deliveries to ingest (D453)"
+      action      = "allow"
+      priority    = 900 + rule.value
+      preview     = false
+      match {
+        expr {
+          expression = "${local.garmin_push} && inIpRange(origin.ip, '${var.garmin_push_cidrs[rule.value]}')"
+        }
+      }
+    }
+  }
+
+  rule {
+    description = "Refuse every other address on the Garmin prefix (D453)"
+    action      = "deny(404)"
+    priority    = 950
+    preview     = false
+    match {
+      expr {
+        expression = local.garmin_push
+      }
+    }
   }
 
   dynamic "rule" {

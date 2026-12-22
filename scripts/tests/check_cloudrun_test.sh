@@ -62,6 +62,8 @@ fresh() {
   for r in "$GIDROW" "$GSECROW" '- { name: CONNECT_GARMIN_SCOPE,' "- { name: CONNECT_GARMIN_"{AUTHORIZE,TOKEN,USER_ID,PERMISSIONS,REGISTRATION}"_URL,"; do
     if grep -qF -- "$r" "$d/api.yaml"; then drop api.yaml "$r"; fi
   done
+  awk '!/^[[:space:]]*- \{ name: CONNECT_GARMIN_PUSH_/' "$d/ingest.yaml" > "$d/ingest.yaml.new"
+  mv "$d/ingest.yaml.new" "$d/ingest.yaml"
   # D450: start with no waitlist rows even after the owner's activation PR.
   awk '!/^[[:space:]]*- \{ name: WAITLIST_(MODE|TENANT_ID|CLIENT_ID|CLIENT_SECRET|SENDER_OBJECT_ID|TESTFLIGHT_URL),/' \
     "$d/api.yaml" > "$d/api.yaml.new"
@@ -744,6 +746,33 @@ bad "garmin at cap 0" "config.env: garmin in CONNECT_PROVIDERS with CONNECT_GARM
   "CLIENT_SECRET pinned"
 providers garmin; gsecret; gid; cap 500; gurls
 ok "garmin with its pin, id and cap"
+# D453: previous is present only while changing URLs. Both versions use one secret.
+pushpin() {
+  add "${4:-ingest.yaml}" 'name: CONNECT_PROVIDERS,' "- { name: CONNECT_GARMIN_PUSH_$1, valueFrom: { secretKeyRef: { name: connect-garmin-push-$2, key: \"$3\" } } }"
+}
+receiver() { providers garmin; gsecret; gid; cap 1; gurls; pushpin SEGMENT segment 3; pushpin CIDRS cidrs 1; }
+receiver
+ok "Garmin receiver, steady state"
+receiver; pushpin SEGMENT_PREVIOUS segment 2
+ok "Garmin receiver during rotation"
+for v in 3 4; do
+  receiver; pushpin SEGMENT_PREVIOUS segment "$v"
+  bad "invalid previous version" "SEGMENT_PREVIOUS must be lower"
+done
+receiver; pushpin SEGMENT_PREVIOUS cidrs 1
+bad "wrong previous secret" "SEGMENT_PREVIOUS reads secret"
+receiver; pushpin SEGMENT_PREVIOUS segment latest
+bad "previous at latest" "a version number, never latest"
+receiver; drop ingest.yaml 'name: CONNECT_GARMIN_PUSH_CIDRS,'
+bad "missing delivery ranges" "requires CONNECT_GARMIN_PUSH_CIDRS"
+pushpin CIDRS cidrs 1
+bad "ranges without segment" "requires CONNECT_GARMIN_PUSH_SEGMENT"
+pushpin SEGMENT segment 3; pushpin CIDRS cidrs 1
+bad "receiver without provider" "receiver requires garmin"
+pushpin SEGMENT segment 1 api.yaml
+bad "api reads segment" "api reads connect-garmin-push-segment"
+add ingest.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_PUSH_SEGMENT, value: "invalid" }'
+bad "plain segment" "CONNECT_GARMIN_PUSH_SEGMENT is not in"
 # P2-9: the templates' lists compare as config reads them (items stripped, empties dropped, sorted), so
 # a spaced fake is still the fake, spacing alone is no difference, and a spaced garmin is still garmin.
 edit api.yaml 'name: CONNECT_PROVIDERS,' '${CONNECT_PROVIDERS}' 'garmin, fake'

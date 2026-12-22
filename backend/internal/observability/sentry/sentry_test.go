@@ -874,3 +874,21 @@ func assertAbsent(t *testing.T, value any, private ...string) {
 		}
 	}
 }
+
+func TestGarminURLNeverSent(t *testing.T) {
+	m, _, tr := testMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/connect/garmin/{segment}/{summary}", func(w http.ResponseWriter, r *http.Request) {
+		httpx.MarkVerified(r)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	seg := strings.Repeat("a", 48)
+	r := httptest.NewRequest(http.MethodPost, "/connect/garmin/"+seg+"/hrv", strings.NewReader("private-body"))
+	testChain(m, httpx.RecordRoutes(mux)).ServeHTTP(httptest.NewRecorder(), r)
+	if len(tr.events) == 0 {
+		t.Fatal("missing error event")
+	}
+	for _, e := range tr.events {
+		assertAbsent(t, e, seg, "private-body")
+	}
+}

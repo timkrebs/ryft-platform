@@ -1,0 +1,351 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/metrics"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+var testSegment = strings.Repeat("a", 48)
+var oldSegment = strings.Repeat("b", 48)
+
+const testDelivery = `{"hrv":[{"userId":"synthetic-user","summaryId":"synthetic-record","nightlyAverage":987.65}]}`
+
+func garminMux(t *testing.T, rg *hookRig, served, enabled bool) http.Handler {
+	t.Helper()
+	var cfg config.Connect
+	if served {
+		cfg.Providers = []string{"garmin"}
+	}
+	var err error
+	rg.hook.reg, err = pushRegistry(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enabled {
+		rg.hook.garmin = config.GarminPush{Segment: testSegment, Previous: oldSegment, CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::1/128")}, MaxBytes: 512, CloudRun: true}
+	}
+	rg.hook.clients = httpx.NewClientKeys(2)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", httpx.NotFound)
+	if err := rg.hook.register(mux, nil); err != nil {
+		t.Fatal(err)
+	}
+	return httpx.Instrument(rg.hook.log, rg.hook.clients, httpx.RecordRoutes(mux))
+}
+
+func delivery(route, body string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/connect/garmin/"+testSegment+"/"+route, strings.NewReader(body))
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("X-Forwarded-For", "192.0.2.5, 198.51.100.1")
+	return r
+}
+
+func TestGarminDarkAndRotation(t *testing.T) {
+	for _, on := range [][2]bool{{false, false}, {false, true}, {true, false}, {true, true}} {
+		rg := newRig(t)
+		srv := garminMux(t, rg, on[0], on[1])
+		for _, seg := range []string{testSegment, oldSegment} {
+			r := delivery("hrv", testDelivery)
+			r.URL.Path = strings.Replace(r.URL.Path, testSegment, seg, 1)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if on[0] && on[1] {
+				if w.Code != 200 {
+					t.Error("valid segment refused")
+				}
+			} else if w.Code != 404 || strings.Contains(rg.log.String(), "connect push") {
+				t.Error("receiver registered while dark")
+			}
+			if strings.Contains(rg.log.String(), seg) {
+				t.Error("access path leaked")
+			}
+		}
+		if rg.flush != 0 || len(rg.st.applied)+len(rg.st.held) != 0 || rg.st.bumps != 0 || len(rg.events) != len(rg.st.stored) {
+			t.Error("processed inline")
+		}
+	}
+}
+
+func TestGarminRefusals(t *testing.T) {
+	for _, reason := range []string{"method", "scheme", "segment", "summary", "address", "too_large", "chunked", "bad_body", "unknown_user", "not_shared", "no_consent", "busy", "error", "accepted", "mixed"} {
+		t.Run(reason, func(t *testing.T) {
+			rg := newRig(t)
+			srv := garminMux(t, rg, true, true)
+			r := delivery("hrv", testDelivery)
+			switch reason {
+			case "method":
+				r.Method = http.MethodGet
+			case "scheme":
+				r.Header.Del("X-Forwarded-Proto")
+			case "segment":
+				r.URL.Path = strings.Replace(r.URL.Path, testSegment, testSegment+"0", 1)
+			case "summary":
+				r = delivery("not-a-route", testDelivery)
+			case "address":
+				r.Header.Set("X-Forwarded-For", "192.0.2.9, 2001:db8::2, 198.51.100.1")
+			case "too_large":
+				r.ContentLength = 513
+			case "chunked":
+				r = delivery("hrv", testDelivery+strings.Repeat(" ", 512))
+				r.ContentLength = -1
+			case "bad_body":
+				r = delivery("sleeps", testDelivery)
+			case "busy":
+				for range cap(rg.hook.slots) {
+					rg.hook.slots <- struct{}{}
+				}
+			case "error":
+				rg.st.storeErr = errors.New("synthetic-store-error")
+			case "unknown_user", "not_shared", "no_consent":
+				rg.st.outcomes = func([]store.HookItem) []store.HookOutcome { return []store.HookOutcome{store.HookOutcome(reason)} }
+			case "accepted":
+				r.Header.Set("X-Forwarded-For", "2001:db8::1, 198.51.100.1")
+			case "mixed":
+				r = delivery("hrv", strings.Replace(testDelivery, "[", `[{"kind":"activity"},{"userId":"unknown","summaryId":"another"},`, 1))
+				rg.st.outcomes = func([]store.HookItem) []store.HookOutcome {
+					return []store.HookOutcome{store.HookUnknownUser, store.HookDuplicate}
+				}
+			}
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			log := rg.log.String()
+			switch reason {
+			case "busy", "error":
+				if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+					t.Error("lost retry")
+				}
+			case "accepted", "mixed":
+				if w.Code != 200 || len(rg.st.stored) != 1 || rg.flush != 0 {
+					t.Error("not stored first")
+				}
+			default:
+				want := httptest.NewRecorder()
+				want.Header().Set(httpx.RequestIDHeader, w.Header().Get(httpx.RequestIDHeader))
+				httpx.NotFound(want, r)
+				if reason == "chunked" {
+					reason = "too_large"
+				}
+				if w.Code != 404 || w.Body.String() != want.Body.String() || !reflect.DeepEqual(w.Header(), want.Header()) || !strings.Contains(log, `"reason":"`+reason+`"`) {
+					t.Error("refusal differs or missing reason")
+				}
+			}
+			for _, s := range []string{testSegment, "192.0.2.", "synthetic-user", "synthetic-record", "987.65", "synthetic-store-error", "not-a-route"} {
+				if strings.Contains(log+w.Body.String(), s) {
+					t.Error("leak")
+				}
+			}
+		})
+	}
+}
+
+func TestGarminNoticesAndHold(t *testing.T) {
+	pool := testPool(t)
+	ctx := t.Context()
+	rg := newRig(t)
+	st := store.New(pool)
+	rg.hook.st = st
+	srv := garminMux(t, rg, true, true)
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
+ VALUES ($1,'garmin','synthetic-user','needs_reauth','{}','2026-12-08')`, user); err != nil {
+		t.Fatal(err)
+	}
+	send := func(route, item string, want int) model.InboxReceivedEvent {
+		t.Helper()
+		n := len(rg.events)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+item+`]}`))
+		if w.Code != want {
+			t.Fatalf("%s: %d", route, w.Code)
+		}
+		if want != 200 {
+			if len(rg.events) != n {
+				t.Fatal("refusal emitted")
+			}
+			return model.InboxReceivedEvent{}
+		}
+		if len(rg.events) != n+1 {
+			t.Fatal("event count")
+		}
+		e, err := events.DecodeInboxReceived(rg.events[n].Key, rg.events[n].Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := rg.hook.consume(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return e
+	}
+	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"steps":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
+	send("dailies", data, 404)
+	send("permissions", `{"userId":"synthetic-user","permissions":["HEALTH_EXPORT"]}`, 200)
+	e := send("dailies", data, 200)
+	if row, err := st.InboxRow(ctx, e.InboxID); err != nil || row.State != "held" || len(row.Payload) == 0 || strings.Count(rg.log.String(), "unexpected") != 1 || strings.Contains(rg.log.String(), "private-value") {
+		t.Fatal("hold or unknown field log")
+	}
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	send("deregistrations", `{"userId":"synthetic-user"}`, 200)
+	if _, err := st.InboxRow(ctx, e.InboxID); !errors.Is(err, store.ErrNotFound) {
+		t.Error("held row survived deregistration")
+	}
+	send("dailies", data, 404)
+}
+
+func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
+	for _, kind := range []string{"sleep", "daily", "activity", "hrv"} {
+		t.Run(kind, func(t *testing.T) {
+			rg := newRig(t)
+			garminMux(t, rg, true, true)
+			rg.st.user = consented()
+			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rg.hook.now = func() time.Time { return time.Unix(1700000000, 0).Add(12 * time.Hour) }
+			row := store.InboxItem{ID: 1, UserID: uuid.New(), Revision: 1, Provider: "garmin", Kind: kind, State: "pending", Payload: raw}
+			if err := rg.consume(row); err != nil {
+				t.Fatal(err)
+			}
+			row.State = "held"
+			if err := rg.consume(row); err != nil {
+				t.Fatal(err)
+			}
+			if len(rg.st.held) != 1 || len(rg.st.applied)+len(rg.events)+rg.flush+len(rg.st.finished) != 0 || rg.st.bumps != 1 {
+				t.Fatal("data escaped hold or delivery repeated")
+			}
+			rec := rg.st.held[0]
+			if rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
+				t.Error("wrong hold checks")
+			}
+			row.State = "pending"
+			rg.st.user = model.User{}
+			if err := rg.consume(row); err != nil || len(rg.st.held) != 1 || len(rg.st.finished) != 1 || rg.st.finished[0] != "dropped/no_consent" {
+				t.Fatal("held after withdrawal")
+			}
+		})
+	}
+}
+
+func TestGarminHeldGaugeOnly(t *testing.T) {
+	rg := newRig(t)
+	rg.st.ages = store.InboxAges{Held: 7200}
+	if err := rg.hook.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if testutil.ToFloat64(metrics.ConnectInboxOldest.WithLabelValues("held")) != 7200 || testutil.ToFloat64(metrics.ConnectInboxOldest.WithLabelValues("pending")) != 0 || strings.Contains(rg.log.String(), "connect inbox failed") {
+		t.Fatal("held affected pending or failed")
+	}
+}
+
+func TestGarminSegmentRemoval(t *testing.T) {
+	if !matchesSegment(testSegment, testSegment, "") || matchesSegment(oldSegment, testSegment, "") || matchesSegment("", testSegment, "") || matchesSegment(oldSegment[1:], testSegment, oldSegment) {
+		t.Error("retired or missing segment matched")
+	}
+}
+
+// Config is a leaf package. Pin its default to the adapter's common ceiling here.
+func TestGarminReceiverDefaultLimit(t *testing.T) {
+	for _, k := range []string{"CONNECT_PROVIDERS", "CONNECT_FAKE", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION",
+		"CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES"} {
+		t.Setenv(k, "")
+	}
+	cfg, err := config.LoadConnect("ingest")
+	if err != nil || cfg.GarminPush.MaxBytes != connect.MaxPushBytes {
+		t.Error("receiver default differs from the common push limit")
+	}
+}
+
+// No other store method or adapter method is available. The payload has a valid header
+// but no mappable night. Even a flush after the response would fail this test.
+type inboxOnly struct {
+	connectStore
+	calls int
+}
+
+func (s *inboxOnly) StoreInbox(_ context.Context, provider, _ string, items []store.HookItem, _ func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
+	s.calls++
+	if provider != "garmin" || len(items) != 1 || items[0].Kind != "hrv" || items[0].Covers == nil {
+		return nil, errors.New("invalid split")
+	}
+	return []store.HookOutcome{store.HookStored}, nil
+}
+
+type noAdapterCalls struct{ connect.PushSide }
+
+func TestGarminStoreFirst(t *testing.T) {
+	rg := newRig(t)
+	garminMux(t, rg, true, true)
+	only := &inboxOnly{}
+	rg.hook.st = only
+	rg.hook.flush = nil
+	mux := http.NewServeMux()
+	mux.HandleFunc("/connect/garmin/{segment}/{summary}", rg.hook.garminReceiver(noAdapterCalls{}))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, delivery("hrv", testDelivery))
+	if w.Code != http.StatusOK || only.calls != 1 {
+		t.Error("expected split and one store")
+	}
+}
+
+func TestGarminNoticesThroughReceiver(t *testing.T) {
+	for route, body := range map[string]string{
+		"permissions":     `{"permissions":[{"userId":"synthetic-user","permissions":[]}]}`,
+		"deregistrations": `{"deregistrations":[{"userId":"synthetic-user"}]}`,
+	} {
+		rg := newRig(t)
+		srv := garminMux(t, rg, true, true)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, delivery(route, body))
+		if w.Code != 200 || len(rg.st.stored) != 1 || len(rg.st.stored[0]) != 1 || len(rg.events) != 1 || rg.flush != 0 {
+			t.Fatal("notice admission")
+		}
+		it := rg.st.stored[0][0]
+		ev, err := events.DecodeInboxReceived(rg.events[0].Key, rg.events[0].Body)
+		if err != nil || ev.Provider != "garmin" || ev.Kind != it.Kind {
+			t.Fatal("wrong notice event")
+		}
+		rg.st.row = store.InboxItem{Provider: "garmin", UserID: ev.UserID, Kind: it.Kind, State: "pending", Payload: it.Payload, Revision: 1, ID: 1}
+		if err := rg.hook.consume(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		rg.st.row.State = "processed"
+		if err := rg.hook.consume(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		if route == "permissions" && (len(rg.st.permCalls) != 1 || !rg.st.permCalls[0]) || route == "deregistrations" && rg.st.deregCalls != 1 || len(rg.st.held) > 0 {
+			t.Error("notice missed existing consumer")
+		}
+	}
+}

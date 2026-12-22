@@ -150,6 +150,11 @@ RING_SERVICES = ("api", "ingest")
 # CONNECT_GARMIN_CLIENT_SECRET (D257), phase 2: pinned once connect-garmin-client-secret has a version (a pin
 # to a missing version keeps the revision from starting), required while garmin is served (check_connect).
 GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garmin-client-secret"
+PUSH_SEGMENT = "CONNECT_GARMIN_PUSH_SEGMENT"
+PUSH_PREVIOUS = PUSH_SEGMENT + "_PREVIOUS"
+PUSH_CIDRS = "CONNECT_GARMIN_PUSH_CIDRS"
+PUSH_SECRETS = {PUSH_SEGMENT: "connect-garmin-push-segment", PUSH_PREVIOUS: "connect-garmin-push-segment",
+                PUSH_CIDRS: "connect-garmin-push-cidrs"}
 APPSTORE_KEY_ENV, APPSTORE_SECRET = "APPSTORE_KEY_P8", "appstore-key-p8"
 APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
 WAITLIST_SECRETS = {"WAITLIST_TENANT_ID": "waitlist-tenant-id", "WAITLIST_CLIENT_ID": "waitlist-client-id",
@@ -160,7 +165,7 @@ WAITLIST_MODE, WAITLIST_URL = "WAITLIST_MODE", "WAITLIST_TESTFLIGHT_URL"
 TESTFLIGHT = re.compile(r"https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}")
 OPTIONAL_SECRET_ENV = {"api": {**WAITLIST_SECRETS, "POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
                                GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
-                       "ingest": {RING_ENV: RING}}
+                       "ingest": {RING_ENV: RING, **PUSH_SECRETS}}
 # D388: only the serving services can read the dedicated server DSN.
 SENTRY_ENV, SENTRY_SECRET = "SENTRY_DSN", "sentry-dsn-server"
 for service in SERVICES:
@@ -182,6 +187,7 @@ ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-passw
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
              "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
              ANTHROPIC_SECRET: {"api"}, SENTRY_SECRET: set(SERVICES),
+             **{secret: {"ingest"} for secret in PUSH_SECRETS.values()},
              **{secret: {"api"} for secret in WAITLIST_SECRETS.values()}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
@@ -321,6 +327,22 @@ def check_connect(cfg, pins):
         if ids is not None and "fake" in ids:
             fail(f"{s}.yaml", "CONNECT_PROVIDERS names fake: the fake provider is compose only (CONNECT_FAKE=on, which "
                  "the services refuse on Cloud Run, D257)")
+    receiver = pins.get("ingest", {})
+    if PUSH_SEGMENT not in receiver:
+        print("Garmin receiver is dark")
+        if PUSH_PREVIOUS in receiver or PUSH_CIDRS in receiver:
+            fail("ingest.yaml", "Garmin receiver requires CONNECT_GARMIN_PUSH_SEGMENT")
+    else:
+        if "garmin" not in (served.get("ingest") or ()):
+            fail("ingest.yaml", "Garmin receiver requires garmin in CONNECT_PROVIDERS")
+        if PUSH_CIDRS not in receiver:
+            fail("ingest.yaml", "Garmin receiver requires CONNECT_GARMIN_PUSH_CIDRS")
+        # PREVIOUS is absent in steady state. check_env validates each secret name and pin.
+        if PUSH_PREVIOUS in receiver:
+            old, current = receiver[PUSH_PREVIOUS][1], receiver[PUSH_SEGMENT][1]
+            if all(isinstance(v, str) and VERSION.fullmatch(v) for v in (old, current)):
+                if (len(old), old) >= (len(current), current):
+                    fail("ingest.yaml", f"{PUSH_PREVIOUS} must be lower than {PUSH_SEGMENT}")
     if "api" not in plains:
         return
     api = plains["api"]

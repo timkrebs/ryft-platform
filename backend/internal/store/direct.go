@@ -65,6 +65,7 @@ type DirectOutcome string
 
 // The outcomes of ApplyDirect and its siblings.
 const (
+	DirectHeld         DirectOutcome = "held"
 	DirectApplied      DirectOutcome = "processed"
 	DirectNotPending   DirectOutcome = "not_pending"   // already handled: a repeat of the event (D100)
 	DirectNoConnection DirectOutcome = "no_connection" // the link ended meanwhile: the row is dropped
@@ -115,6 +116,26 @@ type DirectResult struct {
 	Also []int64
 	// NotShared are the other inbox rows dropped for lack of permission.
 	NotShared []int64
+}
+
+// HoldDirect uses the apply lock and grant checks but never writes data, queues days or emits ingested.
+// RFT-110 replaces the hold with application. The locked revision keeps its original receipt time.
+func (s *Store) HoldDirect(ctx context.Context, r DirectRecord) (DirectOutcome, error) {
+	var out DirectOutcome
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
+			return err
+		}
+		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Covers)
+		if err != nil || o != "" {
+			out = o
+			return err
+		}
+		out = DirectHeld
+		_, err = tx.Exec(ctx, `UPDATE provider_inbox SET state='held',processed_at=now() WHERE id=$1`, r.InboxID)
+		return err
+	})
+	return out, err
 }
 
 // ApplyDirect stores one record in one transaction under the user's apply lock: the record's earlier rows go (the
@@ -307,7 +328,7 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 	var rev int
 	var consented bool
 	err := tx.QueryRow(ctx, `SELECT p.state, p.revision,
-		(p.kind='deregistration' OR (COALESCE((SELECT policy_version >= $4 AND policy_version = ANY($5::text[]) FROM consents
+		($7::boolean OR (COALESCE((SELECT policy_version >= $4 AND policy_version = ANY($5::text[]) FROM consents
 			WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
 			ORDER BY granted_at DESC, id DESC LIMIT 1), false)
 		AND CASE WHEN p.consent_id IS NOT NULL
@@ -319,7 +340,7 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 				AND policy_version >= $4 AND policy_version = ANY($5::text[]) AND granted_at <= p.received_at)
 			END))
 		FROM provider_inbox p
-		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, model.DirectConnectionPolicyVersions(), kind).Scan(&state, &rev, &consented)
+		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, model.DirectConnectionPolicyVersions(), kind, connect.LinkNotice(provider, kind)).Scan(&state, &rev, &consented)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
 		return DirectNotPending, nil
 	}

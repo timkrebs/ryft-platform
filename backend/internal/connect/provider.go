@@ -26,19 +26,27 @@ const (
 
 // The kinds of an inbox item. Closed; others are counted bad_item.
 const (
+	KindDaily          = "daily"
+	KindActivity       = "activity"
 	KindSleep          = "sleep"
 	KindHRV            = "hrv"
 	KindDeregistration = "deregistration"
 	KindPermissions    = "permissions"
 )
 
-// KnownKind says whether kind is one of the four.
+// KnownKind says whether kind is a supported inbox kind.
 func KnownKind(kind string) bool {
 	switch kind {
-	case KindSleep, KindHRV, KindDeregistration, KindPermissions:
+	case KindSleep, KindHRV, KindDaily, KindActivity, KindDeregistration, KindPermissions:
 		return true
 	}
 	return false
+}
+
+// LinkNotice identifies link maintenance that must reach an active account even after
+// withdrawal. Garmin permission changes contain no health records (D452).
+func LinkNotice(provider, kind string) bool {
+	return kind == KindDeregistration || provider == "garmin" && kind == KindPermissions
 }
 
 // The errors an adapter may return. Anything else is transient.
@@ -82,7 +90,7 @@ type OAuth interface {
 
 // PushItem is one record of a verified push body, cut out by SplitPush.
 type PushItem struct {
-	Kind           string // closed: KindSleep, KindHRV, KindDeregistration, KindPermissions
+	Kind           string // closed: KindSleep, KindHRV, KindDaily, KindActivity, KindDeregistration, KindPermissions
 	RecordID       string // unique within (provider, kind) across users: an adapter whose ids are per user prefixes them
 	ProviderUserID string
 	Version        int64           // the provider's ordering token for the record; 0 when it has none
@@ -91,10 +99,13 @@ type PushItem struct {
 
 // Records is what one stored item means for RYFT.
 type Records struct {
-	Sleep       []model.SleepSegment // stages mapped onto the six HealthKit ones: the provider's "light" is core
-	Samples     []model.Sample       // hrv_rmssd (ms), later others
-	NightState  string               // model.RecordProvisional, model.RecordFinal, or "" (no night)
-	Permissions []string             // KindPermissions: what the user holds now
+	Sleep         []model.SleepSegment // stages mapped onto the six HealthKit ones: the provider's "light" is core
+	Samples       []model.Sample
+	Workouts      []model.Workout
+	UnknownFields int
+	UnknownNames  []string // up to 20 field names, never values
+	NightState    string   // model.RecordProvisional, model.RecordFinal, or "" (no night)
+	Permissions   []string // KindPermissions: what the user holds now
 }
 
 // OwnRoutes marks providers whose deliveries bypass the generic signed hook.

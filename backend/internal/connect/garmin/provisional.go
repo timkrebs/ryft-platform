@@ -56,6 +56,12 @@ func (*Provider) Covers(kind string, permissions []string) bool {
 	if kind == connect.KindPermissions || kind == connect.KindDeregistration {
 		return true
 	}
+	switch kind {
+	case connect.KindDaily:
+		kind = model.KindSteps
+	case connect.KindActivity:
+		kind = model.KindWorkout
+	}
 	need, ok := permissionFor[kind]
 	return ok && slices.Contains(permissions, need)
 }
@@ -126,3 +132,48 @@ func registrationResult(status int) error {
 	}
 	return errors.New("garmin: deregistration failed")
 }
+
+// Envelope keys and item header, provisional until the owner's recorded shapes (D454).
+// The route names are ours. Only these wire names change when recording confirms a different shape.
+var envelopes = map[string]string{
+	connect.KindSleep: "sleeps", connect.KindHRV: "hrv", connect.KindDaily: "dailies", connect.KindActivity: "activities",
+	connect.KindPermissions: "permissions", connect.KindDeregistration: "deregistrations",
+}
+
+type header struct {
+	identityAnswer
+	Summary string `json:"summaryId"`
+	Changed int64  `json:"changeTimeInSeconds"`
+	Kind    string `json:"kind"` // optional discriminator, in inbox vocabulary
+}
+
+// Shared time fields, provisional until the owner's recorded shapes (D454).
+const (
+	startKey    = "startTimeInSeconds"
+	durationKey = "durationInSeconds"
+)
+
+// Sleep fields and stages, provisional until the owner's recorded shapes (D454).
+var stages = map[string]string{"IN_BED": model.SleepInBed, "ASLEEP": model.SleepAsleep, "LIGHT": model.SleepCore, "DEEP": model.SleepDeep, "REM": model.SleepREM, "AWAKE": model.SleepAwake}
+
+const (
+	segmentsKey = "segments"
+	stageKey    = "stage"
+	stateKey    = "nightState"
+)
+
+// HRV fields, provisional until the owner's recorded shapes (D454).
+const (
+	averageKey = "nightlyAverage"
+	highestKey = "highestFiveMinuteAverage"
+	valuesKey  = "values"
+)
+
+// Daily fields, provisional until the owner's recorded shapes (D454).
+var dailyFields = []struct{ name, typ, unit string }{
+	{"restingHeartRate", model.SampleRestingHR, "bpm"},
+	{"steps", model.SampleSteps, "count"},
+}
+
+// Activity field, provisional until the owner's recorded shapes (D454).
+const activityKey = "activityType"

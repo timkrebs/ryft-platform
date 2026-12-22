@@ -34,6 +34,10 @@ locals {
     # api alone exchanges and refreshes the tokens. An empty container in phase 1; the user adds the
     # version in phase 2 (after the programme's approval), and deploy/run/api.yaml pins it only then.
     "connect-garmin-client-secret" = ["ryft-api"]
+    # D453: ingest's path segment (two version pins during rotation) and network list.
+    # Empty containers. The owner adds versions and mirrors the ranges in garmin_push_cidrs.
+    "connect-garmin-push-segment" = ["ryft-ingest"]
+    "connect-garmin-push-cidrs"   = ["ryft-ingest"]
     # The dedicated Sentry EU server client key (D388), read as SENTRY_DSN by the four Go services.
     # Container only. The owner adds a version before enabling the Cloud Run pin.
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]

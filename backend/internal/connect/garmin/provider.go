@@ -197,18 +197,3 @@ func (*Provider) MaxPushBytes() int64 { return connect.MaxPushBytes }
 
 // VerifyPush refuses generic pushes.
 func (*Provider) VerifyPush(http.Header, []byte, time.Time) error { return connect.ErrUnverified }
-
-// SplitPush refuses generic pushes.
-func (*Provider) SplitPush([]byte) ([]connect.PushItem, error) { return nil, connect.ErrBadPush }
-
-// ParseRecord handles only registration and permission notices.
-func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records, error) {
-	switch kind {
-	case connect.KindDeregistration:
-		return connect.Records{}, nil
-	case connect.KindPermissions:
-		a, err := readPermissions(raw)
-		return connect.Records{Permissions: a.Permissions}, err
-	}
-	return connect.Records{}, connect.ErrBadRecord
-}

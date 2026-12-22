@@ -34,6 +34,7 @@ override_resource {
 }
 
 variables {
+  garmin_push_cidrs          = ["192.0.2.0/24", "2001:db8::/32"]
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
@@ -76,8 +77,9 @@ run "secret_accessors_exactly" {
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
       "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
       "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
+      "connect-garmin-push-segment", "connect-garmin-push-cidrs",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) and plus-sandbox-cutover (D418); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) plus-sandbox-cutover (D418) and the two Garmin delivery secrets (D453); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -118,6 +120,13 @@ run "secret_accessors_exactly" {
   assert {
     condition     = google_secret_manager_secret_iam_binding.accessor["apns-key-p8"].members == toset(["serviceAccount:ryft-notify@ryftlab-prod.iam.gserviceaccount.com"])
     error_message = "the APNs key: notify only"
+  }
+
+  assert {
+    condition = alltrue([for k in ["connect-garmin-push-segment", "connect-garmin-push-cidrs"] :
+      google_secret_manager_secret_iam_binding.accessor[k].members == toset(["serviceAccount:ryft-ingest@ryftlab-prod.iam.gserviceaccount.com"])
+    ])
+    error_message = "Ingest alone reads the Garmin delivery secrets."
   }
 
   # App Attest's token ring (D245, D247): api signs and verifies, ingest verifies. Nobody else, migrate

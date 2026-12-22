@@ -5777,6 +5777,68 @@ print user ids; keep the results off shared screens. Never select `payload` (hea
 L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
 ```
 
+### Garmin direct
+
+The receiver ships dark (D452–D454). Keep the generic hook closed. Only the owner enters delivery
+URLs, provisions secret versions and changes the HCP workspace. **Put the summary types on hold in
+Garmin's tools before any deploy or change that takes ingest down. Release them after ingest is
+healthy and the delivery checks pass.** Holds and retries last up to seven days. A failed delivery
+retries hourly. The receiver must commit and answer 200 within 30 seconds.
+
+**Report a breach or weakness that threatens Garmin's systems or data to Garmin within 24 hours.**
+**Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
+to Garmin in step with Section 6 of the privacy policy.
+
+1. In HCP set the sensitive Terraform list `garmin_push_cidrs` to the owner's current delivery
+   networks (1–40 IPv4 or IPv6 prefixes, no catch-all). Keep them out of source, terminal output
+   and tickets. Use only the targeted plan below. A full plan includes an unrelated nutrition job
+   destruction. The owner checks that only the two containers, their ingest bindings, the policy
+   and the logging sink change. Stop on any destruction. Use the same targets for the owner apply.
+
+   ```bash
+   targets=(
+     '-target=google_secret_manager_secret.this["connect-garmin-push-segment"]'
+     '-target=google_secret_manager_secret.this["connect-garmin-push-cidrs"]'
+     '-target=google_secret_manager_secret_iam_binding.accessor["connect-garmin-push-segment"]'
+     '-target=google_secret_manager_secret_iam_binding.accessor["connect-garmin-push-cidrs"]'
+     '-target=google_compute_security_policy.edge[0]'
+     '-target=google_logging_project_sink.ryft_logs'
+   )
+   terraform -chdir=infra/gcp plan "${targets[@]}"
+   terraform -chdir=infra/gcp apply "${targets[@]}"
+   ```
+
+2. Generate 24 random bytes as 48 lowercase hex characters in the owner's password manager. Add
+   the value without a newline to `connect-garmin-push-segment` and the same networks as a comma
+   list to `connect-garmin-push-cidrs` (GCP step 5's hidden prompt). Only `ryft-ingest` reads them.
+   On range changes update both HCP and the pinned secret. Add new ranges in both places before
+   removing retired ones. Verify the sink exclusion and policy before any URL is entered.
+3. In the activation PR serve `garmin` with D451's api settings and pin `CONNECT_GARMIN_PUSH_SEGMENT`
+   and `CONNECT_GARMIN_PUSH_CIDRS` in ingest.yaml to those numbered versions. Check `make cloudrun-check`
+   and let the merge to main run deploy.yml. Enter only these URLs in Garmin's tools, substituting
+   the private segment there. Leave other types disabled.
+
+   | Delivery | URL |
+   | --- | --- |
+   | Sleep | `https://ingest.ryftlab.de/connect/garmin/<segment>/sleeps` |
+   | HRV | `https://ingest.ryftlab.de/connect/garmin/<segment>/hrv` |
+   | Daily | `https://ingest.ryftlab.de/connect/garmin/<segment>/dailies` |
+   | Activity | `https://ingest.ryftlab.de/connect/garmin/<segment>/activities` |
+   | Deregistration | `https://ingest.ryftlab.de/connect/garmin/<segment>/deregistrations` |
+   | Permissions | `https://ingest.ryftlab.de/connect/garmin/<segment>/permissions` |
+
+4. To change the segment, add a fresh version, pin it as `CONNECT_GARMIN_PUSH_SEGMENT` and pin
+   the previous version of the same secret as `CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS`. After rollout,
+   change all six URLs, verify successful deliveries, then remove PREVIOUS by PR and retire the old
+   version. Never paste a full URL into logs or a support request.
+5. Connect the owner's own account, wait for a night and an activity, then allow one tick for
+   processing. Check accepted deliveries and the held gauge. Data stays outside scoring until
+   RFT-110. From `backend/` with a read-only `DATABASE_URL` supplied privately, run
+   `go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState,activityType`.
+   The tool replaces numbered fixtures of each kind in `internal/connect/garmin/testdata/shapes/`
+   from held, pending or failed items. Review keys, types and enumeration choices, then commit
+   only the reviewed synthetic files. Raw deliveries never enter git, logs or local files.
+
 ### The monitoring part of the apply (PR 2)
 
 The PR's `infra/gcp` plan is the user's (never applied by an agent). Its monitoring lines, with
@@ -5982,9 +6044,10 @@ the direct connector's pinned secrets and provider-specific procedure below.
 Each ingest instance takes at most **2** pushes at once (`maxHookInflight` in
 `backend/cmd/ingest/connect.go`). The rest of the instance's 4 requests (`containerConcurrency` in
 `deploy/run/ingest.yaml`) stay free for `/v1/sync`. A third push is answered `503` with `Retry-After:
-5` before its body is read: outcome `busy`, nothing stored, and the provider sends it again. A body that
-has not arrived within 10 s (`hookReadTimeout`) is answered `408`: outcome `timeout`, nothing stored.
-Both show on **RYFT · Connections**, on the tile "Hook requests per hour". `busy` is a 5xx, so a burst
+5` before its body is read. The outcome is `busy` and the provider retries. If the body misses the
+10 s deadline (`hookReadTimeout`), the generic hook answers `408` (`timeout`). Garmin direct answers
+`404` (`rejected`, reason `bad_body`). Neither stores the incomplete delivery.
+Check **RYFT · Connections** on the tile "Hook requests per hour". `busy` is a 5xx, so a burst
 of it can open policy 2 on ingest.
 
 A few `busy` in a burst are normal: the provider retries. **A sustained `busy`** (every hour, or with
@@ -6012,7 +6075,7 @@ count(*) FROM provider_inbox GROUP BY 1`). Fix that first. The cap is a code con
 Raising it, or raising `containerConcurrency` with it, is a change to backend and `ingest.yaml` in one
 PR. Every hook slot is taken from `/v1/sync`, which has the SyncSlow budget on the overview (10 s).
 
-A sustained **`timeout`** means a sender trickles its body. From the real provider, that is its
+A sustained **`timeout`** on the generic hook means a sender trickles its body. From the real provider, that is its
 network or bodies near `too_large`. From elsewhere, it is a slow sender holding slots, and the edge's
 hook throttle (priority 1900) applies once the edge is built. Each one is answered `408`, nothing is
 stored, and the provider sends it again (phase 2: check that its retry policy covers `408`).
@@ -6021,10 +6084,8 @@ stored, and the provider sends it again (phase 2: check that its retry policy co
 
 The client secret is api's (`CONNECT_GARMIN_CLIENT_SECRET`, secret `connect-garmin-client-secret`,
 accessor `ryft-api` only), pinned by version in `deploy/run/api.yaml` from phase 2 on; it is used for
-the exchange, refreshes and deregistrations. A push-verification secret exists only if phase 2's
-programme needs one (`connect-garmin-push-secret`, ingest's, pinned in `deploy/run/ingest.yaml`);
-when it rotates at the provider and not here, every push is `rejected` (`401`), which the tile shows at
-once. **Phase 2, from the programme docs:** whether the provider keeps the old secret valid until you
+the exchange, refreshes and deregistrations. For the unsigned delivery path and networks see **Garmin direct** above.
+**Phase 2, from the programme docs:** whether the provider keeps the old secret valid until you
 revoke it (then the order below), and whether a wrong client secret is refused as an invalid grant
 (then every refresh it touches would set `needs_reauth`: rotate in one go, and check step 4 at once).
 
@@ -6033,7 +6094,7 @@ revoke it (then the order below), and whether a wrong client secret is refused a
 
    ```bash
    put() { read -rs "?Value for $1: " V; echo; printf '%s' "$V" | gcloud secrets versions add "$1" --project=ryftlab-prod --data-file=-; unset V; }
-   put connect-garmin-client-secret          # Created version [N+1]   (the push secret: put connect-garmin-push-secret)
+   put connect-garmin-client-secret          # Created version [N+1]
    pbcopy < /dev/null
    ```
 
@@ -6041,7 +6102,7 @@ revoke it (then the order below), and whether a wrong client secret is refused a
 
    ```bash
    git fetch origin && git switch -c chore/rotate-connect-garmin-client-secret origin/main
-   git grep -n 'name: connect-garmin-client-secret,' -- deploy/run/   # api.yaml only (the push secret: ingest.yaml only); its key "N" to "N+1" by hand
+   git grep -n 'name: connect-garmin-client-secret,' -- deploy/run/   # api.yaml only; its key "N" to "N+1" by hand
    make cloudrun-check
    bash scripts/tests/check_cloudrun_test.sh
    git commit -am "deploy: connect-garmin-client-secret at version <N+1>"
@@ -6049,9 +6110,8 @@ revoke it (then the order below), and whether a wrong client secret is refused a
    ```
 
 3. Its merge's deploy rolls api (or ingest) onto N+1. Then revoke the old secret at the provider.
-4. Check: no `tick: step failed` for `connect refresh` or `connect deregister` in the next tick (the
-   query in **A provider outage**), and a connect with your own test account (start, confirm) gives
-   `connect callback` `status` `ok`. For the push secret: the hook's tile shows `accepted` again.
+4. Check the next tick for failures in `connect refresh` or `connect deregister` (the query in
+   **A provider outage**). Connect your own test account and verify `connect callback` has `status` `ok`.
 5. After a day, disable N: `gcloud secrets versions disable <N> --secret=connect-garmin-client-secret --project=ryftlab-prod`.
 
 **Stop if** `git grep` shows a pin you didn't move, or `make cloudrun-check` fails. Never rotate
