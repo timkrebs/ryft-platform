@@ -579,7 +579,7 @@ func TestConfirmKeepsNewerNoticeOfSameAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true); err != nil || got != DirectApplied {
+	if got, err := st.ApplyPermissions(ctx, id, row.Revision, u, testProvider, policy, nil, true, nil); err != nil || got != DirectApplied {
 		t.Fatalf("notice got %s, %v", got, err)
 	}
 	if _, err := confirm(st, u, ticket, 100); err != nil {
