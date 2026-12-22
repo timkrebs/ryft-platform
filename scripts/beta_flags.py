@@ -13,7 +13,7 @@ from typing import NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-# D433, beta scope of 2026-12-10; training import and hydration joined it with privacy 2026-12-22.
+# D433, beta scope of 2026-12-10; training import and hydration joined it with privacy 2026-12-23.
 # This order is also the PUT order.
 SCOPE = {
     "today.strain_target": "on",
@@ -54,8 +54,8 @@ FLAGS = "/v1/admin/flags"
 # The first beta privacy text that names the data behind each "policy" flag.
 POLICY_FOR = {
     "recovery.checkin": "2026-12-17",
-    "hydration.enabled": "2026-12-22",
-    "train.import": "2026-12-22",
+    "hydration.enabled": "2026-12-23",
+    "train.import": "2026-12-23",
 }
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 

@@ -85,11 +85,36 @@ func (k *ClientKeys) of(a netip.Addr) string {
 	return string(m.Sum(nil)[:clientKeySize])
 }
 
+// InRanges checks the trusted hop at full precision. Only limiter keys group IPv6 clients by /64.
+// A missing or malformed chain never passes a network allow-list.
+func (k *ClientKeys) InRanges(r *http.Request, ranges []netip.Prefix) bool {
+	if k == nil {
+		return false
+	}
+	a, _, ok := k.client(r.Header.Values("X-Forwarded-For"))
+	if ok {
+		for _, prefix := range ranges {
+			if prefix.Contains(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pick is the client's entry of the X-Forwarded-For lines, normalized, with its position counted from the
 // right over every non-empty entry, Google's included (1: the rightmost); false for the fallback. An entry
 // that does not parse ends the walk: right of the client's entry only our own proxies write, so garbage
 // there means the header is not what we think it is.
 func (k *ClientKeys) pick(lines []string) (netip.Addr, int, bool) {
+	a, pos, ok := k.client(lines)
+	if !ok {
+		return a, pos, false
+	}
+	return normalizeAddr(a), pos, true
+}
+
+func (k *ClientKeys) client(lines []string) (netip.Addr, int, bool) {
 	pos, counted := 0, 0
 	for e := range forwardedFromRight(lines) {
 		pos++
@@ -101,7 +126,7 @@ func (k *ClientKeys) pick(lines []string) (netip.Addr, int, bool) {
 			continue
 		}
 		if counted++; counted == k.hops {
-			return normalizeAddr(a), pos, true
+			return a, pos, true
 		}
 	}
 	return netip.Addr{}, 0, false

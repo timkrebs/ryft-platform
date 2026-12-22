@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -92,7 +93,6 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 			rg, grants, due := claimRefreshBatch(t, 1)
 			d := due[0]
 			ctx := t.Context()
-			before := tokenSnapshot(t, rg, d.UserID)
 			reg, err := connect.NewRegistry(&disconnectsDuringRefresh{Provider: rg.fake, run: func() {
 				var err error
 				switch change {
@@ -116,8 +116,19 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 			if !rg.fake.Called("refresh", d.ProviderUserID) {
 				t.Fatal("the provider did not receive the admitted call")
 			}
-			if tokenSnapshot(t, rg, d.UserID) != before {
-				t.Fatal("saved the refreshed credentials after consent changed")
+			var access, refresh []byte
+			if err := rg.pool.QueryRow(ctx, `SELECT access_enc, refresh_enc FROM connection_tokens WHERE user_id=$1`, d.UserID).Scan(&access, &refresh); err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range []struct{ before, after, ad []byte }{
+				{d.AccessEnc, access, adAccess(d.Provider, d.UserID)},
+				{d.RefreshEnc, refresh, adRefresh(d.Provider, d.UserID)},
+			} {
+				old, err1 := rg.conn.open(pair.before, pair.ad)
+				next, err2 := rg.conn.open(pair.after, pair.ad)
+				if err1 != nil || err2 != nil || next == "" || old == next {
+					t.Fatal("lost the credential rotation after consent changed")
+				}
 			}
 			if rows, err := rg.st.UserDeregistrations(ctx, d.UserID); err != nil || len(rows) != 0 {
 				t.Fatalf("queued %d deregistrations after consent changed: %v", len(rows), err)
@@ -126,12 +137,26 @@ func TestRefreshConsentChangesDuringProviderCall(t *testing.T) {
 	}
 }
 
+func TestRefreshConsentChangedWithoutRotation(t *testing.T) {
+	rg, grants, due := claimRefreshBatch(t, 1)
+	d := due[0]
+	ctx := t.Context()
+	before := tokenSnapshot(t, rg, d.UserID)
+	if err := grants.GrantConsent(ctx, d.UserID, "2026-12-23", nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err := rg.st.SaveRefresh(ctx, d, []byte("unused"), nil, time.Time{}, time.Time{})
+	if err != nil || result != store.RefreshConsentChanged || tokenSnapshot(t, rg, d.UserID) != before {
+		t.Fatal("saved an unrotated refresh under a different grant")
+	}
+}
+
 type refusedRefreshConsent struct {
 	connectStore
 	err error
 }
 
-func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, int64) (bool, error) {
+func (s refusedRefreshConsent) RefreshConsentCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
 	return false, s.err
 }
 
@@ -145,6 +170,7 @@ func TestRefreshConsentRefusalBeforeOpeningTokens(t *testing.T) {
 		name, serving string
 		err           error
 	}{
+		{"only Garmin named", "2026-12-23", nil},
 		{"serving policy changed", "2026-12-17", nil},
 		{"account grant changed", "2026-12-08", nil},
 		{"consent lookup failed", "2026-12-08", errors.New("private database detail")},

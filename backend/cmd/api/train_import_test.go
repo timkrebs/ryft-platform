@@ -756,7 +756,7 @@ func TestTrainImportLogsCountsOnly(t *testing.T) {
 }
 
 func TestTrainImportPolicyCutover(t *testing.T) {
-	for _, version := range []string{"2026-12-08", "2026-12-17", "2026-12-22"} {
+	for _, version := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
 		t.Run(version, func(t *testing.T) {
 			beta := defaultBeta()
 			beta.PrivacyPolicyVersion = version

@@ -80,6 +80,13 @@ func (r *Registry) PushSide() *PushRegistry {
 // holds the provider in an unexported field.
 type pushOnly struct{ p PushSide }
 
+func (w pushOnly) OwnRoutes() bool {
+	p, ok := w.p.(OwnRoutes)
+	return ok && p.OwnRoutes()
+}
+func (w pushOnly) Covers(kind string, permissions []string) bool {
+	return w.p.Covers(kind, permissions)
+}
 func (w pushOnly) MaxPushBytes() int64 { return w.p.MaxPushBytes() }
 func (w pushOnly) VerifyPush(h http.Header, body []byte, now time.Time) error {
 	return w.p.VerifyPush(h, body, now)

@@ -442,7 +442,7 @@ assert [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
 
 def test_import_and_hydration_wait_for_2026_12_22():
     keys = ["hydration.enabled", "train.import"]
-    hold = "held: privacy 2026-12-22 not in force"
+    hold = "held: privacy 2026-12-23 not in force"
     # A tester's allow-list stays while the key is held, and stays when it goes on for everyone.
     start = {key: row(key, 0, [uid]) for key in keys}
     on_for_all = dict(enabled=True, rollout_pct=100, allow_user_ids=[uid])
@@ -456,23 +456,23 @@ def test_import_and_hydration_wait_for_2026_12_22():
         return out, {p.split("/")[-1]: body for method, p, body in reqs if method == "PUT"}
 
     for policy, status, effective, today, deployed in [
-        ("2026-12-17", "published", "2026-12-22", "2026-12-22", None),          # the earlier text leaves both out
-        ("2026-12-22", "draft", "null", "2026-12-22", None),                    # still a draft
-        ("2026-12-22", "published", "2026-12-22", "2026-12-21", None),          # not yet effective
-        ("2026-12-22", "published", "2026-12-22", "2026-12-22", "2026-12-17"),  # not deployed
+        ("2026-12-17", "published", "2026-12-23", "2026-12-23", None),          # the earlier text leaves both out
+        ("2026-12-23", "draft", "null", "2026-12-23", None),                    # still a draft
+        ("2026-12-23", "published", "2026-12-23", "2026-12-21", None),          # not yet effective
+        ("2026-12-23", "published", "2026-12-23", "2026-12-23", "2026-12-17"),  # not deployed
     ]:
-        write_privacy("2026-12-22", effective, status)
+        write_privacy("2026-12-23", effective, status)
         out, writes = apply(policy, today, deployed)
         assert not set(keys) & set(writes), (policy, status, today, out)
         assert ("recovery.checkin" in writes) == (policy == "2026-12-17"), out
         assert sum(hold in line for line in out.splitlines()) == 2, out
         assert "removes from the allow-list" not in out
 
-    out, writes = apply("2026-12-22", "2026-12-22", "2026-12-22")
+    out, writes = apply("2026-12-23", "2026-12-23", "2026-12-23")
     assert "recovery.checkin" in writes and [writes[key] for key in keys] == [on_for_all, on_for_all], out
     assert hold not in out
     (work / "policy").unlink()
-    (privacy / "2026-12-22.mdx").unlink()
+    (privacy / "2026-12-23.mdx").unlink()
 
 test_import_and_hydration_wait_for_2026_12_22()
 

@@ -32,6 +32,7 @@ override_resource {
 }
 
 variables {
+  garmin_push_cidrs          = ["192.0.2.0/24", "2001:db8::/32"]
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"

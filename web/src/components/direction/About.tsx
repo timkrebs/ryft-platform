@@ -1,5 +1,6 @@
 import { homes, howHref } from '@/lib/direction-home';
 import { localePath, messages, ownPath, type Locale } from '@/lib/i18n';
+import { absoluteUrl, PUBLISHER_ID } from '@/lib/site';
 import { Icon } from './Icon';
 import { brand } from './copy';
 import { DirectionFooter, DirectionNav } from './Shell';
@@ -158,8 +159,10 @@ export function DirectionAbout({ locale }: { locale: Locale }) {
           className="da-company da-columns dx-container"
           itemScope
           itemType="https://schema.org/Organization"
+          itemID={PUBLISHER_ID}
           aria-labelledby="company"
         >
+          <link itemProp="url" href={absoluteUrl(ownPath(locale, '/about'))} />
           <h2 id="company">{t.company}</h2>
           <div>
             <p itemProp="name">RYFT Lab UG (haftungsbeschränkt)</p>

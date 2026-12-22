@@ -120,7 +120,7 @@ func (rg *connRig) account(noConsent ...bool) uuid.UUID {
 		rg.t.Fatal(err)
 	}
 	if len(noConsent) == 0 {
-		if err := rg.st.GrantConsent(context.Background(), id, connPolicy, nil); err != nil {
+		if err := rg.st.GrantConsent(context.Background(), id, rg.conn.beta.PrivacyPolicyVersion, nil); err != nil {
 			rg.t.Fatal(err)
 		}
 	}
@@ -297,6 +297,34 @@ func (rg *connRig) assertNoSecretsInLogs(authorize, ticket string) {
 	}
 }
 
+func withGarminPolicy(b *config.Beta, _ *config.AppAttest) {
+	b.PrivacyPolicyVersion = "2026-12-23"
+}
+
+func TestGarminStartRequiresNamingPolicyAndGrant(t *testing.T) {
+	rg := newConnRig(t, withGarminPolicy)
+	user, older := rg.account(), rg.account(true)
+	if err := rg.st.GrantConsent(t.Context(), older, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	const start = "/v1/me/connections/garmin/start"
+	if w := rg.do(user, "POST", start, nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+		t.Fatal("Garmin available with the flag off")
+	}
+	rg.flag("garmin", user, older)
+	list := decode[model.ConnectionsResponse](t, rg.do(user, "GET", "/v1/me/connections", nil), 200)
+	if len(list.Available) != 1 || list.Available[0].Provider != "garmin" {
+		t.Fatalf("available: %+v", list.Available)
+	}
+	if w := rg.do(older, "POST", start, nil); w.Code != 403 || codeOf(w) != model.CodeConsentRequired {
+		t.Fatalf("older grant: got %d, want 403 consent_required", w.Code)
+	}
+	if w := rg.do(user, "POST", "/v1/me/connections/fake/start", nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+		t.Fatal("Garmin policy admitted the fake provider")
+	}
+	decode[model.ConnectStart](t, rg.do(user, "POST", start, nil), 200)
+}
+
 func TestStartRefusalsAndOrder(t *testing.T) {
 	rg := newConnRig(t)
 	u, noConsent := rg.account(), rg.account(true)
@@ -317,16 +345,9 @@ func TestStartRefusalsAndOrder(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d %s", name, w.Code, w.Body, c.status, c.code)
 		}
 	}
-	// garmin is on for an allow-listed account; the flag gates available too.
-	if l := decode[model.ConnectionsResponse](t, rg.do(u, "GET", "/v1/me/connections", nil), 200); len(l.Available) != 1 {
-		t.Fatalf("available %+v", l.Available)
-	}
 	rg.flag("garmin", u)
-	if l := decode[model.ConnectionsResponse](t, rg.do(u, "GET", "/v1/me/connections", nil), 200); len(l.Available) != 2 {
-		t.Fatalf("available with the flag %+v", l.Available)
-	}
-	if w := rg.do(u, "POST", "/v1/me/connections/garmin/start", nil); w.Code != 200 {
-		t.Fatalf("flagged start: %d %s", w.Code, w.Body)
+	if w := rg.do(u, "POST", "/v1/me/connections/garmin/start", nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+		t.Fatal("an older policy admitted Garmin with the flag on")
 	}
 	// CONSENT_ENFORCE=warn acts as on here; a withdrawn consent too.
 	warn := newConnRig(t, func(b *config.Beta, _ *config.AppAttest) { b.Consent = config.ModeWarn })
@@ -422,7 +443,7 @@ func (rg *connRig) fakePUID(*url.URL, uuid.UUID) string { return "" }
 // The flag gates confirm too: with it off, a pending grant is dropped like an expired one (queued; the provider is
 // asked to end it) and the answer is 404 unknown_provider.
 func TestConfirmWithTheFlagOffDropsTheGrant(t *testing.T) {
-	rg := newConnRig(t)
+	rg := newConnRig(t, withGarminPolicy)
 	u := rg.account()
 	rg.flag("garmin", u)
 	_, loc := rg.begin(u, "garmin")
@@ -451,13 +472,13 @@ func TestConfirmWithTheFlagOffDropsTheGrant(t *testing.T) {
 // The flag off for a connected account: the connection stays listed, available does not list the provider, and the
 // account can still disconnect.
 func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
-	rg := newConnRig(t)
+	rg := newConnRig(t, withGarminPolicy)
 	u := rg.account()
 	rg.flag("garmin", u)
 	rg.connectAccount(u, "garmin")
 	rg.flag("garmin")
 	l := decode[model.ConnectionsResponse](t, rg.do(u, "GET", "/v1/me/connections", nil), 200)
-	if len(l.Connections) != 1 || len(l.Available) != 1 || l.Available[0].Provider != "fake" {
+	if len(l.Connections) != 1 || len(l.Available) != 0 {
 		t.Fatalf("%+v", l)
 	}
 	if del := decode[model.ConnectionDeleted](t, rg.do(u, "DELETE", "/v1/me/connections/garmin", nil), 200); del.Deregistered == nil || !*del.Deregistered {
@@ -473,11 +494,11 @@ func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
 }
 
 func TestUnnamedConnectionPolicyPreservesStateAndDisconnect(t *testing.T) {
-	rig := newConnRig(t)
+	rig := newConnRig(t, withGarminPolicy)
 	user := rig.account()
 	rig.flag("garmin", user)
 	rig.connectAccount(user, "garmin")
-	_, pending := rig.begin(user, "fake")
+	_, pending := rig.begin(user, "garmin")
 	const draft = "2026-12-17"
 	rig.conn.beta.PrivacyPolicyVersion = draft
 	if err := rig.st.GrantConsent(t.Context(), user, draft, nil); err != nil {
@@ -488,7 +509,7 @@ func TestUnnamedConnectionPolicyPreservesStateAndDisconnect(t *testing.T) {
 		body any
 	}{
 		{"/v1/me/connections/garmin/start", nil},
-		{"/v1/me/connections/fake/confirm", model.ConnectConfirmPost{Ticket: pending.Query().Get("ticket")}},
+		{"/v1/me/connections/garmin/confirm", model.ConnectConfirmPost{Ticket: pending.Query().Get("ticket")}},
 	} {
 		if res := rig.do(user, http.MethodPost, request.path, request.body); res.Code != http.StatusNotFound || codeOf(res) != model.CodeUnknownProvider {
 			t.Fatalf("%s: got %d, want 404 unknown_provider", request.path, res.Code)
@@ -1593,8 +1614,8 @@ func TestUserSourcesNameTheProvider(t *testing.T) {
 }
 
 func TestConnectRegistryRefusesAProviderWithoutAnAdapter(t *testing.T) {
-	if _, err := connectRegistry(config.Connect{Providers: []string{"garmin"}}); err == nil {
-		t.Fatal("garmin has no adapter in phase 1")
+	if _, err := connectRegistry(config.Connect{Providers: []string{"absent"}}); err == nil {
+		t.Fatal("a provider without an adapter started")
 	}
 	reg, err := connectRegistry(config.Connect{Providers: []string{"fake"}, Fake: true})
 	if err != nil || len(reg.Names()) != 1 {
@@ -1636,5 +1657,19 @@ func TestUnnamedServingPolicySkipsRefreshClaim(t *testing.T) {
 	c := &connectAPI{beta: config.Beta{PrivacyPolicyVersion: "2026-12-17"}}
 	if err := c.refreshStep(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeleteMeRespectsDeregistrationBackoff(t *testing.T) {
+	rg := newConnRig(t)
+	user := rg.account()
+	rg.connectAccount(user, "fake")
+	rg.fake.DeregisterErr = errors.New("unreachable")
+	rg.do(user, "DELETE", "/v1/me/connections/fake", nil)
+	rg.fake.DeregisterErr = nil
+	got := decode[AccountDeleted](t, rg.do(user, "DELETE", "/v1/me", nil), 200)
+	if got.ConnectionsDeregistered == nil || *got.ConnectionsDeregistered ||
+		rowsOf(t, rg.pool, `SELECT count(*) FROM connection_deregistrations WHERE user_id=$1 AND attempts=1 AND next_attempt_at>now()`, user) != 1 {
+		t.Fatal("account deletion bypassed backoff or reported a queued grant as ended")
 	}
 }

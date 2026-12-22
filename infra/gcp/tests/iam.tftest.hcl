@@ -34,6 +34,7 @@ override_resource {
 }
 
 variables {
+  garmin_push_cidrs          = ["192.0.2.0/24", "2001:db8::/32"]
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
@@ -74,10 +75,13 @@ run "secret_accessors_exactly" {
     condition = toset(keys(google_secret_manager_secret.this)) == toset([
       "db-password-api", "db-password-ingest", "db-password-scoring", "db-password-notify", "db-password-owner",
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
-      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
+      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-id", "connect-garmin-client-secret", "appstore-key-p8",
       "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
+      "connect-garmin-push-segment", "connect-garmin-push-cidrs",
+      "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+      "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) and plus-sandbox-cutover (D418); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), the seven Garmin api secrets (D456), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388), plus-sandbox-cutover (D418), the two Garmin delivery secrets (D453) and the four waitlist mail containers (D450); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -109,15 +113,41 @@ run "secret_accessors_exactly" {
 
   assert {
     condition = alltrue([
-      for s in ["supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-secret", "appstore-key-p8", "anthropic-api-key"] :
+      for s in [
+        "supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-id", "connect-garmin-client-secret", "appstore-key-p8", "anthropic-api-key",
+        "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+        "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
+      ] :
       google_secret_manager_secret_iam_binding.accessor[s].members == toset(["serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com"])
     ])
-    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's client secret (D257), the App Store in-app purchase key (D378) and the Anthropic key (D384) are for api only"
+    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's credentials and five endpoints (D456), the App Store in-app purchase key (D378), the Anthropic key (D384) and the four waitlist mail secrets (D450) are for api only"
+  }
+
+  # The waitlist's mail credentials (D450): containers that keep prevent_destroy (`this`, not `retired`),
+  # each with its own accessor binding for api alone (tests/guards.tftest.hcl keeps every value and
+  # version out of this root).
+  assert {
+    condition = alltrue([
+      for s in ["waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id"] :
+      google_secret_manager_secret.this[s].secret_id == s &&
+      !contains(keys(google_secret_manager_secret.retired), s) &&
+      google_secret_manager_secret_iam_binding.accessor[s].secret_id == s &&
+      google_secret_manager_secret_iam_binding.accessor[s].role == "roles/secretmanager.secretAccessor" &&
+      length(google_secret_manager_secret_iam_binding.accessor[s].members) == 1
+    ])
+    error_message = "the four waitlist mail secrets: containers with prevent_destroy (this), each with one accessor binding on itself, for api only"
   }
 
   assert {
     condition     = google_secret_manager_secret_iam_binding.accessor["apns-key-p8"].members == toset(["serviceAccount:ryft-notify@ryftlab-prod.iam.gserviceaccount.com"])
     error_message = "the APNs key: notify only"
+  }
+
+  assert {
+    condition = alltrue([for k in ["connect-garmin-push-segment", "connect-garmin-push-cidrs"] :
+      google_secret_manager_secret_iam_binding.accessor[k].members == toset(["serviceAccount:ryft-ingest@ryftlab-prod.iam.gserviceaccount.com"])
+    ])
+    error_message = "Ingest alone reads the Garmin delivery secrets."
   }
 
   # App Attest's token ring (D245, D247): api signs and verifies, ingest verifies. Nobody else, migrate

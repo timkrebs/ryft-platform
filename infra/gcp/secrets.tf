@@ -30,15 +30,31 @@ locals {
     # `<kid>:<base64 of 32 bytes>`; the first signs (api), every line verifies (api and ingest). The value
     # never passes through Terraform (OPERATIONS -> GCP -> App Attest); deploy/run pins it from the warn flip on.
     "app-attest-token-key" = ["ryft-api", "ryft-ingest"]
-    # Garmin's OAuth client secret for direct connections (D257), read as CONNECT_GARMIN_CLIENT_SECRET:
-    # api alone exchanges and refreshes the tokens. An empty container in phase 1; the user adds the
-    # version in phase 2 (after the programme's approval), and deploy/run/api.yaml pins it only then.
-    "connect-garmin-client-secret" = ["ryft-api"]
+    # D456: only api reads the credentials and confidential endpoints. The owner
+    # supplies the versions. Pin all seven by number only in the activation PR.
+    "connect-garmin-client-id"        = ["ryft-api"]
+    "connect-garmin-client-secret"    = ["ryft-api"]
+    "connect-garmin-authorize-url"    = ["ryft-api"]
+    "connect-garmin-token-url"        = ["ryft-api"]
+    "connect-garmin-user-id-url"      = ["ryft-api"]
+    "connect-garmin-permissions-url"  = ["ryft-api"]
+    "connect-garmin-registration-url" = ["ryft-api"]
+    # D453: ingest's path segment (two version pins during rotation) and network list.
+    # Empty containers. The owner adds versions and mirrors the ranges in garmin_push_cidrs.
+    "connect-garmin-push-segment" = ["ryft-ingest"]
+    "connect-garmin-push-cidrs"   = ["ryft-ingest"]
     # The dedicated Sentry EU server client key (D388), read as SENTRY_DSN by the four Go services.
     # Container only. The owner adds a version before enabling the Cloud Run pin.
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]
     # Production release marker (D418). The owner adds its only version at cutover.
     "plus-sandbox-cutover" = ["ryft-deployer"]
+    # The waitlist's Microsoft Graph mail credentials (D450, docs/WAITLIST-DEPLOY.md step 1), read by api
+    # alone as WAITLIST_TENANT_ID, WAITLIST_CLIENT_ID, WAITLIST_CLIENT_SECRET and WAITLIST_SENDER_OBJECT_ID.
+    # Containers only. The owner adds each version; deploy/run/api.yaml pins them in a separate PR.
+    "waitlist-tenant-id"        = ["ryft-api"]
+    "waitlist-client-id"        = ["ryft-api"]
+    "waitlist-client-secret"    = ["ryft-api"]
+    "waitlist-sender-object-id" = ["ryft-api"]
   }
 
   # Retired secrets, on their way out (docs/OPERATIONS.md -> GCP, step 11.6). prevent_destroy on

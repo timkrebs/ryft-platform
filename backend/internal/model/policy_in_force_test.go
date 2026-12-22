@@ -19,8 +19,8 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 		t.Fatalf("%s is missing PRIVACY_POLICY_VERSION=YYYY-MM-DD", configPath)
 	}
 	version := string(match[1])
-	if version != "2026-12-22" {
-		t.Fatalf("privacy policy in force = %s, want 2026-12-22", version)
+	if version != "2026-12-23" {
+		t.Fatalf("privacy policy in force = %s, want 2026-12-23", version)
 	}
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
 	if err != nil {
@@ -47,6 +47,8 @@ func TestPrivacyPolicyInForce(t *testing.T) {
 		{"hydration", NamesHydration, true},
 		{"food diary", NamesFoodDiary, false},
 		{"direct connections", NamesDirectConnections, false},
+		{"Garmin connection", NamesGarminConnection, true},
+		{"any connection", NamesAnyConnection, true},
 		{"coach brief", NamesCoachBrief, false},
 		{"coach decisions", NamesCoachDecisions, false},
 		{"nutrition pilot", NamesNutritionPilot, false},

@@ -40,7 +40,8 @@ it.each([
   expect(policy).toContain('the encrypted Apple token is kept until Apple confirms the revocation');
   const tokens = capture(
     policy,
-    /RYFT keeps the provider account ID and the encrypted tokens[^.]+\. Failed attempts are retried for up to (\d+) days/,
+    // 2026-12-23 (D458) names the RYFT account identifier first: "RYFT keeps your RYFT account identifier, the provider …".
+    /RYFT keeps (?:your RYFT account identifier, )?the provider account ID and the encrypted tokens[^.]+\. Failed attempts are retried for up to (\d+) days/,
   );
   expect(capture(copy, /backups at Supabase[^.]+?(\d+) days/i)).toBe(backups);
   expect(
@@ -154,7 +155,7 @@ it('the withdrawal answer carries the consent withdrawal details of privacy §8'
   expect(carrying.some((sentence) => sentence.includes('deleted at once'))).toBe(true);
 });
 
-// The owner approved §8's and §9's sentences on 2026-12-17: from 2026-12-22 on, a withdrawal erases the health
+// The owner approved §8's and §9's sentences on 2026-12-17: from 2026-12-23 on, a withdrawal erases the health
 // data without a request (D442). The FAQ and both support pages say it in §8's own words.
 const support = (locale: 'en' | 'de') => readFileSync(`content/legal/${locale}/support.mdx`, 'utf8');
 
@@ -171,7 +172,7 @@ it.each([
   expect(copy).toContain(when);
   expect(policy).toContain('If you withdrew before this version and want your health data erased, write to');
   expect(copy).toContain(
-    'If you withdrew before version 2026-12-22 of the privacy policy and want your health data erased, write to',
+    'If you withdrew before version 2026-12-23 of the privacy policy and want your health data erased, write to',
   );
   expect(`${policy}${copy}`).not.toMatch(
     /ask us to erase|stored data stays|stored stays until you delete the account|erased after withdrawing/i,
@@ -192,7 +193,7 @@ it('German support says in the words of privacy §8 that a withdrawal erases the
   );
   expect(policy).toContain('Hast du vor dieser Fassung widerrufen und möchtest deine Gesundheitsdaten');
   expect(copy).toContain(
-    'Hast du vor der Fassung 2026-12-22 der Datenschutzerklärung widerrufen und möchtest deine Gesundheitsdaten',
+    'Hast du vor der Fassung 2026-12-23 der Datenschutzerklärung widerrufen und möchtest deine Gesundheitsdaten',
   );
   expect(`${policy}${copy}`).not.toMatch(
     /um (?:die|ihre) Löschung bitte|alles andere bleibt|Gespeichertes bleibt|Löschung auf Anfrage/,
@@ -220,7 +221,7 @@ it.each([
     policy,
     /a JSON file of (your account, days, workouts and training sessions and what you added by hand)/,
   );
-  // §9 (2026-12-22) also names exercises, sets and plans; the copy names examples.
+  // §9 (2026-12-23) also names exercises, sets and plans; the copy names examples.
   expect(policy).toContain(
     'anything else, such as exercises, sets and plans, the journal or morning check-ins, on request',
   );

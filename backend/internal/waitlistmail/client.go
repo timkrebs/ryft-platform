@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-const sendURL = "https://graph.microsoft.com/v1.0/users/no-reply@ryftlab.de/sendMail"
-
 var (
 	guid       = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	testFlight = regexp.MustCompile(`^https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}$`)
@@ -38,10 +36,11 @@ func Retryable(err error) bool {
 	return false
 }
 
-// Client is safe to share between requests. It retains only app credentials and a short-lived grant.
+// Client is safe to share between requests. Its sender is fixed at construction.
 type Client struct {
 	http     *http.Client
 	tokenURL string
+	sendURL  string
 	form     string
 
 	mu        sync.Mutex
@@ -49,9 +48,12 @@ type Client struct {
 	refreshAt time.Time
 }
 
-// New requires single-tenant Entra directory and application GUIDs. It performs no I/O.
-func New(tenantID, clientID, clientSecret string) (*Client, error) {
-	if !guid.MatchString(tenantID) || !guid.MatchString(clientID) || strings.TrimSpace(clientSecret) == "" {
+// New binds delivery to the mailbox ExternalDirectoryObjectId scoped in Exchange.
+// It performs no directory lookup and accepts no SMTP address or UPN.
+func New(tenantID, clientID, clientSecret, senderObjectID string) (*Client, error) {
+	if !guid.MatchString(tenantID) || !guid.MatchString(clientID) || strings.TrimSpace(clientSecret) == "" ||
+		!guid.MatchString(senderObjectID) || senderObjectID == "00000000-0000-0000-0000-000000000000" ||
+		strings.EqualFold(senderObjectID, tenantID) || strings.EqualFold(senderObjectID, clientID) {
 		return nil, errors.New("waitlistmail: invalid configuration")
 	}
 	return &Client{
@@ -60,6 +62,7 @@ func New(tenantID, clientID, clientSecret string) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		tokenURL: "https://login.microsoftonline.com/" + tenantID + "/oauth2/v2.0/token",
+		sendURL:  "https://graph.microsoft.com/v1.0/users/" + senderObjectID + "/sendMail",
 		form: url.Values{
 			"grant_type":    {"client_credentials"},
 			"client_id":     {clientID},
@@ -121,7 +124,7 @@ func (c *Client) send(ctx context.Context, address string, l letter) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sendURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.sendURL, bytes.NewReader(payload))
 	if err != nil {
 		return errInput
 	}

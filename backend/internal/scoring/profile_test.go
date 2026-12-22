@@ -125,10 +125,10 @@ func TestDominantIsCycling(t *testing.T) {
 }
 
 // TestStrainSexNeedsSexInStrainConsent pins D310: both the policy in force and the grant must name sex as a Strain
-// input. 2026-12-17 is the first published version to name it, 2026-12-22 keeps it. Other versions use the midpoint
+// input. 2026-12-17 is the first published version to name it, 2026-12-23 keeps it. Other versions use the midpoint
 // (S1: 60 min at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
 func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
-	const inForce = "2026-12-22"
+	const inForce = "2026-12-23"
 	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 	const rhr, maxHR, runBPM = 60, 190, 157.5
 	female := ptrTo("female")

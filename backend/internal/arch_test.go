@@ -128,7 +128,7 @@ var denyRules = []denyRule{
 	},
 	{
 		ID: "R14", Why: "a provider adapter holds no token store, key, database or settings: internal/connect imports model and itself only, so a provider's push half can never reach what api seals (D257)",
-		From: []string{"internal/connect", "internal/connect/fake"}, Deny: internalAll,
+		From: []string{"internal/connect", "internal/connect/fake", "internal/connect/garmin"}, Deny: internalAll,
 		Except: []string{"internal/model", "internal/connect"},
 	},
 	{

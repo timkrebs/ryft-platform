@@ -195,7 +195,7 @@ and a grant for `meal_photo`. The app requests the meal-photo choice separately.
 Use the admin flag route with `adm` and `API` from **Feature flags** below. Read the current flag first.
 A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
 when enabled. Keep `rollout_pct: 0` and use the allow-list until a privacy version that names public
-meal-photo access is in force. 2026-12-17 (D440) and 2026-12-22 do not: they are beta-scope texts, and
+meal-photo access is in force. 2026-12-17 (D440) and 2026-12-23 do not: they are beta-scope texts, and
 under them the API refuses meal photos. Accounts eligible only by percentage need a meal-photo grant under a
 version that names public access (`model.NamesMealPhotoPublic`).
 Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
@@ -4262,7 +4262,7 @@ data stops, without a closing notice.
 | Policy | Fires when | First look |
 | --- | --- | --- |
 | RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-*`: Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
-| RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). A deploy just before: roll back (Deploy, roll back, rotate) |
+| RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). Garmin request entries are excluded even on 5xx. Read [the ingest push lines](#verify-garmin-direct). A deploy just before: roll back (Deploy, roll back, rotate) |
 | RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
 | RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others) (warning) | an event subscription's oldest unacked event is over 5 minutes old for scoring or 15 minutes old for other consumers, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
@@ -4811,6 +4811,32 @@ gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
 
 Use `-user` only for a local run. A local scoped run can print the date and count of each group.
 
+## Recovery stuck low (RL D.2)
+
+Run [low_recovery_counts.sql](../scripts/sql/low_recovery_counts.sql) in the Supabase SQL editor.
+The read-only query returns counts by date only (class 8). It excludes deleted accounts and the smoke
+account. No account identifiers or individual scores leave the query.
+
+| Column | Meaning |
+| --- | --- |
+| `day` | One of the last 28 dates through `current_date`, using each account's local score date. |
+| `scored` | Accounts with Recovery of at least 1 that day. A missing or zero score never counts. |
+| `low_5_of_7` | Accounts with Recovery of 1–33 on at least five of the seven calendar days ending that day, including days still calibrating. |
+| `never_left_low` | Accounts with a score in the seven days ending that day and at least seven calibrated scored days in their entire history through that date, all below 34. |
+
+The SQL editor uses UTC for `current_date`, while `day` is local to each account. East of UTC, a new
+local date appears only after midnight UTC. The last row is partial while morning syncs arrive.
+Read the trend from the preceding rows.
+
+For the last column, count days out of calibration and days marked `no_hrv` or `no_rhr`. Waiting alone
+cannot fill those gaps. Rows marked `calibrating` before migration 0027 have a NULL `calibrating_reason`
+and count as still calibrating until [rescored](#rescoring). Both low counts can include an account
+with no score on the report date. An account drops out of `never_left_low` seven days after its last score.
+
+If `never_left_low` is non-zero, investigate with the owner. For an account identified separately, run
+`scripts/user.sh <id>` and check how its nights were scored, including missing signals and the baselines
+behind each low score. Scoring constants require the owner's approval.
+
 ## Rescoring
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
@@ -5055,7 +5081,7 @@ the flag row and 0085's grant stay. An older API erases nothing at a withdrawal,
 database owner run once after the deploy, and daily until the roll-forward (its first tick
 takes over), the sweep's two statements with the naming versions written out: every version in
 `ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
-`ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
+`ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-23']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
 without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
 1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
 
@@ -5066,7 +5092,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-23']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -5079,7 +5105,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-22']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17','2026-12-23']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -5189,7 +5215,7 @@ current grant only. Not named, so closed for a 2026-12-17 grant: training import
 meal photos, direct connections, the coach brief, the decision log, the nutrition pilot and sex in coaching.
 Data stored under 2026-12-08 stays; reads, exports and every `DELETE` keep working.
 
-**Going live with privacy 2026-12-22 (the beta scope with the training import and hydration).** Before the merge,
+**Going live with privacy 2026-12-23 (the beta scope with the training import and hydration).** Before the merge,
 all of these are done:
 
 - §8 and §9, the homepage, the support pages and the app say what the server does: a withdrawal erases the health data
@@ -5198,29 +5224,29 @@ all of these are done:
 - The lawyer has reviewed the text. A change to it after the merge is a new version.
 - The erasure of health data (#432, D442) is deployed. It starts to run by itself with this version.
 - The app release is out that deletes its list of Apple Health entries at sign-out and account deletion (§8), exports
-  drinks and NFC tags (§9), says before a withdrawal that the health data is erased, and carries `2026-12-22` in its own
+  drinks and NFC tags (§9), says before a withdrawal that the health data is erased, and carries `2026-12-23` in its own
   version lists. An older app does not offer the crash-report choice for this version.
 
 Then, in this order, from 01:00 Berlin time on 22 December 2026, never earlier. CI does not check the date: an early
 merge publishes "In force since 22 December 2026" while the Sentry gate stops the services' rollout. If the merge is on
-a later day, first set the English page's `effective` to that day in the PR (the version stays `2026-12-22`).
+a later day, first set the English page's `effective` to that day in the PR (the version stays `2026-12-23`).
 
 1. Pause grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`.
-2. `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-22` in the production Supabase SQL editor as
+2. `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-23` in the production Supabase SQL editor as
    `postgres`; expect one current grant for that version.
-3. Merge the PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-22, then `deploy` rolls the
-   services with `PRIVACY_POLICY_VERSION=2026-12-22`.
+3. Merge the PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-23, then `deploy` rolls the
+   services with `PRIVACY_POLICY_VERSION=2026-12-23`.
 4. Keep grants paused until both jobs of that run succeeded. Then check the site with
-   `node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-22`, and the
-   API and every revision with traffic as in step 5 above. All three say `2026-12-22` → reopen:
+   `node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-23`, and the
+   API and every revision with traffic as in step 5 above. All three say `2026-12-23` → reopen:
    `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`. A failed or rolled-back
    run keeps grants paused and is fixed forward; a bad text is fixed by a new version, never a revert
    (**Withdrawing a version** above). **Before any later rollback of the services to 2026-12-17, pause grants
-   again**: the app shows `/privacy` (2026-12-22) while the old services would record a consent to 2026-12-17.
+   again**: the app shows `/privacy` (2026-12-23) while the old services would record a consent to 2026-12-17.
 5. Consent in the app, then `make smoke-prod`.
 6. Rescore every account (**Rescoring → Every account on GCP**) if the rescore for 2026-12-17 has not run since the
    testers consented. Nothing new is scored from this version alone.
-7. The flags: `python3 -I scripts/beta_flags.py --policy-in-force 2026-12-22`, read the plan, then the same with
+7. The flags: `python3 -I scripts/beta_flags.py --policy-in-force 2026-12-23`, read the plan, then the same with
    `--apply` (**The beta's flags**). It turns `train.import` and `hydration.enabled` on for everyone, and
    `recovery.checkin` if it is not on yet.
 
@@ -5228,7 +5254,7 @@ The kill switch for either feature is its flag: `{"enabled": false, "rollout_pct
 `hydration.enabled` off, the hydration reads answer `404`; deleting a drink or a tag and the account export keep
 working. Imported workouts stay in the training history.
 
-What 2026-12-22 opens and closes (pinned by `policy_in_force_test.go`): what 2026-12-17 names, and the training import
+What 2026-12-23 opens and closes (pinned by `policy_in_force_test.go`): what 2026-12-17 names, and the training import
 and hydration. Still not named: the food diary, meal photos, direct connections, the coach brief, the decision log, the
 nutrition pilot and sex in coaching.
 
@@ -5698,7 +5724,7 @@ app parsed from another training app's export, each item in its own transaction,
 queues the days with one `ingested` event (`reason` `import`) for scoring, then
 recomputes the records. Imported sessions send no `SESSION_SCORED` or `PR` push and move no
 enrolment. The switch is the flag `train.import` (on for everyone from 2026-11-22, D250; off with the
-beta's scope, D433; on again once privacy 2026-12-22 is in force, **The beta's flags**); the app hides the import while it is off, and the endpoint checks it too
+beta's scope, D433; on again once privacy 2026-12-23 is in force, **The beta's flags**); the app hides the import while it is off, and the endpoint checks it too
 (`403 import_not_enabled`), so the kill switch does not wait for the app's cached config.
 A resend never overwrites what the user changed in the app since (`newer_on_server`, D141).
 
@@ -5711,7 +5737,7 @@ never a title, a value, an id list or the source app), then scoring's lines for 
 | `429`, `code=import_in_progress` | another import of the account holds the lease (`users.import_lease_until`, 70 s, D132) | nothing: the app waits `Retry-After` (10 s) and resends the same request. An instance that died mid-import blocks that account for up to 70 s; the lease expires on its own, do not clear it by hand |
 | `503`, `result=timeout` or `error` | the 50 s ran out (the items stop at 40 s), or the database failed; what was stored stays stored and was finished | nothing: the app resends, the stored items come back `unchanged`. Many in a row: the database (the api's `tick` line, step `db ping`; the uptime check `ryft-api-ready`; Supabase's status) and the access lines' `dur_ms` |
 | `403`, `code=consent_required` | no consent to the current privacy policy (the import is an upload of health data, D129); on this route `CONSENT_ENFORCE=warn` refuses too (D141) | as for a sync (Beta) |
-| `403`, `code=import_not_enabled` | the flag `train.import` is off for the account (`ryft_train_imports_total{result="disabled"}`) | expected while the flag is off (Going live with privacy 2026-12-22); after that it was turned off or lowered: check it with `adm "$API/v1/admin/flags" \| jq '.[] \| select(.key=="train.import")'` (Feature flags) |
+| `403`, `code=import_not_enabled` | the flag `train.import` is off for the account (`ryft_train_imports_total{result="disabled"}`) | expected while the flag is off (Going live with privacy 2026-12-23); after that it was turned off or lowered: check it with `adm "$API/v1/admin/flags" \| jq '.[] \| select(.key=="train.import")'` (Feature flags) |
 | `429` without a `code` | the import's own rate budget: bursts of 5, then one every 5 s (`ryft_rate_limited_total{class="import"}`) | nothing: the app waits `Retry-After` |
 | `200` with `rejected` items | items the app must change; the `code` and `message` (ids and field names) are in the response only | the app's report; `ryft_train_import_items_total{status="rejected"}` |
 | `days_touched` stay pending | scoring is behind | as for a sync (above) |
@@ -5768,7 +5794,7 @@ connection ends, **everything it brought is deleted and the touched days are res
 - policy 5 on `ingest-inbox-received` (a consumer that fails every push for 15 minutes) and policy 4
   on `dlq-ingest-hold` (20 failed deliveries): **The inbox's dead letters** below;
 - a database down at the hook is a `503` to the provider, so policy 2 (5xx over 2 %) on ingest. So
-  are a full hook (`busy`) and a verification that cannot run now (`rejected` with `503`): **The hook is
+  are a full generic hook (`busy`, Garmin direct returns 429) and a verification that cannot run now (`rejected` with `503`): **The hook is
   busy or slow** below.
 
 **api's tick, the connection steps** (every 15 minutes, after the other steps of `POST /internal/tick`,
@@ -5792,6 +5818,167 @@ print user ids; keep the results off shared screens. Never select `payload` (hea
 ```bash
 L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
 ```
+
+### Garmin direct
+
+The receiver ships dark (D452–D454). Keep the generic hook closed. Only the owner enters delivery
+URLs, provisions secret versions and changes the HCP workspace. **Put the summary types on hold in
+Garmin's tools before any deploy or change that takes ingest down. Release them after ingest is
+healthy and the delivery checks pass.** Holds and retries last up to seven days. A failed delivery
+retries hourly. The receiver must commit and answer 200 within 30 seconds.
+
+**The owner removes `dailies` and `activities` from Garmin's tools now.** Of the six URLs below,
+keep only `sleeps`, `hrv`, `deregistrations` and `permissions` there until the PR publishing
+privacy 2026-12-23 adds the other two names to `CONNECT_GARMIN_PUSH_TYPES` in `deploy/run/config.env`.
+After that rollout, enter those two URLs again. Keep deliveries on hold while the receiver is dark.
+Ingest requires both link notices whenever any data route is listed. Each data route also requires
+a policy in force that covers its kind. Each account needs consent meeting both the kind's minimum
+and `CONNECT_MIN_POLICY_VERSION` (D452).
+
+**Report a leaked segment, a confirmed breach or a weakness that threatens Garmin's systems or
+data to Garmin within 24 hours.** Use the security contact in Garmin's developer portal. Keep the address,
+delivery URLs and network list out of the repo and incident tickets. On a leak, hold deliveries,
+replace the segment immediately and remove the compromised version from both slots.
+**Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
+to Garmin in step with Section 6 of the privacy policy.
+
+1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
+   It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
+   activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,
+   terminal output and tickets. Never run a full plan here. It includes an unrelated nutrition job
+   destruction.
+
+   **Plan the five confidential endpoints first (D456).** The owner runs only these ten targets.
+   Expect **10 to add, 0 to change, 0 to destroy**. Stop on any other result.
+
+   ```bash
+   terraform -chdir=infra/gcp plan \
+     -target='google_secret_manager_secret.this["connect-garmin-authorize-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-authorize-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-token-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-token-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-user-id-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-user-id-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-permissions-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-permissions-url"]' \
+     -target='google_secret_manager_secret.this["connect-garmin-registration-url"]' \
+     -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-registration-url"]'
+   ```
+
+   After applying only those reviewed targets, the owner adds version 1 to each of the five
+   URL containers above using the hidden `put` prompt in GCP step 5. Take each value directly
+   from the portal, without a newline. Never paste it anywhere else. Clear the clipboard
+   after each entry with `pbcopy < /dev/null`. Record only version numbers. Only `ryft-api`
+   may read them.
+
+   **Then plan the receiver separately.** The owner checks that only the two containers, their
+   ingest bindings, the policy and the logging sink change. Expect 4 to add, 2 to change and 0 to destroy on the initial plan.
+   Stop on any destruction. Use the same targets for the owner apply.
+
+   ```bash
+   targets=(
+     '-target=google_secret_manager_secret.this["connect-garmin-push-segment"]'
+     '-target=google_secret_manager_secret.this["connect-garmin-push-cidrs"]'
+     '-target=google_secret_manager_secret_iam_binding.accessor["connect-garmin-push-segment"]'
+     '-target=google_secret_manager_secret_iam_binding.accessor["connect-garmin-push-cidrs"]'
+     '-target=google_compute_security_policy.edge[0]'
+     '-target=google_logging_project_sink.ryft_logs'
+   )
+   terraform -chdir=infra/gcp plan "${targets[@]}"
+   terraform -chdir=infra/gcp apply "${targets[@]}"
+   ```
+
+2. Generate 24 random bytes as 48 lowercase hex characters in the owner's password manager. Add
+   the value without a newline to `connect-garmin-push-segment` and the same networks as a comma
+   list to `connect-garmin-push-cidrs` (GCP step 5's hidden prompt). Only `ryft-ingest` reads them.
+   On range changes update both HCP and the pinned secret. Add new ranges in both places before
+   removing retired ones. Verify the sink exclusion and policy before releasing deliveries.
+3. In the activation PR serve `garmin` with D451's api settings and pin `CONNECT_GARMIN_PUSH_SEGMENT`
+   and `CONNECT_GARMIN_PUSH_CIDRS` in ingest.yaml to those numbered versions. Check `make cloudrun-check`
+   and let the merge to main run deploy.yml. Match the URLs in Garmin's tools to the deployed list,
+   substituting the private segment only there. Before activation the owner checks the privacy text for the
+   14-day retention period and the handling of access requests for data absent from the export.
+
+   | Delivery | URL |
+   | --- | --- |
+   | Sleep | `https://ingest.ryftlab.de/connect/garmin/<segment>/sleeps` |
+   | HRV | `https://ingest.ryftlab.de/connect/garmin/<segment>/hrv` |
+   | Deregistration | `https://ingest.ryftlab.de/connect/garmin/<segment>/deregistrations` |
+   | Permissions | `https://ingest.ryftlab.de/connect/garmin/<segment>/permissions` |
+   | Daily summaries (from 2026-12-23) | `https://ingest.ryftlab.de/connect/garmin/<segment>/dailies` |
+   | Activities (from 2026-12-23) | `https://ingest.ryftlab.de/connect/garmin/<segment>/activities` |
+
+4. To change the segment, add a fresh version, pin it as `CONNECT_GARMIN_PUSH_SEGMENT` and pin
+   the previous version of the same secret as `CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS`. After rollout,
+   change every configured URL and verify successful deliveries on the current slot. Check the previous
+   slot below. After 24 hours without a previous match, remove PREVIOUS by PR and retire that
+   version. Wait seven days without a match if retries reuse the old URL.
+5. Connect the owner's own account. After the first test delivery check **Cloud Trace** in the
+   project for an ingest span at that time. In a private session inspect URL and path attributes
+   for the segment without copying or searching for its value. Logging exclusions do not cover
+   traces. If exposed, hold deliveries, follow the leak procedure above and disable the Cloud
+   Trace API before retesting. Otherwise document the check and result without values. If there
+   is no sampled delivery, repeat the check on a sampled one or disable Trace before wider use.
+6. Wait for a night and allow one tick for processing. Check accepted deliveries and holds below.
+   Data stays outside scoring until RFT-110. From `backend/` use a privately supplied
+   `DATABASE_URL` for `ryft_ingest` with a read-only session. This role can read inbox payloads.
+   Run `go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState`.
+   The tool replaces numbered fixtures in `internal/connect/garmin/testdata/shapes/` from held,
+   pending or failed items. Boolean values become false and non-identifier keys are renamed.
+   Review the keys, types and selected enumerations before committing any synthetic file.
+   Never save a raw delivery.
+
+#### Verify Garmin direct
+
+Before entering URLs, check the edge and sink. These commands print priorities, actions, preview
+flags and exclusion names only. Expect one enforced allow per network starting at 900, then an
+enforced 404 at 950 on every host. With an empty list expect only 950. Check that the enabled
+exclusions include `connect-garmin-push`.
+
+```bash
+gcloud compute security-policies describe ryft-edge --project=ryftlab-prod --format=json |
+  jq -e '[.rules[] | select(.priority >= 900 and .priority <= 950) |
+          {priority,action,preview}] | sort_by(.priority)'
+gcloud logging sinks describe ryft-logs --project=ryftlab-prod --format=json |
+  jq -e '[.exclusions[] | select(.disabled != true) | .name]'
+gcloud run services describe ingest --region=europe-west1 --project=ryftlab-prod \
+  --format='value(status.latestReadyRevisionName,status.traffic.percent)'
+```
+
+After a test delivery, read the `connect push` line. The sink excludes Garmin request entries
+from Cloud Run and the load balancer even on a 5xx. Look for `accepted` and then `held` for
+data within one 15-minute tick. After our DELETE, an accepted deregistration with `unknown_user`
+is expected. It creates no inbox row or event. A full receiver answers 429. Storage failure, `over_cap` or
+`id_collision` returns 503 even if some items committed. Both responses include `Retry-After`.
+The receiver allows 20 seconds including the body read. A read timeout is a 404 with reason
+`timeout`. The last query should return no timestamps before retiring the previous slot.
+Use `--freshness=7d` for retries to old URLs.
+
+```bash
+L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
+G='resource.type="cloud_run_revision" AND resource.labels.service_name="ingest" AND jsonPayload.provider="garmin"'
+gcloud logging read "$G"' AND (jsonPayload.message="connect push" OR jsonPayload.message="connect inbox" OR jsonPayload.message="connect push not stored")' \
+  "${L[@]}" --freshness=1h --limit=50 \
+  --format='table(timestamp,jsonPayload.kind,jsonPayload.outcome,jsonPayload.reason,jsonPayload.error_class,jsonPayload.over_cap,jsonPayload.id_collision,jsonPayload.unversioned)'
+gcloud logging read "$G"' AND jsonPayload.message="connect push" AND jsonPayload.segment="previous"' \
+  "${L[@]}" --freshness=24h --limit=1 --format='value(timestamp)'
+```
+
+#### Roll back Garmin direct
+
+Put every configured delivery type on hold in Garmin's tools. Re-pin the previous known-good images
+through the deployment PR and let `deploy.yml` roll them out. Leave migration 0120 in place.
+An older ingest may never purge held rows. The owner runs this in the SQL editor now and daily
+until no held rows remain or the purge is running again. Never replay a hold.
+
+```sql
+DELETE FROM provider_inbox
+WHERE provider = 'garmin' AND state = 'held'
+  AND received_at < now() - interval '14 days';
+```
+
+Verify readiness and the delivery checks above, then release the hold. If the previous image
+lacks the receiver, keep delivery types disabled until a compatible image passes the checks.
 
 ### The monitoring part of the apply (PR 2)
 
@@ -5997,11 +6184,12 @@ the direct connector's pinned secrets and provider-specific procedure below.
 
 Each ingest instance takes at most **2** pushes at once (`maxHookInflight` in
 `backend/cmd/ingest/connect.go`). The rest of the instance's 4 requests (`containerConcurrency` in
-`deploy/run/ingest.yaml`) stay free for `/v1/sync`. A third push is answered `503` with `Retry-After:
-5` before its body is read: outcome `busy`, nothing stored, and the provider sends it again. A body that
-has not arrived within 10 s (`hookReadTimeout`) is answered `408`: outcome `timeout`, nothing stored.
-Both show on **RYFT · Connections**, on the tile "Hook requests per hour". `busy` is a 5xx, so a burst
-of it can open policy 2 on ingest.
+`deploy/run/ingest.yaml`) stay free for `/v1/sync`. A third push gets `Retry-After: 5` before its body is read.
+Garmin direct returns `429` and the generic hook returns `503`. The outcome is `busy` and the provider
+retries. If the body misses the 10 s deadline (`hookReadTimeout`), the generic hook answers `408` (`timeout`). Garmin direct answers
+`404` (`rejected`, reason `timeout`). Neither stores the incomplete delivery.
+Check **RYFT · Connections** on the tile "Hook requests per hour". Only generic hook
+`busy` responses can open policy 2 on ingest. For Garmin see [Verify Garmin direct](#verify-garmin-direct).
 
 A few `busy` in a burst are normal: the provider retries. **A sustained `busy`** (every hour, or with
 policy 2 open) means the provider pushes faster than 2 slots per instance drain. Cloud Run does not
@@ -6028,19 +6216,42 @@ count(*) FROM provider_inbox GROUP BY 1`). Fix that first. The cap is a code con
 Raising it, or raising `containerConcurrency` with it, is a change to backend and `ingest.yaml` in one
 PR. Every hook slot is taken from `/v1/sync`, which has the SyncSlow budget on the overview (10 s).
 
-A sustained **`timeout`** means a sender trickles its body. From the real provider, that is its
+A sustained **`timeout`** on the generic hook means a sender trickles its body. From the real provider, that is its
 network or bodies near `too_large`. From elsewhere, it is a slow sender holding slots, and the edge's
 hook throttle (priority 1900) applies once the edge is built. Each one is answered `408`, nothing is
 stored, and the provider sends it again (phase 2: check that its retry policy covers `408`).
+
+### Provision Garmin credentials before activation (D456)
+
+The owner added version 1 of `connect-garmin-client-secret` on 22 Dec 2026. After merge, the owner
+plans only the new client id container and its `ryft-api` accessor. A full plan would destroy the
+nutrition job. Stop unless the plan shows 2 to add, 0 to change and 0 to destroy.
+
+```bash
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["connect-garmin-client-id"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["connect-garmin-client-id"]' \
+  -out=connect-garmin-client-id.tfplan
+```
+
+After applying the reviewed plan, the owner runs `put connect-garmin-client-id` with the hidden
+zsh prompt from GCP step 5 and clears the clipboard with `pbcopy < /dev/null`. Record only the
+version number. Keep both values out of Terraform, git, logs, metric labels and PRs.
+
+Only the activation PR pins all seven secrets in `deploy/run/api.yaml`. Pin
+`CONNECT_GARMIN_CLIENT_ID` to the returned version and `CONNECT_GARMIN_CLIENT_SECRET` to version 1.
+Pin the five endpoint variables to version 1 of their matching secrets from [Garmin direct](#garmin-direct).
+Set the provider list and cap in the same PR and run `make cloudrun-check`. Confirm HTTP Basic
+on the first connect. If form credentials are needed, set `CONNECT_GARMIN_TOKEN_AUTH` to `form`
+in api only. While off, omit all seven pins and the authentication setting, keep `CONNECT_PROVIDERS`
+empty and leave `CONNECT_GARMIN_USER_CAP=0`.
 
 ### Rotating a provider's secret
 
 The client secret is api's (`CONNECT_GARMIN_CLIENT_SECRET`, secret `connect-garmin-client-secret`,
 accessor `ryft-api` only), pinned by version in `deploy/run/api.yaml` from phase 2 on; it is used for
-the exchange, refreshes and deregistrations. A push-verification secret exists only if phase 2's
-programme needs one (`connect-garmin-push-secret`, ingest's, pinned in `deploy/run/ingest.yaml`);
-when it rotates at the provider and not here, every push is `rejected` (`401`), which the tile shows at
-once. **Phase 2, from the programme docs:** whether the provider keeps the old secret valid until you
+the exchange, refreshes and deregistrations. For the unsigned delivery path and networks see **Garmin direct** above.
+**Phase 2, from the programme docs:** whether the provider keeps the old secret valid until you
 revoke it (then the order below), and whether a wrong client secret is refused as an invalid grant
 (then every refresh it touches would set `needs_reauth`: rotate in one go, and check step 4 at once).
 
@@ -6049,7 +6260,7 @@ revoke it (then the order below), and whether a wrong client secret is refused a
 
    ```bash
    put() { read -rs "?Value for $1: " V; echo; printf '%s' "$V" | gcloud secrets versions add "$1" --project=ryftlab-prod --data-file=-; unset V; }
-   put connect-garmin-client-secret          # Created version [N+1]   (the push secret: put connect-garmin-push-secret)
+   put connect-garmin-client-secret          # Created version [N+1]
    pbcopy < /dev/null
    ```
 
@@ -6057,7 +6268,7 @@ revoke it (then the order below), and whether a wrong client secret is refused a
 
    ```bash
    git fetch origin && git switch -c chore/rotate-connect-garmin-client-secret origin/main
-   git grep -n 'name: connect-garmin-client-secret,' -- deploy/run/   # api.yaml only (the push secret: ingest.yaml only); its key "N" to "N+1" by hand
+   git grep -n 'name: connect-garmin-client-secret,' -- deploy/run/   # api.yaml only; its key "N" to "N+1" by hand
    make cloudrun-check
    bash scripts/tests/check_cloudrun_test.sh
    git commit -am "deploy: connect-garmin-client-secret at version <N+1>"
@@ -6065,9 +6276,8 @@ revoke it (then the order below), and whether a wrong client secret is refused a
    ```
 
 3. Its merge's deploy rolls api (or ingest) onto N+1. Then revoke the old secret at the provider.
-4. Check: no `tick: step failed` for `connect refresh` or `connect deregister` in the next tick (the
-   query in **A provider outage**), and a connect with your own test account (start, confirm) gives
-   `connect callback` `status` `ok`. For the push secret: the hook's tile shows `accepted` again.
+4. Check the next tick for failures in `connect refresh` or `connect deregister` (the query in
+   **A provider outage**). Connect your own test account and verify `connect callback` has `status` `ok`.
 5. After a day, disable N: `gcloud secrets versions disable <N> --secret=connect-garmin-client-secret --project=ryftlab-prod`.
 
 **Stop if** `git grep` shows a pin you didn't move, or `make cloudrun-check` fails. Never rotate
@@ -6463,7 +6673,7 @@ adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
 ```
 
 **`hydration.enabled` (D390–D395).** Migration 0104 seeds it enabled at 0 % with an empty allow-list.
-`scripts/beta_flags.py` turns it on for everyone once privacy 2026-12-22 is in force (**The beta's flags**).
+`scripts/beta_flags.py` turns it on for everyone once privacy 2026-12-23 is in force (**The beta's flags**).
 Reads and writes that depend on the flag return `404` while it is off. Erasure and the account export keep
 their own access rules. To limit it to single testers, use the route below. It takes the feature away from
 everyone else.
@@ -6532,7 +6742,7 @@ after a fetch. If the account was removed in the meantime, only the scrubbed lea
 
 Pass `--policy-in-force YYYY-MM-DD` on both preview and apply when the owner confirms that policy
 is in force. To release `recovery.checkin`, the confirmed policy version must be 2026-12-17 or later; to release
-`train.import` and `hydration.enabled`, 2026-12-22 or later.
+`train.import` and `hydration.enabled`, 2026-12-23 or later.
 The script reads that version's effective date from the English privacy page in the same checkout and
 requires exactly one `status: published` entry in its front matter. The effective date must arrive on the local
 calendar before release. An unpublished page or unreadable front matter holds these three flags while the others
@@ -7287,14 +7497,14 @@ table. App Review buys in the sandbox against production. `accept` is for local 
      -d '{"reason":"App Review demo account"}'
    adm "$API/v1/admin/plus/sandbox-testers" | jq --arg id "$REVIEW_USER_ID" '.[] | select(.user_id == $id)'
    adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":true,"rollout_pct":100}'
-   # nutrition.recognition stays as scripts/beta_flags.py leaves it: privacy 2026-12-22 names no meal photos.
+   # nutrition.recognition stays as scripts/beta_flags.py leaves it: privacy 2026-12-23 names no meal photos.
    adm "$API/v1/admin/flags" | jq '.[] | select(.key | IN("plus.enabled","nutrition.recognition","nutrition.diary_enabled"))'
    ```
 
    To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
    account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
 
-   Check the purchase rollout shows `enabled: true` and `rollout_pct: 100`. Privacy 2026-12-22, like
+   Check the purchase rollout shows `enabled: true` and `rollout_pct: 100`. Privacy 2026-12-23, like
    2026-12-17 (D440), is a beta-scope text: it names neither meal photos nor the food diary, and the API refuses
    both under its grant. So `nutrition.recognition` and `nutrition.diary_enabled` are **not** opened to
    100 % here. A flag PUT without `allow_user_ids` empties that flag's allow-list. Opening either one needs a
@@ -7323,7 +7533,7 @@ table. App Review buys in the sandbox against production. `accept` is for local 
    `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
    If the photo rollout is still at 0 %, put this account on the photo flag's allow-list for the check.
    Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
-   While privacy 2026-12-17 (D440) or 2026-12-22 is in force, skip the photo and diary part: that version names neither,
+   While privacy 2026-12-17 (D440) or 2026-12-23 is in force, skip the photo and diary part: that version names neither,
    so the API refuses both under its grant. The Plus purchase check above is the whole check then.
 
 ### App Store release cutover

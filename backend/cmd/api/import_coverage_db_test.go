@@ -15,7 +15,7 @@ import (
 )
 
 func TestSyncStatusImportCoverageMatchesDiagnostic(t *testing.T) {
-	rg := newSyncRig(t)
+	rg := newSyncRig(t, withGarminPolicy)
 	ctx := t.Context()
 	u, other := rg.user(), rg.user()
 	const tz = "Europe/Berlin"

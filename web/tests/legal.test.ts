@@ -86,10 +86,10 @@ describe('legal content', () => {
     );
   });
 
-  // English 2026-12-22 (the beta scope with the training import and drinks by NFC tag) is in force from
-  // 22 December 2026; German stays a draft.
-  it('serves the published English 2026-12-22 policy and keeps the German one a draft', async () => {
-    const published = { version: '2026-12-22', status: 'published', effective: '2026-12-22' };
+  // English 2026-12-23 (the beta scope with the training import and drinks by NFC tag) is in force from
+  // 23 December 2026 (D458: it takes the place of 2026-12-22, withdrawn before publication); German stays a draft.
+  it('serves the published English 2026-12-23 policy and keeps the German one a draft', async () => {
+    const published = { version: '2026-12-23', status: 'published', effective: '2026-12-23' };
     expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
@@ -106,8 +106,35 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
   });
 
-  describe('privacy 2026-12-22, the training import and drinks by NFC tag', () => {
-    const text = 'privacy/2026-12-22.mdx';
+  describe('privacy 2026-12-23, the training import, drinks by NFC tag and the Garmin connection', () => {
+    const text = 'privacy/2026-12-23.mdx';
+
+    // D458: 2026-12-22 was withdrawn before it was published; no text of it remains.
+    it.each(locales)('leaves no 2026-12-22 text in %s', (locale) => {
+      expect(existsSync(join(LEGAL, locale, 'privacy/2026-12-22.mdx'))).toBe(false);
+    });
+
+    it.each(locales)('keeps the Garmin connection in the %s text', (locale) => {
+      const { content } = read(locale, text);
+      const direct = content.split('## 4. ')[1].split('## 4b.')[0];
+      expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
+      expect(direct).toMatch(
+        /train, test, evaluate, benchmark or improve|trainieren, zu testen, zu bewerten, zu vergleichen \(Benchmarking\) oder zu verbessern/,
+      );
+      expect(content).not.toContain('Suunto');
+      expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
+    });
+
+    // Both change entries against 2026-12-17 stay word for word until the owner merges them (#430's body).
+    it.each(locales)('keeps both change entries against 2026-12-17 in %s', (locale) => {
+      const changed = locale === 'en' ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const notes = read(locale, text)
+        .content.split('\n\n')
+        .filter((p) => p.startsWith(`${changed} 2026-12-23`));
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toMatch(/training history|Trainingsverlauf/);
+      expect(notes[1]).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
+    });
 
     it.each(locales)('describes both features as current ones in %s', (locale) => {
       const body = read(locale, text).content.split(/^(?:Changed|Geändert) /m)[0];
@@ -138,7 +165,7 @@ describe('legal content', () => {
       const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
       const note = (version: string) =>
         content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
-      expect(note('2026-12-22')).toContain(
+      expect(note('2026-12-23')).toContain(
         en
           ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
           : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
@@ -307,13 +334,13 @@ describe('legal content', () => {
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
   // The company is in the commercial register since December 2026 (HRB 36005): the imprint, privacy 2026-12-17
-  // and privacy 2026-12-22 name it without "i. G."; the copy of the 2026-12-17 change note in 2026-12-22 keeps
+  // and privacy 2026-12-23 name it without "i. G."; the copy of the 2026-12-17 change note in 2026-12-23 keeps
   // the name it was written with.
   const company = 'RYFT Lab UG (haftungsbeschränkt)';
   const register = en
     ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
     : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
-  const { content: draft } = read(locale, 'privacy/2026-12-22.mdx');
+  const { content: draft } = read(locale, 'privacy/2026-12-23.mdx');
   const { content: previous, orig: previousFile } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 

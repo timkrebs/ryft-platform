@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import matter from 'gray-matter';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
+import { discoveryTests } from './helpers/discovery';
 import adminConfig from '../config/admin.json';
 import appIcon from '../config/app-icon.json';
 import fonts from '../config/fonts.json';
@@ -45,6 +46,7 @@ const MARKETING_RULE = marketingRule(WAITLIST_OPEN);
 const ADMIN_RULE = '^/admin$';
 
 describe.skipIf(!built)('built site', () => {
+  discoveryTests();
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
 
   it('exports the current app icons on every page, including both 404s', () => {
@@ -103,9 +105,11 @@ describe.skipIf(!built)('built site', () => {
       const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
       const { data } = source();
       expect(tags('html')[0].attribs.lang).toBe('en');
-      expect(DomUtils.textContent(tags('title')[0])).toBe(brand(data.title));
+      expect(DomUtils.textContent(tags('title')[0])).toBe(
+        'How RYFT calculates recovery, strain and sleep scores',
+      );
       expect(tags('meta').find((tag) => tag.attribs.name === 'description')?.attribs.content).toBe(
-        brand(data.description),
+        brand(data.description) + ' Model ' + data.model + '.',
       );
       expect(tags('meta').find((tag) => tag.attribs.name === 'robots')).toBeUndefined();
       const social = (prefix: string) =>
@@ -379,7 +383,7 @@ describe.skipIf(!built)('built site', () => {
     'privacy',
     'privacy/2026-12-08',
     'privacy/2026-12-17',
-    'privacy/2026-12-22',
+    'privacy/2026-12-23',
     'terms',
     'terms/2026-11-26',
     'impressum',
@@ -419,7 +423,7 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain(
         'property="og:image" content="https://ryftlab.de/og/' +
-          (path === 'about' ? 'about-de' : 'en') +
+          (path === 'about' ? 'about-de' : path === 'beta' ? 'direction-de' : 'en') +
           '.png"',
       );
       // The language link in the navigation: EN on the German page, DE on the English one once published.
@@ -503,14 +507,14 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
-  // English 2026-12-22 is in force from 22 December 2026; 2026-12-17 stays at its permalink.
+  // English 2026-12-23 is in force from 23 December 2026; 2026-12-17 stays at its permalink.
   it('publishes the English privacy alias and permalink and preserves the archived version', () => {
     const alias = readFileSync(join(OUT, 'privacy.html'), 'utf8');
-    const current = readFileSync(join(OUT, 'privacy/2026-12-22.html'), 'utf8');
+    const current = readFileSync(join(OUT, 'privacy/2026-12-23.html'), 'utf8');
     const archived = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
     for (const page of [alias, current]) {
-      expect(page).toContain('Version 2026-12-22');
-      expect(page).toContain('In force since 22 December 2026');
+      expect(page).toContain('Version 2026-12-23');
+      expect(page).toContain('In force since 23 December 2026');
       expect(page).toContain('the app asks for your consent to this version');
       expect(page).not.toContain(DRAFT_BANNER);
       expect(page).not.toContain('noindex');
@@ -518,12 +522,12 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('href="/privacy/2026-12-17"');
     }
     // The German translation stays a draft (RFT-156): banner, noindex, its alias a 301.
-    const german = readFileSync(join(OUT, 'de/privacy/2026-12-22.html'), 'utf8');
+    const german = readFileSync(join(OUT, 'de/privacy/2026-12-23.html'), 'utf8');
     expect(german).toMatch(/<meta name="robots" content="noindex/);
     expect(german).toContain('Entwurf – noch nicht in Kraft');
     expect(archived).toContain('Version 2026-12-17');
     expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-17"');
-    expect(archived).toContain('href="/privacy/2026-12-22">2026-12-22<');
+    expect(archived).toContain('href="/privacy/2026-12-23">2026-12-23<');
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');

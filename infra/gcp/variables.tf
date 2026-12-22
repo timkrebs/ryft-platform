@@ -274,3 +274,18 @@ variable "pubsub_hold_subscriptions" {
     error_message = "message_retention_seconds must be 600 to 2678400 (Pub/Sub's limits)."
   }
 }
+
+# Same list as the ingest secret, entered separately by the owner (D453).
+variable "garmin_push_cidrs" {
+  description = "Garmin delivery networks for the ingest prefix"
+  type        = list(string)
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition = length(var.garmin_push_cidrs) <= 40 && alltrue([
+      for prefix in var.garmin_push_cidrs : can(cidrhost(prefix, 0)) && try(tonumber(split("/", prefix)[1]) > 0, false)
+    ])
+    error_message = "garmin_push_cidrs needs 0 to 40 IPv4 or IPv6 networks with a nonzero prefix length."
+  }
+}

@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -39,7 +41,7 @@ func callback(t *testing.T, st *Store, user uuid.UUID, puid string, cap int) str
 	t.Helper()
 	ticket := connect.NewTicket()
 	err := st.PutPendingCapped(context.Background(), Pending{UserID: user, Provider: testProvider, ProviderUserID: puid,
-		Permissions: []string{"read_sleep"}, AccessEnc: []byte("a:" + puid), RefreshEnc: []byte("r:" + puid),
+		Permissions: []string{"read_sleep", "read_hrv"}, AccessEnc: []byte("a:" + puid), RefreshEnc: []byte("r:" + puid),
 		RefreshDue: time.Now().Add(time.Hour), ConfirmHash: connect.Hash(ticket), Expires: time.Now().Add(StateTTL)}, cap)
 	if err != nil {
 		t.Fatalf("pending: %v", err)
@@ -87,7 +89,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 		if err := pool.QueryRow(ctx, `SELECT id FROM provider_inbox WHERE provider=$1 AND kind=$2 AND record_id=$3`, testProvider, kind, puid+recordID+kind).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		r := DirectRecord{InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
+		r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
 		if kind == connect.KindSleep {
 			r.NightState = model.RecordFinal
 			r.Sleep = []model.SleepSegment{{Start: night, End: night.Add(4 * time.Hour), Stage: "core"}, {Start: night.Add(4 * time.Hour), End: night.Add(7 * time.Hour), Stage: "deep"}}
@@ -630,13 +632,13 @@ func TestRefreshClaimsAndFailures(t *testing.T) {
 	if again, _ := st.ClaimRefreshes(ctx, 10); len(again) != 0 {
 		t.Fatal("claimed twice")
 	}
-	if err := st.RefreshFailed(ctx, u, testProvider, "unreachable", 1, time.Now().Add(-time.Second)); err != nil {
+	if err := st.RefreshFailed(ctx, got[0], "unreachable", 1, time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ = st.ClaimRefreshes(ctx, 10); len(got) != 1 || got[0].Attempts != 1 {
 		t.Fatalf("after a failure: %+v", got)
 	}
-	if err := st.NeedsReauth(ctx, u, testProvider, "invalid_grant"); err != nil {
+	if err := st.NeedsReauth(ctx, got[0], "invalid_grant"); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ := st.Connections(ctx, u)
@@ -862,5 +864,190 @@ func TestConfirmLocksRowsInUserIDOrder(t *testing.T) {
 	}
 	if rows, _ := st.Connections(ctx, holder); len(rows) != 1 || rows[0].Status != model.ConnectionRevoked {
 		t.Fatalf("the holder was not relinked: %+v", rows)
+	}
+}
+
+func TestProviderConsentForRefreshAndInbox(t *testing.T) {
+	for _, tc := range []struct {
+		provider, version string
+		allowed           bool
+	}{
+		{"garmin", "2026-12-23", true},
+		{"garmin", "2026-12-08", false},
+		{"garmin", "2026-12-17", false},
+		{"fake", "2026-12-23", false},
+		{"fake", "2026-12-08", true},
+	} {
+		t.Run(tc.provider+"/"+tc.version, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool := testStore(t)
+			user := newAccount(t, st)
+			if err := st.GrantConsent(ctx, user, tc.version, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
+				VALUES ($1,$2,'p1','connected','{HEALTH_EXPORT,read_sleep}',$3)`, user, tc.provider, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connection_tokens (user_id,provider,access_enc,refresh_enc,refresh_due_at)
+				VALUES ($1,$2,'a','r',now())`, user, tc.provider); err != nil {
+				t.Fatal(err)
+			}
+			grant, err := currentConsent(ctx, pool, user)
+			if err != nil || grant == nil {
+				t.Fatalf("missing grant: %v", err)
+			}
+			due, err := st.ClaimRefreshes(ctx, 10)
+			if err != nil || len(due) > 1 || (len(due) == 1) != tc.allowed || (len(due) == 1 && due[0].ConsentID != grant.ID) {
+				t.Fatalf("claimed %d refreshes: %v", len(due), err)
+			}
+			if ok, err := st.RefreshConsentCurrent(ctx, user, tc.provider, grant.ID); err != nil || ok != tc.allowed {
+				t.Fatalf("refresh recheck = %v: %v", ok, err)
+			}
+			const cutoff = "2026-12-01"
+			it := item("sleep", "n1", "p1", 1, "{}")
+			if tc.provider == "garmin" {
+				it.Covers = garmin.New(garmin.Config{}).Covers
+			}
+			got, err := st.StoreInbox(ctx, tc.provider, cutoff, []HookItem{it}, nil)
+			want, apply := HookStored, DirectApplied
+			if tc.provider == "garmin" {
+				apply = DirectHeld
+			}
+			if !tc.allowed {
+				want, apply = HookNoConsent, DirectNoConsent
+			}
+			if err != nil || len(got) != 1 || got[0] != want {
+				t.Fatalf("store = %v, want %s: %v", got, want, err)
+			}
+			if !tc.allowed {
+				// Model an already queued delivery so the transaction must reject it independently.
+				if _, err := pool.Exec(ctx, `INSERT INTO provider_inbox (user_id,provider,kind,record_id,payload,payload_sha256,consent_id)
+					VALUES ($1,$2,'sleep','n1','{}',sha256('{}'::bytea),$3)`, user, tc.provider, grant.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := inboxID(t, pool, "sleep", "n1")
+			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
+			r.Provider, r.MinPolicy = tc.provider, cutoff
+			var outcome DirectOutcome
+			if tc.provider == "garmin" {
+				r.Covers = it.Covers
+				outcome, err = st.HoldDirect(ctx, r)
+			} else {
+				var res DirectResult
+				res, err = st.ApplyDirect(ctx, r)
+				outcome = res.Outcome
+			}
+			if err != nil || outcome != apply {
+				t.Fatalf("outcome = %s, want %s: %v", outcome, apply, err)
+			}
+		})
+	}
+}
+
+func TestGarminInboxAdmittingGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, latest string
+		legacy                bool
+		want                  DirectOutcome
+	}{
+		{"older admitting grant despite current Garmin grant", "2026-12-08", "2026-12-23", false, DirectNoConsent},
+		{"general grant after Garmin admission", "2026-12-23", "2026-12-08", false, DirectNoConsent},
+		{"no grant ID with Garmin grant before arrival", "2026-12-23", "", true, DirectHeld},
+		{"no grant ID with only a general grant", "2026-12-08", "", true, DirectNoConsent},
+		{"no grant ID with Garmin grant only after arrival", "2026-12-08", "2026-12-23", true, DirectNoConsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool := testStore(t)
+			user := newAccount(t, st)
+			// Remove the fixture's active grant so only the grant under test predates arrival.
+			if err := st.RevokeConsent(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, user, tc.version, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
+				VALUES ($1,'garmin','p1','connected','{HEALTH_EXPORT}',$2)`, user, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			grant, err := currentConsent(ctx, pool, user)
+			if err != nil || grant == nil {
+				t.Fatalf("missing grant: %v", err)
+			}
+			var consentID *int64
+			if !tc.legacy {
+				consentID = &grant.ID
+			}
+			// Seed a queued revision directly so the hook cannot reject it before lockInbox runs.
+			if _, err := pool.Exec(ctx, `INSERT INTO provider_inbox (user_id,provider,kind,record_id,payload,payload_sha256,consent_id)
+				VALUES ($1,'garmin','sleep','n1','{}',sha256('{}'::bytea),$2)`, user, consentID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.latest != "" {
+				if err := st.GrantConsent(ctx, user, tc.latest, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := inboxID(t, pool, "sleep", "n1")
+			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
+			r.Provider, r.MinPolicy = "garmin", "2026-12-01"
+			r.Covers = garmin.New(garmin.Config{}).Covers
+			if got, err := st.HoldDirect(ctx, r); err != nil || got != tc.want {
+				t.Fatalf("hold = %s, want %s: %v", got, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestInlineDeregistrationClaimExcludesTick(t *testing.T) {
+	st, _ := testStore(t)
+	ctx := t.Context()
+	id, err := st.QueueDeregistration(ctx, uuid.New(), testProvider, "one", "disconnect", []byte("a"), []byte("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.ClaimDeregistration(ctx, id)
+	if err != nil || d.ID != id {
+		t.Fatal("inline claim failed")
+	}
+	if _, err := st.ClaimDeregistration(ctx, id); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatal("active attempt repeated or reported as finished")
+	}
+	if rows, err := st.ClaimDeregistrations(ctx, 1); err != nil || len(rows) != 0 {
+		t.Fatal("tick claimed the inline attempt")
+	}
+	if err := st.RotateDeregistration(ctx, d, []byte("a2"), []byte("b2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RotateDeregistration(ctx, d, []byte("a3"), []byte("b3")); !errors.Is(err, ErrNotFound) {
+		t.Fatal("a late save overwrote the rotated credentials")
+	}
+}
+
+func TestLateRefreshFailureLeavesReplacementAlone(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "old")
+	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := st.ClaimRefreshes(ctx, 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatal("missing claim")
+	}
+	connectAs(t, st, u, "new")
+	if err := st.RefreshFailed(ctx, claims[0], "unreachable", 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.NeedsReauth(ctx, claims[0], "invalid_grant"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM connections JOIN connection_tokens USING (user_id,provider)
+		WHERE user_id=$1 AND status='connected' AND refresh_due_at>now() AND last_error IS NULL AND refresh_attempts=0`, u); n != 1 {
+		t.Fatal("late failure changed the replacement")
 	}
 }
