@@ -118,6 +118,11 @@ spec:
             - { name: SENTRY_ENVIRONMENT, value: "${SENTRY_ENVIRONMENT}" }
             - { name: SENTRY_TEST_EVENT, value: "${SENTRY_TEST_EVENT}" }
             - { name: SENTRY_TRACES_SAMPLE_RATE, value: "${SENTRY_TRACES_SAMPLE_RATE}" }
+            - { name: WAITLIST_MODE, value: "collect" }
+            - { name: WAITLIST_TENANT_ID, valueFrom: { secretKeyRef: { name: waitlist-tenant-id, key: "1" } } }
+            - { name: WAITLIST_CLIENT_ID, valueFrom: { secretKeyRef: { name: waitlist-client-id, key: "1" } } }
+            - { name: WAITLIST_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: waitlist-client-secret, key: "1" } } }
+            - { name: WAITLIST_SENDER_OBJECT_ID, valueFrom: { secretKeyRef: { name: waitlist-sender-object-id, key: "1" } } }
   # Every deploy sends all traffic to the new revision, which also ends a rollback's pin
   # (gcloud run services update-traffic, docs/OPERATIONS.md → GCP).
   traffic:
