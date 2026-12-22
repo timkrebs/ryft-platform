@@ -45,7 +45,8 @@ SCOPE = {
     "activity.live_hr": "off",
     "activities.manual": "off",
     "train.import": "off",
-    "connect.garmin": "off",
+    # D457: the owner's account only, by scripts/garmin_flag.py; never a rollout.
+    "connect.garmin": "listed",
     "app.glass": "off",
 }
 
@@ -140,8 +141,11 @@ def plan(before: list[dict], policy_in_force: bool, options) -> list[Change]:
         new = old
         if target in ready and not ready[target]:
             reason = HOLDS[target]
-        elif target in ("off", "nobody") and old is None:
+        elif target in ("off", "nobody", "listed") and old is None:
             reason = "absent, off, unchanged"
+        elif target == "listed":
+            new = dict(old, rollout_pct=0)
+            reason = "unchanged" if new == old else "allow-list only (D457)"
         elif target == "nobody":
             # 0 % and an empty allow-list: off for every account. enabled stays as it is.
             new = dict(old, rollout_pct=0, allow_user_ids=[])
