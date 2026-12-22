@@ -640,6 +640,22 @@ func TestGarminPreviewRoutesAndConsumer(t *testing.T) {
 			t.Fatal("preview delivery missed inbox gate")
 		}
 		row := store.InboxItem{ID: 1, UserID: owner, Revision: 1, Provider: "garmin", Kind: kind, State: "pending", Payload: raw}
+		if kind == "hrv" {
+			t.Run("retry on flag failure", func(t *testing.T) {
+				rg.st.previewErr = errors.New("flag read failed")
+				defer func() { rg.st.previewErr = nil }()
+				retries := metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, row.Kind, "retry")
+				before := testutil.ToFloat64(retries)
+				held := len(rg.st.held)
+				err := rg.consume(row)
+				if !errors.Is(err, rg.st.previewErr) || testutil.ToFloat64(retries) != before+1 {
+					t.Errorf("want retry on flag failure, got %v", err)
+				}
+				if len(rg.st.finished) != 0 || len(rg.st.held) != held || len(rg.st.applied) != 0 {
+					t.Fatalf("row processed on flag failure, finished=%v", rg.st.finished)
+				}
+			})
+		}
 		if err := rg.consume(row); err != nil {
 			t.Fatal(err)
 		}
@@ -648,12 +664,9 @@ func TestGarminPreviewRoutesAndConsumer(t *testing.T) {
 		t.Fatal("preview escaped hold")
 	}
 	row := store.InboxItem{ID: 3, UserID: owner, Revision: 1, Provider: "garmin", Kind: "hrv", State: "pending"}
-	for _, mode := range []string{"error", "removed", "published", "off"} {
+	for _, mode := range []string{"removed", "published", "off"} {
 		rg.st.preview = owner
-		rg.st.previewErr = nil
 		switch mode {
-		case "error":
-			rg.st.previewErr = errors.New("flag read failed")
 		case "removed":
 			rg.st.preview = uuid.New()
 		case "published":

@@ -1655,8 +1655,10 @@ func TestDeleteMeRespectsDeregistrationBackoff(t *testing.T) {
 
 type previewStore struct {
 	connectStore
-	owner uuid.UUID
-	err   error
+	owner   uuid.UUID
+	err     error
+	pending *store.Pending
+	queued  bool
 }
 
 func (s *previewStore) ConnectPreviewAccount(_ context.Context, user uuid.UUID) (bool, error) {
@@ -1673,6 +1675,15 @@ func (*previewStore) Accepting(context.Context, uuid.UUID, string, int) (bool, e
 }
 func (*previewStore) StartConnect(context.Context, uuid.UUID, string, int, store.NewState) error {
 	return nil
+}
+func (s *previewStore) DropPending(context.Context, uuid.UUID, string, string) ([]int64, error) {
+	s.pending = nil
+	s.queued = true
+	return nil, nil
+}
+func (s *previewStore) QueueDeregistration(context.Context, uuid.UUID, string, string, string, []byte, []byte) (int64, error) {
+	s.queued = true
+	return 0, nil
 }
 
 func TestGarminPreviewAPI(t *testing.T) {
@@ -1720,9 +1731,21 @@ func TestGarminPreviewAPI(t *testing.T) {
 	}
 	grant = policy
 	st.err = errors.New("flag read failed")
-	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != 404 {
-		t.Fatal("flag failure opened preview")
+	if w := rg.do(st.owner, "GET", path, nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("list on flag failure returned %d, want 500", w.Code)
 	}
+	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("start on flag failure returned %d, want 500", w.Code)
+	}
+	t.Run("confirm preserves pending grant on flag failure", func(t *testing.T) {
+		ticket := connect.NewTicket()
+		pending := &store.Pending{UserID: st.owner, Provider: "garmin", ConfirmHash: connect.Hash(ticket)}
+		st.pending = pending
+		w := rg.do(st.owner, "POST", path+"/garmin/confirm", model.ConnectConfirmPost{Ticket: ticket})
+		if w.Code != http.StatusInternalServerError || st.pending != pending || st.queued {
+			t.Fatalf("confirm returned %d, pending preserved=%t, deregistration queued=%t", w.Code, st.pending == pending, st.queued)
+		}
+	})
 	st.err = nil
 	c.cfg.GarminPreview = false
 	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != 404 {

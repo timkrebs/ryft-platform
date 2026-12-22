@@ -195,8 +195,12 @@ func (c *connectAPI) connectGate() model.ConnectGate {
 // has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
 func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID) (connect.Provider, bool, error) {
 	p, ok := c.reg.Get(provider)
-	if !ok || store.ConnectVersions(ctx, c.connectGate(), provider, user, c.st.ConnectPreviewAccount) == nil {
+	if !ok {
 		return nil, false, nil
+	}
+	versions, err := store.ConnectVersions(ctx, c.connectGate(), provider, user, c.st.ConnectPreviewAccount)
+	if err != nil || versions == nil {
+		return nil, false, err
 	}
 	if provider == config.FakeName {
 		return p, true, nil

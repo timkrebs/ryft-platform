@@ -367,8 +367,14 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	}
 	// Consent, whatever CONSENT_ENFORCE says: health data from a source the user never agreed to is not stored
 	// (D257, GDPR Art. 9). Consent to the cutoff version or a later one counts, a withdrawn one never does (D259).
-	if !connect.LinkNotice(row.Provider, row.Kind) && !c.consented(ctx, row.Provider, user, minPolicy) {
-		return c.finish(ctx, row, "dropped", "no_consent")
+	if !connect.LinkNotice(row.Provider, row.Kind) {
+		ok, err := c.consented(ctx, row.Provider, user, minPolicy)
+		if err != nil {
+			return c.retry(ctx, row.Provider, row.Kind, err)
+		}
+		if !ok {
+			return c.finish(ctx, row, "dropped", "no_consent")
+		}
 	}
 	ps, ok := c.reg.Get(row.Provider)
 	if !ok {
@@ -483,9 +489,12 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 
 // Check the latest unrevoked grant against the serving policy and preview account.
 // The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
-func (c *connectHook) consented(ctx context.Context, provider string, u model.User, minPolicy string) bool {
-	return u.Consent != nil && u.Consent.PolicyVersion >= minPolicy &&
-		slices.Contains(store.ConnectVersions(ctx, c.gate, provider, u.ID, c.st.ConnectPreviewAccount), u.Consent.PolicyVersion)
+func (c *connectHook) consented(ctx context.Context, provider string, u model.User, minPolicy string) (bool, error) {
+	if u.Consent == nil || u.Consent.PolicyVersion < minPolicy {
+		return false, nil
+	}
+	versions, err := store.ConnectVersions(ctx, c.gate, provider, u.ID, c.st.ConnectPreviewAccount)
+	return slices.Contains(versions, u.Consent.PolicyVersion), err
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and

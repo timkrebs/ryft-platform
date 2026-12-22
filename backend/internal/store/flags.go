@@ -164,10 +164,13 @@ func connectConsentSQL(version, provider, user, named, preview string) string {
 
 // ConnectVersions resolves the preview only when needed. A failed preflight
 // never authorizes a connection, even if a reader returned true with an error.
-func ConnectVersions(ctx context.Context, gate model.ConnectGate, provider string, user uuid.UUID, lookup func(context.Context, uuid.UUID) (bool, error)) []string {
+func ConnectVersions(ctx context.Context, gate model.ConnectGate, provider string, user uuid.UUID, lookup func(context.Context, uuid.UUID) (bool, error)) ([]string, error) {
 	if !gate.PreviewOn(provider) {
-		return gate.Versions(provider, false)
+		return gate.Versions(provider, false), nil
 	}
 	ok, err := lookup(ctx, user)
-	return gate.Versions(provider, err == nil && ok)
+	if err != nil {
+		return nil, err
+	}
+	return gate.Versions(provider, ok), nil
 }
