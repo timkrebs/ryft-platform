@@ -18,7 +18,7 @@ runbook is `docs/OPERATIONS.md` → **GCP**.
 | `nutrition.tf` | optional monthly dry-run `nutrition-etl-job` (writes are explicit executions, D318), its dedicated runtime and scheduler identities, and a pinned database secret reference (D270) |
 | `registry.tf` | Artifact Registry `ryft`: the 5 newest versions of each image kept, every other version deleted after 30 days (tagged or not); scanning off |
 | `run.tf` | who invokes the four services (one authoritative `run.invoker` binding each), and the domain mappings `api.` and `ingest.ryftlab.de` (only with `serve = true`, and gone at `edge = "locked"`) |
-| `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog`, Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
+| `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog` and `sectigo.com` (Framer, D461), Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
 | `edge.tf` | the edge (D242, from `edge = "built"` on): a global external Application Load Balancer on one IPv4 address (no IPv6), a serverless NEG and a backend service per public service, a URL map by host (anything else 301 to the site), an SSL policy (MODERN, TLS 1.2+), Certificate Manager certificates by DNS authorization in one map, HTTPS on 443 and a redirect on 80; one Cloud Armor policy: six WAF rules in preview (`local.edge_waf_preview`), none of them on the direct-connection callback (`/v1/connect/<provider>/callback`) or ingest's hook (only `ingest.` + `POST` + `/connect/<provider>/push`, `local.edge_waf_skip`, D257, review P2-5); the hook's throttle at 1900 (`ingest.` + `/connect/`, 6,000 per 60 s per address, then 429, never banned, `local.edge_hook`); an enforced rate rule per address at 2000, allow by default. Output `edge_ip` |
 | `site.tf`, `site.auto.tfvars` | the site's records on Firebase Hosting (C1, D233): the apex A set and its `hosting-site=` TXT (joins the apex TXT set), and www's A set and TXT or its CNAME, from the values the Firebase wizard shows. Empty adds nothing |
 | `loops_dns.tf` | Loops' records for list mail from `mail.ryftlab.de` (D460): three DKIM CNAMEs at Amazon SES, the `_loops-verification.mail` TXT from the sensitive workspace variable `loops_domain_verification`, and MX and SPF for `envelope.mail` (SES `us-east-1`). Nothing at the apex, Microsoft 365's records or `_dmarc` |
@@ -374,6 +374,17 @@ The arithmetic of each count is in the runbook (steps 4, 9, 11, 14a.9 and the st
       -out=loops-dns.tfplan
     terraform -chdir=infra/gcp apply loops-dns.tfplan
     rm infra/gcp/loops-dns.tfplan
+    ```
+12. **CAA allows Sectigo** (D461, after its PR's merge; runbook **Mail for ryftlab.de → CAA for Framer**).
+    **Never a full plan here**: only `google_dns_record_set.caa`. **0 to add, 1 to change, 0 to
+    destroy**: the one `~` adds `0 issue "sectigo.com"` and keeps the three other values. **Stop if**
+    anything else is listed, anything is added or destroyed, or any value other than the Sectigo one
+    changes. If `loops_domain_verification` isn't set in the workspace yet, the plan fails (step 11).
+
+    ```bash
+    terraform -chdir=infra/gcp plan -target='google_dns_record_set.caa' -out=caa.tfplan
+    terraform -chdir=infra/gcp apply caa.tfplan
+    rm infra/gcp/caa.tfplan
     ```
 
 ```bash
