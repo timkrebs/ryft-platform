@@ -1,18 +1,16 @@
-# The site's records (C1, design 8, D233): ryftlab.de and www.ryftlab.de on Firebase Hosting in the
-# project ryftlab-site. Firebase owns the site and its certificates (by hand, runbook step 10); this
-# zone owns the records, so the values the console's custom-domain wizard shows go into
+# The site's records (C1, design 8, D233): ryftlab.de stays on Firebase Hosting in the project
+# ryftlab-site. Framer serves the marketing site at www.ryftlab.de (CNAME sites.framer.app, D463).
+# This zone owns the records. Framer's target and the Firebase wizard's values go into
 # site.auto.tfvars (committed and reviewed, like gates.auto.tfvars) and apply 3 adds them. Public
 # values. Every variable defaults to empty, and empty adds nothing, so the plan of this root doesn't
 # change until site.auto.tfvars is filled in.
 #
 # The apex has no other A, AAAA or CNAME record (D215), as Firebase asks. The apex `hosting-site=`
-# string joins the apex TXT set (dns.tf). For www the wizard shows either A records (with their own
-# `hosting-site=` TXT) or one CNAME to the site's web.app name; a CNAME can't share its name with
-# anything else, so the two forms are exclusive.
+# string joins the apex TXT set (dns.tf). For a rollback, www still accepts Firebase's A records
+# (with their own `hosting-site=` TXT) or its CNAME. A CNAME can't share its name with anything else.
 # docs.ryftlab.de points to a second Hosting site (ryftlab-docs, D431) with one CNAME. Firebase can
 # issue the certificate over HTTP, so we omit its optional _acme-challenge TXT, which changes per issuance.
-# legal.ryftlab.de (D462) points to the main site, ryftlab-site, with one CNAME in the same way: the
-# legal pages get their own host before the apex and www move to Framer.
+# legal.ryftlab.de (D462) points to the main site, ryftlab-site, with one CNAME in the same way.
 
 variable "site_apex_a" {
   description = "The A records the Firebase wizard shows for ryftlab.de (runbook step 10). Empty: no apex A record"
@@ -65,13 +63,17 @@ variable "site_www_txt" {
 }
 
 variable "site_www_cname" {
-  description = "The CNAME target the Firebase wizard shows for www.ryftlab.de (<site id>.web.app), instead of A records"
+  description = "The CNAME target for www.ryftlab.de is Framer's sites.framer.app (D463) or Firebase's <site id>.web.app or <site id>.firebaseapp.com, with an optional trailing dot. Empty means no CNAME."
   type        = string
   default     = ""
 
   validation {
-    condition     = var.site_www_cname == "" || can(regex("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.(web\\.app|firebaseapp\\.com)\\.?$", var.site_www_cname))
-    error_message = "site_www_cname is empty or the site's own name the wizard shows: <site id>.web.app (or .firebaseapp.com)."
+    condition = (
+      var.site_www_cname == "" ||
+      contains(["sites.framer.app", "sites.framer.app."], var.site_www_cname) ||
+      can(regex("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.(web\\.app|firebaseapp\\.com)\\.?$", var.site_www_cname))
+    )
+    error_message = "Leave site_www_cname empty or use Framer's exact target sites.framer.app (D463), <site id>.web.app or <site id>.firebaseapp.com, with at most one trailing dot."
   }
 
   validation {

@@ -20,7 +20,7 @@ runbook is `docs/OPERATIONS.md` → **GCP**.
 | `run.tf` | who invokes the four services (one authoritative `run.invoker` binding each), and the domain mappings `api.` and `ingest.ryftlab.de` (only with `serve = true`, and gone at `edge = "locked"`) |
 | `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog` and `sectigo.com` (Framer, D461), Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
 | `edge.tf` | the edge (D242, from `edge = "built"` on): a global external Application Load Balancer on one IPv4 address (no IPv6), a serverless NEG and a backend service per public service, a URL map by host (anything else 301 to the site), an SSL policy (MODERN, TLS 1.2+), Certificate Manager certificates by DNS authorization in one map, HTTPS on 443 and a redirect on 80; one Cloud Armor policy: six WAF rules in preview (`local.edge_waf_preview`), none of them on the direct-connection callback (`/v1/connect/<provider>/callback`) or ingest's hook (only `ingest.` + `POST` + `/connect/<provider>/push`, `local.edge_waf_skip`, D257, review P2-5); the hook's throttle at 1900 (`ingest.` + `/connect/`, 6,000 per 60 s per address, then 429, never banned, `local.edge_hook`); an enforced rate rule per address at 2000, allow by default. Output `edge_ip` |
-| `site.tf`, `site.auto.tfvars` | the site's records on Firebase Hosting (C1, D233): the apex A set and its `hosting-site=` TXT (joins the apex TXT set), and www's A set and TXT or its CNAME, from the values the Firebase wizard shows; the CNAMEs of `docs.` (D431) and `legal.` (D462). Empty adds nothing |
+| `site.tf`, `site.auto.tfvars` | the site's records on Firebase Hosting (C1, D233): the apex A set and its `hosting-site=` TXT (joins the apex TXT set), and www's CNAME to Framer's `sites.framer.app` (D463; Firebase's A set and TXT or CNAME stay valid for a rollback); the CNAMEs of `docs.` (D431) and `legal.` (D462). Empty adds nothing |
 | `loops_dns.tf` | Loops' records for list mail from `mail.ryftlab.de` (D460): three DKIM CNAMEs at Amazon SES, the `_loops-verification.mail` TXT from the sensitive workspace variable `loops_domain_verification`, and MX and SPF for `envelope.mail` (SES `us-east-1`). Nothing at the apex, Microsoft 365's records or `_dmarc` |
 | `logging.tf` | the bucket `ryft-logs` (europe-west1, 14 days) and the sink into it; always the exclusion `connect-callback` (every entry whose absolute `httpRequest.requestUrl` is `http(s)://<host>/v1/connect/<provider>/callback`, with a query or none, anchored: the callback's OAuth state and code, D257, review P2-1); from `edge = "built"` on two more: the load balancer's requests but Cloud Armor's denials and preview matches, and api's and ingest's Cloud Run request log below 5xx (D242) |
 | `monitoring.tf` | Cloud Monitoring, RYFT's only observability (D236): the log-based metrics `ryft_ticks` (by `result`), `ryft_errors` and `ryft_notices` (D244: api's `feedback received`, `admin signed in` and `admin auth rejected` but for reasons `missing` and `expired`, by `kind`), the uptime checks (the site's `/`, `/privacy` and AASA always; api's and ingest's `/health/ready` while they're public; every 5 minutes from 3 locations), the dashboard "RYFT · Overview". All free at RYFT's volume, so ungated. From `edge = "built"` on: `ryft_edge_denials` and `ryft_edge_preview_matches` (by `priority`) and four edge tiles |
@@ -397,6 +397,23 @@ The arithmetic of each count is in the runbook (steps 4, 9, 11, 14a.9 and the st
     terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_legal_cname[0]' -out=legal.tfplan
     terraform -chdir=infra/gcp apply legal.tfplan
     rm infra/gcp/legal.tfplan
+    ```
+
+    Superseded by D463: the apex stays, the switch (#472) was closed, and a later PR removes this record.
+14. **www on Framer** (D463, after its PR's merge; runbook **Apex site and apple-app-site-association →
+    www on Framer**). **Never a full plan here**: only `google_dns_record_set.site_www_cname[0]`. **0 to
+    add, 1 to change, 0 to destroy**: the one `~` changes `rrdatas` from `ryftlab-site.web.app.` to
+    `sites.framer.app.`. **Stop if** anything else is listed, anything is added or destroyed, or the name
+    is not `www.ryftlab.de.`; a replacement (`-/+`, 1 to add, 0 to change, 1 to destroy) is a stop too.
+    If `loops_domain_verification` isn't set in the workspace yet, the plan fails (step 11). Then remove
+    `www.ryftlab.de` from the Hosting site in the Firebase console and press "Check again" in Framer.
+    Rollback: revert the PR, the same targeted plan and apply (0 / 1 / 0 back to `ryftlab-site.web.app.`),
+    then add the domain in Firebase again as a redirect to `ryftlab.de`.
+
+    ```bash
+    terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_www_cname[0]' -out=www.tfplan
+    terraform -chdir=infra/gcp apply www.tfplan
+    rm infra/gcp/www.tfplan
     ```
 
 ```bash

@@ -1,5 +1,9 @@
 ## D462 — The legal pages are served from legal.ryftlab.de (2026-12-23)
 
+**Superseded by D463** (2026-12-23). Only `www.ryftlab.de` moves to Framer; the apex stays on this
+repository, so the legal pages keep their apex addresses. The switch (#472) was closed unmerged. The
+`legal.ryftlab.de` record below is merged and goes in a later PR.
+
 **What.** The legal pages get their own host, `https://legal.ryftlab.de`: `/privacy` and each archived
 version at `/privacy/<version>`, `/terms`, `/impressum` and `/support`. The host is the same Firebase
 Hosting site, `ryftlab-site`, with one CNAME to `ryftlab-site.web.app` (`infra/gcp/site.tf`,
