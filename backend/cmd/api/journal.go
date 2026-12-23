@@ -38,10 +38,19 @@ func (h *handler) behaviorsFor(r *http.Request) ([]model.Behavior, error) {
 func (h *handler) behaviors(w http.ResponseWriter, r *http.Request) {
 	list, err := h.behaviorsFor(r)
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, list)
+}
+
+// behaviorsFail answers 500 without the store's error in the log: a Postgres error can quote a custom behavior's name.
+func behaviorsFail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.Fail(w, r, errors.New("behaviors store operation failed"))
 }
 
 func (h *handler) patchBehaviors(w http.ResponseWriter, r *http.Request) {
@@ -50,13 +59,18 @@ func (h *handler) patchBehaviors(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
-	err := h.st.SetBehaviorsEnabled(r.Context(), userOf(r).ID, p.Enabled)
+	// The grant that admitted the request is checked again in the write's transaction: a withdrawal in between
+	// stores nothing and answers consent_required, as the gate does (D464).
+	err := h.st.SetBehaviorsEnabledUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), p.Enabled)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		httpx.WriteError(w, 422, "every id must be a built-in or one of your own behaviors")
 		return
 	}
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	h.behaviors(w, r)
@@ -91,7 +105,11 @@ func (h *handler) createBehavior(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "unknown category")
 		return
 	}
-	out, created, err := h.st.SaveCustomBehavior(r.Context(), userOf(r).ID, b)
+	// As the PATCH: the grant is checked again in the write's transaction (D464).
+	out, created, err := h.st.SaveCustomBehaviorUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), b)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrTaken):
 		httpx.WriteError(w, 409, "id belongs to a built-in or another user's behavior")
@@ -100,7 +118,7 @@ func (h *handler) createBehavior(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "at most 50 custom behaviors")
 		return
 	case err != nil:
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	if german(r) {
@@ -189,7 +207,7 @@ func (h *handler) putJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := h.st.Behaviors(r.Context(), userOf(r).ID)
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	kinds := make(map[uuid.UUID]string, len(list))
@@ -213,7 +231,18 @@ func (h *handler) putJournal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.st.PutJournalDay(r.Context(), userOf(r).ID, day, p.Entries, kinds); err != nil {
+	// The grant that admitted the request is checked again in the write's transaction: a withdrawal in between
+	// stores nothing and answers consent_required, as the gate does (D464).
+	err = h.st.PutJournalDayUnder(r.Context(), userOf(r).ID, h.recoveryGrant(r), day, p.Entries, kinds)
+	if h.recoveryConsentChanged(w, r, err) {
+		return
+	}
+	if err != nil && r.Context().Err() == nil {
+		// Not the store's error in the log: a Postgres error can quote the row, an answer's value with it.
+		httpx.Fail(w, r, errors.New("journal store operation failed"))
+		return
+	}
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -261,7 +290,7 @@ func (h *handler) behaviorImpact(w http.ResponseWriter, r *http.Request) {
 	today := todayIn(now, loc)
 	list, err := h.behaviorsFor(r)
 	if err != nil {
-		httpx.Fail(w, r, err)
+		behaviorsFail(w, r, err)
 		return
 	}
 	out, err := h.impacts(r, today, list, "impact")

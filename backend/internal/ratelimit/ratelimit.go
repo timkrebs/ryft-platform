@@ -167,7 +167,9 @@ func NewUserLimits() *UserLimits {
 func (u *UserLimits) Allow(r *http.Request, user string) (class string, ok bool, retryAfter time.Duration) {
 	class, l := "default", u.other
 	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/sync":
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/sync" || r.URL.Path == "/v1/wearables/healthkit/sync"):
+		// Both paths run ingest's one sync handler, so they share one bucket: the second path is no way
+		// around the sync budget (D464).
 		class, l = "sync", u.sync
 	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		class, l = "session", u.session
