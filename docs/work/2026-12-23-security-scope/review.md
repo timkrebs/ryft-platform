@@ -45,3 +45,10 @@ ONLY-ADDRESS-LIMIT: 6 (connect callback, App Store webhook, Garmin + Suunto webh
   check_cloudrun.py 166/185; team/bundle ids are public (AASA).
 - No google_billing_budget; hand-made "RYFT 50 EUR" budget; no spend alert; meal-photo 80% warning only in the
   06:00 tick slot via ryft_notices (email); GCP budget does not see Anthropic spend.
+
+## Code review of #476 (code-reviewer, 2026-12-23)
+No blockers. Taken: (1) the probe proves only 2 of 9 branches → probe column, sequence, PUBLIC table and schema
+CREATE too; (2) exclude every `pg_` schema (temp schemas); (5) doc comment says PG17+; (7) fragment PR line = #476;
+(8) "every non-system schema except auth". Not taken: (3) service_role (outside the brief's anon/authenticated/
+PUBLIC; reported); (6) D entry (numbers come from the head architect only); (9) the brief asks for the tables in
+the status fragment.

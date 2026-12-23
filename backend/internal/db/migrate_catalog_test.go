@@ -12,7 +12,8 @@ import (
 // TestCatalogClosedToAPIRoles guards the service boundary. The API connects as
 // ryft_api with USING (true) policies. Supabase's Data API (anon, authenticated)
 // must see nothing. A table without RLS, a grant to either role or a function
-// without REVOKE ... FROM PUBLIC must fail this test.
+// without REVOKE ... FROM PUBLIC must fail this test. The MAINTAIN privilege
+// requires Postgres 17+.
 func TestCatalogClosedToAPIRoles(t *testing.T) {
 	pool := freshDB(t, true)
 	if err := Migrate(t.Context(), pool, quiet); err != nil {
@@ -22,17 +23,42 @@ func TestCatalogClosedToAPIRoles(t *testing.T) {
 		t.Errorf("%s", offender)
 	}
 
-	// Prove the same checks catch both a new table and a NULL function ACL.
+	// Exercise all nine object checks and the schema grant allowlist.
 	for _, probe := range []string{
 		`CREATE TABLE public.catalog_probe (id int)`,
 		`CREATE FUNCTION public.catalog_probe_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		`GRANT SELECT ON public.catalog_probe TO PUBLIC`,
+		`GRANT UPDATE (id) ON public.catalog_probe TO PUBLIC`,
+		// A table-wide SELECT would mask the column grant to anon.
+		`CREATE TABLE public.catalog_probe_cols (id int)`,
+		`ALTER TABLE public.catalog_probe_cols ENABLE ROW LEVEL SECURITY`,
+		`GRANT SELECT (id) ON public.catalog_probe_cols TO anon`,
+		`CREATE SEQUENCE public.catalog_probe_seq`,
+		`GRANT USAGE ON SEQUENCE public.catalog_probe_seq TO PUBLIC`,
+		`GRANT CREATE ON SCHEMA public TO authenticated`,
 	} {
 		if _, err := pool.Exec(t.Context(), probe); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := catalogOffenders(t, pool)
-	for _, want := range []string{"public.catalog_probe: missing RLS", "public.catalog_probe_fn(): PUBLIC EXECUTE"} {
+	for _, want := range []string{
+		"public.catalog_probe: missing RLS",
+		"public.catalog_probe_fn(): PUBLIC EXECUTE",
+		"public.catalog_probe_fn(): anon EXECUTE",
+		"public.catalog_probe_fn(): authenticated EXECUTE",
+		"public.catalog_probe: PUBLIC SELECT",
+		"public.catalog_probe: anon SELECT",
+		"public.catalog_probe: authenticated SELECT",
+		"public.catalog_probe.id: PUBLIC UPDATE",
+		"public.catalog_probe.id: anon UPDATE",
+		"public.catalog_probe.id: authenticated UPDATE",
+		"public.catalog_probe_cols.id: anon SELECT",
+		"public.catalog_probe_seq: PUBLIC USAGE",
+		"public.catalog_probe_seq: anon USAGE",
+		"public.catalog_probe_seq: authenticated USAGE",
+		"unexpected schema grant public: authenticated CREATE",
+	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("catalog check missed %q, got %v", want, got)
 		}
@@ -92,8 +118,10 @@ const catalogScopeSQL = `
 	WITH api(rolname) AS (VALUES ('anon'::name), ('authenticated'::name)),
 	schemas AS (
 		SELECT oid, nspname, nspacl, nspowner FROM pg_namespace
-		WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'auth')
-		  AND NOT starts_with(nspname, 'pg_toast')
+		-- Supabase owns auth. The fake creates only auth.uid() there.
+		WHERE nspname NOT IN ('information_schema', 'auth')
+		  -- Postgres reserves pg_ for system schemas, including pg_temp_N and pg_toast_temp_N.
+		  AND NOT starts_with(nspname, 'pg_')
 	)`
 
 const catalogSchemasSQL = catalogScopeSQL + `

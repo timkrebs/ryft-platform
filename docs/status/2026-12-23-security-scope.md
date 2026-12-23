@@ -1,10 +1,11 @@
 ## Security review, scoped: account scope, catalog test, routes and outbound calls (2026-12-23)
 
-- **PR.** `security/scoped-review-2026-12-23`.
+- **PR.** #476
 - **Done.** (1) Account scope of the store statements the 23 Dec audit left unproven: every one is bound to the
   token's account or to a row the same transaction already admitted; nothing to fix (proofs in
   `docs/work/2026-12-23-security-scope/review.md`). (2) `TestCatalogClosedToAPIRoles`
-  (`backend/internal/db/migrate_catalog_test.go`): after all migrations every table in every schema has RLS on, and
+  (`backend/internal/db/migrate_catalog_test.go`, Postgres 17+): after all migrations every table in every schema
+  but the system ones and Supabase's `auth` has RLS on, and
   `anon`, `authenticated` and PUBLIC hold nothing on any table, column, sequence or function, and no schema
   privilege but `USAGE` on `public`; extensions are a named list (`pg_trgm`). (3) The two tables below, from main
   c7d795fd.
