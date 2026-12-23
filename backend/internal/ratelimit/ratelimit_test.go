@@ -47,6 +47,43 @@ func TestIdleBucketsAreDropped(t *testing.T) {
 	}
 }
 
+// Both sync paths run ingest's one handler: the sync class and one bucket per user, so the second path is no way
+// around the sync budget (D464).
+func TestBothSyncPathsShareOneBucket(t *testing.T) {
+	u := NewUserLimits()
+	now := fakeClock(u.sync)
+	sync := func(path, user string) (string, bool, time.Duration) {
+		return u.Allow(httptest.NewRequest(http.MethodPost, path, nil), user)
+	}
+	if class, _, _ := sync("/v1/wearables/healthkit/sync", "fresh"); class != "sync" {
+		t.Fatalf("the HealthKit sync path is the sync class, got %s", class)
+	}
+	// 30 on each path use up the one burst of 60.
+	for k := 0; k < 30; k++ {
+		if _, ok, _ := sync("/v1/sync", "a"); !ok {
+			t.Fatalf("/v1/sync %d within the burst must pass", k)
+		}
+		if _, ok, _ := sync("/v1/wearables/healthkit/sync", "a"); !ok {
+			t.Fatalf("HealthKit sync %d within the burst must pass", k)
+		}
+	}
+	for _, path := range []string{"/v1/sync", "/v1/wearables/healthkit/sync"} {
+		if _, ok, wait := sync(path, "a"); ok || wait != 500*time.Millisecond {
+			t.Fatalf("%s after the shared burst must wait 500 ms (2/s): ok %v wait %v", path, ok, wait)
+		}
+	}
+	*now = now.Add(500 * time.Millisecond)
+	if _, ok, _ := sync("/v1/wearables/healthkit/sync", "a"); !ok {
+		t.Fatal("one token refills after 500 ms")
+	}
+	if _, ok, _ := sync("/v1/sync", "a"); ok {
+		t.Fatal("the refilled token was taken by the other path: the bucket is shared")
+	}
+	if _, ok, _ := u.Allow(httptest.NewRequest(http.MethodGet, "/v1/days", nil), "a"); !ok {
+		t.Fatal("the default budget is its own")
+	}
+}
+
 func TestUserLimitsClassifiesSync(t *testing.T) {
 	u := NewUserLimits()
 	if class, _, _ := u.Allow(httptest.NewRequest(http.MethodPost, "/v1/sync", nil), "a"); class != "sync" {
