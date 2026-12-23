@@ -28,7 +28,6 @@ import {
   versionsOf,
   type LegalDoc,
   type LegalFrontMatter,
-  type VersionedDoc,
 } from '@/lib/legal';
 import { BUILD_YEAR, SUPPORT_EMAIL } from '@/lib/site';
 import { brand } from './copy';
@@ -156,12 +155,14 @@ async function DocumentMeta({
   data,
 }: {
   locale: Locale;
-  doc: VersionedDoc;
+  doc: LegalDoc;
   data: LegalFrontMatter;
 }) {
+  if (!isVersioned(doc) && doc !== 'website-privacy') return null;
   const t = messages(locale).legal;
-  const versions = doc === 'privacy' ? await publishedVersionsOf('en', doc) : await versionsOf('en', doc);
-  const previous = versions.filter((version) => version !== data.version);
+  const listed = doc === 'privacy' ? publishedVersionsOf : versionsOf;
+  const versions = isVersioned(doc) ? await listed('en', doc) : undefined;
+  const previous = versions?.filter((version) => version !== data.version);
   const date = data.effective
     ? new Intl.DateTimeFormat(intlLocale(locale), { dateStyle: 'long', timeZone: 'UTC' }).format(
         new Date(`${data.effective}T00:00:00Z`),
@@ -175,23 +176,25 @@ async function DocumentMeta({
         {!isDraft(data) && data.versionNote && ` (${data.versionNote})`}
       </p>
       <p>{brand(date ? format(t.inForce, { date }) : t.notInForce)}</p>
-      <div className="dd-previous">
-        <p>{brand(t.previous)}:</p>
-        {previous.length ? (
-          <ul>
-            {previous.map((version) => (
-              <li key={version}>
-                <a href={localePath(locale, `/${doc}/${version}`)}>
-                  {version}
-                  <Icon name="right" />
-                </a>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>{brand(t.none)}</p>
-        )}
-      </div>
+      {previous && (
+        <div className="dd-previous">
+          <p>{brand(t.previous)}:</p>
+          {previous.length ? (
+            <ul>
+              {previous.map((version) => (
+                <li key={version}>
+                  <a href={localePath(locale, `/${doc}/${version}`)}>
+                    {version}
+                    <Icon name="right" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>{brand(t.none)}</p>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
@@ -343,7 +346,7 @@ export async function DirectionDocument({
       <DocumentLayout
         locale={locale}
         headings={contents}
-        meta={isVersioned(doc) && <DocumentMeta locale={locale} doc={doc} data={data} />}
+        meta={<DocumentMeta locale={locale} doc={doc} data={data} />}
       >
         {Intro ? (
           <div className="dd-support">

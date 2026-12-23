@@ -1,6 +1,6 @@
 // Legal documents in content/legal/<locale>/: privacy and terms are versioned
-// (<doc>/<version>.mdx, every version is served at /<doc>/<version>), the legal
-// notice and support are single files (<doc>.mdx).
+// (<doc>/<version>.mdx, every version is served at /<doc>/<version>), the other
+// documents are single files (<doc>.mdx).
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { frontOf } from '../../scripts/lib/german-paths.mjs';
@@ -8,7 +8,7 @@ import { CONTENT_DIR, listMdx, loadMdx } from './content';
 import type { Locale } from './i18n';
 
 export const VERSIONED = ['privacy', 'terms'] as const;
-export const SINGLE = ['impressum', 'support'] as const;
+export const SINGLE = ['impressum', 'support', 'website-privacy'] as const;
 export type VersionedDoc = (typeof VERSIONED)[number];
 export type LegalDoc = VersionedDoc | (typeof SINGLE)[number];
 

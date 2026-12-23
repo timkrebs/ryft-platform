@@ -51,7 +51,7 @@ test('the site makes no third-party requests', async ({ page }) => {
 // Legal view decides it. A versioned document's root URL shows its newest published version, or its
 // newest version while none is published (web D29); every version keeps its permalink.
 const LEGAL_DIR = join(process.cwd(), 'content', 'legal'); // Playwright runs from web/
-const LEGAL_DOCS = ['privacy', 'terms', 'impressum', 'support'];
+const LEGAL_DOCS = ['privacy', 'terms', 'impressum', 'support', 'website-privacy'];
 
 type Status = 'draft' | 'published';
 

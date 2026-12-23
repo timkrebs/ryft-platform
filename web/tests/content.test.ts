@@ -21,7 +21,11 @@ const science = { Formula: ({ tex }: { tex: string }) => createElement('code', {
 
 describe('loadMdx', () => {
   it('leaves a legal text exactly as written (no brand transform)', async () => {
-    for (const rel of ['legal/en/impressum.mdx', 'legal/en/privacy/2026-12-17.mdx']) {
+    for (const rel of [
+      'legal/en/impressum.mdx',
+      'legal/en/website-privacy.mdx',
+      'legal/en/privacy/2026-12-17.mdx',
+    ]) {
       const { content } = matter(readFileSync(`content/${rel}`, 'utf8'));
       const plain = await evaluate(content, { ...runtime, remarkPlugins: [remarkGfm], development: false });
       const { Content } = await loadMdx(rel);

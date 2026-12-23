@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import matter from 'gray-matter';
 import { describe, expect, it } from 'vitest';
-import { loadLegal } from '../src/lib/legal';
+import { frontOf } from '../scripts/lib/german-paths.mjs';
+import { SINGLE, isVersioned, loadLegal, versionParams, versionsOf } from '../src/lib/legal';
 
 // Legal content is ported from the platform's drafts, not written here. While a file
 // still names its source (`portedFrom`), its text must equal the draft's, word for word;
@@ -80,10 +81,33 @@ describe('legal content', () => {
       expect.arrayContaining([
         'impressum.mdx',
         'support.mdx',
+        'website-privacy.mdx',
         expect.stringMatching(/^privacy\//),
         expect.stringMatching(/^terms\//),
       ]),
     );
+  });
+
+  it('keeps the website notice separate from the app privacy versions', async () => {
+    const doc = 'website-privacy';
+    expect(SINGLE).toContain(doc);
+    expect(isVersioned(doc)).toBe(false);
+    expect(await versionsOf('en', 'privacy')).not.toContain(doc);
+    expect((await loadLegal('en', doc)).data).toMatchObject({
+      title: 'Website privacy notice',
+      status: 'published',
+      version: '2026-12-23',
+      effective: '2026-12-23',
+    });
+    const { status, version } = frontOf(join(LEGAL, 'de', `${doc}.mdx`));
+    expect(await versionParams(doc, 'de')).toEqual([{ version }]);
+    const { data } = await loadLegal('de', doc);
+    expect(data).toMatchObject({
+      status,
+      version,
+      effective: status === 'published' ? version : null,
+    });
+    if (status === 'draft') expect(data.draftNote).toContain('/website-privacy');
   });
 
   // D440: English 2026-12-17 (the beta-scope text) is in force from 16 December 2026 (the owner moved the

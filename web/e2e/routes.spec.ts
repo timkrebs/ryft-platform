@@ -20,7 +20,7 @@ test.describe('routes the app depends on', () => {
     expect((await request.get('/science/docs/overview', { maxRedirects: 0 })).status()).toBe(404);
   });
 
-  for (const path of ['/privacy', '/terms', '/support', '/impressum']) {
+  for (const path of ['/privacy', '/terms', '/support', '/impressum', '/website-privacy']) {
     test(`${path} is 200`, async ({ request }) => {
       const res = await request.get(path, { maxRedirects: 0 });
       expect(res.status()).toBe(200);
@@ -77,6 +77,7 @@ test.describe('routes the app depends on', () => {
   for (const path of germanServed.filter((p) => /^\/[^/]+\/[^/]+$/.test(p) && !germanPublished.includes(p))) {
     test(`/de${path} is a draft: noindex, no consent note`, async ({ page }) => {
       await page.goto(`/de${path}`);
+      await expect(page.locator('.dd-draft')).toContainText('Entwurf – noch nicht in Kraft');
       await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
       await expect(page.locator('link[rel="alternate"]')).toHaveCount(0);
       await expect(page.getByText('die App bittet dich um deine Einwilligung in diese Version')).toHaveCount(
@@ -238,7 +239,12 @@ test.describe('routes the app depends on', () => {
   });
 
   test('unknown paths are 404 with the site’s 404 page', async ({ request }) => {
-    for (const path of ['/nope', '/privacy/1999-01-01']) {
+    for (const path of [
+      '/nope',
+      '/privacy/1999-01-01',
+      '/privacy/website-privacy',
+      '/website-privacy/2026-12-23',
+    ]) {
       const res = await request.get(path);
       expect(res.status(), path).toBe(404);
       expect(await res.text(), path).toContain('Page not found');

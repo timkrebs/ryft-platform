@@ -6,13 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { brand } from '../src/components/direction/copy';
 import { format, intlLocale, localePath, messages, type Locale } from '../src/lib/i18n';
 import {
+  SINGLE,
+  VERSIONED,
   currentVersionOf,
   isVersioned,
   publishedVersionsOf,
   versionParams,
   versionsOf,
   type LegalDoc,
-  type VersionedDoc,
 } from '../src/lib/legal';
 import { SITE_URL, SUPPORT_EMAIL } from '../src/lib/site';
 
@@ -35,7 +36,7 @@ type LegalPage = { path: string; locale: Locale; doc: LegalDoc; version?: string
 const legalPages: LegalPage[] = [];
 for (const locale of ['en', 'de'] as const) {
   const prefix = locale === 'de' ? 'de/' : '';
-  for (const doc of ['privacy', 'terms', 'impressum', 'support'] as const) {
+  for (const doc of [...VERSIONED, ...SINGLE]) {
     legalPages.push({ path: `${prefix}${doc}`, locale, doc });
     // An English single document has no permalink page; a German one has its version's.
     if (locale === 'en' && !isVersioned(doc)) continue;
@@ -81,7 +82,7 @@ describe.skipIf(!built)('built Direction documents', () => {
 
     // The metadata card: the version (with its note once in force), the date, the other versions.
     const meta = DomUtils.findOne((el) => hasClass(el, 'dd-meta'), body.children);
-    expect(Boolean(meta)).toBe(isVersioned(doc));
+    expect(Boolean(meta)).toBe(isVersioned(doc) || doc === 'website-privacy');
     if (meta) {
       const date = data.effective
         ? new Intl.DateTimeFormat(intlLocale(locale), { dateStyle: 'long', timeZone: 'UTC' }).format(
@@ -95,8 +96,13 @@ describe.skipIf(!built)('built Direction documents', () => {
         ),
         brand(date ? format(t.inForce, { date }) : t.notInForce),
       ]);
+    }
+    if (meta && !isVersioned(doc)) {
+      expect(DomUtils.findOne((el) => hasClass(el, 'dd-previous'), meta.children)).toBeNull();
+    }
+    if (meta && isVersioned(doc)) {
       const listed = doc === 'privacy' ? publishedVersionsOf : versionsOf;
-      const versions = await listed('en', doc as VersionedDoc);
+      const versions = await listed('en', doc);
       const previous = versions.filter((v) => v !== data.version);
       const list = DomUtils.findOne((el) => hasClass(el, 'dd-previous'), meta.children)!;
       expect(textOf(tags('p', list.children)[0])).toBe(brand(t.previous) + ':');
@@ -255,7 +261,7 @@ describe.skipIf(!built)('built Direction documents', () => {
   });
 
   it('exports the German aliases too, and lists the published English documents in the sitemap', () => {
-    for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
+    for (const doc of [...VERSIONED, ...SINGLE]) {
       expect(existsSync(join(OUT, 'de', `${doc}.html`)), doc).toBe(true);
     }
     expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).toContain(`<loc>${SITE_URL}/privacy</loc>`);
