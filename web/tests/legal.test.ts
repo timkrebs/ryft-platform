@@ -252,6 +252,12 @@ describe('legal content', () => {
           if (front.status === 'draft' && open) expect(front.draftNote).toMatch(/TODO\(user\)/);
         });
 
+        it('shows no internal note once published', () => {
+          if (front.status !== 'published') return;
+          expect(content).not.toMatch(/<Todo>|TODO\(user\)/);
+          expect(front.draftNote).toBeUndefined();
+        });
+
         const source = front.portedFrom ? join(RYFT, front.portedFrom) : null;
         it.skipIf(!source)('says exactly what the platform draft says', () => {
           expect(existsSync(source!), `${source} (portedFrom) does not exist`).toBe(true);
