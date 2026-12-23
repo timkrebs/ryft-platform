@@ -73,10 +73,13 @@ locals {
   # ingest.) and Firebase Hosting (the apex, www., C1). One set at the apex, and no `*.` set (RFC 8659):
   # a CA climbs from a name to the apex, and a `*.` set would answer for every name that does not
   # exist. issuewild stays Let's Encrypt only: neither service asks for a wildcard.
+  # sectigo.com (D461, issue only) is for Framer's certificates: the owner rebuilt the marketing site in
+  # Framer, which issues through Sectigo. Where the site is served is a later decision; site.tf is unchanged.
   caa = [
     "0 issue \"letsencrypt.org\"",
     "0 issue \"pki.goog\"",
     "0 issuewild \"letsencrypt.org\"",
+    "0 issue \"sectigo.com\"",
   ]
 }
 

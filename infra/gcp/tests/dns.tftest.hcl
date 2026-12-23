@@ -96,10 +96,16 @@ run "caa_set_at_the_apex" {
     condition = (
       google_dns_record_set.caa.name == "ryftlab.de." &&
       google_dns_record_set.caa.type == "CAA" &&
-      toset(google_dns_record_set.caa.rrdatas) == toset(["0 issue \"letsencrypt.org\"", "0 issue \"pki.goog\"", "0 issuewild \"letsencrypt.org\""]) &&
-      length(google_dns_record_set.caa.rrdatas) == 3
+      tolist(google_dns_record_set.caa.rrdatas) == tolist(["0 issue \"letsencrypt.org\"", "0 issue \"pki.goog\"", "0 issuewild \"letsencrypt.org\"", "0 issue \"sectigo.com\""]) &&
+      length(google_dns_record_set.caa.rrdatas) == 4
     )
-    error_message = "CAA: issue letsencrypt.org and pki.goog, issuewild letsencrypt.org, one set at the apex"
+    error_message = "CAA: issue letsencrypt.org, pki.goog and sectigo.com (D461), issuewild letsencrypt.org, in that order, one set at the apex"
+  }
+
+  # D461: Sectigo issues per name for Framer; it never gets issuewild.
+  assert {
+    condition     = length([for v in google_dns_record_set.caa.rrdatas : v if strcontains(v, "issuewild") && strcontains(v, "sectigo")]) == 0
+    error_message = "issuewild stays Let's Encrypt only (D461)"
   }
 
   # RFC 8659: a `*.` CAA set would answer for every name that does not exist.

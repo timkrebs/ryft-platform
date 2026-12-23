@@ -7061,8 +7061,8 @@ d MX ryftlab.de; d TXT ryftlab.de; d TXT _dmarc.ryftlab.de; d CAA ryftlab.de; d 
 for n in selector1._domainkey selector2._domainkey autodiscover email lyncdiscover sip msoid; do d CNAME "$n.ryftlab.de"; done
 d SRV _sip._tls.ryftlab.de; d SRV _sipfederationtls._tcp.ryftlab.de
 ```
-Every line prints the table's value (CAA at the apex: `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`
-and `0 issuewild "letsencrypt.org"`; `nothing-here.ryftlab.de` prints nothing, so a CA climbs to the apex's set.
+Every line prints the table's value (CAA at the apex: `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`,
+`0 issuewild "letsencrypt.org"` and, from D461's apply on, `0 issue "sectigo.com"`; `nothing-here.ryftlab.de` prints nothing, so a CA climbs to the apex's set.
 There is no `*.` CAA set on purpose: it would answer for every name that does not exist, RFC 8659).
 For the public check, set `ns=1.1.1.1` and drop `+norecurse`. Then send a mail from an outside account to
 `support@ryftlab.de` and one back, and check "Show original" for `SPF: PASS`, `DKIM: PASS`,
@@ -7089,6 +7089,33 @@ pair of quotes (the first hand-made record's fault in 2026-10: its SPF did not c
 **A forwarding target is never in the repository.** Any private address mail is forwarded to
 is configured at the provider only; it never appears in a DNS record, this repository or a
 Terraform variable.
+
+### CAA for Framer (D461)
+
+The marketing site was rebuilt in Framer, and Framer issues its certificates through Sectigo. The apex
+CAA set (`local.caa` in `infra/gcp/dns.tf`) gains `0 issue "sectigo.com"` (issue only, no issuewild)
+after its three values. The site's records don't change: the apex and `www` still point at Firebase
+Hosting (`site.tf`). Moving the site is a later, separate decision.
+
+**The owner's steps, in order:**
+
+1. **Merge** the PR. Nothing deploys: `deploy.yml` doesn't touch DNS.
+2. **The targeted plan, then apply.** Never a full plan of this workspace: it destroys the nutrition job.
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.caa' -out=caa.tfplan
+   ```
+   Expect **0 to add, 1 to change, 0 to destroy**: `google_dns_record_set.caa` in place, its `rrdatas`
+   gaining `0 issue "sectigo.com"`. **Stop if** anything else is listed, anything is added or
+   destroyed, or any other value changes. If the plan fails on `loops_domain_verification`, set that
+   variable first (**Loops on mail.ryftlab.de** → 1). Then:
+   ```bash
+   terraform -chdir=infra/gcp apply caa.tfplan
+   rm infra/gcp/caa.tfplan
+   ```
+3. **Check** against the zone's own name server (**Check every record** above): `d CAA ryftlab.de`
+   prints four values, the three from before and `0 issue "sectigo.com"`.
+
+**Rollback:** revert the PR, then the same targeted plan (0 to add, 1 to change, 0 to destroy).
 
 ### Loops on mail.ryftlab.de (D460)
 
