@@ -1166,6 +1166,9 @@ curl -sI https://docs.ryftlab.de/ | head -n 1               # an HTTP status lin
 
 **Stop if** the docs certificate is still pending after 24 hours.
 
+**The legal host (D462).** `legal.ryftlab.de` on the same site `ryftlab-site`, one CNAME
+(`site_legal_cname`): **Apex site and apple-app-site-association → The legal host**.
+
 **10f. The switch, and the first site deploy.** Only after all three parts of 10a:
 - the environment `site` exists;
 - the split was applied at least ten minutes ago (IAM's propagation), and the dispatch after it
@@ -7027,6 +7030,48 @@ The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236)
 **Verify a web release:** the `site` job's live check (`web/scripts/check-hosting.mjs`) runs on
 every `deploy.yml` run; by hand, **GCP → 10g**, the same assertions plus Apple's CDN. When an
 uptime check of the site fails: **GCP → When an alert fires**.
+
+### The legal host (D462)
+
+The legal pages get their own host, `https://legal.ryftlab.de`, on the same Hosting site
+`ryftlab-site`, before the apex and www move to Framer. The host serves the same export as the apex
+(one site answers every attached domain alike), so nothing on the apex changes. In order, after the
+PR with `site_legal_cname` (D462) is merged:
+
+1. **No workspace variable.** The value is committed: `site_legal_cname = "ryftlab-site.web.app"` in
+   `infra/gcp/site.auto.tfvars`, like every site record (never a workspace variable).
+2. **The one record.** Never a full plan of `ryft-gcp` (it destroys the nutrition job). Expect **1 to
+   add, 0 to change, 0 to destroy**: `google_dns_record_set.site_legal_cname[0]`, `legal.ryftlab.de.`
+   CNAME `ryftlab-site.web.app.`, TTL 300. **Stop if** anything else is listed, anything is changed or
+   destroyed, or the name or target differ. If `loops_domain_verification` isn't set in the workspace
+   yet, the plan fails (D460).
+
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_legal_cname[0]' -out=legal.tfplan
+   terraform -chdir=infra/gcp apply legal.tfplan
+   rm infra/gcp/legal.tfplan
+   ```
+3. **The custom domain.** Firebase console → project `ryftlab-site` → Hosting → site `ryftlab-site` →
+   Add custom domain → `legal.ryftlab.de`, no redirect. The wizard should show one CNAME to
+   `ryftlab-site.web.app`, which is already in DNS. **Stop if** it asks for A records, an AAAA, a TXT
+   or anything else for `legal.`: don't add records by hand.
+4. **The certificate.** Wait until the console shows `legal.ryftlab.de` as connected: 15 minutes to 24
+   hours. The CAA set already allows `pki.goog` and `letsencrypt.org` (D461). **Stop if** it is still
+   pending after 24 hours.
+5. **Check it.**
+
+   ```bash
+   dig +short CNAME legal.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # ryftlab-site.web.app.
+   curl -sS -o /dev/null -w '%{http_code}\n' https://legal.ryftlab.de/privacy                                     # 200
+   node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-only \
+     --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)"                         # every line ok
+   ```
+6. **Only then** may the switch merge (the PR that points the deploy gate, `PRIVACY_POLICY_URL`, the
+   uptime checks and the site's canonical addresses at `legal.ryftlab.de`). Before the host answers,
+   that PR blocks every production deploy.
+
+**Rollback.** Remove `legal.ryftlab.de` in the Firebase console, revert the PR, then the same targeted
+plan: 0 to add, 0 to change, 1 to destroy. Not while the switch is merged: revert the switch first.
 
 ## Mail for ryftlab.de
 
