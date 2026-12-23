@@ -5,7 +5,8 @@
 # Copy the values from Firebase console -> Hosting -> Add custom domain, exactly as the wizard shows
 # them ("Quick setup"). The apex: its A record(s) and its TXT. www: either its A record(s) and TXT, or
 # its CNAME (then leave site_www_a and site_www_txt empty). If the wizard asks for anything else for
-# the apex or www (an AAAA, an _acme-challenge TXT), stop. docs.ryftlab.de gets only its CNAME.
+# the apex or www (an AAAA, an _acme-challenge TXT), stop. docs.ryftlab.de and legal.ryftlab.de get
+# only their CNAMEs.
 
 # ryftlab.de
 site_apex_a   = ["199.36.158.100"]
@@ -18,3 +19,6 @@ site_www_cname = "ryftlab-site.web.app"
 
 # docs.ryftlab.de (D431)
 site_docs_cname = "ryftlab-docs.web.app"
+
+# legal.ryftlab.de (D462): the legal pages on the main site, ryftlab-site
+site_legal_cname = "ryftlab-site.web.app"

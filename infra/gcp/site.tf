@@ -11,6 +11,8 @@
 # anything else, so the two forms are exclusive.
 # docs.ryftlab.de points to a second Hosting site (ryftlab-docs, D431) with one CNAME. Firebase can
 # issue the certificate over HTTP, so we omit its optional _acme-challenge TXT, which changes per issuance.
+# legal.ryftlab.de (D462) points to the main site, ryftlab-site, with one CNAME in the same way: the
+# legal pages get their own host before the apex and www move to Framer.
 
 variable "site_apex_a" {
   description = "The A records the Firebase wizard shows for ryftlab.de (runbook step 10). Empty: no apex A record"
@@ -89,6 +91,17 @@ variable "site_docs_cname" {
   }
 }
 
+variable "site_legal_cname" {
+  description = "The CNAME target for legal.ryftlab.de, the Firebase Hosting site ryftlab-site (<site id>.web.app, D462). Empty: no legal record"
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.site_legal_cname == "" || can(regex("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.(web\\.app|firebaseapp\\.com)\\.?$", var.site_legal_cname))
+    error_message = "site_legal_cname is empty or the site's own name the wizard shows: <site id>.web.app (or .firebaseapp.com)."
+  }
+}
+
 resource "google_dns_record_set" "site_apex_a" {
   count = length(var.site_apex_a) > 0 ? 1 : 0
 
@@ -142,4 +155,15 @@ resource "google_dns_record_set" "site_docs_cname" {
   type         = "CNAME"
   ttl          = 300
   rrdatas      = ["${trimsuffix(var.site_docs_cname, ".")}."]
+}
+
+resource "google_dns_record_set" "site_legal_cname" {
+  count = var.site_legal_cname != "" ? 1 : 0
+
+  project      = var.project_id
+  managed_zone = google_dns_managed_zone.ryftlab_de.name
+  name         = "legal.${google_dns_managed_zone.ryftlab_de.dns_name}"
+  type         = "CNAME"
+  ttl          = 300
+  rrdatas      = ["${trimsuffix(var.site_legal_cname, ".")}."]
 }

@@ -43,12 +43,13 @@ variables {
   # A public value Loops issues (loops_dns.tf); the real one is a workspace variable only.
   loops_domain_verification = "loops-example-only"
   # The site's records (site.tf) are tested in site.tftest.hcl; empty here, whatever site.auto.tfvars holds.
-  site_apex_a     = []
-  site_apex_txt   = ""
-  site_www_a      = []
-  site_www_txt    = ""
-  site_www_cname  = ""
-  site_docs_cname = ""
+  site_apex_a      = []
+  site_apex_txt    = ""
+  site_www_a       = []
+  site_www_txt     = ""
+  site_www_cname   = ""
+  site_docs_cname  = ""
+  site_legal_cname = ""
   # api. and ingest.'s records follow the edge (tests/edge.tftest.hcl); here off, whatever
   # gates.auto.tfvars holds.
   edge = "off"
@@ -259,11 +260,12 @@ run "no_record_set_twice" {
   command = plan
 
   variables {
-    site_apex_a     = ["199.36.158.100"]
-    site_apex_txt   = "hosting-site=ryftlab-site"
-    site_www_a      = ["199.36.158.100"]
-    site_www_txt    = "hosting-site=ryftlab-site"
-    site_docs_cname = "ryftlab-docs.web.app"
+    site_apex_a      = ["199.36.158.100"]
+    site_apex_txt    = "hosting-site=ryftlab-site"
+    site_www_a       = ["199.36.158.100"]
+    site_www_txt     = "hosting-site=ryftlab-site"
+    site_docs_cname  = "ryftlab-docs.web.app"
+    site_legal_cname = "ryftlab-site.web.app"
   }
 
   assert {
@@ -271,7 +273,8 @@ run "no_record_set_twice" {
       length(google_dns_record_set.site_apex_a) == 1 &&
       length(google_dns_record_set.site_www_a) == 1 &&
       length(google_dns_record_set.site_www_txt) == 1 &&
-      length(google_dns_record_set.site_docs_cname) == 1
+      length(google_dns_record_set.site_docs_cname) == 1 &&
+      length(google_dns_record_set.site_legal_cname) == 1
     )
     error_message = "the run plans the site's record sets, so they are part of the check"
   }
@@ -287,11 +290,12 @@ run "no_record_set_twice" {
       [for r in google_dns_record_set.site_www_txt : "${r.name} ${r.type}"],
       [for r in google_dns_record_set.site_www_cname : "${r.name} ${r.type}"],
       [for r in google_dns_record_set.site_docs_cname : "${r.name} ${r.type}"],
+      [for r in google_dns_record_set.site_legal_cname : "${r.name} ${r.type}"],
       [for r in google_dns_record_set.loops_dkim : "${r.name} ${r.type}"],
       [for r in [google_dns_record_set.loops_verification, google_dns_record_set.loops_envelope_mx, google_dns_record_set.loops_envelope_spf] : "${r.name} ${r.type}"],
       ))) == (
       4 + length(google_dns_record_set.mail_cname) + length(google_dns_record_set.mail_srv) +
-      length(google_dns_record_set.host) + 4 + length(google_dns_record_set.site_www_cname) +
+      length(google_dns_record_set.host) + 5 + length(google_dns_record_set.site_www_cname) +
       length(google_dns_record_set.loops_dkim) + 3
     )
     error_message = "a name and type appear twice among the zone's record sets"
@@ -303,6 +307,7 @@ run "no_record_set_twice" {
       for c in concat(
         [for r in google_dns_record_set.mail_cname : r.name],
         [for r in google_dns_record_set.site_docs_cname : r.name],
+        [for r in google_dns_record_set.site_legal_cname : r.name],
         [for r in google_dns_record_set.loops_dkim : r.name],
         ) : length([
           for n in concat(
@@ -314,6 +319,7 @@ run "no_record_set_twice" {
             [for r in google_dns_record_set.site_www_a : r.name],
             [for r in google_dns_record_set.site_www_txt : r.name],
             [for r in google_dns_record_set.site_docs_cname : r.name],
+            [for r in google_dns_record_set.site_legal_cname : r.name],
             [for r in google_dns_record_set.loops_dkim : r.name],
             [google_dns_record_set.loops_verification.name, google_dns_record_set.loops_envelope_mx.name, google_dns_record_set.loops_envelope_spf.name],
           ) : n if n == c
