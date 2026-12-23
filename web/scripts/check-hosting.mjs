@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The site as Firebase Hosting serves it (web D19): runbook step 10's assertions (docs/OPERATIONS.md
-// → GCP → 10, design §8). Run against https://ryftlab.de after every deploy (deploy.yml, `site`)
+// → GCP → 10, design §8). Run against https://legal.ryftlab.de after every deploy (deploy.yml, `site`)
 // and by hand at step 10, and against the Hosting emulator in CI (npm run e2e:hosting, --emulator).
 //
 // Production's expectations are the default; the emulator's need --emulator, because the two answer
@@ -12,7 +12,7 @@
 //   node web/scripts/check-hosting.mjs --base <origin> [--www <origin>]
 //                                      [--policy-version YYYY-MM-DD] [--policy-only] [--apple-cdn] [--emulator]
 //
-//   --base            the site: http://localhost:8080, https://ryftlab.de
+//   --base            the site: http://localhost:8080, https://legal.ryftlab.de
 //   --www             another host whose /privacy must redirect to <base>/privacy
 //   --policy-version  the privacy version /privacy must show (its "Version …" line)
 //   --policy-only     require the published, in-force policy with the Sentry disclosure (D388)

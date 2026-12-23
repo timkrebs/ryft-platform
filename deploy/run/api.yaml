@@ -59,7 +59,7 @@ spec:
             - { name: SUPABASE_PROJECT_REF, value: "${SUPABASE_PROJECT_REF}" }
             - { name: SUPABASE_SERVICE_ROLE_KEY, valueFrom: { secretKeyRef: { name: supabase-secret-key, key: "1" } } }
             - { name: PRIVACY_POLICY_VERSION, value: "${PRIVACY_POLICY_VERSION}" }
-            - { name: PRIVACY_POLICY_URL, value: "https://ryftlab.de/privacy" }
+            - { name: PRIVACY_POLICY_URL, value: "https://legal.ryftlab.de/privacy" }
             - { name: BETA_GATE, value: "${BETA_GATE}" }
             - { name: XFF_TRUSTED_HOPS, value: "${XFF_TRUSTED_HOPS}" }
             # App Attest (D245, D247): the mode and the exempt accounts from config.env. The ring's row comes
@@ -103,7 +103,7 @@ spec:
             - { name: CONNECT_GARMIN_USER_ID_URL, valueFrom: { secretKeyRef: { name: connect-garmin-user-id-url, key: "1" } } }
             - { name: CONNECT_GARMIN_PERMISSIONS_URL, valueFrom: { secretKeyRef: { name: connect-garmin-permissions-url, key: "1" } } }
             - { name: CONNECT_GARMIN_REGISTRATION_URL, valueFrom: { secretKeyRef: { name: connect-garmin-registration-url, key: "1" } } }
-            - { name: ADMIN_WEB_ORIGINS, value: "https://ryftlab.de" }
+            - { name: ADMIN_WEB_ORIGINS, value: "https://ryftlab.de,https://legal.ryftlab.de" }
             - { name: ADMIN_API_KEY, valueFrom: { secretKeyRef: { name: admin-api-key, key: "1" } } }
             - { name: APPLE_TEAM_ID, value: M77SKHKG63 }
             - { name: APPLE_KEY_ID, value: "${APPLE_KEY_ID}" }

@@ -90,7 +90,7 @@ export function discoveryTests() {
       about.canonical,
     );
   });
-  it('points only to canonical, published pages and real anchors', () => {
+  it('keeps the static apex links in llms.txt and checks their paths against the export', () => {
     const guide = read('llms.txt');
     expect(guide).toContain('RYFT Lab UG (haftungsbeschränkt)');
     expect(guide).toMatch(/Apple Health.*HRV/);
@@ -108,7 +108,7 @@ export function discoveryTests() {
         '/de/beta#sources',
         '/faq#scores-and-signals',
       ]
-        .map((p) => SITE_URL + p)
+        .map((p) => 'https://ryftlab.de' + p)
         .sort(),
     );
     for (const href of links) {

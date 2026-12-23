@@ -277,10 +277,10 @@ describe.skipIf(!built)('built Direction Beta', () => {
           .sort(),
       ).toEqual(
         [
-          `canonical - https://ryftlab.de/${path}`,
-          'alternate en https://ryftlab.de/beta',
-          'alternate de https://ryftlab.de/de/beta',
-          'alternate x-default https://ryftlab.de/beta',
+          `canonical - https://legal.ryftlab.de/${path}`,
+          'alternate en https://legal.ryftlab.de/beta',
+          'alternate de https://legal.ryftlab.de/de/beta',
+          'alternate x-default https://legal.ryftlab.de/beta',
         ].sort(),
       );
     },
@@ -289,7 +289,7 @@ describe.skipIf(!built)('built Direction Beta', () => {
   it('lists both beta pages in the sitemap and links no /preview path from any page', () => {
     const previewPaths = /\/preview\/(?:de\/)?beta\b/;
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    for (const url of ['https://ryftlab.de/beta', 'https://ryftlab.de/de/beta'])
+    for (const url of ['https://legal.ryftlab.de/beta', 'https://legal.ryftlab.de/de/beta'])
       expect(sitemap).toContain(`<loc>${url}</loc>`);
     for (const name of ['sitemap.xml', 'robots.txt']) {
       expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(previewPaths);

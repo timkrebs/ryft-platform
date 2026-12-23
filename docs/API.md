@@ -2772,6 +2772,7 @@ holds the purchase yet), `invalid` (an inner object failed), and `stale`, which 
 
 Feature flags, evaluated for the caller. Load on launch and again after `ttl_sec`; keep
 the last answer (and compiled-in defaults) when offline.
+In production, `privacy_policy_url` is `https://legal.ryftlab.de/privacy` (D462).
 
 <!-- type: model.RemoteConfig -->
 ```json
@@ -7490,7 +7491,7 @@ ambiguous). An unknown path under `/v1/admin/` is `404` after the bearer check.
 
 Only `/v1/admin/*` sends CORS headers; no other route does (`GET /v1/config` with an `Origin` has no
 `Access-Control-*` header). The allowed origins come from the api's `ADMIN_WEB_ORIGINS` (a comma-separated
-list of exact origins, production `https://ryftlab.de`). **Empty or unset means no CORS at all**: a browser
+list of exact origins, production `https://ryftlab.de` and `https://legal.ryftlab.de`). **Empty or unset means no CORS at all**: a browser
 page then cannot read any answer; scripts are not affected. Matching is exact string equality: no
 wildcards, no `*`, no `null`.
 
@@ -10197,6 +10198,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-23 | **Legal host (D462).** Production `GET /v1/config` points `privacy_policy_url` at `https://legal.ryftlab.de/privacy`. Admin CORS also accepts `https://legal.ryftlab.de`. The policy version, fields and Swift types stay the same. |
 | 2026-12-22 | **Account deletion (D451).** Clarified that `DELETE /v1/me` reports `connections_deregistered: false` while a queued grant waits for its next retry. No change to the response or Swift. |
 | 2026-12-22 | **Connection permissions (D451).** Provider notices update the existing `Connection.permissions` list after confirm. The fields and statuses stay the same. **Swift:** none. |
 | 2026-12-21 | **Push texts, DE and EN (copy revision).** Texts only: the reference texts of the 24 push keys follow the app's revised catalog. No key, argument, argument order, category, field or route changes. `SESSION_SCORED_BODY_PRS` now names the count (`%2$@`) before the strain (`%1$@`), with the same `loc-args` order. **Swift:** none. |

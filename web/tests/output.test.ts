@@ -118,7 +118,7 @@ describe.skipIf(!built)('built site', () => {
       expect(social('twitter:').length).toBeGreaterThan(0);
       const links = tags('link').filter((tag) => /^(alternate|canonical)$/.test(tag.attribs.rel));
       expect(links.map((tag) => [tag.attribs.rel, tag.attribs.href])).toEqual([
-        ['canonical', 'https://ryftlab.de/science'],
+        ['canonical', 'https://legal.ryftlab.de/science'],
       ]);
       expect([...tags('script'), ...tags('img'), ...tags('picture')]).toEqual([]);
       const body = tags('body')[0];
@@ -129,14 +129,14 @@ describe.skipIf(!built)('built site', () => {
       )) {
         const url = tag.attribs.href ?? tag.attribs.src;
         // The site's own absolute URLs (the canonical) aside, the only other origin is the guide.
-        if (/^(https?:)?\/\//.test(url) && !url.startsWith('https://ryftlab.de/'))
+        if (/^(https?:)?\/\//.test(url) && !url.startsWith('https://legal.ryftlab.de/'))
           expect(url).toBe('https://docs.ryftlab.de/overview');
       }
       expect(tags('a').some((tag) => tag.attribs.href === 'https://docs.ryftlab.de/overview')).toBe(
         process.env.RYFT_SCIENCE_DOCS_LIVE === 'on',
       );
       const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-      expect(sitemap).toContain(`<loc>https://ryftlab.de${path}</loc>`);
+      expect(sitemap).toContain(`<loc>https://legal.ryftlab.de${path}</loc>`);
       expect(readFileSync(join(OUT, 'robots.txt'), 'utf8')).not.toContain(path);
       for (const file of html) {
         // The /preview paths are 301s now (web D38): no page links to one.
@@ -371,8 +371,8 @@ describe.skipIf(!built)('built site', () => {
     }
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     for (const p of ['/styleguide', '/open', '/sticker', '/404'])
-      expect(sitemap).not.toContain(`ryftlab.de${p}<`);
-    expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
+      expect(sitemap).not.toContain(`https://legal.ryftlab.de${p}<`);
+    expect(sitemap).toContain('<loc>https://legal.ryftlab.de/science</loc>');
   });
 
   // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
@@ -409,10 +409,10 @@ describe.skipIf(!built)('built site', () => {
       // A draft's own address is its permalink (its alias is a 301); a published page's is the alias.
       const own = published ? english : path;
       expect(de, path).toContain('<html lang="de"');
-      expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
+      expect(de, path).toContain(`<link rel="canonical" href="https://legal.ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain(
-        'property="og:image" content="https://ryftlab.de/og/' +
+        'property="og:image" content="https://legal.ryftlab.de/og/' +
           (path === 'about' ? 'about-de' : path === 'beta' ? 'direction-de' : 'en') +
           '.png"',
       );
@@ -429,8 +429,8 @@ describe.skipIf(!built)('built site', () => {
         expect(de, path).toContain('Welche Sprachfassung verbindlich ist, klärt der Anwalt');
         expect(de, path).not.toContain('rel="alternate"');
         expect(en, path).not.toContain('rel="alternate"');
-        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${path}</loc>`);
-        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${english}</loc>`);
+        expect(sitemap, path).not.toContain(`<loc>https://legal.ryftlab.de/de/${path}</loc>`);
+        expect(sitemap, path).not.toContain(`<loc>https://legal.ryftlab.de/de/${english}</loc>`);
         // A draft is not what the app asks consent to.
         expect(de, path).not.toContain('die App bittet dich um deine Einwilligung in diese Version');
       }
@@ -441,12 +441,12 @@ describe.skipIf(!built)('built site', () => {
       ['de/about', 'de', 'de_DE'],
     ]) {
       const page = readFileSync(join(OUT, path + '.html'), 'utf8');
-      const url = 'https://ryftlab.de/' + path;
+      const url = 'https://legal.ryftlab.de/' + path;
       expect(page).toContain('<html lang="' + lang + '"');
       expect(page).toContain('rel="canonical" href="' + url + '"');
       expect(page).toContain('property="og:url" content="' + url + '"');
       expect(page).toContain('property="og:locale" content="' + og + '"');
-      const image = 'https://ryftlab.de/og/about-' + lang + '.png';
+      const image = 'https://legal.ryftlab.de/og/about-' + lang + '.png';
       expect(page).toContain('property="og:image" content="' + image + '"');
       expect(page).toContain('name="twitter:image" content="' + image + '"');
       const alt =
@@ -465,7 +465,7 @@ describe.skipIf(!built)('built site', () => {
       ]) {
         expect(page).toMatch(
           new RegExp(
-            '<link rel="alternate" hreflang="' + locale + '" href="https://ryftlab.de/' + target + '"',
+            '<link rel="alternate" hreflang="' + locale + '" href="https://legal.ryftlab.de/' + target + '"',
             'i',
           ),
         );
@@ -484,12 +484,15 @@ describe.skipIf(!built)('built site', () => {
         ['x-default', 'beta'],
       ]) {
         expect(page).toMatch(
-          new RegExp(`<link rel="alternate" hreflang="${locale}" href="https://ryftlab.de/${url}"`, 'i'),
+          new RegExp(
+            `<link rel="alternate" hreflang="${locale}" href="https://legal\\.ryftlab\\.de/${url}"`,
+            'i',
+          ),
         );
       }
       expect(page).not.toMatch(/<meta name="robots" content="noindex/);
     }
-    expect(sitemap).toContain('<loc>https://ryftlab.de/de/beta</loc>');
+    expect(sitemap).toContain('<loc>https://legal.ryftlab.de/de/beta</loc>');
     for (const path of ['science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       expect(page, path).not.toMatch(/hrefLang=/i);
@@ -508,7 +511,7 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('the app asks for your consent to this version');
       expect(page).not.toContain('id="draft-title"');
       expect(page).not.toContain('noindex');
-      expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
+      expect(page).toContain('<link rel="canonical" href="https://legal.ryftlab.de/privacy"');
       expect(page).toContain('href="/privacy/2026-12-08"');
     }
     // The German translation stays a draft (RFT-156): banner, noindex, its alias a 301.
@@ -516,10 +519,10 @@ describe.skipIf(!built)('built site', () => {
     expect(german).toMatch(/<meta name="robots" content="noindex/);
     expect(german).toContain('Entwurf – noch nicht in Kraft');
     expect(archived).toContain('Version 2026-12-08');
-    expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-08"');
+    expect(archived).toContain('<link rel="canonical" href="https://legal.ryftlab.de/privacy/2026-12-08"');
     expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17<');
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
+    expect(sitemap).toContain('<loc>https://legal.ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');
     expect(sitemap).not.toContain('/de/privacy');
   });
@@ -536,7 +539,9 @@ describe.skipIf(!built)('built site', () => {
     expect(wrong).toEqual([]);
     // The draft pages themselves exist, are noindex, and the sitemap lists published pages only.
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    const listed = [...sitemap.matchAll(/<loc>https:\/\/ryftlab\.de\/de([^<]*)<\/loc>/g)].map((m) => m[1]);
+    const listed = [...sitemap.matchAll(/<loc>https:\/\/legal\.ryftlab\.de\/de([^<]*)<\/loc>/g)].map(
+      (m) => m[1],
+    );
     const aliases = germanPublished.filter((p) => !/^\/[^/]+\/[^/]+$/.test(p));
     expect(listed.sort()).toEqual(aliases.sort());
   });

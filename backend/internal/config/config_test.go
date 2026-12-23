@@ -263,6 +263,9 @@ func TestCommittedAdminWebOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the committed value stops the api at start-up: %v", err)
 	}
+	if got := strings.Join(a.WebOrigins, ","); got != "https://ryftlab.de,https://legal.ryftlab.de" {
+		t.Errorf("unexpected production admin origins: %q", got)
+	}
 	for _, o := range a.WebOrigins {
 		if strings.HasPrefix(o, "http:") {
 			t.Errorf("production allows a plain-http origin: %s", o)
@@ -274,7 +277,11 @@ func TestCommittedAdminWebOrigins(t *testing.T) {
 func TestLoadBetaModes(t *testing.T) {
 	t.Setenv("BETA_GATE", "")
 	t.Setenv("CONSENT_ENFORCE", "")
+	t.Setenv("PRIVACY_POLICY_URL", "")
 	b, err := LoadBeta()
+	if b.PrivacyPolicyURL != "https://legal.ryftlab.de/privacy" {
+		t.Errorf("default privacy policy URL: %q", b.PrivacyPolicyURL)
+	}
 	if err != nil || b.Gate != ModeOff || b.Consent != ModeOn {
 		t.Fatalf("defaults: %+v %v", b, err)
 	}

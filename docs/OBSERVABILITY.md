@@ -116,14 +116,15 @@ TLS, exactly `200`, no redirect followed.
 | Check | URL | Passes when | Exists |
 | --- | --- | --- | --- |
 | `ryft-site-home` | `https://ryftlab.de/` | 200 | always |
-| `ryft-site-privacy` | `https://ryftlab.de/privacy` | 200 | always |
-| `ryft-site-aasa` | `https://ryftlab.de/.well-known/apple-app-site-association` | 200, the body holds `M77SKHKG63.dev.timkrebs.ryft` | always |
+| `ryft-site-privacy` | `https://legal.ryftlab.de/privacy` | 200 | always |
+| `ryft-site-aasa` | `https://legal.ryftlab.de/.well-known/apple-app-site-association` | 200, the body holds `M77SKHKG63.dev.timkrebs.ryft` | always |
 | `ryft-api-ready` | `https://api.ryftlab.de/health/ready` | 200 (the database behind it) | while api and ingest are public (`serve` and no stop line) |
 | `ryft-ingest-ready` | `https://ingest.ryftlab.de/health/ready` | 200 | the same |
 
 5 checks × 3 locations × 12 runs an hour × 730 hours = **131,400 executions a month**, under the
-free million (the brief's figure, not checked here). The privacy page has no body marker: its text
-changes with C2. `www.ryftlab.de` has no check (its redirect is Hosting's own).
+free million (the brief's figure, not checked here). Home and privacy have no body match.
+The AASA probe checks the Firebase copy only (D462). Verify the app's associated domain at the
+apex separately (OPERATIONS → GCP → 10g). There is no `www` probe.
 
 ### The dashboard "RYFT · Overview"
 

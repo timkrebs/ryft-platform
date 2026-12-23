@@ -20,14 +20,14 @@ locals {
   # and password AutoFill.
   app_id = "M77SKHKG63.dev.timkrebs.ryft"
 
-  # Check name => host, path and the text the body must hold ("" for none). The site always (Firebase
-  # Hosting, C1); api and ingest only while they're public: with serve = false the hosts don't exist,
-  # and under the stop line they answer 403 to everyone.
+  # D462: keep checking the apex home through the move to Framer. Privacy and the AASA stay
+  # on Firebase Hosting at legal. An empty content string disables body matching. Only check
+  # api and ingest while public (no hosts with serve = false, 403 under the stop line).
   uptime_checks = merge(
     {
       "ryft-site-home"    = { host = local.domain, path = "/", content = "" }
-      "ryft-site-privacy" = { host = local.domain, path = "/privacy", content = "" }
-      "ryft-site-aasa"    = { host = local.domain, path = "/.well-known/apple-app-site-association", content = local.app_id }
+      "ryft-site-privacy" = { host = "legal.${local.domain}", path = "/privacy", content = "" }
+      "ryft-site-aasa"    = { host = "legal.${local.domain}", path = "/.well-known/apple-app-site-association", content = local.app_id }
     },
     {
       for s in local.public_services : "ryft-${s}-ready" => { host = "${s}.${local.domain}", path = "/health/ready", content = "" }

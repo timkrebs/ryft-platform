@@ -104,6 +104,10 @@ variable `SITE_DEPLOY` is `on`); never `firebase deploy` by hand. `check:hosting
 repository root too (`node web/scripts/check-hosting.mjs`, Node built-ins only). There is no
 container image: Hosting serves `out/` itself (D25).
 
+The live check uses `--base https://legal.ryftlab.de` without `--www`. The constant `SITE_URL` in
+`src/lib/site.ts` sets that origin for canonical URLs, social metadata, the sitemap and robots.txt
+(D462). Navigation stays relative. Invite links still use the app's associated domain, `ryftlab.de`.
+
 Build-time settings (public, baked into the HTML):
 
 | Variable | Effect |
@@ -177,7 +181,7 @@ draft until you publish it: a banner, `noindex`, `TODO(user)` markers.
    decision: the app asks every user to consent again. `check:policy --strict` fails otherwise.
 4. Open a PR (`legal: publish privacy 2026-11-01`). The merge puts the version into force:
    `deploy.yml` deploys the services with it and the site with the page, and the `site` job's
-   live check fails while ryftlab.de/privacy shows another version. The window is described in
+   live check fails while legal.ryftlab.de/privacy shows another version. The window is described in
    `docs/OPERATIONS.md`.
 
 ## Layout

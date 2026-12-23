@@ -65,7 +65,7 @@ func TestBetaGate(t *testing.T) {
 // consent (D319). The app shows an error on the consent step; the user's next tap is a fresh read and lands.
 func TestConsentChangedConflict(t *testing.T) {
 	h, u, st := journalHandler(t)
-	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://ryftlab.de/privacy"}
+	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://legal.ryftlab.de/privacy"}
 	ctx := context.Background()
 	read, _, err := st.GetUser(ctx, u.ID) // the request authenticates: no consent
 	if err != nil {
@@ -198,7 +198,7 @@ func TestConsentGrantsCutover(t *testing.T) {
 
 func TestConsentAndInviteAPI(t *testing.T) {
 	h, u, st := journalHandler(t)
-	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://ryftlab.de/privacy"}
+	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://legal.ryftlab.de/privacy"}
 	ctx := context.Background()
 	if rec := call(t, h.postConsent, u, "POST", "/v1/me/consent", `{"policy_version": "2025-01-01"}`); rec.Code != 422 {
 		t.Fatalf("an outdated version: %d", rec.Code)
@@ -215,7 +215,7 @@ func TestConsentAndInviteAPI(t *testing.T) {
 	rec := call(t, h.remoteConfig, u, "GET", "/v1/config", "")
 	var cfg model.RemoteConfig
 	_ = json.Unmarshal(rec.Body.Bytes(), &cfg)
-	if cfg.PrivacyPolicyVersion != "2026-10-20" || cfg.PrivacyPolicyURL != "https://ryftlab.de/privacy" {
+	if cfg.PrivacyPolicyVersion != "2026-10-20" || cfg.PrivacyPolicyURL != "https://legal.ryftlab.de/privacy" {
 		t.Fatalf("config: %+v", cfg)
 	}
 

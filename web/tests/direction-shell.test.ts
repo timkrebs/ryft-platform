@@ -385,7 +385,7 @@ describe.skipIf(!built)('the built /parts', () => {
     expect(p).not.toMatch(/<style\b|<form\b|<input\b|<iframe\b/i);
     expect(p.replace(/<svg[\s\S]*?<\/svg>/g, '')).not.toMatch(/\sstyle="/);
     for (const [, url] of p.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/g)) {
-      expect(url, 'external reference').toMatch(/^https:\/\/ryftlab\.de\//);
+      expect(url, 'external reference').toMatch(/^https:\/\/legal\.ryftlab\.de\//);
     }
     // A dev page, not shared: it drops the site's Open Graph and Twitter tags.
     expect(p).not.toMatch(/property="og:|name="twitter:/);
@@ -493,7 +493,7 @@ describe.skipIf(!built)('the built FAQ, open, sticker and 404 pages', () => {
   it('lists the FAQ in the sitemap and keeps open, sticker and the 404 page out of search, no scripts', () => {
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(page('faq')).not.toMatch(/<meta name="robots" content="noindex/);
-    expect(sitemap).toContain('<loc>https://ryftlab.de/faq</loc>');
+    expect(sitemap).toContain('<loc>https://legal.ryftlab.de/faq</loc>');
     for (const path of ['open', 'sticker', '404']) {
       expect(page(path)).toMatch(/<meta name="robots" content="noindex/);
       expect(page(path)).not.toMatch(/<script\b/i);

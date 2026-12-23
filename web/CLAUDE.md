@@ -75,7 +75,7 @@ the metadata card, the "On this page" card) are Direction pages too. A page is i
   `privacy-versions.json`, `deploy/run/config.env`, `docker-compose.yml`);
   old versions keep their pages. The merge puts it into force: `deploy.yml` deploys the services
   with the new version and the site with the new page, and the `site` job's live check fails while
-  ryftlab.de/privacy shows another version (the window is in `../docs/OPERATIONS.md`).
+  legal.ryftlab.de/privacy shows another version (the window is in `../docs/OPERATIONS.md`).
 - **Science numbers come from `../docs/SCORING.md` and `../docs/ARCHITECTURE.md`**, by
   hand, for the model version in the front matter of `content/science/en.mdx` (`model:`). A test fails when the
   platform's model version moves.
@@ -123,6 +123,6 @@ privacy text and `PRIVACY_POLICY_VERSION` change in the same PR. Wait for the re
 (`gh pr checks --watch`), then ask the user to merge: the merge ships the site once the repository
 variable `SITE_DEPLOY` is `on`: CI's `deploy.yml` `site` job deploys `out/` with the generated
 `firebase.json` to Firebase Hosting (project `ryftlab-site`, web D19) and runs
-`scripts/check-hosting.mjs` against ryftlab.de and www; while it is off, a merge deploys nothing
+`scripts/check-hosting.mjs` against legal.ryftlab.de (D462); while it is off, a merge deploys nothing
 (a privacy text goes live with that deploy; the version in force: the legal rule above). Never commit to `main` directly, never force-push. Ask
 before changing GitHub settings.

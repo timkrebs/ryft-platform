@@ -257,7 +257,7 @@ describe.skipIf(!built)('the built homes (/ and /de)', () => {
       expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
       expect(html).not.toMatch(/<script\b|<style\b|<form\b|<iframe\b|\sstyle\s*=/i);
       for (const [, url] of html.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/gi))
-        expect(url).toMatch(/^https:\/\/ryftlab\.de(?:\/|$)/);
+        expect(url).toMatch(/^https:\/\/legal\.ryftlab\.de(?:\/|$)/);
       const imgs = html.match(/<img\b[^>]*>/g) ?? [];
       expect(imgs).toHaveLength(7);
       expect(imgs[6]).toContain('/studio/stride-');
@@ -272,9 +272,10 @@ describe.skipIf(!built)('the built homes (/ and /de)', () => {
   });
   it('are in the sitemap and robots.txt blocks nothing; no page links to /preview any more', () => {
     const sitemap = read('out/sitemap.xml');
-    for (const url of ['https://ryftlab.de/', 'https://ryftlab.de/de'])
+    for (const url of ['https://legal.ryftlab.de/', 'https://legal.ryftlab.de/de'])
       expect(sitemap).toContain(`<loc>${url}</loc>`);
     expect(sitemap).not.toContain('preview');
+    expect(read('out/robots.txt')).toContain('Sitemap: https://legal.ryftlab.de/sitemap.xml');
     expect(read('out/robots.txt')).not.toMatch(/preview|disallow/i);
     expect(html.length).toBeGreaterThan(10);
     for (const f of html) {

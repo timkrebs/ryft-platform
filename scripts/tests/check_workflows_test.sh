@@ -73,7 +73,7 @@ exec "$POLICY_TEST_TIMEOUT" 3 "$@"
 SH
   cat >"$tmp/sentry-gate/bin/node" <<'SH'
 #!/usr/bin/env bash
-[[ $* == 'web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-08' ]] || exit 3
+[[ $* == 'web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-only --policy-version 2026-12-08' ]] || exit 3
 if [[ ! -e request ]]; then touch request; exit 1; fi
 touch retried
 SH
@@ -94,7 +94,7 @@ SH
   ) || fail "SENTRY_ENABLED=on must retry until the matching policy is live"
   rc=0
   output=$(cd "$tmp/sentry-gate" && PATH="$PWD/bin:$PATH" POLICY_TEST=expired bash -eo pipefail "$tmp/sentry-policy") || rc=$?
-  if [[ $rc != 1 || $output != *'::error'* || $output != *'gh workflow run deploy.yml --ref main'* ]]; then
+  if [[ $rc != 1 || $output != *'::error'* || $output != *'https://legal.ryftlab.de/privacy'* || $output != *'gh workflow run deploy.yml --ref main'* ]]; then
     fail "SENTRY_ENABLED=on must fail closed on timeout with the redispatch command"
   fi
 fi
@@ -188,6 +188,13 @@ job_swap() {
   run
   if [ -z "$2" ]; then expect_pass "$1"; else expect_fail "$1" "$2"; fi
 }
+
+# D462: neither check may drift back to the marketing site or lose its policy flags.
+gate=$(grep -F 'if timeout 900 bash -e -c' "$HERE/.github/workflows/deploy.yml")
+job_swap "policy gate on the apex" "exact legal host policy gate" deploy "$gate" "${gate/legal.ryftlab.de/ryftlab.de}"
+job_swap "policy gate without policy-only" "exact legal host policy gate" deploy "$gate" "${gate/--policy-only /}"
+live='          node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-version "$pv"'
+job_swap "live site checks www" "exact legal host live check" site "$live" "$live --www https://www.ryftlab.de"
 
 # --- the environment: another job, another workflow, another spelling
 bad "another job naming the environment" 'names an environment' "name: x
@@ -1137,7 +1144,7 @@ job_swap "the site's tip gate undone by a top-level ||" "no || outside parenthes
   "$SITE_STEP_IF" "        if: steps.tip.outputs.current == 'true' && steps.live.outputs.deploy == 'true' || github.event_name == 'workflow_dispatch'"
 job_swap "the site's tip gate with an || in parentheses" "" site \
   "$SITE_STEP_IF" "        if: steps.tip.outputs.current == 'true' && (steps.live.outputs.deploy == 'true' || github.event_name == 'workflow_dispatch')"
-job_swap "check-hosting before the site's tip" "it deploys the site or checks it live" site "          tip=" "          node web/scripts/check-hosting.mjs --base https://ryftlab.de\n          tip="
+job_swap "check-hosting before the site's tip" "it deploys the site or checks it live" site "          tip=" "          node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de\n          tip="
 job_swap "firebase deploy in site-build" "outside the site job" site-build \
   "      - run: npm run build" "      - run: npm run build\n      - run: npx --yes firebase-tools@15.35.0 deploy --only hosting --project ryftlab-site"
 job_swap "firebase.json named in site-build is no deploy" "" site-build \

@@ -297,6 +297,11 @@ FIREBASE_CLI = r"(?<![A-Za-z0-9_\-./])firebase(?:-tools)?(?![A-Za-z0-9_.])"
 SITE_SIGNS_IN = re.compile(SIGNS_IN.pattern + "|" + FIREBASE_CLI + r"|GOOGLE_APPLICATION_CREDENTIALS")
 FIREBASE_DEPLOY = re.compile(FIREBASE_CLI + r"[^\n]*?(?<![A-Za-z0-9_\-])deploy(?![A-Za-z0-9_\-])")
 CHECK_HOSTING = re.compile(r"check-hosting")
+# D462: the apex and www can serve a different release. Pin both commands, including the retry budget.
+LEGAL_CHECK = "node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de"
+POLICY_GATE = (f"if timeout 900 bash -e -c 'until {LEGAL_CHECK} --policy-only "
+               """--policy-version "$1"; do sleep 15; done' _ "$pv"; then""")
+LIVE_CHECK = f'{LEGAL_CHECK} --policy-version "$pv"'
 CURRENT_TERM = re.compile(r"needs\.ci\.outputs\.current\s*==\s*'true'")
 SITE_ON_TERM = re.compile(r"vars\.SITE_DEPLOY\s*==\s*'on'")
 
@@ -492,6 +497,10 @@ if is_deploy:
             if "uses" in s and not (isinstance(s["uses"], str) and CHECKOUT.fullmatch(s["uses"])):
                 fail(f"deploy.yml's deploy job, {step_label(n, s)}: `uses: {s['uses']}`: actions/checkout by SHA is its only action "
                      "(no third-party code, or container, in the job that can mint a token)")
+        gates = [n for n, s in enumerate(steps) if s.get("id") == "sentry-policy"]
+        if (len(gates) != 1 or steps[gates[0]].get("if") != "${{ !inputs.migrate_only }}" or
+                runs[gates[0]].splitlines().count(POLICY_GATE) != 1):
+            fail("deploy.yml's deploy job needs the exact legal host policy gate except on migrate_only")
         # The record step proves the serving api's image from commit ancestry (the tags of its digest against D285_COMMIT):
         # the whole history. The first run step writes the job's start, which the rollout step budgets against.
         co = [s for s in steps if "uses" in s]
@@ -810,6 +819,8 @@ if is_deploy:
                 if m:
                     fail(f"deploy.yml's site job, {step_label(n, steps[n])}: `{m.group(0)[:60]}` at or before the step `tip`: "
                          "nothing signs in or mints a token before the run knows main is still at this commit")
+        if [line for r in runs for line in r.splitlines() if CHECK_HOSTING.search(line)] != [LIVE_CHECK]:
+            fail("deploy.yml's site job needs the exact legal host live check without --www")
         for n, r in enumerate(runs):
             if FIREBASE_DEPLOY.search(r) or CHECK_HOSTING.search(r):
                 cond = steps[n].get("if")

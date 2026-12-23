@@ -606,12 +606,14 @@ run "the_uptime_checks" {
     condition = (
       google_monitoring_uptime_check_config.this["ryft-site-home"].monitored_resource[0].labels["host"] == "ryftlab.de" &&
       google_monitoring_uptime_check_config.this["ryft-site-home"].http_check[0].path == "/" &&
+      google_monitoring_uptime_check_config.this["ryft-site-privacy"].monitored_resource[0].labels["host"] == "legal.ryftlab.de" &&
       google_monitoring_uptime_check_config.this["ryft-site-privacy"].http_check[0].path == "/privacy" &&
+      google_monitoring_uptime_check_config.this["ryft-site-aasa"].monitored_resource[0].labels["host"] == "legal.ryftlab.de" &&
       google_monitoring_uptime_check_config.this["ryft-site-aasa"].http_check[0].path == "/.well-known/apple-app-site-association" &&
       [for m in google_monitoring_uptime_check_config.this["ryft-site-aasa"].content_matchers : [m.content, m.matcher]] == [["M77SKHKG63.dev.timkrebs.ryft", "CONTAINS_STRING"]] &&
       length(google_monitoring_uptime_check_config.this["ryft-site-home"].content_matchers) == 0
     )
-    error_message = "the site: /, /privacy and the AASA on ryftlab.de; the AASA must hold the app's ID"
+    error_message = "check / on the apex without a content match and /privacy and the AASA with the app's ID on legal.ryftlab.de"
   }
 
   assert {

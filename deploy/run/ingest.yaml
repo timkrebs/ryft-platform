@@ -43,7 +43,7 @@ spec:
             - { name: AUTH_MODE, value: supabase }
             - { name: SUPABASE_PROJECT_REF, value: "${SUPABASE_PROJECT_REF}" }
             - { name: PRIVACY_POLICY_VERSION, value: "${PRIVACY_POLICY_VERSION}" }
-            - { name: PRIVACY_POLICY_URL, value: "https://ryftlab.de/privacy" }
+            - { name: PRIVACY_POLICY_URL, value: "https://legal.ryftlab.de/privacy" }
             - { name: BETA_GATE, value: "${BETA_GATE}" }
             - { name: XFF_TRUSTED_HOPS, value: "${XFF_TRUSTED_HOPS}" }
             # App Attest (D245, D247): as in api.yaml; ingest only verifies tokens. The ring's row comes with the

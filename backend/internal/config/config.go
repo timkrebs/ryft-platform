@@ -451,7 +451,7 @@ type Beta struct {
 // call RequirePolicy.
 func LoadBeta() (Beta, error) {
 	b := Beta{PrivacyPolicyVersion: strings.TrimSpace(os.Getenv("PRIVACY_POLICY_VERSION")),
-		PrivacyPolicyURL: getenv("PRIVACY_POLICY_URL", "https://ryftlab.de/privacy")}
+		PrivacyPolicyURL: getenv("PRIVACY_POLICY_URL", "https://legal.ryftlab.de/privacy")}
 	var err error
 	if b.Gate, err = parseMode("BETA_GATE", string(ModeOff)); err != nil {
 		return b, err

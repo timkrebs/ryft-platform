@@ -89,7 +89,7 @@ SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsu
 # tables lack, all from config.env, all in the two public services only: the beta gate's mode, the proxies the edge limit trusts (scoring and notify are internal and run
 # no edge limit), and App Attest's mode and exempt accounts (only the app's requests carry a token).
 PUBLIC = {"AUTH_MODE": "supabase", "SUPABASE_PROJECT_REF": None, "PRIVACY_POLICY_VERSION": None,
-          "PRIVACY_POLICY_URL": "https://ryftlab.de/privacy", "BETA_GATE": None, "XFF_TRUSTED_HOPS": None,
+          "PRIVACY_POLICY_URL": "https://legal.ryftlab.de/privacy", "BETA_GATE": None, "XFF_TRUSTED_HOPS": None,
           "APP_ATTEST": None, "APP_ATTEST_EXEMPT_USERS": None}
 # The only ingress under which a hop count other than 1 may run: then Cloud Run takes requests from the
 # load balancer alone, which appends the entry a second hop trusts.
@@ -123,7 +123,7 @@ MEAL_PHOTO_ENV = {"MEAL_PHOTO_PROVIDER": None, "MEAL_PHOTO_MODEL": None,
                   "MEAL_PHOTO_MODEL_CALLS": None, "MEAL_PHOTO_MONTHLY_CEILING_USD": None,
                   "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": None, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": None}
 PLAIN = {
-    "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, **MEAL_PHOTO_ENV, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
+    "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, **MEAL_PHOTO_ENV, "ADMIN_WEB_ORIGINS": "https://ryftlab.de,https://legal.ryftlab.de",
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",
             "PLUS_SANDBOX": None, "PLUS_SANDBOX_SCHEMA": "testers", "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},

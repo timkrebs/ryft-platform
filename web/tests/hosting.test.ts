@@ -501,8 +501,8 @@ describe('check-hosting.mjs', () => {
   const X: Want = { status: [301, 307, 404], location: ['/x/', '/x'], csp: 'marketing', frontEnd: true };
 
   it('reads its flags', () => {
-    expect(parseArgs(['--base', 'https://ryftlab.de/'])).toEqual({
-      base: 'https://ryftlab.de',
+    expect(parseArgs(['--base', 'https://legal.ryftlab.de/'])).toEqual({
+      base: 'https://legal.ryftlab.de',
       www: '',
       policyVersion: '',
       policyOnly: false,
@@ -531,17 +531,17 @@ describe('check-hosting.mjs', () => {
       [],
       ['--www', 'https://www.ryftlab.de'],
       ['--base'],
-      ['--base', 'https://ryftlab.de/privacy'],
-      ['--base', 'ryftlab.de'],
-      ['--base', 'https://ryftlab.de', '--policy-version', '2026-1-1'],
-      ['--base', 'https://ryftlab.de', '--live'],
+      ['--base', 'https://legal.ryftlab.de/privacy'],
+      ['--base', 'legal.ryftlab.de'],
+      ['--base', 'https://legal.ryftlab.de', '--policy-version', '2026-1-1'],
+      ['--base', 'https://legal.ryftlab.de', '--live'],
     ]) {
       expect(() => parseArgs(bad), bad.join(' ')).toThrow();
     }
   });
 
   it('reads --emulator, and expects production without it (web D21)', () => {
-    expect(parseArgs(['--base', 'https://ryftlab.de']).emulator).toBe(false);
+    expect(parseArgs(['--base', 'https://legal.ryftlab.de']).emulator).toBe(false);
     expect(parseArgs(['--base', 'http://localhost:8080', '--emulator']).emulator).toBe(true);
     expect(parseArgs(['--emulator', '--base=http://localhost:8080']).emulator).toBe(true);
     expect(() => parseArgs(['--base', 'http://localhost:8080', '--emulator=no'])).toThrow();

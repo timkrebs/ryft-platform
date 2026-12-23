@@ -1206,27 +1206,39 @@ A run by hand deploys the services from main's tip too, with the smoke (as on ev
 - The live check fails: the new release is live. Read its FAIL lines; if the site is broken, roll
   back (GCP → Deploy, roll back, rotate → The site).
 
-**10g. The checks by hand**, the same assertions as the job's, plus Apple's CDN:
+**10g. The checks by hand (D462).** Merge the host switch only after
+`https://legal.ryftlab.de/privacy` returns 200 with the published, in-force version from
+`deploy/run/config.env`. Run the service gate first, then the full Firebase check.
 
 ```bash
-node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de \
-  --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)" --apple-cdn
+pv=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)
+node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-only --policy-version "$pv"
+node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-version "$pv"
 for p in /privacy /impressum /terms /support; do
-  curl -s -o /dev/null -w "%{http_code} $p\n" "https://ryftlab.de$p"            # 200 each
+  curl -s -o /dev/null -w "%{http_code} $p\n" "https://legal.ryftlab.de$p"    # 200 each
 done
-curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" https://ryftlab.de/de/privacy   # 301 …/privacy (web D18)
-curl -sI https://ryftlab.de/.well-known/apple-app-site-association           # 200, content-type: application/json, no location
-curl -sI 'https://ryftlab.de//evil.example/' | grep -i '^location' || echo 'no location'   # Google's front end: 307 /evil.example/ (web D21); never //evil.example, /\… or another host
-curl -sI https://www.ryftlab.de/privacy | grep -i '^location'                # https://ryftlab.de/privacy
-curl -sI https://ryftlab.de/admin | grep -ci '^content-security-policy'      # 1
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" https://legal.ryftlab.de/de/privacy   # 301 …/privacy (web D18)
+curl -sI https://legal.ryftlab.de/.well-known/apple-app-site-association     # 200, content-type: application/json, no location
+curl -sI 'https://legal.ryftlab.de//evil.example/' | grep -i '^location' || echo 'no location'   # Google's front end: 307 /evil.example/ (web D21); never //evil.example, /\… or another host
+curl -sI https://legal.ryftlab.de/admin | grep -ci '^content-security-policy'  # 1
 ```
 
-**Stop if** any line of `check-hosting.mjs` says FAIL, or any check above differs. Apple's CDN may
-lag its first fetch: if only `--apple-cdn` fails, run it again after an hour, and stop if it still
+**Stop if** any line says FAIL or any check differs. The app associates with the apex. Before
+and after moving it to Framer, check the apex AASA and Apple's cached copy separately. The
+Firebase check on the legal host cannot verify universal links on the apex.
+
+```bash
+for url in https://ryftlab.de/.well-known/apple-app-site-association https://app-site-association.cdn-apple.com/a/v1/ryftlab.de; do
+  curl -fsS "$url" | jq -e --slurpfile expected web/public/.well-known/apple-app-site-association '. == $expected[0]'
+done
+```
+
+Expect `true` for both. If only Apple's CDN lags, retry after an hour and stop if it still
 fails after 24 hours.
 
-**10h. The app.** The app build uses `https://api.ryftlab.de` and `https://ingest.ryftlab.de`. App
-Store Connect's privacy, support and marketing URLs move to `https://ryftlab.de/…`. Check the
+**10h. The app.** The app build uses `https://api.ryftlab.de` and `https://ingest.ryftlab.de`. In App
+Store Connect, use `https://legal.ryftlab.de/privacy` and `https://legal.ryftlab.de/support` for
+privacy and support. Marketing stays at `https://ryftlab.de/`. Check the
 AASA's team ID. The Sign in with Apple return URL stays Supabase's. Until here, only
 you sign in. Testers wait for C2 in force (step 15).
 
@@ -3936,8 +3948,8 @@ hold; runbook step 10 sets it to `on`. Its jobs, in every run:
   - **The deploy:** `firebase deploy --only hosting --message "web <sha>"` with the firebase-tools
     of `web/.firebase-tools-version`. It runs from `site-build`'s artifact, unpacked beside the
     checkout. The artifact must hold `firebase.json` and `out/` and nothing else, with no links.
-  - **The live check:** `web/scripts/check-hosting.mjs` against `https://ryftlab.de` and
-    `https://www.ryftlab.de` with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
+  - **The live check (D462)** runs `web/scripts/check-hosting.mjs` against
+    `https://legal.ryftlab.de` with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
     `web-e2e`'s assertions with production's expectations (`web-e2e` passes `--emulator`; the two
     differ on the admin redirects and on `//`, web D21), on every run from main's tip, deployed or
     unchanged.
@@ -4000,9 +4012,9 @@ What each outcome leaves:
    so this one deploys the reverted `web/` (and the services again) and runs the live check.
 
 **Stop if** the live check fails twice on the same release on a header, a page, a redirect, the
-AASA or the policy version: roll back. A timeout, a TLS or DNS error, or www alone failing is not
-the release: the check runs on every push and doesn't retry, so dispatch again, and look at the
-domain in the console if it persists. Also stop if `firebase deploy` fails for a reason other than
+AASA or the policy version: roll back. For a timeout or TLS or DNS error, dispatch again.
+The full live check has no retry. If the error persists, inspect the legal domain in the console.
+Also stop if `firebase deploy` fails for a reason other than
 a missing permission, or if `site` deployed in a run whose summary says superseded.
 
 **The app pin** (D234). The site's drift checks read the app: the tokens, the Swift licences, the
@@ -4261,7 +4273,7 @@ data stops, without a closing notice.
 
 | Policy | Fires when | First look |
 | --- | --- | --- |
-| RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-*`: Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
+| RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-home` checks the apex (Framer after cutover). For `ryft-site-privacy` and `ryft-site-aasa`, check `legal.ryftlab.de` on Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
 | RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). Garmin request entries are excluded even on 5xx. Read [the ingest push lines](#verify-garmin-direct). A deploy just before: roll back (Deploy, roll back, rotate) |
 | RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
@@ -5195,7 +5207,7 @@ Every tester consents again before the next sync; the access lines' `code="conse
 4. Merge the D440 PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-17; with
    Sentry on, `deploy` waits for it and then rolls the services with `PRIVACY_POLICY_VERSION=2026-12-17`.
 5. Keep grants paused until both jobs of that run succeeded, then check:
-   `curl -s https://ryftlab.de/privacy | grep -o 'Version 2026-12-1[0-9]' | head -1`,
+   `curl -s https://legal.ryftlab.de/privacy | grep -o 'Version 2026-12-1[0-9]' | head -1`,
    `curl -s "$API/v1/config" -H "Authorization: Bearer $TOKEN" | jq -r .privacy_policy_version`, and for `api` and
    `ingest` that every revision with traffic serves the version (`gcloud run services describe <svc>
    --region=europe-west1 --project=ryftlab-prod --format=json | jq '.status.traffic'`, then the revision's
@@ -5363,11 +5375,12 @@ insert into public.admin_accounts (user_id, note) values ('<admin uuid>', 'opera
 
 A role set this way appears only in tokens issued after the update: sign in again on the page.
 The api only reads `admin_accounts`; it is operator configuration, not user data (account
-deletion does not touch it; a deleted account's tombstone refuses the row). Which pages may
-read the answers: `ADMIN_WEB_ORIGINS` in `deploy/run/api.yaml` (a comma-separated
-list of exact origins, `https://ryftlab.de` today; empty means no browser page can, scripts are
-unaffected; a malformed value stops the api at start-up, before it waits for the database, and
-`make cloudrun-check` holds the committed value to `scripts/check_cloudrun.py`'s). Every `/v1/admin/*` request but one bearing `ADMIN_API_KEY` is
+deletion does not touch it; a deleted account's tombstone refuses the row). `ADMIN_WEB_ORIGINS` in
+`deploy/run/api.yaml` lists the two exact origins that may read admin responses in a browser,
+`https://ryftlab.de` and `https://legal.ryftlab.de`, separated by a comma. An empty list blocks
+browser access. Scripts are unaffected. A malformed value stops the api before it waits for the
+database. `make cloudrun-check` verifies the exact list against `scripts/check_cloudrun.py`.
+Every `/v1/admin/*` request but one bearing `ADMIN_API_KEY` is
 limited per client address (10 a second, bursts of 20, per instance; the address is
 `httpx.ClientKeys`'s, the `XFF_TRUSTED_HOPS`-th `X-Forwarded-For` entry from the right that isn't
 Google's front end, kept as an HMAC; never logged; the map holds 4,096 addresses, newer ones share
@@ -6680,7 +6693,7 @@ round, while `deploy.yml` replaces the services and the site. The shell is the o
    and the config the app reads:
 
    ```bash
-   node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17
+   node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-only --policy-version 2026-12-17
    for s in api ingest; do
      for r in $(gcloud run services describe "$s" --region=europe-west1 --project=ryftlab-prod --format=json | jq -r '.status.traffic[] | select(.percent > 0) | .revisionName'); do
        echo "$s $r $(gcloud run revisions describe "$r" --region=europe-west1 --project=ryftlab-prod --format=json \
@@ -6802,10 +6815,10 @@ Rollback needs no data step. `ryft_recovery_writes_total{op}` counts the writes;
 or a score (`TestRecoveryCheckinScoresAndIsIdempotent`).
 
 **`analytics.enabled`, stop if**, before the first account goes on its allow-list, the privacy policy in force (the
-version `GET /v1/config` → `privacy_policy_version` names, published at `https://ryftlab.de/privacy`)
+version `GET /v1/config` → `privacy_policy_version` names, published at `https://legal.ryftlab.de/privacy`)
 doesn't name PostHog (EU Cloud) as a processor, with the purpose and the opt-in, or PostHog's project
 doesn't have **Discard client IP data** on. Testers are real people: their events would reach a
-processor the published text doesn't name. A quick look: `curl -s https://ryftlab.de/privacy | grep -c PostHog`
+processor the published text doesn't name. A quick look: `curl -s https://legal.ryftlab.de/privacy | grep -c PostHog`
 must not print `0`.
 
 ### The beta's flags (RFT-220, D433)
@@ -7006,11 +7019,11 @@ tick. Several in a row mean the database is failing, not APNs.
 
 ## Apex site and apple-app-site-association
 
-`https://ryftlab.de` is the static export of **`web/`** in this repository on Firebase Hosting
-(project `ryftlab-site`, C1, D233). The pages, the legal texts (`web/content/legal/`), the Hosting
-config and the AASA live there; its rules are `web/CLAUDE.md`. `www.ryftlab.de` redirects to the
-apex. `deploy.yml`'s `site` job ships it and checks it live (**GCP → Deploy, roll back, rotate →
-The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236).
+`https://legal.ryftlab.de` serves the complete static export of **`web/`** on Firebase Hosting
+(project `ryftlab-site`, D233, D462). Every domain attached to that site serves the same files.
+The owner moves the apex and `www` to Framer separately. The `site` job deploys and checks the
+legal host (**GCP → Deploy, roll back, rotate → The site**). Cloud Monitoring checks `/` on
+the apex and `/privacy` and the AASA on the legal host.
 
 - **`/.well-known/apple-app-site-association`:** `webcredentials` for password AutoFill
   with email accounts, and `applinks` for the paths the app's `AppRoute` parses
@@ -7018,14 +7031,15 @@ The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236)
   `/train/sessions/*`, `/train/session/*`, `/train/exercises/*`, `/train/plan/*`,
   `/train/history`, `/invite/*` (since 2026-10-21), `/auth/*`. The app's entitlements
   list `webcredentials:ryftlab.de` and `applinks:ryftlab.de`.
-- **Those paths in a browser** (a phone without the app) get an "Open in RYFT" page.
+- **Those paths in a browser on Firebase Hosting** (a phone without the app) get an "Open in RYFT" page.
 - **The legal pages**, English only (web D18), at `/privacy`, `/terms`, `/support`,
   `/impressum`, each version of the privacy policy also at `/privacy/<version>`. The German
-  pages are gone; `/de/…` (still linked by older app builds) answers 301 to the English path.
+  draft aliases such as `/de/privacy` redirect to the English path until publication.
   `/privacy` is `PRIVACY_POLICY_URL`, its version `PRIVACY_POLICY_VERSION` (OPERATIONS →
   Beta).
+
 **Verify a web release:** the `site` job's live check (`web/scripts/check-hosting.mjs`) runs on
-every `deploy.yml` run; by hand, **GCP → 10g**, the same assertions plus Apple's CDN. When an
+each enabled run from main's tip. For the manual checks including the apex AASA, see **GCP → 10g**. When an
 uptime check of the site fails: **GCP → When an alert fires**.
 
 ## Mail for ryftlab.de
@@ -7237,7 +7251,7 @@ The four Go services share the Sentry settings in `deploy/run/config.env` (D388)
    For a new pin, bump `SENTRY_DSN_VERSION` to the version from step 2 in a PR and run
    `make cloudrun-check` on the PR.
    The renderer requires policy 2026-12-08 or later. Before any service rolls, deploy waits up to
-   15 minutes for `https://ryftlab.de/privacy` to serve the configured revision, published and in
+   15 minutes for `https://legal.ryftlab.de/privacy` to serve the configured revision, published and in
    force, with the Sentry disclosure. If the check times out, once that revision is live and in
    force, dispatch `gh workflow run deploy.yml --ref main`.
 

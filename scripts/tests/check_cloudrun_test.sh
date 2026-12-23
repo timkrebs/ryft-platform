@@ -386,8 +386,12 @@ add api.yaml 'image:' 'command: ["/bin/sh"]'
 bad "a command override" "keys not allowed here: command"
 
 # ticket-b.md's env: exact names and values.
-edit api.yaml 'PRIVACY_POLICY_URL' 'https://ryftlab.de/privacy' 'https://ryftlab.de/privacy-old'
-bad "a wrong plain value" "PRIVACY_POLICY_URL='https://ryftlab.de/privacy-old', want"
+edit api.yaml 'PRIVACY_POLICY_URL' 'https://legal.ryftlab.de/privacy' 'https://legal.ryftlab.de/privacy-old'
+bad "a wrong plain value" "PRIVACY_POLICY_URL='https://legal.ryftlab.de/privacy-old', want"
+edit ingest.yaml 'PRIVACY_POLICY_URL' 'https://legal.ryftlab.de/privacy' 'https://ryftlab.de/privacy'
+bad "ingest still using the apex" "PRIVACY_POLICY_URL='https://ryftlab.de/privacy', want 'https://legal.ryftlab.de/privacy'"
+edit api.yaml 'ADMIN_WEB_ORIGINS' 'https://ryftlab.de,https://legal.ryftlab.de' 'https://ryftlab.de'
+bad "missing the legal admin origin" "ADMIN_WEB_ORIGINS='https://ryftlab.de', want 'https://ryftlab.de,https://legal.ryftlab.de'"
 add api.yaml 'name: LOG_LEVEL,' '- { name: EXTRA_FLAG, value: "on" }'
 bad "an env outside the table" "EXTRA_FLAG is not in ticket-b.md's env table for api"
 drop notify.yaml 'name: PRIVACY_POLICY_VERSION,'
@@ -962,7 +966,7 @@ bad "an alias without its anchor" "api.yaml: yq cannot parse it"
 add api.yaml 'name: LOG_LEVEL,' '# &a and *a here are a comment, as is https://*.run.app/?a=1&b=2'
 edit api.yaml 'name: AUTH_MODE,' 'value: supabase }' 'value: supabase }  # *.run.app, &a, *a'
 ok "& and * in comments"
-edit api.yaml 'PRIVACY_POLICY_URL' '"https://ryftlab.de/privacy"' '"&a *a https://*.run.app/?a=1&b=2"'
+edit api.yaml 'PRIVACY_POLICY_URL' '"https://legal.ryftlab.de/privacy"' '"&a *a https://*.run.app/?a=1&b=2"'
 bad "& and * in a quoted value (a wrong value, no anchor)" "PRIVACY_POLICY_URL='&a *a https://*.run.app/?a=1&b=2', want" \
   "anchors and aliases"
 edit api.yaml 'timeoutSeconds: 60' '60' '!!float 60'

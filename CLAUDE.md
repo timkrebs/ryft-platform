@@ -63,7 +63,7 @@ Swift-licence snapshot and the AASA test read the app at `../app` (`RYFT_APP_DIR
 `make web-install web-test web-build web-e2e web-hosting web-tokens` (`web-e2e` runs against the
 pinned Hosting emulator). The merge ships
 the site once the repository variable `SITE_DEPLOY` is `on`: `deploy.yml`'s `site` job deploys it
-and checks ryftlab.de live (`docs/OPERATIONS.md` → GCP → Deploy, roll back, rotate → The site). A privacy text and
+and checks legal.ryftlab.de live (D462; `docs/OPERATIONS.md` → GCP → Deploy, roll back, rotate → The site). A privacy text and
 `PRIVACY_POLICY_VERSION` change in the same PR. On an untrusted PR checkout, commit or merge
 with `git -c core.hooksPath=/dev/null` (tracked hooks run the PR's code).
 

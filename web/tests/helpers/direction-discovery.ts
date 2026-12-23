@@ -209,7 +209,7 @@ export function directionDiscoveryTests() {
           tags('meta').find((m) => (m.attribs.property ?? m.attribs.name) === key)?.attribs.content;
         expect(tags('html')[0].attribs.lang).toBe(locale);
         expect(meta('robots')).toBeUndefined();
-        // Next writes the root's URL without the trailing slash (https://ryftlab.de).
+        // Next writes the root's URL without the trailing slash (https://legal.ryftlab.de).
         const abs = (p: string) => (p === '/' ? SITE_URL : SITE_URL + p);
         expect(tags('link').find((l) => l.attribs.rel === 'canonical')?.attribs.href).toBe(abs(path));
         expect(
@@ -250,6 +250,7 @@ export function directionDiscoveryTests() {
         const doc = read();
         for (const link of DomUtils.getElementsByTagName('a', doc.children)) {
           const href = link.attribs.href;
+          expect(href).not.toMatch(/^(?:https?:)?\/\//i);
           const target = new URL(href, SITE_URL + path);
           expect(target.origin, href).toBe(SITE_URL);
           expect(target.pathname, href).not.toMatch(/^\/preview(?:\/|$)/);
