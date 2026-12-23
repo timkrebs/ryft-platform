@@ -96,10 +96,106 @@ describe('legal content', () => {
       version: '2026-12-08',
       status: 'published',
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+    const draft = { status: 'draft', effective: null };
+    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
       version: published.version,
-      status: 'draft',
-      effective: null,
+      ...draft,
+    });
+    // The German alias shows the newest German file; while that is a draft, Hosting answers it with a 301.
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject(draft);
+  });
+
+  // The next version, for the training import, drinks by NFC tag and the Garmin connection (D458: 2026-12-23
+  // takes 2026-12-22's place): the owner approves the wording and puts it in force. The step that does so
+  // replaces this test.
+  describe('the privacy draft for the training import, drinks by NFC tag and the Garmin connection', () => {
+    const version = '2026-12-23';
+    const draft = `privacy/${version}.mdx`;
+
+    it.each(locales)('is a draft without an effective date in %s', (locale) => {
+      const front = { version, status: 'draft', effective: null };
+      expect(read(locale, draft).data).toMatchObject(front);
+    });
+
+    // D458: 2026-12-22 was withdrawn before it was published; no text of it remains.
+    it.each(locales)('leaves no 2026-12-22 text in %s', (locale) => {
+      expect(existsSync(join(LEGAL, locale, 'privacy/2026-12-22.mdx'))).toBe(false);
+    });
+
+    it.each(locales)('keeps the Garmin connection in the unpublished %s draft', async (locale) => {
+      const { data } = await loadLegal(locale, 'privacy', version);
+      if (locale === 'de') expect((await loadLegal(locale, 'privacy')).data).toEqual(data);
+      expect(data).toMatchObject({ version, status: 'draft', effective: null });
+      const { content } = read(locale, draft);
+      const direct = content.split('## 4. ')[1].split('## 4b.')[0];
+      expect(direct).toMatch(/Garmin \(not yet available\)|Garmin \(noch nicht verfügbar\)/);
+      expect(direct).toMatch(
+        /train, test, evaluate, benchmark or improve|trainieren, zu testen, zu bewerten, zu vergleichen \(Benchmarking\) oder zu verbessern/,
+      );
+      expect(content).not.toContain('Suunto');
+      expect(content.split('## 6.')[1].split('## 7.')[0]).toContain('**Garmin**');
+    });
+
+    // One change entry against 2026-12-17, approved by the owner on 22 December (D458; #430's table, row 3).
+    it.each(locales)('keeps one change entry against 2026-12-17 in %s', (locale) => {
+      const changed = locale === 'en' ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const notes = read(locale, draft)
+        .content.split('\n\n')
+        .filter((p) => p.startsWith(`${changed} ${version}`));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatch(/training history|Trainingsverlauf/);
+      expect(notes[0]).toMatch(/The direct connection to Garmin|Die direkte Verbindung zu Garmin/);
+    });
+
+    // The draft banner the owner approved on 22 December: the Garmin connection named, no date.
+    it.each(locales)('names the Garmin connection in the %s draft banner, without a date', (locale) => {
+      const note = read(locale, draft).data.draftNote as string;
+      expect(note).toMatch(/direct connection to Garmin|direkte Verbindung zu Garmin/);
+      expect(note).not.toMatch(/December|Dezember|2026/);
+    });
+
+    it.each(locales)('describes both features as current ones in %s', (locale) => {
+      const body = read(locale, draft).content.split(/^(?:Changed|Geändert) /m)[0];
+      expect(body).toMatch(/\*\*(?:Training import|Trainingsimport)\.\*\*/);
+      expect(body).toMatch(/\*\*(?:Drinks and NFC tags|Getränke und NFC-Tags)\.\*\*/);
+      // The owner's answers of 2026-12-17: the source app stays unnamed, and the erasure covers imports.
+      expect(body).not.toMatch(/Alpha Progression/);
+      expect(body).toMatch(/imported training and the body weight|Trainingsdaten und das Körpergewicht/);
+      expect(body).not.toMatch(/you imported training data earlier|früher Trainingsdaten importiert/);
+      expect(body).not.toMatch(/meals or drinks in an earlier|Mahlzeiten oder Getränke eingetragen/);
+    });
+
+    // RYFT Lab is in the commercial register (owner, 2026-12-20: HRB 36005): section 1 names the company
+    // without "i. G." and the change note says so. The note on 2026-12-17 keeps the name it recorded.
+    it.each(locales)('names the registered company as the controller in %s', (locale) => {
+      const en = locale === 'en';
+      const { content } = read(locale, draft);
+      const controller = content.split('\n## 1. ')[1].split('\n## ')[0];
+      expect(controller).toContain('RYFT Lab UG (haftungsbeschränkt), Feldwieser Straße 52');
+      expect(controller).not.toContain('i. G.');
+      const changed = en ? 'Changed in the version of' : 'Geändert in der Fassung vom';
+      const note = (version: string) =>
+        content.split('\n\n').find((p) => p.startsWith(`${changed} ${version}`));
+      expect(note(version)).toContain(
+        en
+          ? "Section 1 now gives the company's name after its registration: RYFT Lab UG (haftungsbeschränkt)."
+          : 'Abschnitt 1 nennt jetzt den Namen der Gesellschaft nach ihrer Eintragung: RYFT Lab UG (haftungsbeschränkt).',
+      );
+      expect(note('2026-12-17')).toContain('RYFT Lab UG (haftungsbeschränkt) i. G.');
+    });
+
+    it.each(locales)('has no open question to the owner in %s', (locale) => {
+      expect(read(locale, draft).content.match(/\[OWNER: [^\]]*\]/g) ?? []).toEqual([]);
+    });
+
+    // The owner's answer of 2026-12-17: the app's export carries the drinks and the tags.
+    it('says in both languages that drinks and NFC tags are in the export file', () => {
+      expect(read('en', draft).content).toContain(
+        'Your drinks and the settings of your NFC tags (a sticker or, later, a bottle with a tag) are in the JSON file too.',
+      );
+      expect(read('de', draft).content).toContain(
+        'Deine Getränke und die Einstellungen deiner NFC-Tags (ein Sticker oder später eine Flasche mit NFC-Tag) sind ebenfalls in der JSON-Datei.',
+      );
     });
   });
 
