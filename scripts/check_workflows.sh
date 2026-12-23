@@ -58,7 +58,8 @@
 #      their `if` has the top-level conjuncts vars.SITE_DEPLOY == 'on',
 #      needs.ci.outputs.current == 'true' and !inputs.migrate_only; every step of `site` that names `firebase ... deploy`
 #      or check-hosting comes after `tip` and its `if` starts with steps.tip.outputs.current ==
-#      'true' (no top-level ||), and no other job of deploy.yml names `firebase ... deploy`;
+#      'true' (no top-level ||), and no other job of deploy.yml names `firebase ... deploy`.
+#      No job's run script checks www.ryftlab.de or uses --www. Framer serves www (D463);
 #   8. only ci.yml defines a job with the id or name `ci-ok`: deploy.yml reads the ci-ok job of
 #      ci.yml's own run, and another job of that name would read as that check.
 #   9. ci.yml's secrets job has at least one Docker run, create or pull command, each using a
@@ -297,6 +298,7 @@ FIREBASE_CLI = r"(?<![A-Za-z0-9_\-./])firebase(?:-tools)?(?![A-Za-z0-9_.])"
 SITE_SIGNS_IN = re.compile(SIGNS_IN.pattern + "|" + FIREBASE_CLI + r"|GOOGLE_APPLICATION_CREDENTIALS")
 FIREBASE_DEPLOY = re.compile(FIREBASE_CLI + r"[^\n]*?(?<![A-Za-z0-9_\-])deploy(?![A-Za-z0-9_\-])")
 CHECK_HOSTING = re.compile(r"check-hosting")
+CHECK_WWW = re.compile(r"""(?:^|[\s'"])--www(?=$|[\s='"|;&()<>])|(?i:www\.ryftlab\.de)""")
 CURRENT_TERM = re.compile(r"needs\.ci\.outputs\.current\s*==\s*'true'")
 SITE_ON_TERM = re.compile(r"vars\.SITE_DEPLOY\s*==\s*'on'")
 
@@ -432,6 +434,9 @@ if is_deploy:
     for jid, j in jobs.items():
         for n, s in enumerate(j.get("steps") if isinstance(j, dict) and isinstance(j.get("steps"), list) else []):
             r = s.get("run") if isinstance(s, dict) else None
+            if isinstance(r, str) and CHECK_WWW.search(r):
+                fail(f"deploy.yml's job '{jid}', {step_label(n, s)}: checks www.ryftlab.de, which is Framer's (D463): "
+                     "the live check and the gate read the apex only")
             if isinstance(r, str) and GITHUB_ENV_WRITE.search(r) and re.search(r"SMOKE_", r):
                 fail(f"deploy.yml's job '{jid}', {step_label(n, s)}: a run script that names SMOKE_* and $GITHUB_ENV: a smoke "
                      "credential (SMOKE_TOKEN, SMOKE_EMAIL, SMOKE_PASSWORD) never reaches a later step through the environment, D286")

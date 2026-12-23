@@ -123,7 +123,7 @@ TLS, exactly `200`, no redirect followed.
 
 5 checks × 3 locations × 12 runs an hour × 730 hours = **131,400 executions a month**, under the
 free million (the brief's figure, not checked here). The privacy page has no body marker: its text
-changes with C2. `www.ryftlab.de` has no check (its redirect is Hosting's own).
+changes with C2. `www.ryftlab.de` has no check: it is the Framer marketing site (D463), not this repository's.
 
 ### The dashboard "RYFT · Overview"
 

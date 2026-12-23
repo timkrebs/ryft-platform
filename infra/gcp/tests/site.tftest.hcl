@@ -136,6 +136,39 @@ run "www_by_cname" {
   }
 }
 
+run "www_by_framer_cname" {
+  command = plan
+
+  variables {
+    site_www_cname = "sites.framer.app"
+  }
+
+  assert {
+    condition = (
+      google_dns_record_set.site_www_cname[0].name == "www.ryftlab.de." &&
+      google_dns_record_set.site_www_cname[0].type == "CNAME" &&
+      google_dns_record_set.site_www_cname[0].ttl == 300 &&
+      google_dns_record_set.site_www_cname[0].rrdatas == tolist(["sites.framer.app."]) &&
+      length(google_dns_record_set.site_www_a) == 0 &&
+      length(google_dns_record_set.site_www_txt) == 0
+    )
+    error_message = "www gets only Framer's CNAME with a TTL of 300 (D463)"
+  }
+}
+
+run "www_by_framer_cname_with_trailing_dot" {
+  command = plan
+
+  variables {
+    site_www_cname = "sites.framer.app."
+  }
+
+  assert {
+    condition     = google_dns_record_set.site_www_cname[0].rrdatas == tolist(["sites.framer.app."])
+    error_message = "Framer's CNAME target ends in exactly one dot"
+  }
+}
+
 run "docs_by_cname" {
   command = plan
 
@@ -218,6 +251,11 @@ run "site_file_sets_only_the_site_variables" {
   }
 
   assert {
+    condition     = can(regex("(?m)^site_www_cname[ \\t]*=[ \\t]*\"sites\\.framer\\.app\"$", file("${path.module}/site.auto.tfvars")))
+    error_message = "site.auto.tfvars points www.ryftlab.de at sites.framer.app without a trailing dot (D463)"
+  }
+
+  assert {
     condition     = can(regex("(?m)^site_docs_cname[ \\t]*=[ \\t]*\"ryftlab-docs\\.web\\.app\"$", file("${path.module}/site.auto.tfvars")))
     error_message = "site.auto.tfvars points docs.ryftlab.de at ryftlab-docs.web.app without a trailing dot"
   }
@@ -284,6 +322,56 @@ run "rejects_a_cname_to_another_host" {
 
   variables {
     site_www_cname = "evil.example."
+  }
+
+  expect_failures = [var.site_www_cname]
+}
+
+run "rejects_another_framer_subdomain" {
+  command = plan
+
+  variables {
+    site_www_cname = "evil.framer.app"
+  }
+
+  expect_failures = [var.site_www_cname]
+}
+
+run "rejects_a_prefixed_framer_target" {
+  command = plan
+
+  variables {
+    site_www_cname = "xsites.framer.app"
+  }
+
+  expect_failures = [var.site_www_cname]
+}
+
+run "rejects_a_suffixed_framer_target" {
+  command = plan
+
+  variables {
+    site_www_cname = "sites.framer.app.evil.example"
+  }
+
+  expect_failures = [var.site_www_cname]
+}
+
+run "rejects_the_framer_apex" {
+  command = plan
+
+  variables {
+    site_www_cname = "framer.app"
+  }
+
+  expect_failures = [var.site_www_cname]
+}
+
+run "rejects_two_trailing_dots_on_the_framer_target" {
+  command = plan
+
+  variables {
+    site_www_cname = "sites.framer.app.."
   }
 
   expect_failures = [var.site_www_cname]

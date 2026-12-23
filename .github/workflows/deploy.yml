@@ -25,8 +25,8 @@
 # checks) in a job without a token and hands web/out and web/firebase.json on as an artifact; `site`
 # signs in as site-deployer in the project ryftlab-site and runs `firebase deploy` from main's tip
 # when web/ differs from the commit of the live release (its message, "web <sha>"), and on every
-# manual run, then checks ryftlab.de and www live (web/scripts/check-hosting.mjs; on every run from
-# main's tip, deployed or not). The repository variable SITE_DEPLOY switches it: anything but `on`
+# manual run. Framer serves www (D463). On every run from main's tip, deployed or not,
+# web/scripts/check-hosting.mjs checks only ryftlab.de. Any SITE_DEPLOY value other than `on`
 # runs only `site-off`, a notice, until runbook step 10 sets it. A dispatch therefore deploys the
 # site too (after a change of SUPPORT_EMAIL, TESTFLIGHT_URL or BETA_OPEN, say). DEPLOY_HOLD_SERVICES does not
 # hold the site, except that `site` refuses to publish a new PRIVACY_POLICY_VERSION while the
@@ -1025,11 +1025,11 @@ jobs:
           fi
           GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --only hosting --project "$SITE_PROJECT" --non-interactive --message "web $GITHUB_SHA"
           printf '### Site\nweb %s is live on %s (firebase-tools %s).\n' "$GITHUB_SHA" "$SITE_PROJECT" "$v" >> "$GITHUB_STEP_SUMMARY"
-      # The emulator's assertions (ci.yml's web-e2e) again, against ryftlab.de and www: headers, the
-      # one CSP per response, redirects, the AASA, the policy version in force. On every run from
+      # Repeat the emulator's assertions (ci.yml's web-e2e) on ryftlab.de only. Framer serves www (D463).
+      # Check headers, one CSP per response, redirects, the AASA and the policy in force on every run from
       # main's tip, deployed or not, so drift (a rollback by hand, a version moved without the site)
       # shows. Red after a deploy leaves the new release live: roll back as above.
-      - name: The live site (check-hosting.mjs on ryftlab.de and www)
+      - name: The live site (check-hosting.mjs on ryftlab.de only, Framer serves www per D463)
         if: steps.tip.outputs.current == 'true'
         env:
           NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
@@ -1038,7 +1038,7 @@ jobs:
         run: |
           pv=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)
           [[ $pv =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error title=site::PRIVACY_POLICY_VERSION in deploy/run/config.env is not a date"; exit 1; }
-          node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de --policy-version "$pv"
+          node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-version "$pv"
       - name: The live science guide
         if: steps.tip.outputs.current == 'true' && vars.SCIENCE_DOCS_DEPLOY == 'on'
         env:

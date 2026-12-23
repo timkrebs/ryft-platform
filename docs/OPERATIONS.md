@@ -1110,7 +1110,9 @@ GitHub-hosted runner. So the `site` set is exactly that workflow's jobs in the e
 **10c. The custom domains** (C1 merged). Hosting → Add custom domain → `ryftlab.de` (quick setup),
 then `www.ryftlab.de` with "Redirect to an existing website" → `ryftlab.de`. Copy every record the
 wizard shows for each, exactly: for the apex, its A record(s) and the TXT `hosting-site=ryftlab-site`;
-for www, either A record(s) and a TXT, or one CNAME (`ryftlab-site.web.app`).
+for www, either A record(s) and a TXT, or one CNAME (`ryftlab-site.web.app`). Since D463 `www` is
+Framer's (**Apex site and apple-app-site-association → www on Framer**): add only the apex here, and
+`www` again only for that section's rollback.
 
 **Stop if** the console asks for Blaze to connect a domain (Spark doesn't allow it: stop, you
 decide), or the wizard asks for any other record (an AAAA, an `_acme-challenge` TXT): `site.tf`
@@ -1212,7 +1214,7 @@ A run by hand deploys the services from main's tip too, with the smoke (as on ev
 **10g. The checks by hand**, the same assertions as the job's, plus Apple's CDN:
 
 ```bash
-node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de \
+node web/scripts/check-hosting.mjs --base https://ryftlab.de \
   --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)" --apple-cdn
 for p in /privacy /impressum /terms /support; do
   curl -s -o /dev/null -w "%{http_code} $p\n" "https://ryftlab.de$p"            # 200 each
@@ -1220,7 +1222,6 @@ done
 curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" https://ryftlab.de/de/privacy   # 301 …/privacy (web D18)
 curl -sI https://ryftlab.de/.well-known/apple-app-site-association           # 200, content-type: application/json, no location
 curl -sI 'https://ryftlab.de//evil.example/' | grep -i '^location' || echo 'no location'   # Google's front end: 307 /evil.example/ (web D21); never //evil.example, /\… or another host
-curl -sI https://www.ryftlab.de/privacy | grep -i '^location'                # https://ryftlab.de/privacy
 curl -sI https://ryftlab.de/admin | grep -ci '^content-security-policy'      # 1
 ```
 
@@ -3939,8 +3940,8 @@ hold; runbook step 10 sets it to `on`. Its jobs, in every run:
   - **The deploy:** `firebase deploy --only hosting --message "web <sha>"` with the firebase-tools
     of `web/.firebase-tools-version`. It runs from `site-build`'s artifact, unpacked beside the
     checkout. The artifact must hold `firebase.json` and `out/` and nothing else, with no links.
-  - **The live check:** `web/scripts/check-hosting.mjs` against `https://ryftlab.de` and
-    `https://www.ryftlab.de` with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
+  - **The live check:** `web/scripts/check-hosting.mjs` against `https://ryftlab.de` only (`www` is
+    Framer's, D463) with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
     `web-e2e`'s assertions with production's expectations (`web-e2e` passes `--emulator`; the two
     differ on the admin redirects and on `//`, web D21), on every run from main's tip, deployed or
     unchanged.
@@ -4003,8 +4004,8 @@ What each outcome leaves:
    so this one deploys the reverted `web/` (and the services again) and runs the live check.
 
 **Stop if** the live check fails twice on the same release on a header, a page, a redirect, the
-AASA or the policy version: roll back. A timeout, a TLS or DNS error, or www alone failing is not
-the release: the check runs on every push and doesn't retry, so dispatch again, and look at the
+AASA or the policy version: roll back. A timeout or a TLS or DNS error is not the release (the check
+no longer reads www, D463): the check runs on every push and doesn't retry, so dispatch again, and look at the
 domain in the console if it persists. Also stop if `firebase deploy` fails for a reason other than
 a missing permission, or if `site` deployed in a run whose summary says superseded.
 
@@ -4285,7 +4286,8 @@ gcloud run revisions describe <revision> --region=europe-west1 --project=ryftlab
 
 What no policy covers since D236 (OBSERVABILITY → Cloud Monitoring → What D236 dropped): a slow
 sync (ingest's p95 panel), 429s (their panel), the admin page's other events (`admin second
-factor required`, `admin auth unavailable`: **Beta → Admin sign-in** → Alerts), the www redirect and
+factor required`, `admin auth unavailable`: **Beta → Admin sign-in** → Alerts), `www` (Framer's since
+D463) and
 the certificate's days left (its panel; Google renews it, and a failed renewal fails TLS, which the
 uptime checks see). Feedback and the admin sign-ins have the sixth policy since D244, and the direct
 connections' four notices since D257. D441 added conditions 7 and 8.
@@ -7011,9 +7013,10 @@ tick. Several in a row mean the database is failing, not APNs.
 
 `https://ryftlab.de` is the static export of **`web/`** in this repository on Firebase Hosting
 (project `ryftlab-site`, C1, D233). The pages, the legal texts (`web/content/legal/`), the Hosting
-config and the AASA live there; its rules are `web/CLAUDE.md`. `www.ryftlab.de` redirects to the
-apex. `deploy.yml`'s `site` job ships it and checks it live (**GCP → Deploy, roll back, rotate →
-The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236).
+config and the AASA live there; its rules are `web/CLAUDE.md`. `www.ryftlab.de` is the Framer
+marketing site (D463, **www on Framer** below); until its apply it redirects to the apex. `deploy.yml`'s
+`site` job ships the apex and checks it live (**GCP → Deploy, roll back, rotate → The site**, with its
+rollback); Cloud Monitoring's uptime checks watch it (D236). No check reads `www`.
 
 - **`/.well-known/apple-app-site-association`:** `webcredentials` for password AutoFill
   with email accounts, and `applinks` for the paths the app's `AppRoute` parses
@@ -7031,7 +7034,71 @@ The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236)
 every `deploy.yml` run; by hand, **GCP → 10g**, the same assertions plus Apple's CDN. When an
 uptime check of the site fails: **GCP → When an alert fires**.
 
-### The legal host (D462)
+### www on Framer (D463)
+
+`https://www.ryftlab.de` is the marketing site in Framer: one CNAME, `www.ryftlab.de.` →
+`sites.framer.app.`, committed in `infra/gcp/site.auto.tfvars`. The apex stays here: the association
+file, `/invite/<code>`, the URLs in pushes, the legal pages and the deploy gate all name `ryftlab.de`.
+Every check of a deploy reads the apex only, so it passes before and after the apply. In order:
+
+1. **Merge** the PR (D463). `deploy.yml` changes nothing live: the services roll as usual, and the `site`
+   job deploys `web/` only if it changed (it didn't) and runs its live check on the apex.
+2. **The one record.** Never a full plan of `ryft-gcp` (it destroys the nutrition job). Expect **0 to
+   add, 1 to change, 0 to destroy**: `google_dns_record_set.site_www_cname[0]` updated in place (`~`),
+   `rrdatas` `ryftlab-site.web.app.` → `sites.framer.app.`, name `www.ryftlab.de.`, TTL 300. **Stop if**
+   anything else is listed, anything is added or destroyed, or the name or target differ. If the
+   provider shows a replacement (`-/+`) instead, the counts read 1 to add, 0 to change, 1 to destroy and
+   `www` has no record for a moment: stop and ask before you apply it. If `loops_domain_verification`
+   isn't set in the workspace yet, the plan fails (D460).
+
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_www_cname[0]' -out=www.tfplan
+   terraform -chdir=infra/gcp apply www.tfplan
+   rm infra/gcp/www.tfplan
+   ```
+3. **Firebase.** Console → project `ryftlab-site` → Hosting → site `ryftlab-site` → the domain
+   `www.ryftlab.de` → Remove. Leave `ryftlab.de` (and `legal.ryftlab.de`) as they are.
+4. **Framer.** Site settings → Domains → `www.ryftlab.de` → **Check again** *(the menu path unchecked;
+   the button is the one Framer showed the owner)*. Wait until Framer shows the
+   domain connected and its certificate issued (minutes to hours; CAA allows `sectigo.com`, D461).
+   Until then `https://www.ryftlab.de` may show a certificate error. **Stop if** it is still pending
+   after 24 hours.
+5. **Check it.**
+
+   ```bash
+   dig +short CNAME www.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # sites.framer.app.
+   curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' https://www.ryftlab.de/                      # 200 0 (0: the certificate verified)
+   curl -sI https://www.ryftlab.de/ | grep -i '^server'                                                       # Framer
+   curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://ryftlab.de/privacy                        # 200, no redirect
+   curl -sI https://ryftlab.de/.well-known/apple-app-site-association | grep -i '^content-type'               # application/json, 200
+   curl -sS -o /dev/null -w '%{http_code}\n' https://ryftlab.de/invite/x                                       # 200 ("Open in RYFT")
+   node web/scripts/check-hosting.mjs --base https://ryftlab.de \
+     --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)"                        # every line ok
+   ```
+
+   The `server` header is how Framer answers today *(unchecked)*: if it differs, open the page in a
+   browser instead.
+
+**Rollback.** Revert the PR and merge the revert, run the same targeted plan and apply (back to
+`ryftlab-site.web.app.`, 0 to add, 1 to change, 0 to destroy), then add `www.ryftlab.de` in the Firebase
+console again with "Redirect to an existing website" → `ryftlab.de` (10c) and wait for its certificate.
+The revert brings `--www` back into the live check, so the revert's `site` job is red until that redirect
+answers; then `gh workflow run deploy.yml --ref main`. The services are not held by it. (A PR that only
+sets `site_www_cname` back keeps the check on the apex and avoids the red run.)
+
+**Before the apply** (D463, the owner's): the privacy policy in force says the site reaches only
+Firebase Hosting and loads nothing from third parties; a version that names Framer goes first. **If the
+Framer project ever drops the domain**, point the record back or remove it at once (a CNAME no project
+claims can be claimed by another).
+
+The second PR (its own brief) redirects the apex's marketing pages to `www` and removes the
+`legal.ryftlab.de` record.
+
+### The legal host (D462, superseded by D463)
+
+**Superseded.** The apex stays here (D463), so the legal pages keep their apex addresses and the switch
+(#472) was closed unmerged. The record below is applied or not; the second PR of D463 removes it. Kept for
+that PR's rollback.
 
 The legal pages get their own host, `https://legal.ryftlab.de`, on the same Hosting site
 `ryftlab-site`, before the apex and www move to Framer. The host serves the same export as the apex

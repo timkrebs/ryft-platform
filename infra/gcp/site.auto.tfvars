@@ -12,10 +12,10 @@
 site_apex_a   = ["199.36.158.100"]
 site_apex_txt = "hosting-site=ryftlab-site"
 
-# www.ryftlab.de
+# www.ryftlab.de is Framer's marketing site (D463)
 site_www_a     = []
 site_www_txt   = ""
-site_www_cname = "ryftlab-site.web.app"
+site_www_cname = "sites.framer.app"
 
 # docs.ryftlab.de (D431)
 site_docs_cname = "ryftlab-docs.web.app"
