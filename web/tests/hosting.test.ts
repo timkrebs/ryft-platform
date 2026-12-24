@@ -15,6 +15,7 @@ import {
   values,
 } from '../scripts/check-hosting.mjs';
 import { adminPolicy, policy } from '../scripts/lib/csp.mjs';
+import { frontOf } from '../scripts/lib/german-paths.mjs';
 import {
   CACHE,
   SHARED_HEADERS,
@@ -92,6 +93,9 @@ const PATHS = [
   '/',
   '/privacy',
   '/privacy/2026-10-26',
+  '/website-privacy',
+  '/de/website-privacy',
+  '/de/website-privacy/2026-12-23',
   '/admin',
   '/admin/',
   '/admin.html',
@@ -208,6 +212,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
     const table: [string, string][] = [
       ['/', CACHE.pages],
       ['/privacy', CACHE.inForce],
+      ['/website-privacy', CACHE.pages],
       ['/privacy/2026-10-26', CACHE.pages],
       ['/privacy.html', CACHE.pages],
       ['/admin', CACHE.never],
@@ -429,8 +434,11 @@ describe('the redirects keep Location on the site', () => {
     for (const path of germanServed.filter((p) => /^\/[^/]+\/[^/]+$/.test(p))) {
       expect.soft(location(`/de${path}`), path).toBeNull();
     }
-    // The four documents the app and older builds link to are each served or a 301, never a 404.
-    for (const doc of ['/privacy', '/terms', '/impressum', '/support']) {
+    expect(deCapture.type).toBe(301);
+    const notice = frontOf('content/legal/de/website-privacy.mdx');
+    expect(germanDraftAliases.includes('/website-privacy')).toBe(notice.status === 'draft');
+    // Each legal alias is served or a 301, never a 404.
+    for (const doc of ['/privacy', '/terms', '/impressum', '/support', '/website-privacy']) {
       expect.soft(germanServed.includes(doc) !== germanDraftAliases.includes(doc), doc).toBe(true);
     }
   });

@@ -491,13 +491,14 @@ export async function run({
   console.log(`check-hosting: ${base}, ${emulator ? "the emulator's" : "production's"} expectations`);
 
   const { WAITLIST_OPEN } = await import('../src/lib/site.ts');
-  // The pages the app and App Store Connect link to, and the operator's page.
+  // Public pages, including the legal documents, and the operator's page.
   for (const [path, cache] of [
     ['/', CACHE.pages],
     ['/beta', CACHE.pages],
     ['/privacy', CACHE.inForce],
     ['/about', CACHE.pages],
     ['/impressum', CACHE.pages],
+    ['/website-privacy', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
     // The German pages Hosting serves: the home ('' = /de), /about, /beta, every permalink, the aliases of

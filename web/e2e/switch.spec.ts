@@ -25,6 +25,7 @@ const versions = (doc: 'privacy' | 'terms') =>
 
 const pages: [path: string, lang: 'en' | 'de', cache: string][] = [
   ['/', 'en', PAGES],
+  ['/website-privacy', 'en', PAGES],
   ...['/about', '/beta', '/faq', '/science', '/open', '/support', '/impressum', '/licenses', '/terms'].map(
     (path): [string, 'en', string] => [path, 'en', PAGES],
   ),
