@@ -10,11 +10,9 @@
 // cannot parse RE2's (?P<name>…), and the emulator dies on the first request (C1's first CI run).
 // With it the emulator matches with RE2, as Hosting does.
 //
-//   node scripts/hosting.mjs exec     the emulator around `checks` (npm run e2e:hosting, make web-e2e)
-//   node scripts/hosting.mjs serve    the emulator until Ctrl-C (npm run hosting, make web-hosting)
-//   node scripts/hosting.mjs checks   Playwright, check-hosting.mjs (with --emulator: the emulator's
-//                                     expectations, web D21), links and Lighthouse against the
-//                                     running emulator: all four run, exit 1 if any failed
+//   node scripts/hosting.mjs exec     check deployed routes, then exercise the local export
+//   node scripts/hosting.mjs serve    the deployment configuration until Ctrl-C
+//   node scripts/hosting.mjs checks   Playwright, links and Lighthouse against the local export
 //   node scripts/hosting.mjs version  the pinned firebase-tools version
 import { spawnSync } from 'node:child_process';
 import {
@@ -30,6 +28,7 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
+import { marketingPaths } from './lib/hosting.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BASE = 'http://localhost:8080';
@@ -58,8 +57,28 @@ if (cmd === 'version') {
   let code;
   try {
     const main = [...only, '--config', stageMainSite(stage)];
-    const args = cmd === 'exec' ? ['emulators:exec', ...main, checks] : ['emulators:start', ...main];
-    code = run(firebase, args, { ...env, DOCS_BASE_URL: '' });
+    if (cmd === 'exec') {
+      // Check the unmodified deployment first. Never follow www or send fixture data to Framer.
+      code = run(
+        firebase,
+        ['emulators:exec', ...main, `node scripts/check-hosting.mjs --base ${BASE} --emulator`],
+        env,
+      );
+      if (code === 0) {
+        // The separate offline suite still exercises the underlying static export, including
+        // accessibility and Lighthouse. Keep its browser requests inside the local emulator.
+        const preview = join(stage, 'export.json');
+        const config = JSON.parse(readFileSync(join(stage, 'firebase.json'), 'utf8'));
+        config.hosting.redirects = config.hosting.redirects.filter((r) => !marketingPaths.includes(r.source));
+        writeFileSync(preview, JSON.stringify(config));
+        code = run(firebase, ['emulators:exec', ...only, '--config', preview, checks], {
+          ...env,
+          DOCS_BASE_URL: '',
+        });
+      }
+    } else {
+      code = run(firebase, ['emulators:start', ...main], env);
+    }
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -68,6 +87,10 @@ if (cmd === 'version') {
     // The guide's own Hosting site (web D32) on 8091: not 5000 (macOS AirPlay), not 8081/8082
     // (the local stack's ingest and api, docker-compose.yml).
     const config = JSON.parse(readFileSync(join(ROOT, 'science-docs/firebase.docs.json'), 'utf8'));
+    // Superstatic merges missing keys from firebase.json in the working directory.
+    // The separate docs site must never inherit the main site's redirects or app fallbacks.
+    config.hosting.redirects ??= [];
+    config.hosting.rewrites ??= [];
     config.emulators = { hosting: { host: 'localhost', port: 8091 }, ui: { enabled: false } };
     const copy = join(ROOT, 'firebase.docs.json');
     writeFileSync(copy, JSON.stringify(config, null, 2) + '\n');
@@ -93,7 +116,6 @@ if (cmd === 'version') {
 } else if (cmd === 'checks') {
   const steps = [
     ['Playwright', 'npx', ['--no', 'playwright', 'test']],
-    ['check-hosting', process.execPath, ['scripts/check-hosting.mjs', '--base', BASE, '--emulator']],
     ['links', 'npm', ['run', 'links']],
     ['Lighthouse', 'npm', ['run', 'lighthouse']],
   ];
@@ -103,7 +125,7 @@ if (cmd === 'version') {
     if (run(bin, args, process.env) !== 0) failed.push(name);
   }
   if (failed.length) fail(`\nhosting: failed: ${failed.join(', ')}.`);
-  console.log('\nhosting: Playwright, check-hosting, links and Lighthouse passed.');
+  console.log('\nhosting: Playwright, links and Lighthouse passed.');
 } else {
   fail('usage: node scripts/hosting.mjs exec|serve|checks|version');
 }

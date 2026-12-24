@@ -140,14 +140,13 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
   });
 
   it('redirects #156, /preview, /preview/<path> and /de/<path>, and rewrites the app links', () => {
-    expect(hosting.redirects).toHaveLength(4);
+    expect(hosting.redirects).toHaveLength(14);
     expect(hosting.redirects.slice(0, 3)).toEqual([
       { regex: '^/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)/$', destination: '/:p', type: 301 },
       { source: '/preview', destination: '/', type: 301 },
       { regex: '^/preview/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)$', destination: '/:p', type: 301 },
     ]);
-    // Bare /de is the German home, a page: no rule answers it.
-    expect(hosting.redirects.some((r) => r.source === '/de')).toBe(false);
+
     expect(hosting.rewrites).toEqual([
       { regex: '^/(day|sleep|insights|journal|train|auth|invite)(/.*)?$', destination: '/open.html' },
       { regex: '^/h(/.*)?$', destination: '/sticker.html' },
@@ -316,8 +315,9 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
 
 // An open redirect (#156): a capture that becomes Location must never start with "//" or "/\"
 // (another host to a browser) or carry a backslash, space or control character.
-describe('the redirects keep Location on the site', () => {
-  const [slash, previewHome, previewCapture, deCapture] = hosting.redirects;
+describe('only fixed marketing URLs can leave the apex', () => {
+  const [slash, previewHome, previewCapture] = hosting.redirects;
+  const deCapture = hosting.redirects.at(-1)!;
   const redirects = hosting.redirects.map((r) => ({ ...r, re: r.regex ? jsRegExp(r.regex) : null }));
 
   /** Hosting's redirects in order, the first match wins: the Location a path gets, or null. */
@@ -332,6 +332,47 @@ describe('the redirects keep Location on the site', () => {
     }
     return null;
   }
+
+  it('moves only the ten marketing paths to the same language on www', () => {
+    const paths = [
+      '/',
+      '/about',
+      '/beta',
+      '/faq',
+      '/science',
+      '/de',
+      '/de/about',
+      '/de/beta',
+      '/de/faq',
+      '/de/science',
+    ];
+    expect(hosting.redirects.filter((r) => r.destination.startsWith('https://'))).toEqual(
+      paths.map((source) => ({ source, destination: 'https://www.ryftlab.de' + source, type: 301 })),
+    );
+    for (const path of paths) expect(location(path)).toBe('https://www.ryftlab.de' + path);
+    for (const path of [
+      AASA,
+      '/admin',
+      '/privacy',
+      '/privacy/2026-12-17',
+      '/website-privacy',
+      '/de/website-privacy',
+      '/support',
+      '/terms',
+      '/licenses',
+      '/impressum',
+      '/open',
+      '/sticker',
+      '/h/test',
+      '/invite/test',
+      '/auth/callback',
+      '/day/test',
+      '/beta/test',
+      '/science/docs',
+    ]) {
+      expect(location(path), path).toBeNull();
+    }
+  });
 
   /** The hops from `path` until no rule answers (at most five). */
   function follow(path: string): string[] {
@@ -379,7 +420,7 @@ describe('the redirects keep Location on the site', () => {
     }
   });
 
-  it('serves bare /de as a page, and sends /de/<path> on through the safe capture only', () => {
+  it('keeps the safe German fallback after marketing redirects', () => {
     expect(previewHome).toEqual({ source: '/preview', destination: '/', type: 301 });
     expect(previewCapture.regex).toBeDefined();
     const re = jsRegExp(deCapture.regex);
@@ -400,9 +441,9 @@ describe('the redirects keep Location on the site', () => {
     ]) {
       expect.soft(re.test(path), JSON.stringify(path)).toBe(false);
     }
-    expect(location('/de')).toBeNull();
+    expect(location('/de')).toBe('https://www.ryftlab.de/de');
     for (const [from, to] of [
-      ['/de/science', '/science'],
+      ['/de/science', 'https://www.ryftlab.de/de/science'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
       // "/de//evil.com" with its slashes merged: a path of this site.
@@ -411,13 +452,15 @@ describe('the redirects keep Location on the site', () => {
       expect.soft(location(from), from).toBe(to);
     }
     for (const path of germanServed) {
-      expect.soft(location(`/de${path}`), path).toBeNull();
+      expect
+        .soft(location(`/de${path}`), path)
+        .toBe(['', '/about', '/beta'].includes(path) ? `https://www.ryftlab.de/de${path}` : null);
       expect.soft(sent(`/de${path}`, 'Cache-Control'), path).toEqual([CACHE.pages]);
       expect.soft(location(`/de${path}/`), path).toBe(`/de${path}`);
     }
     expect(location('/de/%5Cevil.example')).toBeNull();
-    // A trailing slash first, and then the German home is served.
-    expect(follow('/de/')).toEqual(['/de/', '/de']);
+    // A trailing slash first, and then the German home on www.
+    expect(follow('/de/')).toEqual(['/de/', '/de', 'https://www.ryftlab.de/de']);
     // /de/privacy is served once the German privacy text is published; until then it is a 301 too.
     expect(follow('/de/privacy/')).toEqual(
       germanServed.includes('/privacy')
@@ -445,7 +488,7 @@ describe('the redirects keep Location on the site', () => {
 
   it('serves exactly the German paths and sends every near miss to its English page', () => {
     // Every prefix of each German path, and each with one character cut, appended or changed:
-    // a German path is served (no redirect), anything else under /de/ goes to "/" + the rest.
+    // marketing goes to www, documents stay local and other paths fall back to English.
     const served = new Set(germanServed);
     const near = new Set<string>();
     for (const path of germanServed) {
@@ -459,18 +502,27 @@ describe('the redirects keep Location on the site', () => {
     const wrong: string[] = [];
     for (const q of near) {
       if (q.endsWith('/') || q.includes('//') || !/^\/[A-Za-z0-9][A-Za-z0-9/._-]*$/.test(q)) continue;
-      const want = served.has(q) ? null : q;
+      const want = ['/about', '/beta'].includes(q)
+        ? 'https://www.ryftlab.de/de' + q
+        : served.has(q)
+          ? null
+          : q;
       const got = location(`/de${q}`);
       if (got !== want) wrong.push(`/de${q} → ${got} (want ${want})`);
     }
     expect(wrong).toEqual([]);
   });
 
-  it('gives every path "/" or "/" + a letter or digit as Location, or no redirect', () => {
+  it('allows only fixed external URLs or safe local paths', () => {
     const wrong: string[] = [];
     for (const rest of strings(['/', '\\', '.', 'd', 'e', 'x', '%', ' '], 6)) {
       const to = location(`/${rest}`);
-      if (to !== null && !/^\/(?:[A-Za-z0-9][A-Za-z0-9/._-]*)?$/.test(to)) wrong.push(`/${rest} → ${to}`);
+      if (
+        to !== null &&
+        !((rest === '' || rest === 'de') && to === `https://www.ryftlab.de/${rest}`) &&
+        !/^\/(?:[A-Za-z0-9][A-Za-z0-9/._-]*)?$/.test(to)
+      )
+        wrong.push(`/${rest} → ${to}`);
     }
     expect(wrong).toEqual([]);
   });
@@ -841,9 +893,9 @@ describe('the /preview paths and the German home after the switch', () => {
     }
   });
 
-  it('serves / and /de as pages, with the one marketing CSP; the /preview 301s cache an hour', () => {
+  it('redirects / and /de to www, with the one marketing CSP; the /preview 301s cache an hour', () => {
     for (const path of ['/', '/de']) {
-      expect.soft(location(path), path).toBeNull();
+      expect.soft(location(path), path).toBe(`https://www.ryftlab.de${path}`);
       expect.soft(sent(path, 'Cache-Control').at(-1), path).toBe(CACHE.pages);
       expect.soft(sent(path, 'Content-Security-Policy'), path).toEqual([MARKETING]);
     }
