@@ -22,6 +22,14 @@ scripts/      synth.py (fake Health data), smoke.sh (end-to-end test), print_day
 docker-compose.yml   local stack: Postgres, the Pub/Sub emulator and a ticker, the services
 ```
 
+### Rules for contributors and coding agents
+
+- [`CLAUDE.md`](CLAUDE.md): the binding rules for every coding agent working in this repository.
+- [`AGENTS.md`](AGENTS.md): the rules agents break most easily, with the checks to run before a commit.
+- [`docs/AGENT_FLEET.md`](docs/AGENT_FLEET.md): how the agent fleet that works on this repository is organised.
+
+Where `AGENTS.md` and `CLAUDE.md` disagree, `CLAUDE.md` wins. `web/CLAUDE.md` adds the rules for `web/`.
+
 ## 1. Backend locally
 
 ```bash
