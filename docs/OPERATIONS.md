@@ -7079,7 +7079,9 @@ Every check of a deploy reads the apex only, so it passes before and after the a
    The `server` header is how Framer answers today *(unchecked)*: if it differs, open the page in a
    browser instead.
 
-**Rollback.** Revert the PR and merge the revert, run the same targeted plan and apply (back to
+**Rollback.** Revert the apex marketing redirects first and verify that `https://ryftlab.de/`
+serves HTML. Redirecting www back to the apex while the apex redirects to www creates a loop.
+Allow for cached permanent redirects. Then revert the DNS PR and merge the revert, run the same targeted plan and apply (back to
 `ryftlab-site.web.app.`, 0 to add, 1 to change, 0 to destroy), then add `www.ryftlab.de` in the Firebase
 console again with "Redirect to an existing website" → `ryftlab.de` (10c) and wait for its certificate.
 The revert brings `--www` back into the live check, so the revert's `site` job is red until that redirect
@@ -7091,8 +7093,10 @@ Firebase Hosting and loads nothing from third parties; a version that names Fram
 Framer project ever drops the domain**, point the record back or remove it at once (a CNAME no project
 claims can be claimed by another).
 
-The second PR (its own brief) redirects the apex's marketing pages to `www` and removes the
-`legal.ryftlab.de` record.
+The apex issues 301s to the same paths on `https://www.ryftlab.de` for the home, about, beta,
+FAQ and science pages in both languages (D463). Keep the apex on Firebase for every other route.
+The live check compares each Location without following it. The separate `legal.ryftlab.de`
+record is unchanged.
 
 ### The legal host (D462, superseded by D463)
 

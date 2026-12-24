@@ -32,7 +32,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { policy } from './lib/csp.mjs';
-import { CACHE, SHARED_HEADERS, germanDraftAliases, germanServed } from './lib/hosting.mjs';
+import { CACHE, SHARED_HEADERS, germanDraftAliases, germanServed, marketingPaths } from './lib/hosting.mjs';
 
 /** @typedef {{ status: number, headers: [string, string][], body: Buffer, error?: string }} RawResponse */
 /**
@@ -490,22 +490,30 @@ export async function run({
   }
   console.log(`check-hosting: ${base}, ${emulator ? "the emulator's" : "production's"} expectations`);
 
-  const { WAITLIST_OPEN } = await import('../src/lib/site.ts');
+  // Compare the entire external Location. All other redirects must stay on the apex.
+  for (const path of marketingPaths) {
+    const target = 'https://www.ryftlab.de' + path;
+    const res = await get(base, path);
+    const locations = values(res, 'location');
+    report(
+      res.status === 301 && locations.length === 1 && locations[0] === target,
+      `${path} → 301 ${target}`,
+      res.error ?? summary(res),
+    );
+  }
   // Public pages, including the legal documents, and the operator's page.
   for (const [path, cache] of [
-    ['/', CACHE.pages],
-    ['/beta', CACHE.pages],
     ['/privacy', CACHE.inForce],
-    ['/about', CACHE.pages],
     ['/impressum', CACHE.pages],
     ['/website-privacy', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
-    // The German pages Hosting serves: the home ('' = /de), /about, /beta, every permalink, the aliases of
-    // published texts.
-    ...germanServed.map((path) => [`/de${path}`, CACHE.pages]),
+    // German documents and their archived versions.
+    ...germanServed
+      .filter((path) => !marketingPaths.includes(`/de${path}`))
+      .map((path) => [`/de${path}`, CACHE.pages]),
   ]) {
-    const csp = WAITLIST_OPEN && (path === '/beta' || path === '/de/beta') ? 'waitlist' : 'marketing';
+    const csp = 'marketing';
     await probe(`${path} is a page`, path, { status: [200], csp, cache, type: HTML });
   }
   await probe('/admin is the operator page, under its own policy', '/admin', {
@@ -527,7 +535,6 @@ export async function run({
     ['/preview/de/beta', '/de/beta'],
     ['/de/', '/de'],
     ['/de/privacy/', '/de/privacy'],
-    ['/de/science', '/science'],
     ['/de/licenses', '/licenses'],
     ['/privacy/', '/privacy'],
     ['/privacy.html', '/privacy'],
