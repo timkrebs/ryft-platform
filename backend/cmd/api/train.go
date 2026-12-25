@@ -609,7 +609,7 @@ func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		}
 		// The deletion stands; if the queue is down, scoring's periodic pass
 		// rescores today and yesterday.
-		if err := h.rescoreDays(ctx, r, user, gone, nil); err != nil {
+		if err := h.rescoreDaysAs(ctx, r, user, gone, nil, reasonSessionDeleted); err != nil {
 			h.log.ErrorContext(ctx, "rescore after delete", "err", err)
 		}
 	}
@@ -722,6 +722,17 @@ func (h *handler) completedEvent(r *http.Request, user uuid.UUID, s model.Sessio
 // [StartedAt, scoring.SessionEnd] and active time counts it on every local date it overlaps (D311), so the days are
 // the dates both intervals overlap (model.LocalDatesOverlapping), de-duplicated and sorted.
 func (h *handler) rescoreDays(ctx context.Context, r *http.Request, user uuid.UUID, s model.Session, before *model.Session) error {
+	return h.rescoreDaysAs(ctx, r, user, s, before, reasonSessionChanged)
+}
+
+// The reasons of a session's rescore: an edit, and a deletion (D469: scoring scores a deletion's event at once
+// even while it is paused, so no score keeps the erased session). Scoring treats both as a list of days.
+const (
+	reasonSessionChanged = "session"
+	reasonSessionDeleted = "session_deleted"
+)
+
+func (h *handler) rescoreDaysAs(ctx context.Context, r *http.Request, user uuid.UUID, s model.Session, before *model.Session, reason string) error {
 	loc, err := h.location(r)
 	if err != nil {
 		return err
@@ -732,7 +743,7 @@ func (h *handler) rescoreDays(ctx context.Context, r *http.Request, user uuid.UU
 		slices.Sort(days)
 		days = slices.Compact(days)
 	}
-	ev := model.IngestedEvent{UserID: user, Days: days, Reason: "session", RequestID: requestID(r)}
+	ev := model.IngestedEvent{UserID: user, Days: days, Reason: reason, RequestID: requestID(r)}
 	if err := h.bus.PublishIngested(ctx, ev, ""); err != nil {
 		h.log.ErrorContext(ctx, "publish session change", "err", err)
 		return errQueue

@@ -383,28 +383,40 @@ func TestScoringDrainCoalescesPerAccount(t *testing.T) {
 
 // SEC1: a deletion's event (a disconnect, a session's deletion) is never held: under a scoring pause, an unknown
 // pause state, a block or an unknown block it is scored at once through quiet (score only, nothing announced) and
-// nothing is deferred. Any other event of a blocked account is still deferred.
+// nothing is deferred. A session's edit or completion waits out a pause; for a blocked account a session change
+// is its deletion and passes, any other event is still deferred.
 func TestScoringDeletionEventsPassTheHolds(t *testing.T) {
 	u := uuid.New()
-	disconnect := model.IngestedEvent{UserID: u, Days: []string{"2026-12-24"}, Reason: model.ReasonDisconnect}
-	deleted := model.IngestedEvent{UserID: u, Days: []string{"2026-12-24"}, Reason: reasonSession}
-	for name, st := range map[string]*fakeDefer{
-		"paused":        {paused: []string{model.ScopeScoring}},
-		"all paused":    {paused: []string{model.ScopeAll}},
-		"pause unknown": {pauseErr: errors.New("db down")},
-		"blocked":       {blocked: map[uuid.UUID]bool{u: true}},
-		"block unknown": {blockErr: errors.New("db down")},
+	day := []string{"2026-12-24"}
+	disconnect := model.IngestedEvent{UserID: u, Days: day, Reason: model.ReasonDisconnect}
+	deleted := model.IngestedEvent{UserID: u, Days: day, Reason: reasonSessionDeleted}
+	edited := model.IngestedEvent{UserID: u, Days: day, Reason: reasonSession}
+	session := uuid.New()
+	completed := model.IngestedEvent{UserID: u, Days: day, Reason: events.ReasonSessionCompleted, SessionID: &session}
+	for name, tc := range map[string]struct {
+		st       *fakeDefer
+		passed   []model.IngestedEvent // scored at once through quiet
+		deferred []model.IngestedEvent // kept
+	}{
+		// A pause is passed only by what erases data; an edit and a completion wait.
+		"paused":        {&fakeDefer{paused: []string{model.ScopeScoring}}, []model.IngestedEvent{disconnect, deleted}, []model.IngestedEvent{edited, completed}},
+		"all paused":    {&fakeDefer{paused: []string{model.ScopeAll}}, []model.IngestedEvent{disconnect, deleted}, []model.IngestedEvent{edited, completed}},
+		"pause unknown": {&fakeDefer{pauseErr: errors.New("db down")}, []model.IngestedEvent{disconnect, deleted}, nil},
+		// A blocked account's session change is its deletion (an older api's reason included).
+		"blocked":       {&fakeDefer{blocked: map[uuid.UUID]bool{u: true}}, []model.IngestedEvent{disconnect, deleted, edited}, []model.IngestedEvent{completed}},
+		"block unknown": {&fakeDefer{blockErr: errors.New("db down")}, []model.IngestedEvent{disconnect, deleted, edited}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, q := &countingHandle{}, &countingHandle{}
-			gated := deferring(quietLog, st, h.handle, q.handle)
-			for _, ev := range []model.IngestedEvent{disconnect, deleted} {
+			gated := deferring(quietLog, tc.st, h.handle, q.handle)
+			for _, ev := range append(slices.Clone(tc.passed), tc.deferred...) {
 				if err := gated(t.Context(), ev); err != nil {
 					t.Fatalf("%s: %v", ev.Reason, err)
 				}
 			}
-			if len(q.scored) != 2 || len(h.scored) != 0 || len(st.rows) != 0 {
-				t.Fatalf("quiet %d, announced %d, deferred %d (want 2, 0, 0)", len(q.scored), len(h.scored), len(st.rows))
+			if len(q.scored) != len(tc.passed) || len(h.scored) != 0 || len(tc.st.rows) != len(tc.deferred) {
+				t.Fatalf("quiet %d, announced %d, deferred %d (want %d, 0, %d)", len(q.scored), len(h.scored), len(tc.st.rows),
+					len(tc.passed), len(tc.deferred))
 			}
 		})
 	}

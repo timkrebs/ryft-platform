@@ -145,16 +145,26 @@ func deferredEvent(ev model.IngestedEvent) (string, []byte, error) {
 }
 
 // erasing says whether ev rescores days because data was removed: a connection's end (api's disconnect, a
-// partner's deregistration) or a session change, which for a blocked account can only be its deletion (the narrow
-// path lets every DELETE through, never an edit). Its scores must not keep what was erased, so it passes the block
-// and a scoring pause (D469, SEC1).
+// partner's deregistration, both of which remove its data) or a session's deletion (api's reasonSessionDeleted).
+// Its scores must not keep what was erased, so it passes a scoring pause and the block (D469, SEC1). A session's
+// edit or completion waits like any other event.
 func erasing(ev model.IngestedEvent) bool {
-	return ev.Reason == model.ReasonDisconnect || ev.Reason == reasonSession
+	return ev.Reason == model.ReasonDisconnect || ev.Reason == reasonSessionDeleted
 }
 
-// reasonSession is the reason of a session's edit or deletion (api's rescoreDays); a completion is
-// events.ReasonSessionCompleted.
-const reasonSession = "session"
+// erasingBlocked is erasing for a blocked account: also a session change of an older api that sent its deletion
+// as reasonSession too. A blocked account can only delete a session (the narrow path lets every DELETE through,
+// never an edit), so such an event is its deletion.
+func erasingBlocked(ev model.IngestedEvent) bool {
+	return erasing(ev) || ev.Reason == reasonSession
+}
+
+// reasonSession is the reason of a session's edit (and of its deletion before session_deleted); reasonSessionDeleted
+// of its deletion (api's rescoreDaysAs); a completion is events.ReasonSessionCompleted.
+const (
+	reasonSession        = "session"
+	reasonSessionDeleted = "session_deleted"
+)
 
 // scoreOnly is the push's scoring without its announcements (D469): what a deletion's event that passes a hold, and
 // every event the drain replays, run. Nothing is told to notify: a drained event's session and refresh are old news,
@@ -197,7 +207,7 @@ func deferring(log *slog.Logger, st deferStore, handle, quiet func(context.Conte
 				return handle(ctx, ev) // the account is gone: handle drops the event as before
 			case err == nil && !blocked:
 				return handle(ctx, ev)
-			case erasing(ev): // blocked, or its block unknown
+			case erasingBlocked(ev): // blocked, or its block unknown
 				metrics.ScoringDeferred.WithLabelValues("passed").Inc()
 				return quiet(ctx, ev)
 			case err != nil:
