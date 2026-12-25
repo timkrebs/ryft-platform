@@ -136,6 +136,20 @@ export function allExcept(...words) {
   return exclude(words);
 }
 
+// D463: exact matches only. No path supplied by a visitor is interpolated into an external URL.
+export const marketingPaths = [
+  '/',
+  '/about',
+  '/beta',
+  '/faq',
+  '/science',
+  '/de',
+  '/de/about',
+  '/de/beta',
+  '/de/faq',
+  '/de/science',
+];
+
 export const WAITLIST_RULE = '^/(?:beta|de/beta)$';
 export const marketingRule = (waitlist) =>
   `^/${waitlist ? allExcept('admin', 'beta', 'de/beta') : allExcept('admin')}$`;
@@ -172,12 +186,17 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
       // unset, so Hosting redirects no other). 2, 3: the Direction preview's paths (web D33, D38),
       // which the switch moved to the final ones: bare /preview as an exact rule, so it never
       // depends on how Hosting fills a capture that did not match, and /preview/<path> (so
-      // /preview/de is /de and /preview/de/beta is /de/beta). 4: /de/<path> to the English page,
-      // for the German paths that are not served; /de itself is the German home, a page.
+      // /preview/de is /de and /preview/de/beta is /de/beta). Send marketing pages to Framer
+      // before falling back to English for unpublished German documents.
       redirects: [
         { regex: `^/(?P<p>${SAFE})/$`, destination: '/:p', type: 301 },
         { source: '/preview', destination: '/', type: 301 },
         { regex: `^/preview/(?P<p>${SAFE})$`, destination: '/:p', type: 301 },
+        ...marketingPaths.map((source) => ({
+          source,
+          destination: `https://www.ryftlab.de${source}`,
+          type: 301,
+        })),
         { regex: `^/de/(?P<p>${ENGLISH_ONLY})$`, destination: '/:p', type: 301 },
       ],
       rewrites: [
@@ -206,7 +225,7 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
         cache(`^/_next/static/${ANY}*$`, CACHE.hashed),
         // After /_next/static/ and before /de and the app links, as nginx's locations ranked them.
         cache(`^/${ANY}*\\.(?:${DAY_EXTENSIONS.join('|')})$`, CACHE.files),
-        // Exactly the paths redirects 2, 3 and 4 answer: /de itself is a page (CACHE.pages).
+        // German aliases and former preview paths.
         cache(`^/de/${ENGLISH_ONLY}$`, CACHE.german),
         cache(`^/preview(?:/${SAFE})?$`, CACHE.german),
         cache(`^/(?:${APP_LINKS.join('|')})(?:/${ANY}*)?$`, CACHE.never),

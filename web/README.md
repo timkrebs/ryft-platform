@@ -79,6 +79,13 @@ both are in the sitemap. The `/preview` paths are 301s (`scripts/lib/hosting.mjs
 app changes: the Strain percentage and Fuel label in the Figma sample are illustrative. A released
 switch is rolled back through a reviewed revert.
 
+### Marketing on www (D463)
+
+Firebase Hosting redirects the home, about, beta, FAQ and science pages in both languages to
+the same path on `https://www.ryftlab.de`. Only exact paths in `marketingPaths` move.
+Keep the apex attached to Firebase for the legal documents, support, licences, admin,
+the Apple association file and app links.
+
 ## Firebase Hosting, locally
 
 The Hosting emulator of the pinned firebase-tools (`.firebase-tools-version`, the one place the
@@ -87,10 +94,14 @@ first run installs it into `node_modules/.cache/firebase-tools-<version>` with n
 scripts off, then builds `re2` alone (the emulator needs it for the regex rules; web D19). The
 project is `demo-ryft`, so no login and no Google project is involved. Build first.
 
+The first emulator run checks the deployment configuration including each 301 and its exact
+destination. The second runs Playwright, link checks and Lighthouse on a local copy with only
+the www redirects removed. This keeps the static export testable without visiting production.
+
 ```bash
 npm run e2e:hosting   # the emulator around Playwright, check:hosting, links and Lighthouse; exit 1 if any failed
 npm run hosting       # the emulator until Ctrl-C
-npm run e2e           # Playwright against a running emulator (BASE_URL=… for another origin)
+npm run e2e           # Playwright against an export without www redirects (set BASE_URL)
 npm run check:hosting -- --base http://localhost:8080 --emulator   # the deploy's live checks, the emulator's answers (D21)
 ```
 

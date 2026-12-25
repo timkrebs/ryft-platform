@@ -51,7 +51,7 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob := outbox.New(pool, "ingest", nil, log) // no transport: the rows stay for the test to read
-	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, "", ob, log)
+	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, config.Connect{}, ob, log)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /connect/{provider}/push", hook.push)
 
@@ -151,7 +151,7 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 	if count(`SELECT count(*) FROM provider_inbox WHERE record_id='race' AND state='dropped' AND error='no_consent' AND payload IS NULL`) != 1 || count(`SELECT count(*) FROM samples WHERE origin='direct'`) != 1 {
 		t.Fatal("parsed delivery survived cutover")
 	}
-	hook.beta.PrivacyPolicyVersion = "2026-12-17"
+	hook.gate.Policy = "2026-12-17"
 	body = `{"items":[{"kind":"deregistration","record_id":"erase","user":"puid-1","version":1}]}`
 	if code := push(); code != 200 {
 		t.Fatal(code)
@@ -177,7 +177,7 @@ func TestFullInboxStoresAndAppliesDeregistration(t *testing.T) {
 			st := store.New(pool)
 			rg := newRig(t)
 			rg.hook.st = st
-			rg.hook.beta.PrivacyPolicyVersion = policy
+			rg.hook.gate.Policy = policy
 			rg.hook.minPolicy = policy
 			user := uuid.New()
 			if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
@@ -259,7 +259,7 @@ func TestPermissionNoticeOrderAndErasure(t *testing.T) {
 				deliver := func(item connect.PushItem) model.InboxReceivedEvent {
 					t.Helper()
 					var ev model.InboxReceivedEvent
-					outs, err := st.StoreInbox(ctx, provider, rg.hook.minPolicy, []store.HookItem{{Kind: item.Kind, RecordID: item.RecordID, ProviderUserID: item.ProviderUserID, Version: item.Version, Payload: item.Payload}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+					outs, err := st.StoreInbox(ctx, provider, rg.hook.minPolicy, rg.hook.gate, []store.HookItem{{Kind: item.Kind, RecordID: item.RecordID, ProviderUserID: item.ProviderUserID, Version: item.Version, Payload: item.Payload}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
 					if err != nil || len(outs) != 1 || (outs[0] != store.HookStored && outs[0] != store.HookUpdated && outs[0] != store.HookStale) {
 						t.Fatalf("delivery: %v %v", outs, err)
 					}

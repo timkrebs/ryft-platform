@@ -20,7 +20,7 @@ func TestOlderReplicaRefusesDraftInboxGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, err := st.StoreInbox(ctx, testProvider, "2026-12-08", []HookItem{item("sleep", "night", "cutover", 1, `{}`)}, nil)
+	out, err := st.StoreInbox(ctx, testProvider, "2026-12-08", model.ConnectGate{Policy: policy}, []HookItem{item("sleep", "night", "cutover", 1, `{}`)}, nil)
 	if err != nil || len(out) != 1 || out[0] != HookNoConsent {
 		t.Fatalf("older replica: %v, %v", out, err)
 	}

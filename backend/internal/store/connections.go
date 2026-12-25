@@ -803,20 +803,20 @@ type RefreshDue struct {
 
 // ClaimRefreshes takes up to limit connected links whose refresh is due, oldest first. A claim pushes refresh_due_at
 // ten minutes ahead, so two instances do not spend one single-use refresh token twice.
-func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, error) {
+func (s *Store) ClaimRefreshes(ctx context.Context, limit int, gate model.ConnectGate) ([]RefreshDue, error) {
 	rows, err := s.pool.Query(ctx, `WITH due AS (
 			SELECT t.user_id, t.provider, c.provider_user_id, g.id AS consent_id FROM connection_tokens t
 			JOIN connections c USING (user_id, provider)
 			JOIN LATERAL (SELECT id, policy_version FROM consents
 				WHERE user_id=t.user_id AND kind='health_processing' AND revoked_at IS NULL
-				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON g.policy_version = ANY($2::text[])
+				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON `+connectConsentSQL("g.policy_version", "t.provider", "t.user_id", "$2", "$3")+`
 			WHERE t.refresh_due_at <= now() AND t.refresh_enc IS NOT NULL AND c.status='connected'
 			ORDER BY t.refresh_due_at LIMIT $1 FOR UPDATE OF t SKIP LOCKED
 		)
 		UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'
 		FROM due WHERE t.user_id=due.user_id AND t.provider=due.provider
 		RETURNING t.user_id, due.consent_id, t.provider, COALESCE(due.provider_user_id, ''),
-		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, model.DirectConnectionPolicyVersions())
+		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, gate.Versions("garmin", false), gate.Versions("garmin", true))
 	if err != nil {
 		return nil, err
 	}
@@ -827,9 +827,12 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, er
 }
 
 // RefreshConsentCurrent checks the claim immediately before sending credentials to the provider.
-func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error) {
-	grant, err := currentConsent(ctx, s.pool, user)
-	return grant != nil && grant.ID == consentID && model.NamesDirectConnections(grant.PolicyVersion), err
+func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64, provider string, gate model.ConnectGate) (bool, error) {
+	var current bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+currentConsentSQL+`) g WHERE g.id=$2 AND `+
+		connectConsentSQL("g.policy_version", "$3::text", "$1", "$4", "$5")+`)`,
+		user, consentID, provider, gate.Versions(provider, false), gate.Versions(provider, true)).Scan(&current)
+	return current && err == nil, err
 }
 
 // RefreshResult tells the worker how to handle the credentials returned by the provider.

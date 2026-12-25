@@ -46,10 +46,13 @@ type stubStore struct {
 	mu sync.Mutex
 
 	// the hook
-	gotMin   string // the consent cutoff StoreInbox was given
-	stored   [][]store.HookItem
-	outcomes func(items []store.HookItem) []store.HookOutcome
-	storeErr error
+	gate       model.ConnectGate
+	preview    uuid.UUID
+	previewErr error
+	gotMin     string // the consent cutoff StoreInbox was given
+	stored     [][]store.HookItem
+	outcomes   func(items []store.HookItem) []store.HookOutcome
+	storeErr   error
 
 	// the consumer
 	pending    []store.InboxItem // what PendingDirect lists: the account's other pending rows
@@ -74,9 +77,14 @@ type stubStore struct {
 	ages        store.InboxAges
 }
 
-func (s *stubStore) StoreInbox(_ context.Context, provider, minPolicy string, items []store.HookItem, emit func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
+func (s *stubStore) ConnectPreviewAccount(_ context.Context, u uuid.UUID) (bool, error) {
+	return s.preview != uuid.Nil && s.preview == u, s.previewErr
+}
+
+func (s *stubStore) StoreInbox(_ context.Context, provider, minPolicy string, gate model.ConnectGate, items []store.HookItem, emit func(pgx.Tx, model.InboxReceivedEvent) error) ([]store.HookOutcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gate = gate
 	s.gotMin = minPolicy
 	s.stored = append(s.stored, items)
 	if s.storeErr != nil {
@@ -138,12 +146,14 @@ func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.
 	}
 	return store.DirectResult{Outcome: o, Days: []string{"2026-11-24"}, Also: also}, nil
 }
-func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
+func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
+	s.gate = gate
 	s.deregCalls++
 	_ = emit(nil, []string{"2026-11-24"})
 	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
-func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
+func (s *stubStore) ApplyPermissions(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, _ []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error) {
+	s.gate = gate
 	s.permCalls = append(s.permCalls, missing)
 	if s.applyOut != "" {
 		return s.applyOut, nil
@@ -181,7 +191,7 @@ func newRig(t *testing.T) *hookRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rg.hook = newConnectHook(rg.st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, "", nil, lg)
+	rg.hook = newConnectHook(rg.st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, config.Connect{}, nil, lg)
 	rg.hook.insert = func(_ context.Context, _ pgx.Tx, m events.Message) error {
 		rg.events = append(rg.events, m)
 		return nil
@@ -570,7 +580,9 @@ func TestConsumerDropsWithoutConsentInForce(t *testing.T) {
 		"consent is off": {}, // CONSENT_ENFORCE=off changes nothing here
 	} {
 		rg := newRig(t)
-		rg.hook.beta.Consent = config.ModeOff
+		if name == "consent is off" {
+			rg.hook = newConnectHook(rg.st, rg.hook.reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOff}, config.Connect{}, nil, rg.hook.log)
+		}
 		rg.st.user = user
 		if err := rg.consume(sleepRow(rg.now)); err != nil {
 			t.Fatal(err)
@@ -649,6 +661,9 @@ func TestConsumerDeregistrationAndPermissions(t *testing.T) {
 	if err := rg.consume(row); err != nil || rg.st.deregCalls != 1 {
 		t.Fatalf("%v %d", err, rg.st.deregCalls)
 	}
+	if rg.st.gate != rg.hook.gate {
+		t.Fatal("deregistration did not receive the configured gate")
+	}
 	if len(rg.events) != 1 || rg.events[0].Reason != model.ReasonDisconnect {
 		t.Fatalf("events %+v", rg.events)
 	}
@@ -657,8 +672,12 @@ func TestConsumerDeregistrationAndPermissions(t *testing.T) {
 		missing bool
 	}{{`["read_hrv","read_sleep"]`, false}, {`["read_sleep"]`, true}, {`[]`, true}} {
 		p := store.InboxItem{ID: 9, UserID: uuid.New(), Provider: "fake", Kind: "permissions", RecordID: "p", State: "pending", Payload: []byte(`{"permissions":` + c.perms + `}`)}
+		rg.st.gate = model.ConnectGate{}
 		if err := rg.consume(p); err != nil {
 			t.Fatal(err)
+		}
+		if rg.st.gate != rg.hook.gate {
+			t.Fatal("permissions did not receive the configured gate")
 		}
 		if got := rg.st.permCalls[len(rg.st.permCalls)-1]; got != c.missing {
 			t.Errorf("permissions %s: missing %v, want %v", c.perms, got, c.missing)
@@ -946,7 +965,7 @@ func TestHookCapLeavesRoomForSync(t *testing.T) {
 	if maxHookInflight >= conc {
 		t.Fatalf("maxHookInflight %d takes every one of ingest's %d concurrent requests", maxHookInflight, conc)
 	}
-	if got := cap(newConnectHook(&stubStore{}, nil, config.Beta{}, "", nil, slog.Default()).slots); got != maxHookInflight {
+	if got := cap(newConnectHook(&stubStore{}, nil, config.Beta{}, config.Connect{}, nil, slog.Default()).slots); got != maxHookInflight {
 		t.Fatalf("a new hook has %d slots", got)
 	}
 }
@@ -983,7 +1002,7 @@ func TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem(t *testing.T) {
 	for _, version := range []string{"2026-12-17", "2027-01-01"} {
 		t.Run(version, func(t *testing.T) {
 			rig := newRig(t)
-			rig.hook.beta.PrivacyPolicyVersion = version
+			rig.hook.gate.Policy = version
 			if res := rig.signed(goodPush); res.Code != http.StatusNotFound || len(rig.st.stored) != 0 {
 				t.Fatalf("push: HTTP %d, stored %d", res.Code, len(rig.st.stored))
 			}
@@ -1034,7 +1053,7 @@ func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 	// A cutoff configured is the hook's.
 	reg, _ := pushRegistry(config.Connect{Fake: true, FakePushSecret: fakeSecret, Providers: []string{"fake"}})
 	st := &stubStore{}
-	h := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08"}, "2026-06-01", nil, slog.Default())
+	h := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08"}, config.Connect{MinPolicyVersion: "2026-06-01"}, nil, slog.Default())
 	if h.minPolicy != "2026-06-01" {
 		t.Fatalf("minPolicy %q", h.minPolicy)
 	}
@@ -1077,7 +1096,7 @@ func TestHookCountsABadItemFromTheStore(t *testing.T) {
 
 func TestUnnamedPolicyAcceptsOnlyVerifiedDeregistration(t *testing.T) {
 	rig := newRig(t)
-	rig.hook.beta.PrivacyPolicyVersion = "2026-12-17"
+	rig.hook.gate.Policy = "2026-12-17"
 	const notice = `{"kind":"deregistration","record_id":"d","user":"puid-1","version":1}`
 	body := `{"items":[` + notice + `]}`
 	if res := rig.post("fake", body, ""); res.Code != 401 || len(rig.st.stored) != 0 {

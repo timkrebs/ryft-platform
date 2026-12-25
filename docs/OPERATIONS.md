@@ -1110,7 +1110,9 @@ GitHub-hosted runner. So the `site` set is exactly that workflow's jobs in the e
 **10c. The custom domains** (C1 merged). Hosting → Add custom domain → `ryftlab.de` (quick setup),
 then `www.ryftlab.de` with "Redirect to an existing website" → `ryftlab.de`. Copy every record the
 wizard shows for each, exactly: for the apex, its A record(s) and the TXT `hosting-site=ryftlab-site`;
-for www, either A record(s) and a TXT, or one CNAME (`ryftlab-site.web.app`).
+for www, either A record(s) and a TXT, or one CNAME (`ryftlab-site.web.app`). Since D463 `www` is
+Framer's (**Apex site and apple-app-site-association → www on Framer**): add only the apex here, and
+`www` again only for that section's rollback.
 
 **Stop if** the console asks for Blaze to connect a domain (Spark doesn't allow it: stop, you
 decide), or the wizard asks for any other record (an AAAA, an `_acme-challenge` TXT): `site.tf`
@@ -1166,6 +1168,9 @@ curl -sI https://docs.ryftlab.de/ | head -n 1               # an HTTP status lin
 
 **Stop if** the docs certificate is still pending after 24 hours.
 
+**The legal host (D462).** `legal.ryftlab.de` on the same site `ryftlab-site`, one CNAME
+(`site_legal_cname`): **Apex site and apple-app-site-association → The legal host**.
+
 **10f. The switch, and the first site deploy.** Only after all three parts of 10a:
 - the environment `site` exists;
 - the split was applied at least ten minutes ago (IAM's propagation), and the dispatch after it
@@ -1209,7 +1214,7 @@ A run by hand deploys the services from main's tip too, with the smoke (as on ev
 **10g. The checks by hand**, the same assertions as the job's, plus Apple's CDN:
 
 ```bash
-node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de \
+node web/scripts/check-hosting.mjs --base https://ryftlab.de \
   --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)" --apple-cdn
 for p in /privacy /impressum /terms /support; do
   curl -s -o /dev/null -w "%{http_code} $p\n" "https://ryftlab.de$p"            # 200 each
@@ -1217,7 +1222,6 @@ done
 curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" https://ryftlab.de/de/privacy   # 301 …/privacy (web D18)
 curl -sI https://ryftlab.de/.well-known/apple-app-site-association           # 200, content-type: application/json, no location
 curl -sI 'https://ryftlab.de//evil.example/' | grep -i '^location' || echo 'no location'   # Google's front end: 307 /evil.example/ (web D21); never //evil.example, /\… or another host
-curl -sI https://www.ryftlab.de/privacy | grep -i '^location'                # https://ryftlab.de/privacy
 curl -sI https://ryftlab.de/admin | grep -ci '^content-security-policy'      # 1
 ```
 
@@ -3936,8 +3940,8 @@ hold; runbook step 10 sets it to `on`. Its jobs, in every run:
   - **The deploy:** `firebase deploy --only hosting --message "web <sha>"` with the firebase-tools
     of `web/.firebase-tools-version`. It runs from `site-build`'s artifact, unpacked beside the
     checkout. The artifact must hold `firebase.json` and `out/` and nothing else, with no links.
-  - **The live check:** `web/scripts/check-hosting.mjs` against `https://ryftlab.de` and
-    `https://www.ryftlab.de` with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
+  - **The live check:** `web/scripts/check-hosting.mjs` against `https://ryftlab.de` only (`www` is
+    Framer's, D463) with `PRIVACY_POLICY_VERSION` from `deploy/run/config.env`. It runs
     `web-e2e`'s assertions with production's expectations (`web-e2e` passes `--emulator`; the two
     differ on the admin redirects and on `//`, web D21), on every run from main's tip, deployed or
     unchanged.
@@ -4000,8 +4004,8 @@ What each outcome leaves:
    so this one deploys the reverted `web/` (and the services again) and runs the live check.
 
 **Stop if** the live check fails twice on the same release on a header, a page, a redirect, the
-AASA or the policy version: roll back. A timeout, a TLS or DNS error, or www alone failing is not
-the release: the check runs on every push and doesn't retry, so dispatch again, and look at the
+AASA or the policy version: roll back. A timeout or a TLS or DNS error is not the release (the check
+no longer reads www, D463): the check runs on every push and doesn't retry, so dispatch again, and look at the
 domain in the console if it persists. Also stop if `firebase deploy` fails for a reason other than
 a missing permission, or if `site` deployed in a run whose summary says superseded.
 
@@ -4282,7 +4286,8 @@ gcloud run revisions describe <revision> --region=europe-west1 --project=ryftlab
 
 What no policy covers since D236 (OBSERVABILITY → Cloud Monitoring → What D236 dropped): a slow
 sync (ingest's p95 panel), 429s (their panel), the admin page's other events (`admin second
-factor required`, `admin auth unavailable`: **Beta → Admin sign-in** → Alerts), the www redirect and
+factor required`, `admin auth unavailable`: **Beta → Admin sign-in** → Alerts), `www` (Framer's since
+D463) and
 the certificate's days left (its panel; Google renews it, and a failed renewal fails TLS, which the
 uptime checks see). Feedback and the admin sign-ins have the sixth policy since D244, and the direct
 connections' four notices since D257. D441 added conditions 7 and 8.
@@ -5962,9 +5967,12 @@ publishes `inbox.received`; ingest's own consumer (`/push/inbox.received`) appli
 row and up to 24 more pending sleep and HRV rows of that account in one transaction (25 records and
 1,500 rows at most) with one `ingested` event for all their days. When a
 connection ends, **everything it brought is deleted and the touched days are rescored** (D257, design
-§8). Phase 1 ships dark: `CONNECT_PROVIDERS` is empty in `deploy/run/config.env`, the flag
-`connect.garmin` is at 0 % with an empty allow-list, and the fake provider runs in compose only
-(config refuses it on Cloud Run). Until phase 2 every query below returns nothing on production.
+§8). Since RFT-111's activation PR (D457) `CONNECT_PROVIDERS=garmin` with a cap of 1, and the flag
+`connect.garmin` allow-lists the owner's account only, at 0 % (**First connection (the owner's
+account)** below). A connection still needs a policy in force that names it. Until privacy
+2026-12-23 is in force, only the owner's preview account can connect (D459, `CONNECT_GARMIN_PREVIEW=on`),
+so every query below returns that account's rows or nothing. The fake provider runs in
+compose only (config refuses it on Cloud Run).
 
 **Signals** (OBSERVABILITY → Cloud Monitoring; no policy of their own, D244's cap):
 - the dashboard **RYFT · Connections**: the hook's requests by provider and outcome
@@ -6161,6 +6169,144 @@ WHERE provider = 'garmin' AND state = 'held'
 
 Verify readiness and the delivery checks above, then release the hold. If the previous image
 lacks the receiver, keep delivery types disabled until a compatible image passes the checks.
+
+### First connection (the owner's account)
+
+D457: Garmin is served for one account, the owner's, with a cap of 1. D459: until privacy 2026-12-23 is
+in force, that account connects under the **preview**. Every connection gate asks one rule
+(`model.ConnectGate`). While the policy in force (2026-12-17) names no connection, it lets through only
+the account that is the single entry on the `connect.garmin` allow-list (enabled, 0 %), and only when:
+- `CONNECT_GARMIN_PREVIEW=on` and `CONNECT_GARMIN_USER_CAP=1`;
+- the kind is sleep, HRV or a link notice;
+- the account's health-data consent is to the policy in force.
+
+In this order:
+
+1. **Merge and deploy.** Before the merge, keep the four summary types on hold in Garmin's tools. The
+   merge runs `deploy.yml`: the migrate job applies 0121, then api and ingest roll; the site job does
+   nothing new. 0121 lets ingest read the `connect.garmin` row only. Then run **Verify Garmin direct**
+   above (edge, sink, ingest's ready revision) and release the hold. If api or ingest does not become
+   ready, read the revision's startup error: a switch refused by config, or a pinned secret version.
+   The old revision keeps the traffic.
+2. **The flag**, from the repository root on an up-to-date `main`. The script reads the admin key from
+   Secret Manager at the version `api.yaml` pins (or from `ADMIN_API_KEY`), never prints it, previews
+   without `--apply` and reads the flag back after the write. It prints a `previous:` line, the command
+   that restores the old row; keep it private (it can name accounts).
+
+   ```bash
+   python3 -I scripts/garmin_flag.py on <owner-uuid>            # preview: GETs only
+   python3 -I scripts/garmin_flag.py --apply on <owner-uuid>    # enabled, rollout 0 %, allow-list = that account
+   ```
+
+   `scripts/beta_flags.py --apply` keeps this row as it is (it only holds the rollout at 0 %, D457).
+   The preview needs exactly this one id on the list: a second id, or a rollout (the admin route refuses
+   one for this key), closes it for both accounts. The account's consent must be to 2026-12-17. If the
+   app has not asked for it since the 17th, open the app first and accept.
+3. **Connect in the app:** Profile → Devices & sync → Direct connections → Garmin. The app shows Garmin
+   from the flag and from what `GET /v1/me/connections` answers; it has no policy check of its own. It
+   reloads both at its next start (at most 6 h into a running session), so close and reopen it first.
+   Sign in at Garmin, allow the health export, and come back to the app.
+4. **What to read** (and paste, if asked: none of these carries a health value or a Garmin user id).
+   - api's lines for the flow, within minutes:
+
+     ```bash
+     L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
+     gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="api" AND (jsonPayload.message="connect start" OR jsonPayload.message="connect callback" OR jsonPayload.message="connect confirm")' \
+       "${L[@]}" --freshness=1h --limit=20 --format='table(timestamp,jsonPayload.message,jsonPayload.provider,jsonPayload.status,jsonPayload.reason,jsonPayload.outcome)'
+     ```
+
+     Expect `connect start`, then `connect callback` with `status` `ok`, then `connect confirm`.
+   - The connection and its permissions, in the SQL editor as the owner (never `provider_user_id`,
+     `payload` or a `*_enc` column):
+
+     ```sql
+     SELECT provider, status, status_reason, permissions, permissions_at, connected_at, last_data_at
+       FROM connections WHERE user_id = '<owner-uuid>' AND provider = 'garmin';
+     ```
+
+     Expect `connected` and a permission list that includes the health export.
+   - A delivery by type and result: the `connect push` and `connect inbox` query in **Verify Garmin
+     direct** (kind, outcome, reason, counts). A permissions notice comes when permissions change; data
+     comes after a sync of the watch. Data rows end `held` (RFT-110 is on hold: no score reads them):
+
+     ```sql
+     SELECT kind, state, error, count(*), max(received_at) FROM provider_inbox
+      WHERE user_id = '<owner-uuid>' AND provider = 'garmin' GROUP BY 1, 2, 3 ORDER BY 1, 2;
+     ```
+
+5. **If the token exchange is refused** (`connect callback` with `reason` `exchange_failed`, the app
+   shows an error, and Garmin is not down): switch the client credentials to the form body, a one-line
+   config PR, then connect again:
+
+   ```bash
+   git fetch origin && git switch -c deploy/garmin-token-form origin/main
+   # deploy/run/api.yaml, after CONNECT_GARMIN_REGISTRATION_URL's line, one line:
+   #   - { name: CONNECT_GARMIN_TOKEN_AUTH, value: form }
+   make cloudrun-check
+   git commit -am "deploy: Garmin token authentication by form body"
+   git push -u origin HEAD && gh pr create --fill -R timkrebs/ryft-platform
+   ```
+
+   Its merge rolls api only. If `form` is refused too, stop: the client id, secret or token URL version
+   is wrong (**Provision Garmin credentials before activation**).
+6. **The first night.** Wear the watch, sync it in the morning, and allow one tick (15 minutes). Read
+   step 4's last two queries: `sleep` and `hrv` rows `held`, nothing `failed`. A `failed` row with
+   `parse` is a shape the adapter does not know: step 7 records it.
+7. **Record the shapes** (D454), as **Garmin direct** step 6: from `backend/`, with the privately supplied
+   `DATABASE_URL` for `ryft_ingest` and a read-only session (`default_transaction_read_only=on` as a
+   connection parameter; if the pooler refuses it, stop and ask, never drop it):
+
+   ```bash
+   cd backend
+   go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState
+   git status --short     # only internal/connect/garmin/testdata/shapes/ may change
+   ```
+
+   Review every key, type and enumeration in the written files, then commit **only those fixture
+   files** on a branch (`git add internal/connect/garmin/testdata/shapes/`). Never save or paste a raw
+   delivery. The follow-up that settles the provisional names (below) is its own PR.
+8. **Put the summary types on hold at Garmin** before any deploy or change that takes ingest down
+   (**Garmin direct**), and release them after ingest is healthy and **Verify Garmin direct** passes.
+9. **Roll back**, in this order:
+   1. Disconnect in the app (Profile → Devices & sync → Direct connections, the Garmin connection's
+      disconnect), while the flag is still on. It deletes, for good, what the connection brought: the direct sleep and HRV
+      rows, the inbox rows (held ones included), the direct source and the connection; the days are
+      rescored without them. The tokens go to the deregistration queue, and api tells Garmin.
+   2. Wait until the queue is empty (`SELECT count(*) FROM connection_deregistrations WHERE provider =
+      'garmin';` is 0). Garmin is told only while the provider is served.
+   3. The flag: `python3 -I scripts/garmin_flag.py --apply off` (enabled false, 0 %, an empty
+      allow-list). It deletes nothing and sends nothing; a disconnect never needs it.
+   4. Hold the summary types at Garmin, then a config PR: `CONNECT_PROVIDERS=`,
+      `CONNECT_GARMIN_USER_CAP=0` and `CONNECT_GARMIN_PREVIEW=off` in `deploy/run/config.env`, and the seven
+      pins out of `api.yaml` and the two out of `ingest.yaml` (`make cloudrun-check` refuses any other
+      mix). Its merge rolls api and ingest.
+
+   To stop only the preview and keep everything else, set `CONNECT_GARMIN_PREVIEW=off` (a one-line
+   config PR). His deliveries are then dropped as `no_consent`, and refreshes wait. Nothing is deleted
+   until he disconnects.
+10. **The end of the preview: publication day** (privacy 2026-12-23 in force, by 2 January 2027). Under
+    a naming policy the rule ignores the preview, so the switch has no effect. `make cloudrun-check`
+    refuses `CONNECT_GARMIN_PREVIEW=on` beside it, so **the publication PR sets it to `off`** in
+    `deploy/run/config.env`. Then the normal rule holds for the owner too:
+    - his connection stays `connected` and its tokens stay;
+    - until he consents to 2026-12-23 in the app (it asks at its next start), his deliveries are
+      dropped as `no_consent` (lost: there is no history at Garmin) and refreshes wait;
+    - after he consents, they flow again.
+
+    Have him open the app that day. A later cleanup may remove the switch, and migration 0121's grant
+    and policy with it (a new migration; never edit 0121).
+
+**Still to read from the first deliveries** (D454; each one lands in one place, and a change is a
+follow-up PR with its golden tests):
+
+| What | Read from | Lands in |
+| --- | --- | --- |
+| The delivery's HTTP header names for the user id and the client id | Garmin's private documentation or its portal's delivery view: ingest logs no request header, and the sink drops Garmin's request entries | `garminReceiver` in `backend/cmd/ingest/garmin.go`, which reads no header today (a check there is a follow-up) |
+| The item fields (`userId`, `summaryId`, `changeTimeInSeconds`, the optional `kind`) | the recorded shapes (step 7) | `header` in `backend/internal/connect/garmin/provisional.go` |
+| The four data envelope keys (`sleeps`, `hrv`, `dailies`, `activities`) | the recorded shapes (step 7); dailies and activities only after they are switched on | `envelopes` in `provisional.go` |
+| The sleep, HRV, daily and activity field names, units and stage codes | the recorded shapes (step 7) | `stages`, the HRV, daily and activity constants in `provisional.go` and `push.go` |
+| Basic or form for the token call | step 3 or 5: which one gave `status` `ok` | `CONNECT_GARMIN_TOKEN_AUTH` in `deploy/run/api.yaml` (absent = basic); `request` in `provider.go` |
+| The grant refusal codes | a refused exchange or refresh, if one comes | `tokenRefusal` in `provisional.go` |
 
 ### The monitoring part of the apply (PR 2)
 
@@ -6915,6 +7061,9 @@ nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% al
 activities.manual: absent -> absent  # absent, off, unchanged
 ```
 
+`connect.garmin` is the owner's account only (D457, `scripts/garmin_flag.py`): the script holds its
+rollout at 0 % and keeps its enabled state and allow-list (`# allow-list only (D457)`).
+
 `nutrition.enabled` goes to 0 % with an empty allow-list for every account, including the owner's.
 While this rollout is empty, the relay webhook answers 200 and queues nothing, including inline
 measurements. A rollout read failure returns 503. During an active rollout the worker checks the
@@ -7088,9 +7237,10 @@ tick. Several in a row mean the database is failing, not APNs.
 
 `https://ryftlab.de` is the static export of **`web/`** in this repository on Firebase Hosting
 (project `ryftlab-site`, C1, D233). The pages, the legal texts (`web/content/legal/`), the Hosting
-config and the AASA live there; its rules are `web/CLAUDE.md`. `www.ryftlab.de` redirects to the
-apex. `deploy.yml`'s `site` job ships it and checks it live (**GCP → Deploy, roll back, rotate →
-The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236).
+config and the AASA live there; its rules are `web/CLAUDE.md`. `www.ryftlab.de` is the Framer
+marketing site (D463, **www on Framer** below); until its apply it redirects to the apex. `deploy.yml`'s
+`site` job ships the apex and checks it live (**GCP → Deploy, roll back, rotate → The site**, with its
+rollback); Cloud Monitoring's uptime checks watch it (D236). No check reads `www`.
 
 - **`/.well-known/apple-app-site-association`:** `webcredentials` for password AutoFill
   with email accounts, and `applinks` for the paths the app's `AppRoute` parses
@@ -7107,6 +7257,116 @@ The site**, with its rollback); Cloud Monitoring's uptime checks watch it (D236)
 **Verify a web release:** the `site` job's live check (`web/scripts/check-hosting.mjs`) runs on
 every `deploy.yml` run; by hand, **GCP → 10g**, the same assertions plus Apple's CDN. When an
 uptime check of the site fails: **GCP → When an alert fires**.
+
+### www on Framer (D463)
+
+`https://www.ryftlab.de` is the marketing site in Framer: one CNAME, `www.ryftlab.de.` →
+`sites.framer.app.`, committed in `infra/gcp/site.auto.tfvars`. The apex stays here: the association
+file, `/invite/<code>`, the URLs in pushes, the legal pages and the deploy gate all name `ryftlab.de`.
+Every check of a deploy reads the apex only, so it passes before and after the apply. In order:
+
+1. **Merge** the PR (D463). `deploy.yml` changes nothing live: the services roll as usual, and the `site`
+   job deploys `web/` only if it changed (it didn't) and runs its live check on the apex.
+2. **The one record.** Never a full plan of `ryft-gcp` (it destroys the nutrition job). Expect **0 to
+   add, 1 to change, 0 to destroy**: `google_dns_record_set.site_www_cname[0]` updated in place (`~`),
+   `rrdatas` `ryftlab-site.web.app.` → `sites.framer.app.`, name `www.ryftlab.de.`, TTL 300. **Stop if**
+   anything else is listed, anything is added or destroyed, or the name or target differ. If the
+   provider shows a replacement (`-/+`) instead, the counts read 1 to add, 0 to change, 1 to destroy and
+   `www` has no record for a moment: stop and ask before you apply it. If `loops_domain_verification`
+   isn't set in the workspace yet, the plan fails (D460).
+
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_www_cname[0]' -out=www.tfplan
+   terraform -chdir=infra/gcp apply www.tfplan
+   rm infra/gcp/www.tfplan
+   ```
+3. **Firebase.** Console → project `ryftlab-site` → Hosting → site `ryftlab-site` → the domain
+   `www.ryftlab.de` → Remove. Leave `ryftlab.de` (and `legal.ryftlab.de`) as they are.
+4. **Framer.** Site settings → Domains → `www.ryftlab.de` → **Check again** *(the menu path unchecked;
+   the button is the one Framer showed the owner)*. Wait until Framer shows the
+   domain connected and its certificate issued (minutes to hours; CAA allows `sectigo.com`, D461).
+   Until then `https://www.ryftlab.de` may show a certificate error. **Stop if** it is still pending
+   after 24 hours.
+5. **Check it.**
+
+   ```bash
+   dig +short CNAME www.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # sites.framer.app.
+   curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' https://www.ryftlab.de/                      # 200 0 (0: the certificate verified)
+   curl -sI https://www.ryftlab.de/ | grep -i '^server'                                                       # Framer
+   curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://ryftlab.de/privacy                        # 200, no redirect
+   curl -sI https://ryftlab.de/.well-known/apple-app-site-association | grep -i '^content-type'               # application/json, 200
+   curl -sS -o /dev/null -w '%{http_code}\n' https://ryftlab.de/invite/x                                       # 200 ("Open in RYFT")
+   node web/scripts/check-hosting.mjs --base https://ryftlab.de \
+     --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)"                        # every line ok
+   ```
+
+   The `server` header is how Framer answers today *(unchecked)*: if it differs, open the page in a
+   browser instead.
+
+**Rollback.** Revert the apex marketing redirects first and verify that `https://ryftlab.de/`
+serves HTML. Redirecting www back to the apex while the apex redirects to www creates a loop.
+Allow for cached permanent redirects. Then revert the DNS PR and merge the revert, run the same targeted plan and apply (back to
+`ryftlab-site.web.app.`, 0 to add, 1 to change, 0 to destroy), then add `www.ryftlab.de` in the Firebase
+console again with "Redirect to an existing website" → `ryftlab.de` (10c) and wait for its certificate.
+The revert brings `--www` back into the live check, so the revert's `site` job is red until that redirect
+answers; then `gh workflow run deploy.yml --ref main`. The services are not held by it. (A PR that only
+sets `site_www_cname` back keeps the check on the apex and avoids the red run.)
+
+**Before the apply** (D463, the owner's): the privacy policy in force says the site reaches only
+Firebase Hosting and loads nothing from third parties; a version that names Framer goes first. **If the
+Framer project ever drops the domain**, point the record back or remove it at once (a CNAME no project
+claims can be claimed by another).
+
+The apex issues 301s to the same paths on `https://www.ryftlab.de` for the home, about, beta,
+FAQ and science pages in both languages (D463). Keep the apex on Firebase for every other route.
+The live check compares each Location without following it. The separate `legal.ryftlab.de`
+record is unchanged.
+
+### The legal host (D462, superseded by D463)
+
+**Superseded.** The apex stays here (D463), so the legal pages keep their apex addresses and the switch
+(#472) was closed unmerged. The record below is applied or not; the second PR of D463 removes it. Kept for
+that PR's rollback.
+
+The legal pages get their own host, `https://legal.ryftlab.de`, on the same Hosting site
+`ryftlab-site`, before the apex and www move to Framer. The host serves the same export as the apex
+(one site answers every attached domain alike), so nothing on the apex changes. In order, after the
+PR with `site_legal_cname` (D462) is merged:
+
+1. **No workspace variable.** The value is committed: `site_legal_cname = "ryftlab-site.web.app"` in
+   `infra/gcp/site.auto.tfvars`, like every site record (never a workspace variable).
+2. **The one record.** Never a full plan of `ryft-gcp` (it destroys the nutrition job). Expect **1 to
+   add, 0 to change, 0 to destroy**: `google_dns_record_set.site_legal_cname[0]`, `legal.ryftlab.de.`
+   CNAME `ryftlab-site.web.app.`, TTL 300. **Stop if** anything else is listed, anything is changed or
+   destroyed, or the name or target differ. If `loops_domain_verification` isn't set in the workspace
+   yet, the plan fails (D460).
+
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_legal_cname[0]' -out=legal.tfplan
+   terraform -chdir=infra/gcp apply legal.tfplan
+   rm infra/gcp/legal.tfplan
+   ```
+3. **The custom domain.** Firebase console → project `ryftlab-site` → Hosting → site `ryftlab-site` →
+   Add custom domain → `legal.ryftlab.de`, no redirect. The wizard should show one CNAME to
+   `ryftlab-site.web.app`, which is already in DNS. **Stop if** it asks for A records, an AAAA, a TXT
+   or anything else for `legal.`: don't add records by hand.
+4. **The certificate.** Wait until the console shows `legal.ryftlab.de` as connected: 15 minutes to 24
+   hours. The CAA set already allows `pki.goog` and `letsencrypt.org` (D461). **Stop if** it is still
+   pending after 24 hours.
+5. **Check it.**
+
+   ```bash
+   dig +short CNAME legal.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # ryftlab-site.web.app.
+   curl -sS -o /dev/null -w '%{http_code}\n' https://legal.ryftlab.de/privacy                                     # 200
+   node web/scripts/check-hosting.mjs --base https://legal.ryftlab.de --policy-only \
+     --policy-version "$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)"                         # every line ok
+   ```
+6. **Only then** may the switch merge (the PR that points the deploy gate, `PRIVACY_POLICY_URL`, the
+   uptime checks and the site's canonical addresses at `legal.ryftlab.de`). Before the host answers,
+   that PR blocks every production deploy.
+
+**Rollback.** Remove `legal.ryftlab.de` in the Firebase console, revert the PR, then the same targeted
+plan: 0 to add, 0 to change, 1 to destroy. Not while the switch is merged: revert the switch first.
 
 ## Mail for ryftlab.de
 
@@ -7141,8 +7401,8 @@ d MX ryftlab.de; d TXT ryftlab.de; d TXT _dmarc.ryftlab.de; d CAA ryftlab.de; d 
 for n in selector1._domainkey selector2._domainkey autodiscover email lyncdiscover sip msoid; do d CNAME "$n.ryftlab.de"; done
 d SRV _sip._tls.ryftlab.de; d SRV _sipfederationtls._tcp.ryftlab.de
 ```
-Every line prints the table's value (CAA at the apex: `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`
-and `0 issuewild "letsencrypt.org"`; `nothing-here.ryftlab.de` prints nothing, so a CA climbs to the apex's set.
+Every line prints the table's value (CAA at the apex: `0 issue "letsencrypt.org"`, `0 issue "pki.goog"`,
+`0 issuewild "letsencrypt.org"` and, from D461's apply on, `0 issue "sectigo.com"`; `nothing-here.ryftlab.de` prints nothing, so a CA climbs to the apex's set.
 There is no `*.` CAA set on purpose: it would answer for every name that does not exist, RFC 8659).
 For the public check, set `ns=1.1.1.1` and drop `+norecurse`. Then send a mail from an outside account to
 `support@ryftlab.de` and one back, and check "Show original" for `SPF: PASS`, `DKIM: PASS`,
@@ -7169,6 +7429,88 @@ pair of quotes (the first hand-made record's fault in 2026-10: its SPF did not c
 **A forwarding target is never in the repository.** Any private address mail is forwarded to
 is configured at the provider only; it never appears in a DNS record, this repository or a
 Terraform variable.
+
+### CAA for Framer (D461)
+
+The marketing site was rebuilt in Framer, and Framer issues its certificates through Sectigo. The apex
+CAA set (`local.caa` in `infra/gcp/dns.tf`) gains `0 issue "sectigo.com"` (issue only, no issuewild)
+after its three values. The site's records don't change: the apex and `www` still point at Firebase
+Hosting (`site.tf`). Moving the site is a later, separate decision.
+
+**The owner's steps, in order:**
+
+1. **Merge** the PR. Nothing deploys: `deploy.yml` doesn't touch DNS.
+2. **The targeted plan, then apply.** Never a full plan of this workspace: it destroys the nutrition job.
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_dns_record_set.caa' -out=caa.tfplan
+   ```
+   Expect **0 to add, 1 to change, 0 to destroy**: `google_dns_record_set.caa` in place, its `rrdatas`
+   gaining `0 issue "sectigo.com"`. **Stop if** anything else is listed, anything is added or
+   destroyed, or any other value changes. If the plan fails on `loops_domain_verification`, set that
+   variable first (**Loops on mail.ryftlab.de** → 1). Then:
+   ```bash
+   terraform -chdir=infra/gcp apply caa.tfplan
+   rm infra/gcp/caa.tfplan
+   ```
+3. **Check** against the zone's own name server (**Check every record** above): `d CAA ryftlab.de`
+   prints four values, the three from before and `0 issue "sectigo.com"`.
+
+**Rollback:** revert the PR, then the same targeted plan (0 to add, 1 to change, 0 to destroy).
+
+### Loops on mail.ryftlab.de (D460)
+
+List mail (the beta launch note, product updates) goes out through Loops from `mail.ryftlab.de`.
+Loops delivers through Amazon SES in `us-east-1`. `infra/gcp/loops_dns.tf` holds its six record sets,
+each with a TTL of 300. Nothing at the apex, none of Microsoft 365's records above and not `_dmarc`
+changes: Loops already showed DMARC for the name as confirmed, through `_dmarc.ryftlab.de`.
+
+| Record | Name | Value |
+| --- | --- | --- |
+| CNAME | `74764f3nflomcga2dkrbdcdpz5wqtucb._domainkey.mail.ryftlab.de` | `74764f3nflomcga2dkrbdcdpz5wqtucb.dkim.amazonses.com.` |
+| CNAME | `hwjk4q5js4wwgbyua4vztlg7vzqwyrjp._domainkey.mail.ryftlab.de` | `hwjk4q5js4wwgbyua4vztlg7vzqwyrjp.dkim.amazonses.com.` |
+| CNAME | `nxhrnn7wlmemwh43jgbhwsiag2m63x7g._domainkey.mail.ryftlab.de` | `nxhrnn7wlmemwh43jgbhwsiag2m63x7g.dkim.amazonses.com.` |
+| TXT | `_loops-verification.mail.ryftlab.de` | the workspace variable `loops_domain_verification` (not in the repository) |
+| MX | `envelope.mail.ryftlab.de` | `10 feedback-smtp.us-east-1.amazonses.com.` |
+| TXT | `envelope.mail.ryftlab.de` | `v=spf1 include:amazonses.com ~all` |
+
+**The owner's steps, in order:**
+
+1. **The variable.** HCP Terraform → org `ryft-lab` → workspace `ryft-gcp` → Variables → Add variable:
+   category Terraform variable, key `loops_domain_verification`, value from Loops' domain records page
+   (the TXT value for `_loops-verification.mail`) **without its outer quotes**, HCL off, Sensitive on.
+   Do this before the merge: from the merge on, **every plan of `ryft-gcp` fails until it is set**.
+2. **Merge** the PR. Nothing deploys: `deploy.yml` doesn't touch DNS.
+3. **The targeted plan, then apply.** Never a full plan of this workspace: it destroys the nutrition job.
+   ```bash
+   terraform -chdir=infra/gcp plan \
+     -target='google_dns_record_set.loops_dkim' \
+     -target='google_dns_record_set.loops_verification' \
+     -target='google_dns_record_set.loops_envelope_mx' \
+     -target='google_dns_record_set.loops_envelope_spf' \
+     -out=loops-dns.tfplan
+   ```
+   Expect **6 to add, 0 to change, 0 to destroy**: `loops_dkim["74764f3nflomcga2dkrbdcdpz5wqtucb"]`,
+   `loops_dkim["hwjk4q5js4wwgbyua4vztlg7vzqwyrjp"]`, `loops_dkim["nxhrnn7wlmemwh43jgbhwsiag2m63x7g"]`,
+   `loops_verification`, `loops_envelope_mx`, `loops_envelope_spf`. **Stop if** anything else is
+   listed, anything changes or is destroyed, or a name is not below `mail.ryftlab.de.`. A `409`
+   "already exists" at apply means one of the sets was made by hand: import it
+   (`terraform -chdir=infra/gcp import 'google_dns_record_set.<name>' 'projects/ryftlab-prod/managedZones/ryftlab-de/rrsets/<fqdn>./<TYPE>'`),
+   then plan again. Then:
+   ```bash
+   terraform -chdir=infra/gcp apply loops-dns.tfplan
+   rm infra/gcp/loops-dns.tfplan
+   ```
+4. **Check** against the zone's own name server (from **Check every record** above), then Loops' domain
+   page: all records verified (DNS can take some minutes).
+   ```bash
+   for t in 74764f3nflomcga2dkrbdcdpz5wqtucb hwjk4q5js4wwgbyua4vztlg7vzqwyrjp nxhrnn7wlmemwh43jgbhwsiag2m63x7g; do d CNAME "$t._domainkey.mail.ryftlab.de"; done
+   d TXT _loops-verification.mail.ryftlab.de; d MX envelope.mail.ryftlab.de; d TXT envelope.mail.ryftlab.de
+   ```
+
+**Before the first send** (the owner's): Loops, and Amazon SES behind it in the US, receive each
+recipient's address and the mail's content. That is a recipient and a transfer to a third country that
+the privacy text has to name, in a new policy text and version, before the first list mail goes out.
+No sending is set up in this repository, and no Loops key is in it.
 
 ## App Review demo account
 

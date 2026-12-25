@@ -15,7 +15,9 @@ package store
 //	                        the consent-bound UpsertDailyScore,
 //	                        native connection changes, inbox writes, consent changes (grants take 7419011 first), and a
 //	                        PATCH /v1/me with sex or weight_kg (D306), the status switch (D332), a check-in
-//	                        delete, before lockCheckin as PutCheckin's lockGrant (D351); the
+//	                        delete, before lockCheckin as PutCheckin's lockGrant (D351); the journal save
+//	                        and the two behavior writes with a grant, first in their transaction (lockGrant:
+//	                        PutJournalDayUnder, SetBehaviorsEnabledUnder, SaveCustomBehaviorUnder; D464); the
 //	                        n2r-recompute (RecomputeN2RNights, one account's whole rebuild); the
 //	                        coach's writers, which re-read the grant and the flag under it: EnqueueCoachDue,
 //	                        WriteCoachDecision and WriteCoachOutcome (finishCoachPending), and notify's
