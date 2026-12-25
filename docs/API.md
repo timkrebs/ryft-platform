@@ -383,8 +383,8 @@ The server could not read the pause state (`Retry-After: 30`; a `PUT /v1/session
 | `training` | `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`, `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll` (the Train `DELETE`s are never paused) | — |
 | `imports` | `POST /v1/train/import` | — |
 | `connections` | `POST /v1/me/connections/{provider}/start` and `/confirm` | A provider's deliveries are still accepted and kept: nothing is lost. Processing them and refreshing the provider's tokens wait until the resume, so `last_data_at` moves on only after it. |
-| `scoring` | none | Scoring waits. Every event that arrives is kept and scored once after the resume. Uploads still answer `200`. |
-| `push` | none | No push is sent. A push that falls due during the pause is **skipped**, not sent late. |
+| `scoring` | none | Scoring waits. Every event that arrives is kept and scored once after the resume. Uploads still answer `200`. The pushes a score would have sent (`SESSION_SCORED`, a PR, `ACTIVITY_SCORED`, the silent refresh) are **skipped** for what was scored after the resume: the app reads the new scores on its next refresh. A deletion's rescore does not wait. |
+| `push` | none | No push is sent. A push that falls due during the pause is **skipped**, not sent late. A reminder whose window is still open after the resume (the stale-sync and the no-night morning reminder) can still go out in that window. |
 | `all` | every route above | everything above |
 
 **Never paused:** the health paths, `POST /internal/tick`, every `/v1/admin/*` route, the webhooks
@@ -393,7 +393,8 @@ The server could not read the pause state (`Retry-After: 30`; a `PUT /v1/session
 `GET /v1/me/hydration-export`) and every `GET` (`GET /v1/config` reports the pauses). A route that no scope lists is
 never paused: for example `PUT /v1/journal/{day}`, the check-ins, Hydration, `PATCH /v1/me` and `POST /v1/feedback`.
 
-**Unknown.** The server reads the pause state on every covered request, with no cache. When that read fails, the
+**Unknown.** The server reads the pause state on every covered request, with no cache, within the request's own
+time limit (`GET /v1/config` and the workers allow their read at most 3 s). When that read fails, the
 request gets `503 maintenance` with `state` `unknown` and `Retry-After: 30`: the server fails closed for that
 request's scope only. Other scopes, the never-paused routes and `GET /v1/config` (which then says
 `maintenance.state` `unknown`) answer as usual. A timeout or an empty answer never lifts a pause.
@@ -423,7 +424,9 @@ maintenance line.
 
 The operator blocks one account (`POST /v1/admin/users/{id}/block`). From the next request on, also for a session
 that is already signed in, every user route of api and ingest answers `403 account_blocked`. The check runs right
-after the account row is loaded: after the bearer (`401`), before App Attest and every gate.
+after the account row is loaded: after the bearer (`401`), before App Attest and every gate. The one exception is
+ingest's sync, which admits a page that holds only deletions: there App Attest, `update_required` and a `sync` pause
+answer first, then the page is read and anything but deletions is `403 account_blocked` with nothing stored.
 
 ```http
 PUT /v1/sessions/6f1c2a7e-0b9d-4c3e-8a5f-2d1e0c9b8a70 HTTP/2
@@ -450,16 +453,31 @@ reaches:
   `DELETE /v1/devices/{id}/push`, and every per-item delete (meals and the other Nutrition deletes, a recognition
   draft, sessions, plans and the enrollment, exercises, behaviors, check-ins, a session RPE, Hydration tags and logs,
   the goal profile, and any other `DELETE` the api serves);
-- `POST /v1/me/ai-consent` with `declined` only (a withdrawal of the AI choice; a `granted` is `403 account_blocked`);
+- `POST /v1/me/ai-consent` with `declined` only (a withdrawal of the AI choice; a `granted` is `403 account_blocked`).
+  The choice is in the body, which the server reads after App Attest: under `APP_ATTEST=on` a blocked install
+  without a valid app token gets `403 app_attest_required` on a `granted` (renew the token; the `granted` then
+  answers `403 account_blocked`), and a `declined` gets it as on any route App Attest covers;
 - `POST /v1/me/apple-authorization` (so that the account deletion can revoke the Apple grant);
+- `GET /v1/me`, so that the block screen can show the consent state;
 - the exports: `GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions` (the
   decision log, documented as part of the data export) and `GET /v1/coach/notes` (the coach notes export);
+- the reads this document names as what the app's data export is built from: `GET /v1/sessions` and
+  `GET /v1/sessions/{id}` (the training export), `GET /v1/workouts` (with `include_hidden=true`), `GET /v1/days` and
+  `GET /v1/days/{day}` (the day routes), `GET /v1/age` (`history`), `GET /v1/me/status` and
+  `GET /v1/recovery/checkins` (the range);
 - `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`, so that under
   `APP_ATTEST=on` an install whose app token has expired can get a new one and reach the rest.
 
 They keep their other checks: App Attest under `on` where it applies today (Conventions → App Attest → Exempt), and
-each route's own flags and answers. Every other route, `GET /v1/config` and `GET /v1/me` included, answers
-`403 account_blocked`. ingest serves no route of the narrow path: `POST /v1/sync` answers `403 account_blocked`.
+each route's own flags and answers. Every other route, `GET /v1/config` included, answers `403 account_blocked`.
+
+**ingest: deletions still apply.** A blocked account's `POST /v1/sync` (and `POST /v1/wearables/healthkit/sync`) page
+that carries **only deletions** (`deleted` not empty; `samples`, `sleep` and `workouts` empty; the device fields and
+`cursor` may ride along) is applied as for any account, so a record deleted on the device is deleted on the server
+during a block too. Any other page, an empty one included, answers `403 account_blocked` and stores nothing, its
+deletions included. Because the server decides this from the page, a blocked account's upload meets the chain's
+checks first: `403 app_attest_required`, `403 update_required` and `503 maintenance` answer before
+`403 account_blocked`; the invite and consent gates come after it (for a page of deletions only).
 
 **Nothing is deleted because of a block.** The server keeps every record. While the account is blocked, no push is
 sent to it, and its scoring and its provider deliveries wait: they are kept and processed after the unblock.
@@ -468,6 +486,8 @@ Retention purges, the erasure after a withdrawal and account deletion keep runni
 **What the app does.**
 
 - Never delete local data. Never drop or reorder the outbox. Uploads stay queued; don't send them while blocked.
+  A sync page of deletions only may be sent (above); a `403 account_blocked` on any other page keeps it queued and
+  its HealthKit anchor unmoved.
 - Show the block screen: "Your account is on hold. Nothing was deleted. Your data stays on this device." It offers
   three actions: **Export my data** (the exports above and the device's own data), **Withdraw consent**
   (`DELETE /v1/me/consent`) and **Delete account** (`DELETE /v1/me`), plus a way to contact support. Never an error
@@ -548,7 +568,10 @@ own answers (`400`, `404`, `413`, `422`, a `409` without a `code`) come after al
 | Active at the same time | Request | Answer |
 | --- | --- | --- |
 | an expired token, a block | `PUT /v1/sessions/{id}` | `401`: refresh the session, send again; then `403 account_blocked` |
-| a block, no app token under `APP_ATTEST=on`, a build below the hard minimum | `GET /v1/me` | `403 account_blocked` |
+| a block, no app token under `APP_ATTEST=on`, a build below the hard minimum | `GET /v1/insights` | `403 account_blocked` |
+| a block, no app token under `APP_ATTEST=on` | `POST /v1/me/ai-consent` with `granted` | `403 app_attest_required` (the choice is read after App Attest); then `403 account_blocked` |
+| a block, a build below the hard minimum | `POST /v1/sync` | `403 update_required` (a blocked upload is decided from its page, after the chain's checks); then `403 account_blocked` unless the page holds deletions only |
+| a block | `POST /v1/sync` with deletions only | `200` (the deletions apply) |
 | no app token under `on`, a build below the hard minimum | `POST /v1/sync` | `403 app_attest_required`: renew the token, send again; then `403 update_required` |
 | a build below the hard minimum, `sync` paused | `POST /v1/sync` | `403 update_required` |
 | a build below the hard minimum | `GET /v1/config` | `200`, `app_update.state` `hard` |
@@ -583,7 +606,7 @@ repeat:
 | --- | --- | --- |
 | `POST /v1/sync` | `200 SyncResponse`. Each record already stored counts in `ignored.*.duplicate`. | Only when the page stored nothing new: every count in `accepted` and `deleted` is `0` and at least one record is a `duplicate`. |
 | `PUT /v1/sessions/{id}` | `200` (not `201`) with the stored `Session`. | When the session was already stored and this save changed nothing in it. |
-| `POST /v1/sessions/{id}/complete` | `200` with the same `Session`: the same load, records and `workout_id` as the first answer. | When the session was already completed. |
+| `POST /v1/sessions/{id}/complete` | `200` with the same `Session`: the same load, records and `workout_id` as the first answer. | When the session was already completed and the request's `ended_at` and `bodyweight_kg` are the stored ones (or not sent). A completion that changes either recomputes and answers without the header. |
 
 The header is new and informative. Treat every `2xx` the same, with or without it: the item is done, take it out of
 the outbox. Without the header, either something new was stored or the server is older.
@@ -2732,7 +2755,7 @@ The redirect:
 | Part | Rule |
 | --- | --- |
 | `ryft://connect/{provider}` | The path's provider id when it is a well-formed id (served or not); anything else is replaced by `unknown`, which is reserved and never a provider id. A provider the app did not start a flow for: treat it as `error`. |
-| `status` | `ok`, `denied`, `expired` or `error` (**closed**). |
+| `status` | `ok`, `denied`, `expired` or `error` (**closed**). An account blocked after the start (D469) gets `error`: the server exchanges nothing and stores no grant. |
 | `ticket` | With `ok` only: 32 lowercase hex characters, single use, for `confirm` within 10 minutes. Worthless without the bearer of the account that started the flow; still, never log or store it beyond the confirm. |
 | anything else | Ignore query parameters you do not know. |
 
@@ -10761,6 +10784,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-25 | **Launch controls, review round 1 (D469). Additive; before any server served them.** The narrow path gains `GET /v1/me` and the reads the data export is built from (`GET /v1/sessions`, `GET /v1/sessions/{id}`, `GET /v1/workouts`, `GET /v1/days`, `GET /v1/days/{day}`, `GET /v1/age`, `GET /v1/me/status`, `GET /v1/recovery/checkins`). A blocked account's sync page of deletions only is applied; any other is `403 account_blocked`, decided from the page after App Attest, the hard minimum and the sync pause. A blocked install without a valid app token gets `403 app_attest_required` on a `granted` AI choice. A repeated completion sends `X-RYFT-Already-Stored` only with the stored `ended_at` and `bodyweight_kg`. The provider callback answers `status=error` for an account blocked after the start. A covered request reads the pauses within its own time limit. No new field, code or route. |
 | 2026-12-25 | **Launch controls: maintenance pauses, the account block, the minimum build (D469; head architect's brief of 2026-12-25, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: Conventions → [Launch controls](#launch-controls-maintenance-account-block-minimum-build-d469). **Fields:** `GET /v1/config` → `invite_required` (bool), `maintenance` (`MaintenanceState`: `state` `known` / `unknown`, closed; `paused` `[MaintenancePause]` with `scope` (open), `retry_after_sec`, `since`) and `app_update` (`AppUpdate`: `state` `none` / `soft` / `hard` / `unknown`, closed; `soft_min_build`, `hard_min_build` string or `null`), each always present from this server on; the error body gains `scope` and `state` with `maintenance`. **Codes:** `account_blocked` (`403`), `update_required` (`403`), `maintenance` (`503`, with `Retry-After`), in both Errors tables. **Header:** `X-RYFT-Already-Stored: true` on a repeat that stored nothing new (`POST /v1/sync`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`). **Routes (operator only):** `POST` / `DELETE /v1/admin/users/{id}/block`, `GET /v1/admin/maintenance`, `POST` / `DELETE /v1/admin/maintenance/{scope}`, all audited with actor and reason. **Behaviour:** nothing changes until the operator acts: no pause, no block and empty `APP_MIN_BUILD_SOFT` / `APP_MIN_BUILD_HARD` refuse nothing. A pause answers `503 maintenance` on its scope's routes before the body is read; a failed read of the pause state answers `503` with `state` `unknown` and `Retry-After: 30` for that scope only; `scoring` and `push` pauses have no answer (scores arrive late; a push due in a push pause is skipped). A block answers `403 account_blocked` on every user route of api and ingest outside the narrow path (every `DELETE` on api, a `declined` AI choice, `POST /v1/me/apple-authorization`, the four exports, the three App Attest routes), from the next request; nothing is deleted. A build below the hard minimum gets `403 update_required` except on `GET /v1/config` and the narrow path; a missing or malformed `X-RYFT-App-Build` is admitted; `app_version` is not compared. The priority is fixed: `401` → `account_blocked` → `app_attest_required` → `update_required` → `maintenance` → `invite_required` → `consent_required` → `connection_limit`. Repeats after a lost answer store one copy: sync `200` with `ignored.*.duplicate`, a session `PUT` `200` (not `201`), a completion `200` with the same body. A full provider cap stays `available[].accepting: false` and `409 connection_limit` (unchanged), now documented as a state, not an error. **Old builds:** they ignore the new fields and header; they retry the `503` after `Retry-After` as before; they read the two `403`s as no `code` (today's app holds a Train write on any `403`; a build that drops the edit on a code-less `403` would lose a queued Train write, so a hard minimum goes only to a build the affected testers can install and at or above the first build that handles `update_required`, and before that build a block may make an old build drop its queued edits). **The app:** keep the outbox in order and all local data on every one of these answers; wait at least `Retry-After` plus jitter; show the quiet paused line, the block screen (export, withdrawal, deletion) and the update screen; after an unblock send `GET /v1/config`, `GET /v1/me`, then the outbox in order; show the invite field only when `invite_required` is `true`; treat "unknown" as never "off". **Swift:** `RemoteConfig.inviteRequired`, `.maintenance`, `.appUpdate`; `MaintenanceState`, `MaintenancePause`, `AppUpdate`; `APIErrorBody.scope`, `.state`; `APIErrorCode` gains `accountBlocked`, `updateRequired`, `maintenance`. Go: `model.MaintenanceState`, `MaintenancePause`, `AppUpdate`, `AdminReason`, `MaintenancePauseInput`, `AdminMaintenance`, `AdminMaintenancePause`, `RemoteConfig`'s three fields, `APIError.Scope` / `.State`, the three `Code*` constants and `HeaderAlreadyStored` (types first; the handlers serve them in the same PR). |
 | 2026-12-23 | **The journal and behavior writes need a consent; both sync paths share one rate limit (D464). Additive: no field, route or `code` is new, renamed or removed.** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` now answer `403` with the existing `code` `consent_required` when the account has no current consent to the privacy policy in force (never given, withdrawn, or to an older version), like the six Train writes and the check-in: the check comes before the body is read (so before any `400`, `409` or `422` of the routes) and nothing is stored. `CONSENT_ENFORCE=warn` acts as `on`; `off` serves. The store rechecks the admitting grant under the account's lock: a write admitted before a withdrawal that commits after it answers the same `403` and stores nothing; a write after a new grant works. `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Before this entry such a write without a consent was stored; stored entries are untouched. `POST /v1/wearables/healthkit/sync` now draws from the per-user budget of `POST /v1/sync` (bursts of 60, then 2 per second, one bucket for both paths) instead of the default 10 per second. **The app:** none needed: these writes go once, online only, and already treat a `403` as refused; `consent_required` shows the consent step, and the user saves or changes again after it. **Swift:** none (`APIErrorCode.consentRequired` exists; `JournalPut`, `BehaviorsPatch` and `BehaviorInput` are unchanged). |
 | 2026-12-22 | **Account deletion (D451).** Clarified that `DELETE /v1/me` reports `connections_deregistered: false` while a queued grant waits for its next retry. No change to the response or Swift. |

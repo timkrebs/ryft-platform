@@ -63,6 +63,12 @@ const (
 	ReasonAPNsError = "apns_error"
 	// ReasonError means another delivery step such as a store read or write failed.
 	ReasonError = "error"
+	// ReasonPaused means the push scope (or all) is paused for maintenance (D469): nothing claimed, nothing sent.
+	ReasonPaused = "paused"
+	// ReasonPauseUnknown means the pause state could not be read: treated as paused, and the event is retried.
+	ReasonPauseUnknown = "pause_unknown"
+	// ReasonBlocked means the account is blocked (D469): nothing claimed, nothing sent.
+	ReasonBlocked = "blocked"
 )
 
 const (
@@ -179,7 +185,7 @@ func (tr *pushTrace) result(err error) (outcome, reason string) {
 	switch reason {
 	case ReasonAccepted:
 		return OutcomeSent, reason
-	case ReasonFlagUnreadable, ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError:
+	case ReasonFlagUnreadable, ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError, ReasonPauseUnknown:
 		return OutcomeFailed, reason
 	default:
 		return OutcomeSkipped, reason

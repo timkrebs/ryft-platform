@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
@@ -30,7 +31,7 @@ func (h *handler) coachingNow() time.Time {
 	return time.Now()
 }
 
-func (h *handler) coachingRoutes(api *http.ServeMux) {
+func (h *handler) coachingRoutes(api routeMux) {
 	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		out, err := h.st.CoachingGoal(r.Context(), userOf(r).ID)
 		h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
@@ -333,6 +334,17 @@ func (h *handler) processWearables(ctx context.Context) error {
 	if len(providers) == 0 {
 		return nil
 	}
+	// D469: partner deliveries wait, pending and with their attempts untouched, while connections is paused or its
+	// state cannot be read. The retention above runs anyway but keeps them: while connections or all is paused it
+	// purges completed rows only, and a blocked account's pending rows never (purge_wearable, 0124); the unblock and
+	// the resume restart their 7 days. A blocked account's are never leased (claim_wearable).
+	if paused, err := controls.Paused(ctx, h.workerPauses(), model.ScopeConnections); paused {
+		controls.Skipped("api", "wearable_inbox", controls.Cause(err))
+		if err != nil {
+			return errors.New("wearable queue: the pause state could not be read")
+		}
+		return nil
+	}
 	for range 6 {
 		job, err := h.st.ClaimWearable(ctx, h.coachingNow(), h.beta.PrivacyPolicyVersion, providers)
 		if err != nil {
@@ -380,8 +392,13 @@ func (h *handler) refreshCoaching(ctx context.Context) error {
 	}
 	for _, flag := range all {
 		if flag.Key == model.FlagNutrition && flag.Enabled && (flag.RolloutPct > 0 || len(flag.AllowUserIDs) > 0) {
+			// D469: blocked accounts are left out, read once for the pass; a failed read evaluates nobody.
+			blocked, err := h.st.BlockedAccounts(ctx)
+			if err != nil {
+				return errors.New("read blocked accounts")
+			}
 			err = h.st.RefreshCoaching(ctx, h.coachingNow(), h.beta.PrivacyPolicyVersion, func(user uuid.UUID) bool {
-				return flags.Enabled(all, model.FlagNutrition, user)
+				return !blocked[user] && flags.Enabled(all, model.FlagNutrition, user)
 			})
 			if err != nil {
 				return errors.New("coaching evaluation pass failed")

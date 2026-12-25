@@ -273,15 +273,19 @@ type InboxItem struct {
 	Payload  []byte // nil once processed or dropped
 	State    string
 	Attempts int
+	// Blocked is the account's block (D469), read with the row (InboxRow only): the consumer holds a blocked
+	// account's rows pending, untouched, until the unblock.
+	Blocked bool
 }
 
-// InboxRow loads a row; ErrNotFound when it is gone (deleted by a disconnect).
+// InboxRow loads a row with its account's block; ErrNotFound when it is gone (deleted by a disconnect).
 func (s *Store) InboxRow(ctx context.Context, id int64) (InboxItem, error) {
 	var it InboxItem
 	var raw *string
-	err := s.pool.QueryRow(ctx, `SELECT id, user_id, provider, kind, record_id, version, revision, payload::text, state, attempts
-		FROM provider_inbox WHERE id=$1`, id).
-		Scan(&it.ID, &it.UserID, &it.Provider, &it.Kind, &it.RecordID, &it.Version, &it.Revision, &raw, &it.State, &it.Attempts)
+	err := s.pool.QueryRow(ctx, `SELECT i.id, i.user_id, i.provider, i.kind, i.record_id, i.version, i.revision, i.payload::text,
+		i.state, i.attempts, EXISTS (SELECT 1 FROM users u WHERE u.id = i.user_id AND u.blocked_at IS NOT NULL)
+		FROM provider_inbox i WHERE i.id=$1`, id).
+		Scan(&it.ID, &it.UserID, &it.Provider, &it.Kind, &it.RecordID, &it.Version, &it.Revision, &raw, &it.State, &it.Attempts, &it.Blocked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return InboxItem{}, ErrNotFound
 	}
@@ -342,11 +346,15 @@ func (s *Store) FinishInbox(ctx context.Context, id int64, revision int, state, 
 
 // RepublishInbox writes the inbox.received event again for up to limit pending rows older than InboxRepublishAfter
 // (an event lost or a consumer that never got to it), oldest first, in one transaction. The consumer is idempotent.
+// A blocked account's rows are left out (D469: held until the unblock, then the next tick sends them again), except a
+// deregistration: the end of a link is never held by a block.
 func (s *Store) RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error) {
 	n := 0
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, user_id, provider, kind, revision FROM provider_inbox
-			WHERE state='pending' AND received_at < now() - $1::interval ORDER BY received_at LIMIT $2 FOR UPDATE SKIP LOCKED`,
+		rows, err := tx.Query(ctx, `SELECT i.id, i.user_id, i.provider, i.kind, i.revision FROM provider_inbox i
+			WHERE i.state='pending' AND i.received_at < now() - $1::interval
+			  AND (i.kind = 'deregistration' OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id = i.user_id AND u.blocked_at IS NOT NULL))
+			ORDER BY i.received_at LIMIT $2 FOR UPDATE OF i SKIP LOCKED`,
 			fmt.Sprintf("%d seconds", int(InboxRepublishAfter.Seconds())), limit)
 		if err != nil {
 			return err
@@ -369,11 +377,17 @@ func (s *Store) RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.
 	return n, err
 }
 
-// ExpireInbox fails the pending rows older than InboxExpireAfter (code expired), at most limit.
+// ExpireInbox fails the pending rows older than InboxExpireAfter (code expired), at most limit. A blocked account's
+// rows are held, not expired (D469: a block never loses the account's data), and an account deletion still removes
+// them. The caller skips the expiry while connections is paused. The age counts from the release of a hold
+// (hold_released_at, set by the unblock and the resume) when there was one, so the hold never counts: a released
+// row has the full InboxExpireAfter again.
 func (s *Store) ExpireInbox(ctx context.Context, limit int) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE provider_inbox SET state='failed', error='expired', processed_at=now()
-		WHERE state='pending' AND received_at < now() - $1::interval
-		  AND id IN (SELECT id FROM provider_inbox WHERE state='pending' AND received_at < now() - $1::interval LIMIT $2)`,
+		WHERE state='pending' AND COALESCE(hold_released_at, received_at) < now() - $1::interval
+		  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = provider_inbox.user_id AND u.blocked_at IS NOT NULL)
+		  AND id IN (SELECT i.id FROM provider_inbox i WHERE i.state='pending' AND COALESCE(i.hold_released_at, i.received_at) < now() - $1::interval
+		    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = i.user_id AND u.blocked_at IS NOT NULL) LIMIT $2)`,
 		fmt.Sprintf("%d seconds", int(InboxExpireAfter.Seconds())), limit)
 	return tag.RowsAffected(), err
 }

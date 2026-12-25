@@ -375,8 +375,19 @@ check(set(cfg["plus"]) == {"product_ids", "subscription_group_id", "features"},
       "/v1/config includes the Plus configuration")
 # The messages name the keys, never the values: analytics.project_key is a credential of its own (D231).
 check(set(cfg) == {"flags", "evaluated_at", "ttl_sec", "privacy_policy_version", "privacy_policy_url", "analytics",
-                   "app_attest", "plus"}
+                   "app_attest", "plus", "invite_required", "maintenance", "app_update"}
       and cfg["ttl_sec"] == 21600 and cfg["app_attest"] == "off", f"/v1/config shape: {sorted(cfg)}")
+# The launch controls (D469): the invite flag is BETA_GATE=on (compose's default: off; a stack elsewhere is checked
+# against BETA_GATE only when it is set here), nothing is paused, and without a build header app_update is none (no
+# minimums) or unknown (minimums set).
+mt, au = cfg["maintenance"], cfg["app_update"]
+gate = os.environ.get("BETA_GATE") or ("off" if API.startswith(("http://localhost:", "http://127.0.0.1:")) else "")
+check(isinstance(cfg["invite_required"], bool) and (not gate or cfg["invite_required"] is (gate == "on")),
+      f"/v1/config invite_required: {cfg['invite_required']!r} (BETA_GATE {gate or 'not set'})")
+check(isinstance(mt, dict) and mt.get("state") == "known" and mt.get("paused") == [],
+      f"/v1/config maintenance: {mt!r}")
+check(isinstance(au, dict) and au.get("state") in ("none", "unknown")
+      and set(au) <= {"state", "soft_min_build", "hard_min_build"}, f"/v1/config app_update: {au!r}")
 an = cfg["analytics"]
 got = sorted(an) if isinstance(an, dict) else type(an).__name__
 check(an is None or (isinstance(an, dict) and set(an) == {"host", "project_key"} and an["host"].startswith("https://")

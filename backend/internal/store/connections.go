@@ -802,7 +802,8 @@ type RefreshDue struct {
 }
 
 // ClaimRefreshes takes up to limit connected links whose refresh is due, oldest first. A claim pushes refresh_due_at
-// ten minutes ahead, so two instances do not spend one single-use refresh token twice.
+// ten minutes ahead, so two instances do not spend one single-use refresh token twice. A blocked account's links are
+// not claimed (D469): their due time stays, and the first tick after the unblock refreshes them.
 func (s *Store) ClaimRefreshes(ctx context.Context, limit int, gate model.ConnectGate) ([]RefreshDue, error) {
 	rows, err := s.pool.Query(ctx, `WITH due AS (
 			SELECT t.user_id, t.provider, c.provider_user_id, g.id AS consent_id FROM connection_tokens t
@@ -811,6 +812,7 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int, gate model.Connec
 				WHERE user_id=t.user_id AND kind='health_processing' AND revoked_at IS NULL
 				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON `+connectConsentSQL("g.policy_version", "t.provider", "t.user_id", "$2", "$3")+`
 			WHERE t.refresh_due_at <= now() AND t.refresh_enc IS NOT NULL AND c.status='connected'
+			  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id AND u.blocked_at IS NOT NULL)
 			ORDER BY t.refresh_due_at LIMIT $1 FOR UPDATE OF t SKIP LOCKED
 		)
 		UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'

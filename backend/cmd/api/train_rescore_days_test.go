@@ -66,9 +66,26 @@ func TestRescoreDaysQueuesEveryDateTheSessionOverlaps(t *testing.T) {
 			if err := h.rescoreDays(context.Background(), r, uuid.New(), c.s, c.before); err != nil {
 				t.Fatal(err)
 			}
-			if len(bus.events) != 1 || !slices.Equal(bus.events[0].Days, c.want) {
+			if len(bus.events) != 1 || !slices.Equal(bus.events[0].Days, c.want) || bus.events[0].Reason != reasonSessionChanged {
 				t.Fatalf("published %+v, want one ingested event with days %v", bus.events, c.want)
 			}
 		})
+	}
+}
+
+// D469: a deletion's rescore carries its own reason, so scoring scores it even while paused; an edit keeps "session".
+func TestRescoreDaysOfADeletion(t *testing.T) {
+	bus := &fakeBus{}
+	h := &handler{bus: bus, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	start := time.Date(2026, 1, 12, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	s := model.Session{ID: uuid.New(), StartedAt: start, EndedAt: &end}
+	r := httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+s.ID.String(), nil)
+	r = r.WithContext(auth.WithUser(r.Context(), model.User{ID: uuid.New(), TZ: "Europe/Berlin"}))
+	if err := h.rescoreDaysAs(context.Background(), r, uuid.New(), s, nil, reasonSessionDeleted); err != nil {
+		t.Fatal(err)
+	}
+	if len(bus.events) != 1 || bus.events[0].Reason != "session_deleted" || !slices.Equal(bus.events[0].Days, []string{"2026-01-12"}) {
+		t.Fatalf("published %+v", bus.events)
 	}
 }

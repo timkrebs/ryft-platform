@@ -133,6 +133,10 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		count(category, "unconfigured")
 		return nil
 	}
+	// The observation above is no push and runs in a pause; the claim and the send do not (D469).
+	if paused, err := s.pushPaused(ctx, category); paused {
+		return err
+	}
 	r, ok, err := s.recipient(ctx, ev.UserID, category)
 	if !ok {
 		return err
@@ -145,6 +149,9 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		return nil
 	}
 	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, observed.Since, result.GuardrailOpen, result.NutritionGrant)
+	if refused, settled := claimRefused(ctx, category, err); refused {
+		return pausedOK(settled) // blocked or paused since the reads above: nothing claimed (D469)
+	}
 	if err != nil {
 		return err
 	}

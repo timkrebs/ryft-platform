@@ -42,6 +42,9 @@ REGISTRY = f"{REGION}-docker.pkg.dev/{PROJECT}/ryft"
 CA = "/etc/ryft/supabase-ca.crt"
 PLACEHOLDER = "FILL_ME_IN"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# X-RYFT-App-Build's form (D247, D469; internal/config/appbuild.go): digits and up to three dots, 24 characters at most.
+BUILD = r"(?=[0-9.]{1,24}\Z)[0-9]+(?:\.[0-9]+){0,3}"
+BUILD_WHAT = "empty, or a build: digits and up to three dots, at most 24 characters"
 # The first privacy policy that names Sentry (D388).
 SENTRY_MIN_POLICY_VERSION = "2026-12-08"
 
@@ -64,6 +67,10 @@ KEYS = {
     "APP_ATTEST": (True, r"off|warn|on", "off, warn or on"),
     "APP_ATTEST_EXEMPT_USERS": (False, rf"{UUID}(?:,{UUID}){{0,4}}",
                                 "empty, or 1 to 5 lower-case UUIDs, comma-separated, no spaces"),
+    # The minimum app build (D469), api and ingest only: the lines required, each value empty (no minimum) or a
+    # build in X-RYFT-App-Build's form (internal/config/appbuild.go). check_cloudrun.py holds hard <= soft.
+    "APP_MIN_BUILD_SOFT": (False, BUILD, BUILD_WHAT),
+    "APP_MIN_BUILD_HARD": (False, BUILD, BUILD_WHAT),
     # The X-Forwarded-For entries our proxies append (D53, D240), api and ingest only: the edge limit's
     # client is that many entries from the right. Required, so the count in force is the one in git.
     "XFF_TRUSTED_HOPS": (True, r"[1-8]", "1 to 8, the proxies in front of api and ingest"),
@@ -119,7 +126,7 @@ CONNECT_ON_CLOUD_RUN = ("garmin",)
 # The template placeholders, the only names ever substituted.
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
-        "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
+        "APP_ATTEST_EXEMPT_USERS", "APP_MIN_BUILD_SOFT", "APP_MIN_BUILD_HARD", "CONNECT_PROVIDERS", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
         "CONNECT_MIN_POLICY_VERSION",
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
         "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TEST_EVENT", "SENTRY_TRACES_SAMPLE_RATE",

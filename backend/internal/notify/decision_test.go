@@ -277,6 +277,11 @@ func TestPushDecisions(t *testing.T) {
 		{name: "morningScoreReadError", outcome: "failed", reason: "error", setup: func(f *decisionFixture) { f.st.morningErr = errDB }, calls: 1, refresh: 1},
 		{name: "bindingReadError", outcome: "failed", reason: "error", trigger: morning,
 			setup: func(f *decisionFixture) { f.st.checkErr = errDB }, apns: []string{"sandbox:held"}},
+		// D469: a push pause, a pause state that cannot be read and a blocked account claim and send nothing.
+		{name: "pushPaused", outcome: "skipped", reason: "paused", setup: func(f *decisionFixture) { f.s.Pauses = pausedScopes(model.ScopePush) }},
+		{name: "allPaused", outcome: "skipped", reason: "paused", setup: func(f *decisionFixture) { f.s.Pauses = pausedScopes(model.ScopeAll) }},
+		{name: "pauseUnknown", outcome: "failed", reason: "pause_unknown", setup: func(f *decisionFixture) { f.s.Pauses = failedPauses }},
+		{name: "blocked", outcome: "skipped", reason: "blocked", setup: func(f *decisionFixture) { f.st.recipientErr = store.ErrAccountBlocked }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -38,9 +38,14 @@ func (h *handler) remoteConfig(w http.ResponseWriter, r *http.Request) {
 	for k, on := range out {
 		metrics.FlagEvaluations.WithLabelValues(k, onOff(on)).Inc()
 	}
+	// The launch controls (D469), always present: the invite flag from BETA_GATE, the pauses (a failed read is
+	// state unknown, never a failed config) and the request's build against the minimums.
+	invite := h.beta.Gate == config.ModeOn
+	pauses := h.launch.MaintenanceState(r.Context())
+	update := h.launch.AppUpdate(r)
 	httpx.WriteJSON(w, 200, model.RemoteConfig{Plus: h.plusPublic(), Flags: out, EvaluatedAt: time.Now().UTC().Truncate(time.Second), TTLSec: flags.TTL,
 		PrivacyPolicyVersion: h.beta.PrivacyPolicyVersion, PrivacyPolicyURL: h.beta.PrivacyPolicyURL, Analytics: h.analytics,
-		AppAttest: attestModeValue(h.attestMode)})
+		AppAttest: attestModeValue(h.attestMode), InviteRequired: &invite, Maintenance: &pauses, AppUpdate: &update})
 }
 
 // attestModeValue is RemoteConfig.AppAttest for APP_ATTEST: off, warn or on, a closed enum; unset is off.
