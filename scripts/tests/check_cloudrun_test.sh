@@ -827,12 +827,15 @@ for kind in dailies activities; do
   push_types "$kind,deregistrations,permissions"
   bad "$kind before privacy publication" "CONNECT_GARMIN_PUSH_TYPES requires PRIVACY_POLICY_VERSION=2026-12-23 or later"
 done
-for version in 2026-12-23 2026-12-24; do
-  receiver
-  baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=$version"
-  push_types sleeps,hrv,deregistrations,permissions,dailies,activities
-  ok "all six delivery types at $version"
-done
+receiver
+baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=2026-12-23"
+push_types sleeps,hrv,deregistrations,permissions,dailies,activities
+ok "all six delivery types at 2026-12-23"
+# D466: a later policy serves Garmin only once its version is on the Garmin list, in the PR with its text.
+receiver
+baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=2026-12-24"
+push_types sleeps,hrv,deregistrations,permissions,dailies,activities
+bad "Garmin under a policy that doesn't name it" "garmin served with the preview off needs a PRIVACY_POLICY_VERSION that names Garmin (D466)"
 receiver
 ok "Garmin receiver, steady state"
 receiver; pushpin SEGMENT_PREVIOUS segment 2
