@@ -157,7 +157,7 @@ public.plan_exercises | partial | Of imported plans (cascade). Others stay.
 public.plan_enrollments | partial | Enrolments in an imported plan (cascade). Others stay.
 public.exercises | partial | Custom exercises that only the erased imports used, also one the user made by hand: nothing marks an exercise as imported. An exercise a remaining session or plan uses stays.
 public.personal_records | cleared | Recomputed from the remaining sets with the live recompute (scoring.PersonalRecords) for every exercise an imported session used. The records of an erased exercise are deleted. No record holds the body weight: a bodyweight exercise has max_reps and the added load as max_weight, and e1RM and volume records exist for weight exercises only (a test pins that).
-public.connections | kept | The link to the provider (status, permissions, policy version, times): not health data, and the user ends it in the app. Doubtful: last_data_at says when a record last arrived.
+public.connections | cleared | The link to the provider stays (status, provider account, permissions, policy version, its own times): not health data, and the user ends it in the app. last_data_at says when health data last arrived through it and is cleared: the contract reads null as nothing stored, which after the erasure is true. Not counted in a group (the answer's groups are the contract's).
 public.connection_pending | kept | A grant waiting for its confirm: sign-in material.
 public.connection_tokens | kept | Sealed provider tokens: sign-in material.
 public.connection_states | kept | Open OAuth states: sign-in material.
@@ -205,6 +205,7 @@ public.exercises | | id, user_id, slug, name_en, name_de, kind, primary_muscles,
 public.outbox | | id, publisher, user_id, routing_key, message_id, reason, payload, created_at, published_at, attempts, last_error, available_at
 public.notifications_sent | | user_id, day, category, sent_at, devices
 public.devices | last_sync_summary | id, user_id, name, last_sync_at, created_at, app_version, os_version
+public.connections | last_data_at | user_id, provider, provider_user_id, status, status_reason, permissions, policy_version, connected_at, status_at, permissions_at
 public.personal_records | value, set_id, session_id, achieved_at, created_at, updated_at | user_id, exercise_id, kind
 public.hydration_tags | name, volume_ml, drink_type, default_mode, caffeine_mg, created_at, updated_at, deleted_at, revision, change_seq, erased_at, erased_revision | user_id, tag_id
 public.hydration_logs | tag_id, volume_ml, drink_type, caffeine_mg, effective_hydration_ml, factor_version, logged_at, logged_at_offset_minutes, timezone, local_date, source, healthkit_sample_uuid, create_fingerprint, created_at, updated_at, deleted_at, revision, change_seq | user_id, client_log_id, unknown_delete
@@ -443,6 +444,10 @@ func (e eraser) all(rules ErasureRules) error {
 		{"coach", `DELETE FROM coach_guardrail_periods WHERE user_id=$1`},
 	}); err != nil {
 		return err
+	}
+	// The links stay; when health data last arrived through them goes with that data (not a group of the answer).
+	if _, err := e.tx.Exec(e.ctx, `UPDATE connections SET last_data_at=NULL WHERE user_id=$1 AND last_data_at IS NOT NULL`, e.user); err != nil {
+		return fmt.Errorf("erase connections: %w", err)
 	}
 	if err := e.nutrition(); err != nil {
 		return err
