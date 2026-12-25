@@ -5,7 +5,9 @@ Read from `main` e2f59c04 (25 Dec 2026). Branch `test/beta19-numbers`. Access, c
 
 **Proof classes.** `test` = ran green: `test·local` on this Mac, `test·CI` in the `test` job of this PR (Postgres;
 the tests skip without `RYFT_TEST_POSTGRES_URL`, and docker and the compose lock needed approval in this session).
-`code` = read, not run. `docs` = only documented. `prod: owner` = only production can prove it.
+`test·CI` rows ran green in run 51838398064 on c32ff116 (`test` job, `-race`): the job sets `RYFT_TEST_POSTGRES_URL`
+for every step (`.github/workflows/ci.yml:223`), the helpers skip only without it, and the new tests have no
+skip of their own. `code` = read, not run. `docs` = only documented. `prod: owner` = only production can prove it.
 
 **Gates for every route below.** `auth.Middleware` → App Attest (`APP_ATTEST=warn`) → `betaGate` (`BETA_GATE=off`)
 (`backend/cmd/api/main.go:405`). The sleep, day, range and trend routes have no flag, policy or consent gate of
