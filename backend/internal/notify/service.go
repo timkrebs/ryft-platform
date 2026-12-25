@@ -125,12 +125,13 @@ func count(category, result string) {
 	metrics.PushNotifications.WithLabelValues(categoryLabel(category), result).Inc()
 }
 
-// carriesHealthData is a push whose text or category discloses health data: a morning score (or the day
+// carriesHealthData includes SYNC_STALE because it uses the time of the latest health sample.
+// The other alerts disclose health data directly: a morning score (or the day
 // without a night), a scored workout's strain, and a session's strain and records (SESSION_SCORED, PR).
 // Each of its sends, and each resend, requires the health_processing consent in force at that moment
 // (store.HoldHealthPushBinding, D435): a withdrawal after the event was read stops it, not only one before.
 func carriesHealthData(category string) bool {
-	return category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored) ||
+	return category == model.NotifySyncStale || category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored) ||
 		category == model.NotifySessionScored || category == model.NotifyPR
 }
 

@@ -387,7 +387,7 @@ func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, tok
 	return release, current, nil
 }
 
-// StaleCandidates are the users with a push token and their newest heart-rate
+// StaleCandidates are consenting users with a push token and their newest heart-rate
 // or step sample of the 7 days before now (nil: none, they stopped using RYFT).
 func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id, u.tz, u.notify_categories,
@@ -395,7 +395,9 @@ func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient
 		greatest(
 		  (SELECT max(start_at) FROM samples s WHERE s.user_id = u.id AND s.type = 'heart_rate' AND s.start_at > $1::timestamptz - interval '7 days'),
 		  (SELECT max(start_at) FROM samples s WHERE s.user_id = u.id AND s.type = 'steps' AND s.start_at > $1::timestamptz - interval '7 days'))
-		FROM users u WHERE EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id) ORDER BY u.id`, now)
+		FROM users u WHERE EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id)
+		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
+		ORDER BY u.id`, now)
 	if err != nil {
 		return nil, err
 	}
