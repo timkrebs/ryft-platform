@@ -192,12 +192,7 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	checkFailed := func(want int, parseFailures bool) {
 		t.Helper()
 		n := 0
-		tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		err = GarminShapes(ctx, tx, u, parseFailures, func(k string, payload []byte) error {
+		err := st.ReadGarminShapes(ctx, u, parseFailures, func(k string, payload []byte) error {
 			n++
 			if k != "daily" || !bytes.Contains(payload, []byte("synthetic-one")) {
 				t.Error("wrong row")

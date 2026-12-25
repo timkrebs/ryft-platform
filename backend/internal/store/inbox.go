@@ -427,6 +427,16 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 	return a, err
 }
 
+// ReadGarminShapes runs GarminShapes in its own READ ONLY transaction and always rolls it back (D468).
+func (s *Store) ReadGarminShapes(ctx context.Context, user uuid.UUID, parseFailures bool, visit func(string, []byte) error) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return GarminShapes(ctx, tx, user, parseFailures, visit)
+}
+
 // ErrNotReadOnly means GarminShapes was handed a transaction that could write.
 var ErrNotReadOnly = errors.New("store: transaction is not read only")
 
