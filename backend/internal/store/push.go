@@ -143,12 +143,20 @@ type Recipient struct {
 	LastSample *time.Time // newest heart-rate or step sample of the last 7 days (stale check only)
 }
 
-// Recipient loads one user for notify; ErrNotFound when the user is gone.
+// Recipient loads one user for notify; ErrNotFound when the user is gone, ErrAccountBlocked when the account is
+// blocked (D469: nothing is sent or claimed to it; its devices are not read).
 func (s *Store) Recipient(ctx context.Context, id uuid.UUID) (Recipient, error) {
 	r, err := scanRecipient(s.pool.QueryRow(ctx, `SELECT id, tz, notify_categories,
 		to_char(quiet_from, 'HH24:MI'), to_char(quiet_to, 'HH24:MI'), NULL::timestamptz
-		FROM users WHERE id=$1`, id))
+		FROM users WHERE id=$1 AND blocked_at IS NULL`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
+		var blocked bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1)`, id).Scan(&blocked); err != nil {
+			return Recipient{}, err
+		}
+		if blocked { // the row is there, so the filter took it: blocked
+			return Recipient{}, ErrAccountBlocked
+		}
 		return r, ErrNotFound
 	}
 	if err != nil {
@@ -201,7 +209,7 @@ const dayWithoutNight = `(d.recovery IS NULL AND (d.details->>'no_night')::boole
 	AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
 	  OR COALESCE((d.details->>'workouts')::int, 0) > 0))`
 
-// NoNightCandidates are the accounts with a push token, a current health consent and a stored
+// NoNightCandidates are the accounts that are not blocked (D469) with a push token, a current health consent and a stored
 // day from now's UTC date minus one to plus one (every zone's local today) that is either a day
 // without a night (dayWithoutNight) with no MORNING_SCORE claim, or a day whose MORNING_SCORE claim
 // a failed send left undelivered (NotificationUndelivered) and that has a night or is still a day
@@ -215,6 +223,7 @@ func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNight
 		to_char(u.quiet_from, 'HH24:MI'), to_char(u.quiet_to, 'HH24:MI'), NULL::timestamptz, to_char(d.day, 'YYYY-MM-DD')
 		FROM users u JOIN daily_scores d ON d.user_id = u.id
 		WHERE d.day BETWEEN ($1::timestamptz AT TIME ZONE 'UTC')::date - 1 AND ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
+		  AND u.blocked_at IS NULL
 		  AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id)
 		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
 		  AND ((`+dayWithoutNight+`
@@ -387,7 +396,7 @@ func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, tok
 	return release, current, nil
 }
 
-// StaleCandidates are the users with a push token and their newest heart-rate
+// StaleCandidates are the users who are not blocked (D469) with a push token and their newest heart-rate
 // or step sample of the 7 days before now (nil: none, they stopped using RYFT).
 func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id, u.tz, u.notify_categories,
@@ -395,7 +404,7 @@ func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient
 		greatest(
 		  (SELECT max(start_at) FROM samples s WHERE s.user_id = u.id AND s.type = 'heart_rate' AND s.start_at > $1::timestamptz - interval '7 days'),
 		  (SELECT max(start_at) FROM samples s WHERE s.user_id = u.id AND s.type = 'steps' AND s.start_at > $1::timestamptz - interval '7 days'))
-		FROM users u WHERE EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id) ORDER BY u.id`, now)
+		FROM users u WHERE u.blocked_at IS NULL AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id) ORDER BY u.id`, now)
 	if err != nil {
 		return nil, err
 	}

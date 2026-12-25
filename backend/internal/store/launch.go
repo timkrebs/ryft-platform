@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -90,4 +91,85 @@ func (s *Store) ResumeScope(ctx context.Context, scope string, audit AuditEntry)
 		}
 		return writeAudit(ctx, tx, audit)
 	})
+}
+
+// ---- the workers (D469) -----------------------------------------------------------------------------------------
+
+// AccountBlocked says whether the account is blocked; ErrNotFound when it is gone. Scoring reads it per event.
+func (s *Store) AccountBlocked(ctx context.Context, id uuid.UUID) (bool, error) {
+	var blocked bool
+	err := s.pool.QueryRow(ctx, `SELECT blocked_at IS NOT NULL FROM users WHERE id = $1`, id).Scan(&blocked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return blocked, err
+}
+
+// BlockedAccounts is every blocked account, read once per tick step by the api's coaching and calibration passes,
+// whose due lists come from SQL functions: one read, not one per account. An error is a failed read, which the
+// callers treat as "any account may be blocked" (the step does nothing).
+func (s *Store) BlockedAccounts(ctx context.Context) (map[uuid.UUID]bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM users WHERE blocked_at IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// DeferredEvent is one row of scoring_deferred: an event scoring received while its scope was paused or its
+// account blocked, kept as its JSON.
+type DeferredEvent struct {
+	ID    string
+	User  uuid.UUID
+	Event []byte
+}
+
+// DeferScoring keeps an event for after the pause or the block. id is the event's (a redelivery is the same row:
+// ON CONFLICT DO NOTHING keeps the first, with its received_at); event is its JSON. ErrNotFound when the account is
+// gone (nothing to keep: its deletion took its scores).
+func (s *Store) DeferScoring(ctx context.Context, id string, user uuid.UUID, event []byte) error {
+	var kept bool
+	err := s.pool.QueryRow(ctx, `WITH ins AS (
+			INSERT INTO scoring_deferred (event_id, user_id, event) SELECT $1, u.id, $3::jsonb FROM users u WHERE u.id = $2
+			ON CONFLICT (event_id) DO NOTHING RETURNING 1)
+		SELECT EXISTS (SELECT 1 FROM ins) OR EXISTS (SELECT 1 FROM scoring_deferred WHERE event_id = $1)`,
+		id, user, string(event)).Scan(&kept)
+	if err == nil && !kept {
+		return ErrNotFound
+	}
+	return err
+}
+
+// DeferredScoring is up to limit deferred events of accounts that are not blocked, oldest first: what the pass
+// drains while scoring is not paused. A blocked account's rows stay until the unblock; a deleted account's went
+// with it (ON DELETE CASCADE).
+func (s *Store) DeferredScoring(ctx context.Context, limit int) ([]DeferredEvent, error) {
+	rows, err := s.pool.Query(ctx, `SELECT d.event_id, d.user_id, d.event::text FROM scoring_deferred d
+		JOIN users u ON u.id = d.user_id WHERE u.blocked_at IS NULL
+		ORDER BY d.received_at, d.event_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (DeferredEvent, error) {
+		var e DeferredEvent
+		var raw string
+		err := r.Scan(&e.ID, &e.User, &raw)
+		e.Event = []byte(raw)
+		return e, err
+	})
+}
+
+// DropDeferredScoring deletes a deferred event once its replay succeeded. A crash before it replays the event on
+// the next pass again, which the handler's idempotence makes harmless (D100).
+func (s *Store) DropDeferredScoring(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM scoring_deferred WHERE event_id = $1`, id)
+	return err
 }

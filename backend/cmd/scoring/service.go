@@ -48,7 +48,9 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	handle := ingestHandler(d.Log, func(ctx context.Context, ev model.IngestedEvent) error {
 		return handleEvent(ctx, d.Log, engine, st, ev)
 	}, pub)
-	push, err := d.Bus.Push(events.ConsumerScoring, events.ScoringHandler(handle), nil) // nothing of scoring's is deferred
+	// The scoring pause and the block in front (D469): an event they hold is kept in scoring_deferred and acked
+	// (not the wait box: nothing of scoring's goes there), and the pass drains it through handle.
+	push, err := d.Bus.Push(events.ConsumerScoring, events.ScoringHandler(deferring(d.Log, st, handle)), nil)
 	if err != nil {
 		return app.Parts{}, err
 	}
@@ -56,7 +58,9 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 
 	pass := timerPass(&learner{tried: map[uuid.UUID]string{}}, &catchUp{failed: map[uuid.UUID]string{}},
 		func(ctx context.Context, learn *learner, behind *catchUp) {
-			refreshActive(ctx, d.Log, st, engine, learn, behind)
+			passWork(d.Log, st, handle, func(ctx context.Context) {
+				refreshActive(ctx, d.Log, st, engine, learn, behind)
+			})(ctx)
 		}, housekeeping(d.Log, st))
 	// The scoring pass first: the end-of-day sweep takes the account lock per (user, day) it has to
 	// mark, and must not use up the tick's budget before the pass has run.

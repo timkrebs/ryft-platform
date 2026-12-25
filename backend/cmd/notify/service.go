@@ -81,7 +81,8 @@ func pushRoutes(tr *eventbus.Transport, handle func(context.Context, events.Noti
 func newService(d app.Deps, push pushSettings) (*notify.Service, error) {
 	st := store.New(d.Pool)
 	st.PrivacyPolicyVersion = push.policy
-	svc := &notify.Service{St: st, Log: d.Log, Now: time.Now, CoachStore: st,
+	// Pauses: the push scope's pause is read before every claim and send (D469).
+	svc := &notify.Service{St: st, Log: d.Log, Now: time.Now, CoachStore: st, Pauses: st.MaintenancePauses,
 		Coach: &coach.Coach{St: st, Now: time.Now, Policy: coach.Policy{
 			Version: push.policy, NamesStatus: model.NamesAthleteStatus, NamesLog: st.CoachDecisionNames,
 		}},

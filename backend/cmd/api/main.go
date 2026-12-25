@@ -202,6 +202,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		}
 	}
 	h.conn = newConnectAPI(st, reg, conn, dataKey, beta, ob, log)
+	h.conn.pauses = st.MaintenancePauses // the connections pause holds the token refresh (D469)
 	acct.conn = h.conn
 	purgeSeries()
 	pool := d.Pool

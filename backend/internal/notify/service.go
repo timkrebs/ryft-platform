@@ -15,6 +15,7 @@ import (
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/logx"
@@ -58,6 +59,9 @@ type Service struct {
 	Now        func() time.Time
 	Coach      *coach.Coach
 	CoachStore CoachStore
+	// Pauses reads the maintenance pauses (store.MaintenancePauses, D469): while push or all is paused nothing is
+	// claimed or sent, and a push that falls due then is skipped, not sent late. nil pauses nothing (tests).
+	Pauses controls.Pauses
 
 	refreshMu   sync.Mutex
 	lastRefresh map[refreshKey]time.Time
@@ -155,11 +159,65 @@ func (s *Service) Handle(ctx context.Context, m events.NotifyMessage) error {
 	return s.session(ctx, *m.SessionScored)
 }
 
+// errPushPauseUnknown is a delivery stopped because the push pause state could not be read (D469): nothing was
+// claimed or sent, and the event is returned to Pub/Sub, which delivers it again.
+var errPushPauseUnknown = errors.New("the push pause state could not be read")
+
+// errPushPaused is deliver's answer when the push scope is paused (D469): nothing claimed or sent. The caller
+// settles the event with it (pausedOK), it never reaches Pub/Sub.
+var errPushPaused = errors.New("push is paused")
+
+// pausedOK is err, with a paused delivery as no error: the event is acked and the push skipped (D469).
+func pausedOK(err error) error {
+	if errors.Is(err, errPushPaused) {
+		return nil
+	}
+	return err
+}
+
+// pushPaused reads the push pause (D469) before anything is claimed or sent: true while push or all is paused, and
+// true with errPushPauseUnknown when the state cannot be read (closed, never open). Each is counted and traced.
+func (s *Service) pushPaused(ctx context.Context, category string) (bool, error) {
+	paused, err := controls.Paused(ctx, s.Pauses, model.ScopePush)
+	switch {
+	case !paused:
+		return false, nil
+	case err != nil:
+		count(category, "pause_unknown")
+		traceFrom(ctx).gate(ReasonPauseUnknown)
+		s.Log.WarnContext(logx.WithoutFields(ctx), "maintenance state unknown", "scope", model.ScopePush, coach.ErrorAttribute(err))
+		return true, errPushPauseUnknown
+	}
+	count(category, "paused")
+	traceFrom(ctx).gate(ReasonPaused)
+	return true, nil
+}
+
+// tickPaused is pushPaused for a tick's whole pass (the stale and the morning check): a paused pass does nothing,
+// and one whose pause state cannot be read does nothing and fails the step.
+func (s *Service) tickPaused(ctx context.Context, work string) (bool, error) {
+	paused, err := controls.Paused(ctx, s.Pauses, model.ScopePush)
+	if !paused {
+		return false, nil
+	}
+	controls.Skipped("notify", work, controls.Cause(err))
+	if err != nil {
+		return true, errPushPauseUnknown
+	}
+	return true, nil
+}
+
 func (s *Service) recipient(ctx context.Context, id uuid.UUID, category string) (store.Recipient, bool, error) {
 	r, err := s.St.Recipient(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		count(category, "stale")
 		return r, false, events.Permanent(err) // the account was deleted
+	}
+	if errors.Is(err, store.ErrAccountBlocked) {
+		// D469: nothing is claimed or sent to a blocked account; the event is settled (acked), not retried.
+		count(category, "blocked")
+		traceFrom(ctx).gate(ReasonBlocked)
+		return r, false, nil
 	}
 	if err != nil {
 		return r, false, err
@@ -176,12 +234,17 @@ func (s *Service) recipient(ctx context.Context, id uuid.UUID, category string) 
 func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool) (retErr error) {
 	morningCtx, tr := withTrace(ctx)
 	defer func() { s.decide(ctx, triggerScored, model.NotifyMorningScore, ev.Day, tr, retErr) }()
-	r, ok, err := s.recipient(ctx, ev.UserID, model.NotifyMorningScore)
+	// Before the refresh, the quiet-hours deferral and every claim: a morning due in a push pause is skipped, and
+	// one the wait box brings back during a pause as well (D469).
+	if paused, err := s.pushPaused(morningCtx, model.NotifyMorningScore); paused {
+		return err
+	}
+	r, ok, err := s.recipient(morningCtx, ev.UserID, model.NotifyMorningScore)
 	if !ok {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			tr.reason = ReasonNoAccount
-		case err == nil:
+		case err == nil && tr.gateReason == "":
 			tr.reason = ReasonNoDevice
 		}
 		return err
@@ -199,7 +262,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool)
 	s.decide(ctx, triggerScored, Refresh, ev.Day, refresh, err)
 	if err != nil {
 		_, tr.reason = refresh.result(err)
-		return err
+		return pausedOK(err) // paused since the check above: the morning alert is skipped too, not deferred
 	}
 	s.refreshed(ev.UserID, now, false) // the morning refresh counts toward the user window
 	if !Allowed(r.Prefs, model.NotifyMorningScore) {
@@ -230,16 +293,19 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool)
 		tr.reason = ReasonNoRecovery
 		return nil
 	}
-	return s.deliver(morningCtx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
+	return pausedOK(s.deliver(morningCtx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
 		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
-	})
+	}))
 }
 
 // session: SESSION_SCORED, or PR when the user wants records but not session
 // summaries. Quiet hours drop it (it would be stale by morning); an imported
 // session never gets one.
 func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) error {
+	if paused, err := s.pushPaused(ctx, model.NotifySessionScored); paused {
+		return err // D469: skipped, not sent after the pause
+	}
 	r, ok, err := s.recipient(ctx, ev.UserID, model.NotifySessionScored)
 	if !ok {
 		return err
@@ -278,7 +344,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 	if n.Strain != nil {
 		strain = *n.Strain
 	}
-	return s.deliver(ctx, &r, category, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
+	return pausedOK(s.deliver(ctx, &r, category, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
 		var m Message
 		if category == model.NotifyPR {
 			p := n.PRs[0]
@@ -291,7 +357,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 			m = Session(ev.Day, ev.SessionID.String(), n.Title, strain, len(n.PRs), now, lang)
 		}
 		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expiration()
-	})
+	}))
 }
 
 // CheckStale sends SYNC_STALE to users without new data for StaleAfter, once
@@ -300,6 +366,9 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 func (s *Service) CheckStale(ctx context.Context) error {
 	if s.apns == nil {
 		return nil
+	}
+	if paused, err := s.tickPaused(ctx, "stale_check"); paused {
+		return err // D469: nothing claimed or sent; after the resume the check runs again inside its hours
 	}
 	now := s.Now()
 	cands, err := s.St.StaleCandidates(ctx, now)
@@ -340,6 +409,10 @@ func (s *Service) CheckStale(ctx context.Context) error {
 			m := Stale(day, hours, now)
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
 		})
+		if errors.Is(err, errPushPaused) || errors.Is(err, errPushPauseUnknown) {
+			s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, tr, pausedOK(err))
+			return pausedOK(err) // paused since the tick's check: the rest of the pass is skipped as well
+		}
 		if err != nil && !errors.Is(err, errPushFlagRead) && !errors.Is(err, errPushBindingDeferred) {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}
@@ -358,6 +431,14 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 		count(category, "unconfigured")
 		traceFrom(ctx).gate(ReasonAPNsUnconfigured)
 		return nil
+	}
+	// Right before the claim as well (D469): a pause that began since the caller's check claims nothing, and the
+	// caller stops (errPushPaused) instead of deferring the rest to after the pause.
+	if paused, err := s.pushPaused(ctx, category); paused {
+		if err == nil {
+			err = errPushPaused
+		}
+		return err
 	}
 	claimedAt, claimed, err := s.St.ClaimNotificationAt(ctx, r.ID, day, category)
 	if err != nil {
@@ -762,6 +843,11 @@ func (s *Service) refreshed(user uuid.UUID, now time.Time, provider bool) bool {
 // ACTIVITY_SCORED for the workouts the event scored (D435). A retry of the event
 // meets the silent push's window and the activities' claims, so neither repeats.
 func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
+	// Before the silent push and every activity's claim (D469): while push is paused neither is sent, and the
+	// activities are not announced after the pause either (their claims are never taken).
+	if paused, err := s.pushPaused(ctx, Refresh); paused {
+		return err
+	}
 	silentErr := s.silentRefresh(ctx, ev)
 	activityErr := s.activities(ctx, ev)
 	for _, err := range []error{activityErr, silentErr} {
@@ -855,6 +941,9 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 func (s *Service) CheckMorning(ctx context.Context) error {
 	if s.apns == nil {
 		return nil
+	}
+	if paused, err := s.tickPaused(ctx, "morning_check"); paused {
+		return err // D469: nothing claimed, sent or given back; after the resume the check runs again inside its hours
 	}
 	s.retryGivebacks(ctx)
 	now := s.Now()

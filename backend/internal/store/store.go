@@ -43,6 +43,9 @@ type Store struct {
 // ErrNotFound is returned by single-row reads when the row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrAccountBlocked is returned by the workers' reads of one account (Recipient) when it is blocked (D469).
+var ErrAccountBlocked = errors.New("account blocked")
+
 // ErrDeleted is returned by EnsureUser for an account deleted with
 // DeleteUser: its tokens stay valid until they expire but must not bring the
 // account back.
@@ -744,9 +747,11 @@ func (s *Store) SyncAges(ctx context.Context) (map[string]int, error) {
 	return out, err
 }
 
-// ActiveUsers lists users with a device that synced since the given time.
+// ActiveUsers lists users with a device that synced since the given time, blocked accounts left out (D469: the
+// timer pass does not score them; their events wait in scoring_deferred).
 func (s *Store) ActiveUsers(ctx context.Context, since time.Time) ([]uuid.UUID, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT user_id FROM devices WHERE last_sync_at >= $1`, since)
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT d.user_id FROM devices d JOIN users u ON u.id = d.user_id
+		WHERE d.last_sync_at >= $1 AND u.blocked_at IS NULL`, since)
 	if err != nil {
 		return nil, err
 	}

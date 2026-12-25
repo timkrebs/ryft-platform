@@ -153,6 +153,45 @@ func (c *Controls) admitScope(w http.ResponseWriter, r *http.Request, scope stri
 	return true
 }
 
+// Paused is the pause state for a worker of scope (notify's pushes, scoring, the connection ticks): true when
+// scope or all is paused. It reads on every call, at most 3 s, like a request. A nil read pauses nothing (a service
+// built without a database in tests). A failed read returns true with the error: closed for that scope, never open;
+// the caller sends, claims and processes nothing, and a Pub/Sub handler returns the error so the event comes again.
+func Paused(ctx context.Context, read Pauses, scope string) (bool, error) {
+	if read == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, pauseReadTimeout)
+	defer cancel()
+	pauses, err := read(ctx)
+	if err != nil {
+		return true, err
+	}
+	_, _, paused := Covering(pauses, scope)
+	return paused, nil
+}
+
+// The causes of metrics.LaunchSkips, a closed set.
+const (
+	CausePaused  = "paused"
+	CauseBlocked = "blocked"
+	CauseUnknown = "unknown" // the pause state could not be read
+)
+
+// Skipped counts one piece of a worker's work the launch controls held back (metrics.LaunchSkips). work is the
+// service's own closed name of the step; never an account.
+func Skipped(service, work, cause string) {
+	metrics.LaunchSkips.WithLabelValues(service, work, cause).Inc()
+}
+
+// Cause is CausePaused for a read that worked and CauseUnknown for one that failed.
+func Cause(err error) string {
+	if err != nil {
+		return CauseUnknown
+	}
+	return CausePaused
+}
+
 // Covering says whether the pauses cover a route of scope, which scope the 503 names and its Retry-After: the
 // route's own scope when it is paused (with the larger Retry-After when all is paused as well), else all.
 func Covering(pauses []model.AdminMaintenancePause, scope string) (named string, retryAfterSec int, paused bool) {

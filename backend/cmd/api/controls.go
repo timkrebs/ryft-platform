@@ -164,6 +164,18 @@ var apiControls = controls.Table{
 	"/v1/": plain,
 }
 
+// workerPauses is the pause state the api's tick steps read (D469): the launch controls' (newMux's) when it has one,
+// else h.st's; nil (no store, no mux) pauses nothing.
+func (h *handler) workerPauses() controls.Pauses {
+	if h.launch != nil && h.launch.Pauses != nil {
+		return h.launch.Pauses
+	}
+	if h.st != nil {
+		return h.st.MaintenancePauses
+	}
+	return nil
+}
+
 // launchControls are the api's controls for newMux, on the user chains' patterns: h.st's pause state unless the
 // options bring one, and the minimum builds from the options. remoteConfig and postAIConsent read them through
 // h.launch.

@@ -31,7 +31,7 @@ var notifyLogKeys = logcheck.Lines{
 		"reason": logcheck.Enum(ReasonAccepted, ReasonAPNsUnconfigured, ReasonNoAccount, ReasonNoDevice,
 			ReasonNotToday, ReasonMuted, ReasonQuietHours, ReasonOutsideHours, ReasonNoScore, ReasonNoRecovery,
 			ReasonAlreadyClaimed, ReasonPushDisabled, ReasonFlagUnreadable, ReasonNoConsent, ReasonBindingChanged,
-			ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError),
+			ReasonBindingBusy, ReasonAPNsRefused, ReasonAPNsError, ReasonError, ReasonPaused, ReasonPauseUnknown, ReasonBlocked),
 		"day": logcheck.Day,
 		"apns": logcheck.StringList(logcheck.Pattern(regexp.MustCompile(
 			`^(sandbox|production|unknown):(held|error|[1-5][0-9]{2}(:(` + strings.Join(decisionAPNsReasons, "|") + `))?)$`))),
@@ -61,11 +61,15 @@ var notifyLogKeys = logcheck.Lines{
 	// No account and no error text: see accountFree; the error's class or SQLSTATE only (coach.ErrorAttribute).
 	"release claim": {"category": categories, "class": logcheck.Enum("timeout", "canceled", "other"),
 		"sqlstate": logcheck.Pattern(regexp.MustCompile(`^[0-9A-Z]{5}$`))},
+	// D469: the push pause could not be read (nothing claimed or sent); the scope and the error's class only.
+	"maintenance state unknown": {"scope": logcheck.Enum(model.ScopePush), "class": logcheck.Enum("timeout", "canceled", "other"),
+		"sqlstate": logcheck.Pattern(regexp.MustCompile(`^[0-9A-Z]{5}$`))},
 }
 
 // accountFree are the lines that carry no user, request, device or trace. The auth probe's lines are too
 // ("apns refused" only with category auth_probe: see isAccountFree).
-var accountFree = map[string]bool{"release claim": true, "push decision": true, "push token dropped": true, "apns auth": true}
+var accountFree = map[string]bool{"release claim": true, "push decision": true, "push token dropped": true, "apns auth": true,
+	"maintenance state unknown": true}
 
 func isAccountFree(msg string, rec map[string]any) bool {
 	return accountFree[msg] || (msg == "apns refused" && rec["category"] == ProbeCategory)
@@ -212,6 +216,14 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	// The tick's context may carry a request and a user (as an event's does): the probe's lines must not.
 	if err := s.CheckAPNsAuth(logx.WithFields(context.Background(), &logx.Fields{RequestID: uuid.NewString(), UserID: uuid.NewString()})); err != nil {
 		t.Fatal(err)
+	}
+	// 7. a morning whose push pause cannot be read (D469): retried, nothing sent, and the line names no account
+	s, ls, _ = build()
+	s.Pauses = failedPauses
+	ev = morningEvent("2026-10-19")
+	ev.Scored.UserID = ls.recipient.ID
+	if err := handle(s, ls.recipient.ID, ev); err == nil {
+		t.Fatal("an unreadable pause state: the event is retried")
 	}
 
 	forbid := logcheck.Forbidden{
