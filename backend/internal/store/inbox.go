@@ -427,7 +427,7 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 	return a, err
 }
 
-// ErrNotReadOnly: GarminShapes was handed a transaction that could write.
+// ErrNotReadOnly means GarminShapes was handed a transaction that could write.
 var ErrNotReadOnly = errors.New("store: transaction is not read only")
 
 // GarminShapes streams one account's retained items to the operator's in-memory replacement step.
