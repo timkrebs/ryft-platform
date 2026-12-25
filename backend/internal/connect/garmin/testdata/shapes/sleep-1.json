@@ -1,12 +1,14 @@
 {
-  "userId":"synthetic-user", "summaryId":"synthetic-sleep", "changeTimeInSeconds":7,
-  "nightState":"FINAL",
-  "segments":[
-    {"startTimeInSeconds":1700000000,"durationInSeconds":60,"stage":"IN_BED"},
-    {"startTimeInSeconds":1700000060,"durationInSeconds":60,"stage":"ASLEEP"},
-    {"startTimeInSeconds":1700000120,"durationInSeconds":60,"stage":"LIGHT"},
-    {"startTimeInSeconds":1700000180,"durationInSeconds":60,"stage":"DEEP"},
-    {"startTimeInSeconds":1700000240,"durationInSeconds":60,"stage":"REM"},
-    {"startTimeInSeconds":1700000300,"durationInSeconds":60,"stage":"AWAKE"}
-  ]
+  "userId":"user-1", "summaryId":"summary-2", "calendarDate":"2023-11-15",
+  "startTimeInSeconds":1700000000, "startTimeOffsetInSeconds":3600, "durationInSeconds":28800,
+  "validation":"ENHANCED_FINAL",
+  "awakeDurationInSeconds":600, "deepSleepDurationInSeconds":3600, "lightSleepDurationInSeconds":10800,
+  "remSleepInSeconds":3000, "totalNapDurationInSeconds":0, "unmeasurableSleepInSeconds":0,
+  "overallSleepScore":{}, "sleepScores":{}, "timeOffsetSleepRespiration":{}, "timeOffsetSleepSpo2":{},
+  "sleepLevelsMap":{
+    "light":[{"startTimeInSeconds":1700000000,"endTimeInSeconds":1700003600},{"startTimeInSeconds":1700010800,"endTimeInSeconds":1700018000}],
+    "deep":[{"startTimeInSeconds":1700003600,"endTimeInSeconds":1700007200}],
+    "rem":[{"startTimeInSeconds":1700007200,"endTimeInSeconds":1700010200}],
+    "awake":[{"startTimeInSeconds":1700010200,"endTimeInSeconds":1700010800}]
+  }
 }
