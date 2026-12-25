@@ -161,9 +161,53 @@ func NamesConnection(provider, version string) bool {
 	return NamesDirectConnections(version)
 }
 
+// ConnectionPolicyVersions is the naming list for this provider (D455).
+func ConnectionPolicyVersions(provider string) []string {
+	if provider == "garmin" {
+		return GarminConnectionPolicyVersions()
+	}
+	return DirectConnectionPolicyVersions()
+}
+
 // NamesAnyConnection is for checks before a provider is known.
 func NamesAnyConnection(version string) bool {
 	return NamesGarminConnection(version) || NamesDirectConnections(version)
+}
+
+// FlagConnectGarmin is the allow-list for the direct provider (D459).
+const FlagConnectGarmin = "connect.garmin"
+
+// ConnectGate is the one rule for whether an account's direct connection may run now (D257, D459).
+type ConnectGate struct {
+	Policy  string `json:"-"` // PRIVACY_POLICY_VERSION, the policy in force
+	Preview bool   `json:"-"` // CONNECT_GARMIN_PREVIEW=on
+}
+
+// PreviewOn reports whether this provider may use the temporary exception.
+func (g ConnectGate) PreviewOn(provider string) bool {
+	return g.Preview && provider == "garmin" && !NamesConnection(provider, g.Policy)
+}
+
+// Open reports whether some account may be served.
+func (g ConnectGate) Open(provider string) bool {
+	return NamesConnection(provider, g.Policy) || g.PreviewOn(provider)
+}
+
+// Versions returns the health consent versions accepted now for this account, or nil for none.
+// Each provider is named only by its own list (D455): Garmin by 2026-12-23 on, the others by the general list.
+func (g ConnectGate) Versions(provider string, previewAccount bool) []string {
+	if NamesConnection(provider, g.Policy) {
+		return ConnectionPolicyVersions(provider)
+	}
+	if previewAccount && g.PreviewOn(provider) {
+		return []string{g.Policy}
+	}
+	return nil
+}
+
+// PreviewKind mirrors the four permitted connect kinds. connect itself imports model.
+func (ConnectGate) PreviewKind(kind string) bool {
+	return kind == "sleep" || kind == "hrv" || kind == "deregistration" || kind == "permissions"
 }
 
 // For the daily coach brief, add a version in the same PR as its privacy text.

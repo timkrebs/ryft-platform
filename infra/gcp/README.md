@@ -18,9 +18,10 @@ runbook is `docs/OPERATIONS.md` → **GCP**.
 | `nutrition.tf` | optional monthly dry-run `nutrition-etl-job` (writes are explicit executions, D318), its dedicated runtime and scheduler identities, and a pinned database secret reference (D270) |
 | `registry.tf` | Artifact Registry `ryft`: the 5 newest versions of each image kept, every other version deleted after 30 days (tagged or not); scanning off |
 | `run.tf` | who invokes the four services (one authoritative `run.invoker` binding each), and the domain mappings `api.` and `ingest.ryftlab.de` (only with `serve = true`, and gone at `edge = "locked"`) |
-| `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog`, Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
+| `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog` and `sectigo.com` (Framer, D461), Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
 | `edge.tf` | the edge (D242, from `edge = "built"` on): a global external Application Load Balancer on one IPv4 address (no IPv6), a serverless NEG and a backend service per public service, a URL map by host (anything else 301 to the site), an SSL policy (MODERN, TLS 1.2+), Certificate Manager certificates by DNS authorization in one map, HTTPS on 443 and a redirect on 80; one Cloud Armor policy: six WAF rules in preview (`local.edge_waf_preview`), none of them on the direct-connection callback (`/v1/connect/<provider>/callback`) or ingest's hook (only `ingest.` + `POST` + `/connect/<provider>/push`, `local.edge_waf_skip`, D257, review P2-5); the hook's throttle at 1900 (`ingest.` + `/connect/`, 6,000 per 60 s per address, then 429, never banned, `local.edge_hook`); an enforced rate rule per address at 2000, allow by default. Output `edge_ip` |
-| `site.tf`, `site.auto.tfvars` | the site's records on Firebase Hosting (C1, D233): the apex A set and its `hosting-site=` TXT (joins the apex TXT set), and www's A set and TXT or its CNAME, from the values the Firebase wizard shows. Empty adds nothing |
+| `site.tf`, `site.auto.tfvars` | the site's records on Firebase Hosting (C1, D233): the apex A set and its `hosting-site=` TXT (joins the apex TXT set), and www's CNAME to Framer's `sites.framer.app` (D463; Firebase's A set and TXT or CNAME stay valid for a rollback); the CNAMEs of `docs.` (D431) and `legal.` (D462). Empty adds nothing |
+| `loops_dns.tf` | Loops' records for list mail from `mail.ryftlab.de` (D460): three DKIM CNAMEs at Amazon SES, the `_loops-verification.mail` TXT from the sensitive workspace variable `loops_domain_verification`, and MX and SPF for `envelope.mail` (SES `us-east-1`). Nothing at the apex, Microsoft 365's records or `_dmarc` |
 | `logging.tf` | the bucket `ryft-logs` (europe-west1, 14 days) and the sink into it; always the exclusion `connect-callback` (every entry whose absolute `httpRequest.requestUrl` is `http(s)://<host>/v1/connect/<provider>/callback`, with a query or none, anchored: the callback's OAuth state and code, D257, review P2-1); from `edge = "built"` on two more: the load balancer's requests but Cloud Armor's denials and preview matches, and api's and ingest's Cloud Run request log below 5xx (D242) |
 | `monitoring.tf` | Cloud Monitoring, RYFT's only observability (D236): the log-based metrics `ryft_ticks` (by `result`), `ryft_errors` and `ryft_notices` (D244: api's `feedback received`, `admin signed in` and `admin auth rejected` but for reasons `missing` and `expired`, by `kind`), the uptime checks (the site's `/`, `/privacy` and AASA always; api's and ingest's `/health/ready` while they're public; every 5 minutes from 3 locations), the dashboard "RYFT · Overview". All free at RYFT's volume, so ungated. From `edge = "built"` on: `ryft_edge_denials` and `ryft_edge_preview_matches` (by `priority`) and four edge tiles |
 | `alerts.tf` | eight alert policies, one condition each (D441). Uptime, 5xx, missing tick, dead letters, backlog, notify failures and instance limits use email and the Google Cloud app. Notices uses email only (D281). The `alert_app_channel` gate controls the policies, and tick alerts require a running tick. The plan fails if the two channels resolve to the same channel (D237). `eight_conditions_at_most` tests the cap. |
@@ -357,6 +358,63 @@ The arithmetic of each count is in the runbook (steps 4, 9, 11, 14a.9 and the st
     `roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke`. Cost: $0 (a service account, IAM
     bindings and a handful of token mints are free). Then `terraform output -raw smoke_sa_unique_id`
     into `SMOKE_SA_ID` (digits, not a secret).
+11. **Loops on `mail.ryftlab.de`** (D460, after its PR's merge; runbook **Mail for ryftlab.de → Loops**).
+    **Never a full plan here** (a full plan destroys the nutrition job): only the four resources of
+    `loops_dns.tf`, `loops_dkim` with its three instances. 6 to add, 0 to change, 0 to destroy.
+    **Stop if** anything else appears, anything is changed or destroyed, or a name is not below
+    `mail.ryftlab.de.`. `loops_domain_verification` must be set in the workspace first: without it
+    every plan of `ryft-gcp` fails (no default, on purpose).
+
+    ```bash
+    terraform -chdir=infra/gcp plan \
+      -target='google_dns_record_set.loops_dkim' \
+      -target='google_dns_record_set.loops_verification' \
+      -target='google_dns_record_set.loops_envelope_mx' \
+      -target='google_dns_record_set.loops_envelope_spf' \
+      -out=loops-dns.tfplan
+    terraform -chdir=infra/gcp apply loops-dns.tfplan
+    rm infra/gcp/loops-dns.tfplan
+    ```
+12. **CAA allows Sectigo** (D461, after its PR's merge; runbook **Mail for ryftlab.de → CAA for Framer**).
+    **Never a full plan here**: only `google_dns_record_set.caa`. **0 to add, 1 to change, 0 to
+    destroy**: the one `~` adds `0 issue "sectigo.com"` and keeps the three other values. **Stop if**
+    anything else is listed, anything is added or destroyed, or any value other than the Sectigo one
+    changes. If `loops_domain_verification` isn't set in the workspace yet, the plan fails (step 11).
+
+    ```bash
+    terraform -chdir=infra/gcp plan -target='google_dns_record_set.caa' -out=caa.tfplan
+    terraform -chdir=infra/gcp apply caa.tfplan
+    rm infra/gcp/caa.tfplan
+    ```
+13. **The legal host** (D462, after its PR's merge; runbook **Apex site and apple-app-site-association →
+    The legal host**). No workspace variable: `site_legal_cname` is committed in `site.auto.tfvars`.
+    **Never a full plan here**: only `google_dns_record_set.site_legal_cname[0]`. **1 to add, 0 to
+    change, 0 to destroy**. **Stop if** anything else is listed, anything is changed or destroyed, or the
+    record is not `legal.ryftlab.de.` CNAME `ryftlab-site.web.app.`. If `loops_domain_verification` isn't
+    set in the workspace yet, the plan fails (step 11). Then the custom domain in the Firebase console.
+
+    ```bash
+    terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_legal_cname[0]' -out=legal.tfplan
+    terraform -chdir=infra/gcp apply legal.tfplan
+    rm infra/gcp/legal.tfplan
+    ```
+
+    Superseded by D463: the apex stays, the switch (#472) was closed, and a later PR removes this record.
+14. **www on Framer** (D463, after its PR's merge; runbook **Apex site and apple-app-site-association →
+    www on Framer**). **Never a full plan here**: only `google_dns_record_set.site_www_cname[0]`. **0 to
+    add, 1 to change, 0 to destroy**: the one `~` changes `rrdatas` from `ryftlab-site.web.app.` to
+    `sites.framer.app.`. **Stop if** anything else is listed, anything is added or destroyed, or the name
+    is not `www.ryftlab.de.`; a replacement (`-/+`, 1 to add, 0 to change, 1 to destroy) is a stop too.
+    If `loops_domain_verification` isn't set in the workspace yet, the plan fails (step 11). Then remove
+    `www.ryftlab.de` from the Hosting site in the Firebase console and press "Check again" in Framer.
+    Rollback: revert the PR, the same targeted plan and apply (0 / 1 / 0 back to `ryftlab-site.web.app.`),
+    then add the domain in Firebase again as a redirect to `ryftlab.de`.
+
+    ```bash
+    terraform -chdir=infra/gcp plan -target='google_dns_record_set.site_www_cname[0]' -out=www.tfplan
+    terraform -chdir=infra/gcp apply www.tfplan
+    rm infra/gcp/www.tfplan
+    ```
 
 ```bash
 cd infra/gcp
@@ -376,6 +434,10 @@ never in a committed file: it is per device. Not sensitive, an opaque id (D237),
 HCP too. Null (the default, unset) keeps every alert policy out; an empty string is refused (step 11.1).
 `smoke_token_creators` (`["user:<email>", …]`, HCL on, default `[]`) is the same kind: per person, a
 workspace variable only (**The smoke identity**).
+`loops_domain_verification` (D460, `loops_dns.tf`) has no default either, and is Sensitive: the TXT
+value Loops' domain records page shows for `_loops-verification.mail`, without outer quotes (Terraform
+variable, HCL off, Sensitive on). A value a partner issued never stands in the repository. **Until it
+is set, every plan of `ryft-gcp` fails**, targeted or not.
 
 The apply account `hcp-terraform-apply` needs four Monitoring roles for `alerts.tf` and
 `monitoring.tf` beyond the bootstrap's (step 11.2): `roles/monitoring.uptimeCheckConfigEditor`,

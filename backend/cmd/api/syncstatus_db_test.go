@@ -218,7 +218,7 @@ func (s *syncRig) link(u uuid.UUID, provider, status string) string {
 		stored = nil
 	}
 	if _, err := s.pool.Exec(context.Background(), `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
-		VALUES ($1, $2, $3, $4, '{}', $5)`, u, provider, stored, status, s.conn.beta.PrivacyPolicyVersion); err != nil {
+		VALUES ($1, $2, $3, $4, '{}', $5)`, u, provider, stored, status, connPolicy); err != nil {
 		s.t.Fatal(err)
 	}
 	return puid
@@ -237,7 +237,7 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
 	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
-	outs, err := s.st.StoreInbox(ctx, provider, s.conn.beta.PrivacyPolicyVersion, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
+	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, model.ConnectGate{Policy: connPolicy}, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
 		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
@@ -450,7 +450,7 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{Covers: fake.New("").Covers, InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
+	res, err := rg.st.ApplyDirect(ctx, store.DirectRecord{Gate: model.ConnectGate{Policy: connPolicy}, Covers: fake.New("").Covers, InboxID: d.id, Revision: 1, UserID: u, Provider: "fake", Kind: connect.KindSleep,
 		RecordID: d.recordID, MinPolicy: connPolicy, NightState: model.RecordFinal, Loc: time.UTC,
 		Sleep: []model.SleepSegment{{Start: start.Add(30 * time.Minute), End: start.Add(150 * time.Minute), Stage: model.SleepCore}}})
 	if err != nil || res.Outcome != store.DirectApplied || !slices.Equal(res.Days, []string{today}) {
@@ -488,35 +488,29 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 func TestSyncStatusEarliestWaitingDelivery(t *testing.T) {
 	rg := newSyncRig(t)
 	u := rg.user()
-	// Two providers covered by the same general policy.
-	reg, err := connect.NewRegistry(rg.fake, asProvider{rg.other, "other"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rg.conn.reg = reg
-	rg.flag("other", u)
+	rg.flag("garmin", u)
 	fakeID := rg.link(u, "fake", model.ConnectionConnected)
-	otherID := rg.link(u, "other", model.ConnectionConnected)
+	garminID := rg.link(u, "garmin", model.ConnectionConnected)
 
 	rg.deliver("fake", fakeID, 2*time.Minute)
 	first := rg.deliver("fake", fakeID, 5*time.Minute)
-	other := rg.deliver("other", otherID, 4*time.Minute)
+	garmin := rg.deliver("garmin", garminID, 4*time.Minute)
 
 	st := rg.status(u)
-	rg.wantSources(st, "healthkit", "fake", "other")
-	for _, id := range []string{"fake", "other"} {
+	rg.wantSources(st, "healthkit", "fake", "garmin")
+	for _, id := range []string{"fake", "garmin"} {
 		if x := rg.source(st, id); x.Status != model.SyncSourcePending {
 			t.Fatalf("%s: %+v", id, x)
 		}
 	}
 	rg.wantSince(st, &first.received)
 
-	// The earliest one is stored (here: failed); the other provider is next.
+	// The earliest one is stored (here: failed); the next earliest is garmin's.
 	if _, err := rg.pool.Exec(context.Background(), `UPDATE provider_inbox SET state = 'failed', error = 'test_failed' WHERE id = $1`, first.id); err != nil {
 		t.Fatal(err)
 	}
 	st = rg.status(u)
-	rg.wantSince(st, &other.received)
+	rg.wantSince(st, &garmin.received)
 	if x := rg.source(st, "fake"); x.Status != model.SyncSourcePending {
 		t.Fatalf("fake still has a delivery waiting: %+v", x)
 	}
@@ -588,7 +582,7 @@ func TestSyncStatusProviderStatuses(t *testing.T) {
 
 // 6. A row exists but the provider is not listed: its flag is off for the account, or this server does not serve it.
 func TestSyncStatusProviderListing(t *testing.T) {
-	rg := newSyncRig(t, withGarminPolicy)
+	rg := newSyncRig(t)
 	u, other := rg.user(), rg.user()
 	garminID := rg.link(u, "garmin", model.ConnectionConnected)
 	rg.link(u, "suunto", model.ConnectionConnected) // not in the registry: not served
@@ -616,11 +610,13 @@ func TestSyncStatusProviderListing(t *testing.T) {
 	rg.flag("garmin")
 	rg.wantSources(rg.status(u), "healthkit")
 
-	// On for everyone (100 %): both.
+	// D459: even a stale 100% rollout cannot enable either account.
 	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100}); err != nil {
 		t.Fatal(err)
 	}
-	rg.wantSources(rg.status(other), "healthkit", "garmin")
+	rg.wantSources(rg.status(other), "healthkit")
+	rg.wantSources(rg.status(u), "healthkit")
+	rg.flag("garmin", u)
 	// suunto stays absent: the server does not serve it, whatever its flag.
 	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.suunto", Enabled: true, RolloutPct: 100}); err != nil {
 		t.Fatal(err)

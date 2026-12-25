@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import config from '../config/admin.json';
-import { readGermanPaths } from '../scripts/lib/german-paths.mjs';
+import { frontOf, readGermanPaths } from '../scripts/lib/german-paths.mjs';
 import { firebaseJson, germanPublished, germanServed, jsRegExp } from '../scripts/lib/hosting.mjs';
 import { linker, localePath, pairedLocale } from '../src/lib/i18n';
 
@@ -153,6 +153,20 @@ describe('what links to it', () => {
     expect(germanHref('/de/impressum')).toBe('/de/impressum');
     expect(localePath('de', '/support')).toBe('/support');
     expect(pairedLocale('en', '/support')).toBeUndefined();
+  });
+
+  it('always serves the German website notice permalink and links both paths once published', () => {
+    const { status, version } = frontOf('content/legal/de/website-privacy.mdx');
+    const published = status === 'published';
+    const alias = '/website-privacy';
+    const permalink = `${alias}/${version}`;
+    expect(germanServed).toContain(permalink);
+    expect(germanServed.includes(alias)).toBe(published);
+    for (const path of [alias, permalink]) {
+      expect(germanPublished.includes(path), path).toBe(published);
+      expect(pairedLocale('en', path), path).toBe(published ? 'de' : undefined);
+      expect(localePath('de', path), path).toBe(published ? `/de${path}` : path);
+    }
   });
 
   it('agrees with the content of the repository', () => {

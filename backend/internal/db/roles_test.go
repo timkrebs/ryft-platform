@@ -350,6 +350,9 @@ func TestServiceRoleGrants(t *testing.T) {
 		role, table, col, priv string
 		want                   bool
 	}{
+		{"ryft_ingest", "feature_flags", "key", "SELECT", true}, {"ryft_ingest", "feature_flags", "enabled", "SELECT", true},
+		{"ryft_ingest", "feature_flags", "rollout_pct", "SELECT", true}, {"ryft_ingest", "feature_flags", "allow_user_ids", "SELECT", true},
+		{"ryft_ingest", "feature_flags", "updated_at", "SELECT", false}, {"ryft_ingest", "feature_flags", "enabled", "UPDATE", false},
 		{"ryft_ingest", "connections", "user_id", "SELECT", true}, {"ryft_ingest", "connections", "provider", "SELECT", true},
 		{"ryft_ingest", "connections", "provider_user_id", "SELECT", true}, {"ryft_ingest", "connections", "status", "SELECT", true},
 		{"ryft_ingest", "connections", "status_reason", "SELECT", true},
@@ -494,6 +497,10 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	id := "11111111-2222-3333-4444-555555555555"
 
 	ingest := asRole(t, dsn, "ryft_ingest", testsupport.RolePassword("ryft_ingest"))
+	var visible string
+	if err := ingest.QueryRow(ctx, `SELECT string_agg(key, ',') FROM feature_flags`).Scan(&visible); err != nil || visible != "connect.garmin" {
+		t.Fatal("ingest should see only the preview flag through RLS")
+	}
 	if _, err := ingest.Exec(ctx, `INSERT INTO users (id) VALUES ($1)`, id); err != nil {
 		t.Fatalf("ingest insert through RLS: %v", err)
 	}
