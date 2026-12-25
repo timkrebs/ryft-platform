@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "retry_after_sec": {
+      "type": "integer"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "retry_after_sec",
+    "scope",
+    "since"
+  ],
+  "title": "MaintenancePause",
+  "type": "object"
+}

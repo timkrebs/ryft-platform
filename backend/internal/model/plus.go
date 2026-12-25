@@ -33,6 +33,9 @@ type APIError struct {
 	Code      *string `json:"code,omitempty"`
 	Error     string  `json:"error"`
 	RequestID string  `json:"request_id,omitempty"`
+	// Scope and State come with CodeMaintenance only (D469): the paused scope and "paused" or "unknown".
+	Scope *string `json:"scope,omitempty"`
+	State *string `json:"state,omitempty"`
 }
 
 // PlusPeriod is the latest signed version of one transaction.
