@@ -484,6 +484,9 @@ type SaveResult struct {
 	Conflict bool           // the server had a newer set: nothing was written (409)
 	Before   *model.Session // the stored session before the write, nil if new
 	NewSets  int            // completed sets that were not stored before
+	// Unchanged: the session was stored and the save changed nothing in it (a repeat after a lost answer, D469;
+	// X-RYFT-Already-Stored). False whenever that is not certain.
+	Unchanged bool
 }
 
 // SaveSession applies a PUT /v1/sessions/{id} body (validated with
@@ -514,6 +517,7 @@ func (s *Store) SaveSession(ctx context.Context, userID uuid.UUID, body model.Se
 			return nil
 		}
 		res.NewSets = newCompletedSets(stored, merged)
+		res.Unchanged = sessionUnchanged(stored, merged)
 		return writeSession(ctx, tx, userID, merged, stored != nil && stored.Status == model.SessionCompleted)
 	})
 	if err != nil || res.Conflict {
@@ -526,6 +530,37 @@ func (s *Store) SaveSession(ctx context.Context, userID uuid.UUID, body model.Se
 	}
 	res.Session, err = s.Session(ctx, userID, body.ID)
 	return res, err
+}
+
+// sessionUnchanged says whether writing merged over stored changes nothing the app sent: the same status, every
+// field train.SameSession compares, and every shown_target_kg the body sets. import_source is the server's and
+// not written by a save, so it is taken from stored. A new session is never unchanged.
+func sessionUnchanged(stored *model.Session, merged model.Session) bool {
+	if stored == nil || stored.Status != merged.Status {
+		return false
+	}
+	merged.ImportSource = stored.ImportSource
+	if !train.SameSession(*stored, merged) {
+		return false
+	}
+	targets := map[uuid.UUID]*float64{}
+	for _, e := range stored.Exercises {
+		targets[e.ID] = e.ShownTargetKG
+	}
+	for _, e := range merged.Exercises {
+		if e.ShownTargetKG == nil {
+			continue // keeps the stored value
+		}
+		var want *float64
+		if v := *e.ShownTargetKG; v > 0 && v <= 500 {
+			want = &v
+		}
+		had := targets[e.ID]
+		if (had == nil) != (want == nil) || (had != nil && *had != *want) {
+			return false
+		}
+	}
+	return true
 }
 
 func newCompletedSets(stored *model.Session, merged model.Session) int {

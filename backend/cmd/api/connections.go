@@ -19,6 +19,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
@@ -110,6 +111,10 @@ type connectAPI struct {
 
 	// The deadlines of the tick's steps (the constants above; tests shorten them).
 	dbBudget, providerBudget, persist, callBudget time.Duration
+
+	// pauses reads the maintenance pauses (D469): the refresh step claims nothing while connections or all is
+	// paused. nil pauses nothing (tests).
+	pauses controls.Pauses
 }
 
 func newConnectAPI(st connectStore, reg *connect.Registry, cfg config.Connect, key *sealed.Key, beta config.Beta, ob *outbox.Outbox, log *slog.Logger) *connectAPI {
@@ -396,6 +401,7 @@ const (
 	reasonStateUnknown, reasonStateExpired    = "state_unknown", "state_expired"
 	reasonExchange, reasonNoAccount           = "exchange_failed", "no_account"
 	reasonNoConsent, reasonCap, reasonUnknown = "no_consent", "cap", "provider_unknown"
+	reasonBlocked                             = "account_blocked" // D469: the account was blocked after the start
 )
 
 // callbackOut redirects the browser to the app: ryft://connect/<provider>?status=<s>[&ticket=<t>]. No body, no
@@ -469,6 +475,11 @@ func (c *connectAPI) callback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		reason = reasonExchange
 		c.log.ErrorContext(ctx, "connect callback user", "err", err)
+		return
+	case user.Blocked():
+		// A block between the start and the callback (D469, review CR7): no exchange, nothing stored; the app gets
+		// the failure redirect it gets today, and its confirm would answer 403 account_blocked anyway.
+		reason = reasonBlocked
 		return
 	case c.requiresConsent(name) && !gate.Consented(c.beta, user):
 		reason = reasonNoConsent
@@ -900,6 +911,15 @@ func (c *connectAPI) within(budget *time.Duration, step func(context.Context) er
 // (tokens kept); a transient failure backs off. Processing a push never waits for this.
 func (c *connectAPI) refreshStep(ctx context.Context) error {
 	if !slices.ContainsFunc(c.reg.Names(), c.connectGate().Open) {
+		return nil
+	}
+	// D469: nothing is claimed while connections is paused, or while its state cannot be read; the due times stay.
+	// A blocked account's links are not claimed (ClaimRefreshes). The deregistrations and the purge keep running.
+	if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+		controls.Skipped("api", "connect_refresh", controls.Cause(err))
+		if err != nil {
+			return errors.New("connect refresh: the pause state could not be read")
+		}
 		return nil
 	}
 	due, err := c.st.ClaimRefreshes(ctx, refreshBatch, c.connectGate())

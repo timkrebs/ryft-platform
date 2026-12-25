@@ -200,6 +200,36 @@ var (
 		Help: "Requests without a valid app token (X-RYFT-App-Token) under APP_ATTEST warn (served) or on (403 app_attest_required), " +
 			"by reason (missing, invalid, expired, other_account) and service (api, ingest).",
 	}, []string{"reason", "service"})
+	// LaunchRefusals counts the answers of the launch controls (D469): account_blocked, update_required and
+	// maintenance. scope is the 503's scope (a closed set in this build) or "none"; state is paused, unknown or
+	// "none". Never an account, a build or a reason as a label.
+	LaunchRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_launch_refusals_total",
+		Help: "Requests the launch controls refused (D469): code account_blocked or update_required (403), or maintenance (503) " +
+			"with its scope and state (paused, or unknown when the pause state could not be read), by service (api, ingest).",
+	}, []string{"code", "scope", "state", "service"})
+	// LaunchSkips counts the work the launch controls held back in the workers (D469): a pass, a tick step or an
+	// event left alone while its scope is paused (cause paused), the pause state could not be read (unknown), or for
+	// a blocked account (blocked). work is a closed name per service. Never an account or a reason as a label.
+	LaunchSkips = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_launch_skips_total",
+		Help: "Work the launch controls held back in the workers (D469), by service, work (a closed set per service) and " +
+			"cause (paused, unknown = the pause state could not be read, blocked = a blocked account).",
+	}, []string{"service", "work", "cause"})
+	// ScoringDeferred counts scoring's deferred events (D469): deferred (stored in scoring_deferred and acked),
+	// replayed (drained through the handler and deleted), failed (a replay that failed; the row stays), dropped (a
+	// row that does not decode or whose replay is a bad event; deleted) and passed (a deletion's event scored at once,
+	// not deferred, and not announced).
+	ScoringDeferred = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_scoring_deferred_events_total",
+		Help: "Scoring events deferred by a scoring pause or a blocked account (D469), by result: deferred, replayed, failed, dropped, passed.",
+	}, []string{"result"})
+	// ScoringDeferredOldest is the age of the oldest deferred scoring event of an account that is not blocked (0
+	// without one), set by scoring's pass housekeeping (D469). No labels.
+	ScoringDeferredOldest = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ryft_scoring_deferred_oldest_seconds",
+		Help: "Age of the oldest deferred scoring event of an unblocked account (D469); 0 without one.",
+	})
 	Consents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_consents_total",
 		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded).",

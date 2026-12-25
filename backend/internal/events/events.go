@@ -127,7 +127,7 @@ const ReasonUnknown = "unknown"
 // import), session.completed's, and notify's three. The reason label of
 // ryft_events_handled_total is one of them or ReasonUnknown. A new reason in a publisher
 // must be added here, or it is counted as unknown.
-var Reasons = []string{model.ReasonSync, "recompute", "merge", "session", model.ReasonImport,
+var Reasons = []string{model.ReasonSync, "recompute", "merge", "session", "session_deleted", model.ReasonImport,
 	model.ReasonConnect, model.ReasonDisconnect, ReasonInbox,
 	ReasonSessionCompleted, "scored", "session_scored", "refresh"}
 

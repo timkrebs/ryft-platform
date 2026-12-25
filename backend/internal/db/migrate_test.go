@@ -365,7 +365,8 @@ func TestMigrationVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for version, name := range map[int]string{107: "0107_plus_sandbox_testers.sql", 121: "0121_ingest_reads_connect_garmin_flag.sql"} {
+	for version, name := range map[int]string{107: "0107_plus_sandbox_testers.sql", 121: "0121_ingest_reads_connect_garmin_flag.sql",
+		124: "0124_launch_controls.sql"} {
 		if !slices.ContainsFunc(files, func(f migrationFile) bool { return f.name == name && f.version == version }) {
 			t.Errorf("missing migration %s", name)
 		}

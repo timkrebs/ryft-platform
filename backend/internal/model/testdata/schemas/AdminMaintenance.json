@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "paused": {
+      "items": {
+        "$ref": "AdminMaintenancePause"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "paused"
+  ],
+  "title": "AdminMaintenance",
+  "type": "object"
+}

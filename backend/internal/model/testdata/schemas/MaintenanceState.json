@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "paused": {
+      "items": {
+        "$ref": "MaintenancePause"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "paused",
+    "state"
+  ],
+  "title": "MaintenanceState",
+  "type": "object"
+}

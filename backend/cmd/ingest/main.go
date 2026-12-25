@@ -21,6 +21,7 @@ import (
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
@@ -51,6 +52,7 @@ func spec() app.Spec {
 		beta    config.Beta
 		attest  config.AppAttest
 		conn    config.Connect
+		builds  config.AppMinBuild
 	)
 	return app.Spec{
 		Name:       "ingest",
@@ -82,17 +84,19 @@ func spec() app.Spec {
 				return app.ConfigError{Msg: "connect config", Err: err}
 			}
 			log.Info("connect", "providers", conn.Providers)
+			builds = controls.LoadBuilds(log, os.Getenv) // a malformed minimum is an error line, never a refused start (D469)
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, attest, conn)
+			return build(ctx, d, authCfg, beta, attest, conn, builds)
 		},
 	}
 }
 
 // build makes ingest's mux on the opened pool and transport. ctx is Build's: the JWKS
 // refresher runs on it.
-func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, attest config.AppAttest, conn config.Connect) (app.Parts, error) {
+func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, attest config.AppAttest, conn config.Connect,
+	builds config.AppMinBuild) (app.Parts, error) {
 	verifier, err := auth.FromConfig(ctx, authCfg)
 	if err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "auth", Err: err}
@@ -100,7 +104,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	d.Log.Info("auth", "mode", authCfg.Mode)
 	// The sync flushes the outbox before it answers (D219); the tick's sweep sends what a
 	// flush could not (and what fold-workouts wrote).
-	h := &handler{st: store.New(d.Pool), outbox: d.Outbox, log: d.Log, beta: beta, attest: attest}
+	h := &handler{st: store.New(d.Pool), outbox: d.Outbox, log: d.Log, beta: beta, attest: attest, builds: builds}
 	pool := d.Pool
 	// The hook, its inbox and the consumer of its events (D257): the push halves of the served providers only.
 	reg, err := pushRegistry(conn)
@@ -109,6 +113,8 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	}
 	h.connect = newConnectHook(h.st, reg, beta, conn, d.Outbox, d.Log)
 	h.connect.clients = d.Clients
+	// The connections pause holds the inbox's processing (D469).
+	h.connect.pauses = h.st.MaintenancePauses
 	tick, err := d.Tick(ingestTicks( // the metrics push is the tick's final step (app)
 		func(ctx context.Context) error { return db.Ping(ctx, pool, "ingest") }, d.Outbox.Sweep,
 		eventbus.Tick{Name: "connect inbox", Run: h.connect.tick})...)
@@ -189,10 +195,8 @@ func newMux(h *handler, log *slog.Logger, verifier auth.Verifier, tick http.Hand
 		return verifier.Ready(ctx)
 	})
 	mux.Handle(http.MethodPost+" "+eventbus.PathTick, tick)
-	api := http.NewServeMux()
-	api.HandleFunc("POST /v1/sync", h.sync)
-	api.HandleFunc("POST /v1/wearables/healthkit/sync", h.sync)
-	api.HandleFunc("/v1/", httpx.NotFound)
+	api := h.userRoutes()
+	lc := h.launchControls(controls.Lookup(api.Patterns()...))
 	limits := ratelimit.NewUserLimits()
 	load := h.loadUser
 	if load == nil {
@@ -206,10 +210,47 @@ func newMux(h *handler, log *slog.Logger, verifier auth.Verifier, tick http.Hand
 		},
 		OnAuth:     auth.LoadUser(load),
 		SmokeAllow: smokeAllow,
-	}, gate.AppAttest(gate.AppAttestOptions{Config: h.attest, Service: "ingest", Log: log},
-		httpx.Timeout(syncTimeout, httpx.WithRoutes(api)))))
+		// The contract's order (docs/API.md → Launch controls → Which answer wins): the block, the app token, the
+		// minimum build and the sync pause, then the invite and consent gates in the handler (admitted).
+	}, lc.Block(gate.AppAttest(gate.AppAttestOptions{Config: h.attest, Service: "ingest", Log: log},
+		lc.Launch(httpx.Timeout(syncTimeout, httpx.WithRoutes(api.ServeMux)))))))
 	mux.HandleFunc("/", httpx.NotFound)
 	return mux
+}
+
+// userRoutes is ingest's user chain, on a mux that remembers its patterns (TestEveryIngestRouteIsClassified).
+func (h *handler) userRoutes() *controls.Mux {
+	api := controls.NewMux()
+	api.HandleFunc("POST /v1/sync", h.sync)
+	api.HandleFunc("POST /v1/wearables/healthkit/sync", h.sync)
+	api.HandleFunc("/v1/", httpx.NotFound)
+	return api
+}
+
+// ingestControls classifies ingest's user routes (D469): both uploads pause with sync; ingest serves no route of
+// the narrow path. A blocked account's upload is decided from its page (sync: deletions only are applied, SEC3).
+var ingestControls = controls.Table{
+	"POST /v1/sync":                     controls.InBodyBlock(model.ScopeSync),
+	"POST /v1/wearables/healthkit/sync": controls.InBodyBlock(model.ScopeSync),
+	"/v1/":                              controls.Plain,
+}
+
+// launchControls are ingest's controls: h.pauses, else h.st's pause state (none without a store), and h.builds.
+// The sync reads them through h.launch.
+func (h *handler) launchControls(lookup func(*http.Request) string) *controls.Controls {
+	pauses := h.pauses
+	if pauses == nil && h.st != nil {
+		pauses = h.st.MaintenancePauses
+	}
+	h.launch = &controls.Controls{Service: "ingest", Lookup: lookup, Table: ingestControls, Pauses: pauses, Builds: h.builds, Log: h.log}
+	return h.launch
+}
+
+// deletionsOnly says whether a sync page carries deletions and nothing a blocked account may not store: no sample,
+// night or workout (D469, SEC3). The device fields and the cursor ride along: the cursor is what lets the app's
+// deletion stream move on, and neither is health data.
+func deletionsOnly(req model.SyncRequest) bool {
+	return len(req.Deleted) > 0 && len(req.Samples) == 0 && len(req.Sleep) == 0 && len(req.Workouts) == 0
 }
 
 // syncTimeout bounds one upload's database work; it stays inside the server's
@@ -234,6 +275,10 @@ type handler struct {
 	connect *connectHook
 	// loadUser finds or creates the caller's row; nil is st.EnsureUser (tests load a fixed user).
 	loadUser func(context.Context, auth.Principal) (model.User, error)
+	// pauses reads the maintenance pauses; nil is st's. builds are APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD (D469).
+	pauses controls.Pauses
+	builds config.AppMinBuild
+	launch *controls.Controls // set by launchControls (newMux)
 	// namesFitness reports whether the policy covers the new sample types; nil is model.NamesProfileBody.
 	namesFitness func(string) bool
 	// now is the clock of the upload window (screen); nil is time.Now (tests pin it to fixed dates).
@@ -261,8 +306,9 @@ func (h *handler) admitted(w http.ResponseWriter, r *http.Request, user model.Us
 }
 
 func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
-	// Before reading the body: a refused upload costs no 32 MiB parse.
-	if user, _ := auth.UserFrom(r.Context()); !h.admitted(w, r, user) {
+	// Before reading the body: a refused upload costs no 32 MiB parse. A blocked account's page is read first: its
+	// answer (account_blocked, or the gates for a page of deletions only) comes from the page (D469, SEC3).
+	if user, _ := auth.UserFrom(r.Context()); !user.Blocked() && !h.admitted(w, r, user) {
 		return
 	}
 	var req model.SyncRequest
@@ -283,6 +329,17 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	user, _ := auth.UserFrom(ctx)
+	if user.Blocked() {
+		// A block never stops a deletion (D469, SEC3); anything else is refused before anything is stored. A page
+		// of deletions only then meets the invite and consent gates like any upload.
+		if !deletionsOnly(req) {
+			h.launch.RefuseBlocked(w, r)
+			return
+		}
+		if !h.admitted(w, r, user) {
+			return
+		}
+	}
 	userID := user.ID
 	// The Fitness gate first (Codex #286): a sample the account may not sync is dropped unread, so neither
 	// screen's counts nor the log below say anything about it.
@@ -425,9 +482,20 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	countIngested(&req)
 	countOutcomes(ignored, applied.Deleted)
 	h.log.InfoContext(ctx, "sync", "device", req.DeviceID, "samples", ns, "sleep", nsl, "workouts", nw, "days", len(days))
+	if alreadyStored(ns, nsl, nw, applied, ignored) {
+		w.Header().Set(model.HeaderAlreadyStored, "true")
+	}
 	httpx.WriteJSON(w, http.StatusOK, model.SyncResponse{Samples: ns, Sleep: nsl, Workouts: nw, Days: days, Deleted: applied.Deleted,
 		Accepted: model.SyncCounts{Samples: ns, Sleep: nsl, Workouts: nw}, Ignored: ignored,
 		Scoring: model.SyncScoring{QueuedDays: days, ExpectedWithinSec: h.expectedSec(ctx)}})
+}
+
+// alreadyStored says whether a sync page stored nothing new and is a repeat (D469; X-RYFT-Already-Stored): nothing
+// accepted, deleted or folded, and at least one record a duplicate of a stored one.
+func alreadyStored(samples, sleep, workouts int, applied store.Applied, ig model.SyncIgnored) bool {
+	d := applied.Deleted
+	return samples+sleep+workouts == 0 && d.Samples+d.Sleep+d.Workouts == 0 && applied.Folded == 0 &&
+		ig.Samples.Duplicate+ig.Sleep.Duplicate+ig.Workouts.Duplicate > 0
 }
 
 // The window a record must fall in (SyncResponse → ignored.outside_window): a

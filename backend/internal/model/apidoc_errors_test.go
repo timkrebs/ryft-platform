@@ -381,6 +381,9 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
+// launchCodes are the launch controls' codes (D469) with their statuses, reserved like CodePlusRequired.
+var launchCodes = map[string]int{CodeAccountBlocked: 403, CodeUpdateRequired: 403, CodeMaintenance: 503}
+
 var oneStatus = regexp.MustCompile("^`([1-5][0-9][0-9])`$")
 
 // TestAPIDocErrorCodesMatchCode: the `code` table of API.md → Errors lists exactly the Code*
@@ -426,6 +429,11 @@ func TestAPIDocErrorCodesMatchCode(t *testing.T) {
 	// the status each code is answered with
 	// Reserved by D362 for the first Plus-gated features. B2 serves no such route.
 	code := map[string]int{CodePlusRequired: 403}
+	// Reserved by D469 (the launch controls): the contract commit lists the three codes before the handlers send
+	// them; the code commits of the same PR send them with these statuses, which this map then only repeats.
+	for c, st := range launchCodes {
+		code[c] = st
+	}
 	for _, u := range scanServed(t, consts).uses {
 		if prev, ok := code[u.code]; ok && prev != u.status {
 			t.Errorf("%s: %q is answered with %d here and %d elsewhere; a code has one status", u.where, u.code, u.status, prev)
@@ -531,6 +539,9 @@ func TestAPIDocErrorStatuses(t *testing.T) {
 		}
 	}
 	want := map[string]bool{"403 " + CodePlusRequired: true}
+	for c, st := range launchCodes {
+		want[fmt.Sprintf("%d %s", st, c)] = true
+	}
 	for _, u := range sv.uses {
 		want[fmt.Sprintf("%d %s", u.status, u.code)] = true
 	}

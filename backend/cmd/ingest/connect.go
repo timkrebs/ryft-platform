@@ -20,6 +20,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
@@ -76,6 +77,9 @@ type connectHook struct {
 	insert      func(ctx context.Context, tx pgx.Tx, m events.Message) error // the outbox insert in the caller's transaction
 	flush       func(ctx context.Context)                                    // the outbox's inline flush
 	now         func() time.Time
+	// pauses reads the maintenance pauses (D469): while connections or all is paused the hook still stores every
+	// push, but the consumer and the tick's republish leave the rows pending. nil pauses nothing (tests).
+	pauses controls.Pauses
 }
 
 // minPolicy is CONNECT_MIN_POLICY_VERSION (config.Connect.MinPolicyVersion); empty is the policy in force.
@@ -329,6 +333,15 @@ var afterDirectParse func()
 // transient error (the database) returns it, the row stays pending, and Pub/Sub delivers again. It is idempotent
 // (D100): a row no longer pending is acked untouched.
 func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) error {
+	// D469: while connections is paused the row stays pending, untouched (no attempt counted), and the event is acked;
+	// the tick's republish brings it back after the resume. A failed read of the pause is a retry: nothing processed.
+	if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+		controls.Skipped("ingest", "connect_inbox", controls.Cause(err))
+		if err != nil {
+			return c.retry(ctx, ev.Provider, ev.Kind, err)
+		}
+		return nil
+	}
 	row, err := c.st.InboxRow(ctx, ev.InboxID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.State != "pending") {
 		return nil
@@ -337,6 +350,12 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		return c.retry(ctx, ev.Provider, ev.Kind, err)
 	}
 	if ev.Revision != row.Revision || ev.UserID != row.UserID || ev.Provider != row.Provider || ev.Kind != row.Kind {
+		return nil
+	}
+	if row.Blocked && row.Kind != connect.KindDeregistration {
+		// D469: a blocked account's rows are held pending, untouched, until the unblock (then the tick's republish).
+		// A deregistration still runs: a block never holds the end of a link.
+		controls.Skipped("ingest", "connect_inbox", controls.CauseBlocked)
 		return nil
 	}
 	minPolicy := c.minPolicy
@@ -637,15 +656,26 @@ func (c *connectHook) tick(ctx context.Context) error {
 			}
 			return c.insert(ctx, tx, m)
 		}
-		if n, err := c.st.RepublishInbox(ctx, republishBatch, emit); err != nil {
-			errs = append(errs, fmt.Errorf("republish: %w", err))
-		} else if n > 0 {
-			c.log.InfoContext(ctx, "connect inbox republished", "rows", n)
-		}
-		if n, err := c.st.ExpireInbox(ctx, inboxBatch); err != nil {
-			errs = append(errs, fmt.Errorf("expire: %w", err))
-		} else if n > 0 {
-			c.log.InfoContext(ctx, "connect inbox expired", "rows", n)
+		// D469: no republish and no expiry while connections is paused (or its state cannot be read): the rows wait
+		// pending, none is lost to the pause. The purge (no pending row) and the gauges keep running. A blocked
+		// account's rows are held by the store's queries themselves.
+		if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+			controls.Skipped("ingest", "connect_republish", controls.Cause(err))
+			controls.Skipped("ingest", "connect_expire", controls.Cause(err))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("republish and expire: the pause state could not be read: %w", err))
+			}
+		} else {
+			if n, err := c.st.RepublishInbox(ctx, republishBatch, emit); err != nil {
+				errs = append(errs, fmt.Errorf("republish: %w", err))
+			} else if n > 0 {
+				c.log.InfoContext(ctx, "connect inbox republished", "rows", n)
+			}
+			if n, err := c.st.ExpireInbox(ctx, inboxBatch); err != nil {
+				errs = append(errs, fmt.Errorf("expire: %w", err))
+			} else if n > 0 {
+				c.log.InfoContext(ctx, "connect inbox expired", "rows", n)
+			}
 		}
 		purged, err := c.st.PurgeInbox(ctx, inboxBatch)
 		for state, n := range purged {

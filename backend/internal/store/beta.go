@@ -244,6 +244,8 @@ func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 		`DELETE FROM coach_decision_pending WHERE user_id=$1`,
 		`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
 		`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
+		// D469: a withdrawn account's scoring events kept by a pause or a block are not scored after it.
+		`DELETE FROM scoring_deferred WHERE user_id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, query, userID); err != nil {
 			return statusStoreError{err}

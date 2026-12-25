@@ -28,6 +28,7 @@ var erasedWithoutForeignKey = map[string]string{
 var keptOnPurpose = map[string]string{
 	"public.admin_audit.target_user":            "D88: append-only audit keeps the pseudonymous target ID.",
 	"public.admin_audit.actor_user":             "D88 and 0032: append-only audit keeps the pseudonymous operator ID.",
+	"public.maintenance_pauses.paused_by_user":  "D469: a pause keeps the pseudonymous operator ID that set it, as admin_audit.actor_user.",
 	"public.admin_accounts.user_id":             "0032: the operator allow-list survives and the admin gate rejects tombstoned IDs.",
 	"public.connection_deregistrations.user_id": "D257: sealed tokens wait for provider deregistration for up to 30 days.",
 }
