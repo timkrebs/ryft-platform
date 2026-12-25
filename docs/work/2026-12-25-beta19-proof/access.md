@@ -28,7 +28,7 @@ Owner decision 25 Dec: functions the 2026-12-17 policy closes stay in the app, c
 | 1.1 Expired, malformed, foreign-signed, anonymous token → 401 | Authentication (API.md:319–333), Errors 401 (:272) | `internal/auth/auth.go:148` `Middleware`, wraps all of `/v1/` (`cmd/api/main.go:405`) | none, always on | yes | `test` `TestSupabaseRejectsBadTokens` (12 cases: expired, wrong iss/aud, anon/service role, no exp, foreign key, HS256 and `none` algs → 401 with reason); `TestMiddlewareRejectsMissingOrMalformedBearer`; `TestSupabaseUnavailableWithoutKeys` (JWKS down → 503, not 401) | no test goes through `newMux` to `/v1/config` or `/v1/me`; the wiring is one line (main.go:405) | — |
 | 1.2 New account, first request | Conventions → Users (API.md:81) | `cmd/api/main.go:442` `ensureUser` → `internal/store/store.go:131` `EnsureUser` (insert on conflict :167, tombstone check :148) | none; with `BETA_GATE=off` a new account gets everything a consent opens | yes, any Sign in with Apple account | `test-ci` `TestRemoteConfig` (config for two fresh users), `TestConsentAndInviteAPI` (new user: no consent, no beta access, grant, withdraw), `TestEnsureUserConsentAndRevisionOneSnapshot` | no HTTP test that a fresh id's `GET /v1/me` is 200 with `consent: null` | platform (P1) |
 | 1.3 Existing account: `GET /v1/me`, `GET /v1/config` | `GET /v1/me` (:1776), `GET /v1/config` (:2771) | `cmd/api/main.go:527` `me`; `cmd/api/config.go:21` `remoteConfig` | both in `gateOpen` (`cmd/api/beta.go:27`) and exempt from App Attest | yes | `test` `TestBetaGate` (both served without beta access under `on`); `test-ci` `TestRemoteConfig` (every seeded flag and its default, flag count pinned), `TestRemoteConfigAnalytics` | — | — |
-| 1.4 Deleted account's token → 401 `deleted` | Authentication (:325), `DELETE /v1/me` (:2138) | `cmd/api/main.go:457`; `cmd/ingest/main.go:158` | — | — | `test` `TestEnsureUserSmokeBinding` (only the smoke account's `ErrDeleted`), `TestMiddlewareStatusFollowsTheError`; `test-ci` `TestDeleteUserErasesEverythingAndStaysDeleted` (`EnsureUser` → `ErrDeleted`) | no test that an ordinary account's `ErrDeleted` becomes 401 `deleted` in api and ingest | platform (new test, see Tests) |
+| 1.4 Deleted account's token → 401 `deleted` | Authentication (:325), `DELETE /v1/me` (:2138) | `cmd/api/main.go:457`; `cmd/ingest/main.go:158` | — | — | `test` new `TestEnsureUserDeletedAccountIs401` in `cmd/api` (an ordinary deleted account → 401 reason `deleted`; through `newMux`, `GET /v1/me` and `/v1/days` are 401 with the challenge and count as `deleted`) and `cmd/ingest` (`POST /v1/sync` → 401); `test-ci` `TestDeleteUserErasesEverythingAndStaysDeleted` (`EnsureUser` → `ErrDeleted`) | — | — |
 | 1.5 Blocked account | none: API.md has no blocked state | none. `DELETE /v1/admin/users/{id}/access` (`cmd/api/adminauth.go:463`) clears `beta_access`, which does nothing while `BETA_GATE=off` (`cmd/api/beta.go:43`) | — | n/a | `code` | **no way to block one account** short of deleting it; a Supabase ban stops refreshes only, the access token lives until `exp` | owner (decide), then platform |
 | 1.6 Invite (beta access) | Errors `invite_required` (:113); `POST /v1/me/invite` (:3241) | `cmd/api/beta.go:42` `betaGate`; `internal/gate` | `BETA_GATE=off`: no route checks the invite | everyone; the invite is irrelevant | `test` `TestBetaGate` (on: 403 `invite_required` outside the open list; off: all pass; warn: served with `X-RYFT-Gate`) | the invite is no access control for 19 Jan, by config | owner (confirm gate off is meant) |
 | 1.7 Account state, reinstall, app version, maintenance | Conventions → Device, App token, App build (:90–92) | App Attest per install (`/v1/app-attest/*`); push binding per install (`internal/store/push.go:72`) | `APP_ATTEST=warn`: a request without a valid token is served and logged | yes | `test` `TestAppAttestWarnAndOn`, `TestAppAttestExempt` (internal/gate); `code` for the rest | only two account states (live, deleted). **No minimum app version** (the build header is read nowhere but the warn line). **No maintenance switch**; only per-function flags and the `consent.grants` pause (D432) | owner (decide on forced update and maintenance), iOS |
@@ -50,7 +50,7 @@ Owner decision 25 Dec: functions the 2026-12-17 policy closes stay in the app, c
 | 1.23 Withdrawal and closed functions (import, meal photo, export) | Train import, Meal recognition (:3185) | `cmd/api/train_import.go:167`; `cmd/api/meal_photo_dispatch.go`; `cmd/api/nutrition_export.go:15` | closed by D440 | no | `test` `TestUnnamedImportPolicyRefusesBeforeBodyOrFlags`, `TestImportConsentBlocks`; `test-ci` `TestTrainImportResumesAfterWithdrawal`, `TestRecognitionDoesNotStoreAfterWithdrawal`, `TestOwnerMealExportAfterWithdrawalAndFlagDisable` (export stays open after withdrawal and flag off) | no async export job exists; an image already sent to a provider cannot be recalled | lawyer (text) |
 | 1.24 Account switch: push token | `POST /v1/devices/{id}/push` (:2933–2957) | `cmd/api/push.go:24`; `internal/store/push.go:72` (advisory locks; older token `iat` refused :101–109; other bindings removed :111) | ordering by token `iat` (D327) | yes | `test-ci` `TestDelayedPushRegistrationAnswers204AndKeepsTheNewerAccount` (A's delayed POST → 204, install stays B's), `TestPushTokensMoveWithTheInstall`, `TestHoldPushBindingIsTheLoadedRow` (notify cannot send on a binding that moved to B), `TestConcurrentPushRegistrations` | a request without `iat` always moves the binding (apikey mode only) | — |
 | 1.25 Account switch: retried upload | `POST /v1/sync` | `cmd/ingest/main.go:263`; unique `(user_id, hk_id)` (migration 0030), `(user_id, id)` (0007) | no batch key; records dedupe per user | yes | `test-ci` `TestTheSameIDForTwoUsersIsFine` (B uploads A's id → B's row; A's delete leaves it), `TestDeletionByKindRemovesOnlyThisUsersRow` | the server writes into the token's account; whether the app resends A's queue with B's token is the app's | iOS (clear queue and anchors on sign-out) |
-| 1.26 Account switch: other client ids (sessions, plans, recognition) | Train, Meal recognition | `internal/store/train.go:625–658` `(user_id, id)`; plans `ErrTaken` (train.go:1470); recognition unique `(user_id, client_request_id)` | writeConsent | yes | `test-ci` `TestRecognitionReplay` (another user's key → not found), `TestTrainImportPlanIDsPerAccount`; new `TestSessionIDOfAnotherAccount` (see Tests) | — | — |
+| 1.26 Account switch: other client ids (sessions, plans, recognition) | Train, Meal recognition | `internal/store/train.go:625–658` `(user_id, id)`; plans `ErrTaken` (train.go:1470); recognition unique `(user_id, client_request_id)` | writeConsent | yes | `test-ci` `TestRecognitionReplay` (another user's key → not found), `TestTrainImportPlanIDsPerAccount`, `TestSaveSessionMergeConflictReplace` ("ids are per user", `internal/store/train_test.go:114–117`: B's PUT of A's session id makes B's own session, A's stays) | — | — |
 | 1.27 `DELETE /v1/me` | `DELETE /v1/me` (:2117–2146) | `cmd/api/account.go:188` → `eraseAccount` :206 → `internal/store/store.go:209` (tombstone, Apple token to tombstone :247, connection tokens queued :255, tables :264–341); route skips user lookup, App Attest, beta gate (main.go:392) | none, always open | yes | `test-ci` `TestDeleteUserErasesEverythingAndStaysDeleted` (no rows left, other user untouched, second delete no-op), `TestDeleteUserCoversEveryUserKeyedColumn`, `TestDeleteUserLeavesNoUserKeyedRow`, `TestEnsureUserWaitsForADeletionInProgress`, `TestDeleteMeConnectionsDeregistered` | — | — |
 | 1.28 Apple sign-off and its pending retry | `POST /v1/me/apple-authorization` (:2148–2172), `DELETE /v1/me` (:2135) | `cmd/api/account.go:243` (501 without Apple and the admin client; identity :262–284; exchange :285; save :308); revoke `account.go:99`, reconciler :136 (15 min); `internal/store/store.go:347–381` | needs `APPLE_*` and the Supabase service key | yes if loaded in prod | `test-ci` `TestAppleTokenIsStoredEncryptedAndRevokedOnDelete` (forged identity → 422, no exchange; stored sealed; Apple down at delete → `apple_token_revoked:false`, the reconciler revokes later), `TestAppleTokenMovesToTheTombstoneUntilRevoked` (a repeated `DeleteUser` keeps the pending token) | an authorization that crosses a deletion: **Defect A4** | platform; owner (Apple settings live: `prod: owner`) |
 
@@ -207,7 +207,20 @@ under `lockApply`; PUT takes `lockApply`, DELETE does not. Races: PUT on the old
 | 13b Profile | `GET`/`PATCH /v1/me` (:1776, :2035), status (:3253) | `cmd/api/main.go:310, 616`; `cmd/api/profile.go:18, 58`; status `cmd/api/status.go:79` | profile body named by 2026-12-17; setting a status stays behind `today.recommendation` → 404 | profile **open**; status set **closed** | `test` `TestProfilePatchValidation`, `TestStatusDates`; `test-ci` `TestCoreBetaKeepsProfileStatusAndAge`, `TestProfileBodyPatch` | preferred name and general height (app request) absent | owner |
 | 13c Push categories | `PATCH /v1/me/notifications` (:2918), Push (:2959) | `cmd/api/push.go:78`; `internal/model/push.go:29–37` | four always; `COACH_GUARDRAIL` only with `today.recommendation` | four **open**; guardrail **closed** | `test-ci` `TestGuardrailCategoryServedByFlag` | `SYNC_STALE` after withdrawal (A1) | platform |
 
-PROOF COUNT
+### Rows by proof class
+
+Each row counted once, by the proof that carries its case (`test-ci` holds once this PR's CI `test` job is green).
+
+| Section | `test` | `test-ci` | `code` | `docs` | none | Rows |
+|---|---|---|---|---|---|---|
+| 1 Access, consent, isolation | 15 | 10 | 2 | 0 | 1 (1.14 crash reports: no server part) | 28 |
+| 2 Sync | 5 | 6 | 1 | 0 | 0 | 12 |
+| 5 Training | 8 | 4 | 0 | 0 | 0 | 12 |
+| 7–13 State lines | 8 | 4 | 3 | 0 | 0 | 15 |
+| **Total** | **36** | **24** | **6** | **0** | **1** | **67** |
+
+The `code` rows: 1.5 (no block exists), 1.20 (defect A1), 2.4 (defect A3), 10b, 11, 13a (absent). `prod: owner`
+appears as a cell, never as a row's only proof: the live flag rows (7a, 9, C14), Apple settings (1.28).
 
 ## Contradictions between API.md and the code
 
@@ -300,8 +313,47 @@ across midnight (5.7).
 
 ## Tests
 
-TESTS
+New in this PR, all in existing test files (no product code). Written by test-engineer; Codex is not installed in
+this environment, so the "Codex writes" rule could not apply. Each reads green on today's code; none pins a defect.
+
+| Test | Postgres | Proves (row) | Local | Review class |
+|---|---|---|---|---|
+| `cmd/ingest/main_test.go` `TestTouchedDaysOfSamplesAndSleep` | no | a night HRV sample queues its day and the next, heart rate only its own day, a sleep segment its end day (2.5) | `test` PASS | 5 offline queue |
+| `cmd/api/smoke_test.go` `TestEnsureUserDeletedAccountIs401` | no | an ordinary deleted account → 401 `deleted`, through `newMux` (1.4) | `test` PASS | 3 account switch, 6 failure paths |
+| `cmd/ingest/smoke_test.go` `TestEnsureUserDeletedAccountIs401` | no | the same for `POST /v1/sync` (1.4) | `test` PASS | 3, 6 |
+| `cmd/ingest/sync_deletions_test.go` `TestSyncReplayOfACommittedPage` | yes | a committed page sent again byte for byte: 200, accepted 0, one duplicate per kind, the deletion `unknown_id`, rows identical (2.2, 2.6) | `test-ci` | 4 once only, 5 offline queue |
+| `cmd/api/train_scoring_test.go` `TestCompleteTwiceIsOneSession` | yes | complete twice with one `ended_at`: same load and `workout_id`, one row, the enrolment advanced once (5.6) | `test-ci` | 4, 5 |
+| `internal/scoring/engine_train_test.go` `TestEngineStrainUnchangedByTheMatch` | yes | after the HealthKit match the day's strain and muscular TRIMP are unchanged, one workout carries the session, no `ryft-session` row is left (5.8) | `test-ci` | 4 once only |
+| `internal/store/train_test.go` `TestSessionReadsBackInOrder` | yes | exercises at positions 1, 0 and sets at 2, 0, 1 read back in order (5.2) | `test-ci` | 2 stale state |
+
+Dropped: `TestSessionIDOfAnotherAccount`, because ids are per account by design and an existing test pins it (1.26).
+
+Review classes: 1 consent and withdrawal: not tested here, because A1 would need a red test (the brief forbids
+committing one); the existing D435/D464 tests cover the rest (1.15–1.23). 2 stale state: tested (order on read).
+3 account switch: tested (deleted token). 4 once only: tested (replay, complete twice, one strain contribution).
+5 offline queue: tested (touched days, replay). 6 failure paths: tested (401 on a deleted account). 7 flags: not
+applicable (no flag or config changes; 1.8/1.9 cite the existing tests). 8 secrets and logs: not applicable (no log
+line or value added; test values are synthetic). 9 numbers: not applicable (no migration, decision, model or policy
+number). 10 what the user reads: not applicable (no copy).
+
+Open P0 cases without a new test, in risk order: A1 (needs the fix first), A3 (the same), concurrent completes (5.6,
+no deterministic harness), an end-to-end sync → outbox → `ComputeDays` test (2.12), one withdrawal clearing every
+table at once (1.18), a new account's first `GET /v1/me` over HTTP (1.2), a truncated train body (5.9).
 
 ## Needs the owner
 
-OWNER
+1. Decide whether 19 January needs a way to block one account (1.5), a minimum app version and a maintenance switch
+   (1.7). Today there are none.
+2. Confirm `BETA_GATE=off` for the beta: the invite is then no access control (1.6).
+3. Confirm the live flag rows: `connect.garmin` lists only the preview account, `plus.enabled` off, `age.enabled` on
+   (7a, 9, C14). Read-only check in the Supabase SQL editor:
+   `SELECT key, enabled, rollout_pct, cardinality(allow_user_ids) FROM feature_flags WHERE key IN ('connect.garmin','plus.enabled','age.enabled','train.import','recovery.checkin') ORDER BY key;`
+   (columns from `migrations/0014_feature_flags.sql`; it prints counts, no user ids).
+4. Confirm that `APPLE_*` and the Supabase service key are loaded on the api service, so the Apple sign-off is live
+   (1.28): `POST /v1/me/apple-authorization` answers 501 without them.
+5. Accept or reject: briefings and N2R catch up with late values within one 15-minute pass, untracked (2.12); no range
+   screen for scored sample types before the model unfreezes (2.10).
+6. Define "companion" (13a): nothing on the server names it.
+
+Questions for the lawyer: body data rides on the health grant with no separate choice (1.11); crash reports in the
+app (1.14); an image already sent to a provider before a withdrawal (1.23, closed today).

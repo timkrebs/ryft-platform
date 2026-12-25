@@ -3,13 +3,19 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/timkrebs/ryft/internal/auth"
+	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -109,5 +115,38 @@ func TestEnsureUserSmokeBinding(t *testing.T) {
 	app := &smokeStore{}
 	if u, err := ensureUser(app)(ctx, auth.Principal{UserID: id}); err != nil || u.ID != id || len(app.boundFor) != 0 {
 		t.Fatalf("an app user is not asked about the binding: %+v %v %v", u, err, app.boundFor)
+	}
+}
+
+// An ordinary (not smoke) account that was deleted cannot upload: POST /v1/sync is a 401 counted as deleted,
+// before the handler; the binding is never asked. Contract: docs/API.md, Authentication (deleted account: 401).
+func TestEnsureUserDeletedAccountIs401(t *testing.T) {
+	id := uuid.New()
+	st := &smokeStore{ensure: store.ErrDeleted}
+	_, err := ensureUser(st)(context.Background(), auth.Principal{UserID: id, Provider: "supabase"})
+	var ae *auth.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || ae.Reason != "deleted" || !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("want a 401 deleted wrapping store.ErrDeleted, got %v", err)
+	}
+	if st.ensured != 1 || len(st.boundFor) != 0 {
+		t.Fatalf("an app user reads the row once and never the smoke binding: %d loads, %d reads", st.ensured, len(st.boundFor))
+	}
+
+	// Through ingest's chain, with the API key verifier (an app principal, not the smoke one).
+	key := strings.Repeat("k", 32) // low entropy on purpose: gitleaks scans the history
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &handler{log: log, attest: config.AppAttest{Mode: config.ModeOff}, loadUser: ensureUser(&smokeStore{ensure: store.ErrDeleted})}
+	mux := newMux(h, log, auth.NewAPIKey(key, uuid.New()), http.NotFoundHandler())
+	before := testutil.ToFloat64(metrics.AuthFailures.WithLabelValues("deleted"))
+	req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(`{"device_id":"`+uuid.NewString()+`","samples":[]}`))
+	req.Header.Set("Authorization", "Bearer "+key+":"+id.String())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"error":"unauthorized"`) ||
+		rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("want 401 unauthorized with a challenge, got %d %s", rec.Code, rec.Body.String())
+	}
+	if got := testutil.ToFloat64(metrics.AuthFailures.WithLabelValues("deleted")) - before; got != 1 {
+		t.Fatalf("auth_failures{reason=deleted} moved by %v, want 1", got)
 	}
 }

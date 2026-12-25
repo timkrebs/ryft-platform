@@ -276,6 +276,60 @@ func TestDeletionResentIsUnknownID(t *testing.T) {
 	wantCounts(t, "re-sent: unknown_id", again.unknownIDs(), delCounts{1, 1, 1})
 }
 
+// A committed page sent again byte for byte (the answer was lost) is a 200 that changes nothing: accepted all 0, each
+// record a duplicate under its kind, the deletion unknown_id, the stored rows identical. Contract: docs/API.md,
+// POST /v1/sync (a re-sent page is safe; Deletions).
+func TestSyncReplayOfACommittedPage(t *testing.T) {
+	e := newDelEnv(t)
+	at := base()
+	old, s, sl, w := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	e.ok(part{samples: []map[string]any{recSample("heart_rate", at.Add(-time.Hour), 58, "W", ptr(old))}})
+	body := part{
+		samples:  []map[string]any{recSample("heart_rate", at, 61, "W", ptr(s))},
+		sleep:    []map[string]any{recSleep(at.Add(-8*time.Hour), at.Add(-7*time.Hour), "core", "W", ptr(sl))},
+		workouts: []map[string]any{recWorkout(w, at.Add(2*time.Hour), "W")},
+		deleted:  []map[string]any{del("sample", old)},
+	}.body()
+	snapshot := func() string {
+		t.Helper()
+		var out string
+		if err := e.pool.QueryRow(context.Background(), `SELECT
+			(SELECT coalesce(string_agg(concat_ws('|', type, start_at, end_at, value, source, hk_id), ';' ORDER BY start_at, type), '')
+			   FROM samples WHERE user_id = $1) || ' # ' ||
+			(SELECT coalesce(string_agg(concat_ws('|', start_at, end_at, stage, source, hk_id), ';' ORDER BY start_at), '')
+			   FROM sleep_segments WHERE user_id = $1) || ' # ' ||
+			(SELECT coalesce(string_agg(concat_ws('|', id, activity, start_at, end_at, source, duplicate_of, session_id), ';' ORDER BY start_at), '')
+			   FROM workouts WHERE user_id = $1)`, e.user.ID).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	rec, first := send(e.srv, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first send: %d %s", rec.Code, rec.Body)
+	}
+	wantCounts(t, "first: accepted", first.Accepted, delCounts{1, 1, 1})
+	wantCounts(t, "first: deleted", first.Deleted, delCounts{Samples: 1})
+	committed := snapshot()
+
+	rec, again := send(e.srv, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay: %d %s", rec.Code, rec.Body)
+	}
+	wantCounts(t, "replay: accepted", again.Accepted, delCounts{})
+	wantCounts(t, "replay: duplicate", delCounts{again.Ignored.Samples.Duplicate, again.Ignored.Sleep.Duplicate,
+		again.Ignored.Workouts.Duplicate}, delCounts{1, 1, 1})
+	wantCounts(t, "replay: deleted", again.Deleted, delCounts{})
+	wantCounts(t, "replay: unknown_id", again.unknownIDs(), delCounts{Samples: 1})
+	if got := snapshot(); got != committed {
+		t.Errorf("the replay changed stored rows:\nbefore %s\nafter  %s", committed, got)
+	}
+	if e.hasSample(e.user, old) != 0 || e.hasSample(e.user, s) != 1 || e.hasSleep(e.user, sl) != 1 || e.hasWorkout(e.user, w) != 1 {
+		t.Error("one row per uploaded id, the deleted one gone")
+	}
+}
+
 // An unknown kind is skipped and not counted; a nil UUID under a known kind is
 // unknown_id; a response always carries deleted and unknown_id, a request without
 // deleted behaves as before; a string that is no UUID is a 400.

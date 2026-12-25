@@ -168,6 +168,65 @@ func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
 	}
 }
 
+// Completing a session twice with the same ended_at (the offline queue replays it) is one session: both 200 with the
+// same load and workout_id, one row, and the enrolment advanced once. A 1-day plan keeps the same day current after
+// an advance, so a second advance would show as a second week. Contract: docs/API.md, POST /v1/sessions/{id}/complete
+// ("repeating it recomputes and returns the same").
+func TestCompleteTwiceIsOneSession(t *testing.T) {
+	b := newBench(t, defaultBeta())
+	user, token := b.user("UTC", true)
+	start := 100.0
+	p := model.Plan{ID: uuid.New(), Name: "Once", Goal: "strength", DaysPerWeek: 1, Days: []model.PlanDay{{ID: uuid.New(), Name: "A",
+		Exercises: []model.PlanExercise{{ID: uuid.New(), ExerciseID: squatID, Sets: 2, RepsMin: 5, RepsMax: 5,
+			TargetKind: model.TargetKG, TargetValue: &start, RestSec: 180}}}}}
+	b.want(b.call(token, http.MethodPut, "/v1/plans/"+p.ID.String(), p), http.StatusCreated, nil)
+	b.want(b.call(token, http.MethodPost, "/v1/plans/"+p.ID.String()+"/enroll", nil), http.StatusCreated, nil)
+	enrolment := func() (week, idx int) {
+		t.Helper()
+		if err := b.pool.QueryRow(context.Background(), `SELECT current_week, current_day_index FROM plan_enrollments
+			WHERE user_id = $1 AND status = 'active'`, user).Scan(&week, &idx); err != nil {
+			t.Fatal(err)
+		}
+		return week, idx
+	}
+	week0, idx0 := enrolment()
+
+	at := daysAgo(3)
+	id := uuid.New()
+	var sets []any
+	for k := 0; k < 2; k++ {
+		done := at.Add(time.Duration(5+3*k) * time.Minute)
+		sets = append(sets, map[string]any{"id": uuid.NewString(), "set_index": k, "reps": 5, "weight_kg": 100,
+			"completed_at": done, "updated_at": done})
+	}
+	b.want(b.call(token, http.MethodPut, "/v1/sessions/"+id.String(), map[string]any{"id": id, "title": "A", "started_at": at,
+		"status": "in_progress", "plan_day_id": p.Days[0].ID, "exercises": []any{map[string]any{"id": uuid.NewString(),
+			"exercise_id": squatID, "plan_exercise_id": p.Days[0].Exercises[0].ID, "position": 0, "notes": "", "sets": sets}}}),
+		http.StatusCreated, nil)
+
+	ended := at.Add(time.Hour)
+	var first, again model.Session
+	b.want(b.call(token, http.MethodPost, "/v1/sessions/"+id.String()+"/complete", map[string]any{"ended_at": ended}), http.StatusOK, &first)
+	b.want(b.call(token, http.MethodPost, "/v1/sessions/"+id.String()+"/complete", map[string]any{"ended_at": ended}), http.StatusOK, &again)
+
+	if first.MuscularTRIMP == nil || *first.MuscularTRIMP <= 0 || first.Strain == nil || first.VolumeKG == nil || first.WorkoutID == nil {
+		t.Fatalf("the first completion carries its load and workout: %+v", first)
+	}
+	if again.MuscularTRIMP == nil || *again.MuscularTRIMP != *first.MuscularTRIMP || again.Strain == nil || *again.Strain != *first.Strain ||
+		again.VolumeKG == nil || *again.VolumeKG != *first.VolumeKG || again.WorkoutID == nil || *again.WorkoutID != *first.WorkoutID {
+		t.Fatalf("the repeat returns the same load and workout: first %+v, again %+v", first, again)
+	}
+	if again.Status != model.SessionCompleted || again.EndedAt == nil || !again.EndedAt.Equal(ended) {
+		t.Fatalf("the repeat keeps the session completed at ended_at: %s %v", again.Status, again.EndedAt)
+	}
+	if n := b.count(`SELECT count(*) FROM sessions WHERE user_id = $1`, user); n != 1 {
+		t.Fatalf("%d session rows, want 1", n)
+	}
+	if week, idx := enrolment(); week != week0+1 || idx != idx0 {
+		t.Fatalf("enrolment at week %d day %d, want week %d day %d (advanced once from week %d)", week, idx, week0+1, idx0, week0)
+	}
+}
+
 func kgOrNull(v *float64) string {
 	if v == nil {
 		return "null"

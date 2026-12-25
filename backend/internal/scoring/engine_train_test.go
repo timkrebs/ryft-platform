@@ -157,6 +157,79 @@ func TestEngineScoresStrengthSessions(t *testing.T) {
 	}
 }
 
+// When a matching HealthKit strength workout syncs after a session was scored, the load moves to it but the day's
+// strain and muscular TRIMP stay as they were: the inputs differ only by the workout row (no heart rate). One
+// workout carries the session, the created one is gone. Contract: docs/API.md, POST /v1/sessions/{id}/complete
+// (the load moves, workout_id changes).
+func TestEngineStrainUnchangedByTheMatch(t *testing.T) {
+	admin := os.Getenv("RYFT_TEST_POSTGRES_URL")
+	if admin == "" {
+		t.Skip("set RYFT_TEST_POSTGRES_URL to a throwaway Postgres server to run engine tests")
+	}
+	st, pool, engine := engineDB(t, admin)
+	ctx := context.Background()
+	user := uuid.New() // engineStore's account, built here so the test has the pool
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: ptrTo("UTC")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	lib := library(t)
+	day := "2026-10-18"
+	s := newBuilder().add(lib["back-squat"], 5, 5, kg(112)).add(lib["bench-press"], 5, 5, kg(80)).s
+	s.Status = model.SessionInProgress
+	end := start.Add(60 * time.Minute)
+	s.EndedAt = &end
+	if _, err := st.SaveSession(ctx, user, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteSession(ctx, user, s.ID, store.Completion{EndedAt: end}); err != nil {
+		t.Fatal(err)
+	}
+	scored := func() (strain, muscular float64) {
+		t.Helper()
+		if err := engine.ComputeDay(ctx, user, day); err != nil {
+			t.Fatal(err)
+		}
+		scores, err := st.DailyScores(ctx, user, day, day)
+		if err != nil || len(scores) != 1 || scores[0].Strain == nil {
+			t.Fatalf("scores: %+v %v", scores, err)
+		}
+		load, err := st.DayLoadOf(ctx, user, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ds := DayStrainFrom(load); ds == nil || ds.HRMin != 0 || load.MuscularTRIMP == nil || *load.MuscularTRIMP <= 0 {
+			t.Fatalf("a session-only day: %+v %+v", ds, load)
+		}
+		return *scores[0].Strain, *load.MuscularTRIMP
+	}
+	strain0, muscular0 := scored()
+
+	hk := model.Workout{ID: uuid.New(), Activity: "strength", Start: start.Add(-5 * time.Minute), End: end.Add(2 * time.Minute), Source: "Apple Watch"}
+	if _, err := st.UpsertWorkouts(ctx, user, []model.Workout{hk}); err != nil {
+		t.Fatal(err)
+	}
+	strain1, muscular1 := scored()
+	if strain1 != strain0 || muscular1 != muscular0 {
+		t.Fatalf("the match moved the day: strain %v -> %v, muscular TRIMP %v -> %v", strain0, strain1, muscular0, muscular1)
+	}
+	var carrying, carryingHK, created int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE session_id = $2), count(*) FILTER (WHERE session_id = $2 AND id = $3),
+		count(*) FILTER (WHERE source = $4) FROM workouts WHERE user_id = $1`, user, s.ID, hk.ID, model.SessionSource).
+		Scan(&carrying, &carryingHK, &created); err != nil {
+		t.Fatal(err)
+	}
+	if carrying != 1 || carryingHK != 1 || created != 0 {
+		t.Fatalf("workouts carrying the session %d (the HealthKit one %d), want 1 and 1; %s workouts left %d, want 0",
+			carrying, carryingHK, model.SessionSource, created)
+	}
+}
+
 // D135 and D138 through the day pass: a session is scored against the best
 // e1RM of the 90 days before it, so a peak 200 days earlier (an imported one,
 // say) leaves it alone, and its own sets count even when stamped after
