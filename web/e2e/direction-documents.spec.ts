@@ -4,11 +4,12 @@ import { frontOf } from '../scripts/lib/german-paths.mjs';
 
 const germanSupport = frontOf('content/legal/de/support.mdx');
 const PAGES = [
-  ...['privacy', 'terms', 'impressum', 'support', 'licenses'].map((doc) => ({
+  ...['privacy', 'terms', 'impressum', 'support', 'website-privacy', 'licenses'].map((doc) => ({
     path: `/preview/${doc}`,
     locale: 'en' as const,
   })),
   { path: '/preview/de/privacy/2026-12-17', locale: 'de' as const },
+  { path: '/preview/de/website-privacy/2026-12-23', locale: 'de' as const },
   { path: `/preview/de/support/${germanSupport.version}`, locale: 'de' as const },
 ];
 const VIEWPORTS = [

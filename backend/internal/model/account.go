@@ -133,6 +133,41 @@ func NamesDirectConnections(version string) bool {
 	return false
 }
 
+// FlagConnectGarmin is the allow-list for the direct provider (D459).
+const FlagConnectGarmin = "connect.garmin"
+
+// ConnectGate is the one rule for whether an account's direct connection may run now (D257, D459).
+type ConnectGate struct {
+	Policy  string `json:"-"` // PRIVACY_POLICY_VERSION, the policy in force
+	Preview bool   `json:"-"` // CONNECT_GARMIN_PREVIEW=on
+}
+
+// PreviewOn reports whether this provider may use the temporary exception.
+func (g ConnectGate) PreviewOn(provider string) bool {
+	return g.Preview && provider == "garmin" && !NamesDirectConnections(g.Policy)
+}
+
+// Open reports whether some account may be served.
+func (g ConnectGate) Open(provider string) bool {
+	return NamesDirectConnections(g.Policy) || g.PreviewOn(provider)
+}
+
+// Versions returns the health consent versions accepted now for this account, or nil for none.
+func (g ConnectGate) Versions(provider string, previewAccount bool) []string {
+	if NamesDirectConnections(g.Policy) {
+		return DirectConnectionPolicyVersions()
+	}
+	if previewAccount && g.PreviewOn(provider) {
+		return []string{g.Policy}
+	}
+	return nil
+}
+
+// PreviewKind mirrors the four permitted connect kinds. connect itself imports model.
+func (ConnectGate) PreviewKind(kind string) bool {
+	return kind == "sleep" || kind == "hrv" || kind == "deregistration" || kind == "permissions"
+}
+
 // For the daily coach brief, add a version in the same PR as its privacy text.
 const coachBriefPolicyVersions = "2026-10-20 2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
 

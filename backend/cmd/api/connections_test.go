@@ -916,7 +916,7 @@ func TestRefreshAfterADisconnectQueuesTheNewTokens(t *testing.T) {
 		}
 	}})
 	rg.conn.reg = reg
-	due, err := rg.st.ClaimRefreshes(ctx, 10)
+	due, err := rg.st.ClaimRefreshes(ctx, 10, rg.conn.connectGate())
 	if err != nil || len(due) != 1 || due[0].ProviderUserID != *conn.ProviderUserID {
 		t.Fatalf("%+v %v", due, err)
 	}
@@ -1347,7 +1347,7 @@ func TestRefreshedGrantIsSavedAfterTheStepDeadline(t *testing.T) {
 	defer cancel()
 	reg, _ := connect.NewRegistry(&cancelsAfterRefresh{Provider: rg.fake, cancel: cancel})
 	rg.conn.reg = reg
-	due, err := rg.st.ClaimRefreshes(ctx, 10)
+	due, err := rg.st.ClaimRefreshes(ctx, 10, rg.conn.connectGate())
 	if err != nil || len(due) != 1 {
 		t.Fatalf("%+v %v", due, err)
 	}
@@ -1408,7 +1408,7 @@ func TestRefreshCallOutlivesTheStepDeadline(t *testing.T) {
 	rg.pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at = now() - interval '1 minute'`)
 	reg, _ := connect.NewRegistry(&slowRotation{Provider: rg.fake, wait: 300 * time.Millisecond})
 	rg.conn.reg = reg
-	due, _ := rg.st.ClaimRefreshes(ctx, 10)
+	due, _ := rg.st.ClaimRefreshes(ctx, 10, rg.conn.connectGate())
 	step, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	rg.conn.refreshOne(step, due[0])
@@ -1487,7 +1487,7 @@ func TestRefreshAfterAReplaceDoesNotOverwriteTheNewGrant(t *testing.T) {
 	u := rg.account()
 	first := rg.connectAccount(u, "fake")
 	rg.pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at = now() - interval '1 minute'`)
-	due, err := rg.st.ClaimRefreshes(ctx, 10)
+	due, err := rg.st.ClaimRefreshes(ctx, 10, rg.conn.connectGate())
 	if err != nil || len(due) != 1 || due[0].ProviderUserID != *first.ProviderUserID {
 		t.Fatalf("%+v %v", due, err)
 	}
@@ -1651,4 +1651,166 @@ func TestDeleteMeRespectsDeregistrationBackoff(t *testing.T) {
 		rowsOf(t, rg.pool, `SELECT count(*) FROM connection_deregistrations WHERE user_id=$1 AND attempts=1 AND next_attempt_at>now()`, user) != 1 {
 		t.Fatal("account deletion bypassed backoff or reported a queued grant as ended")
 	}
+}
+
+type previewStore struct {
+	connectStore
+	owner   uuid.UUID
+	err     error
+	pending *store.Pending
+	queued  bool
+}
+
+func (s *previewStore) ConnectPreviewAccount(_ context.Context, user uuid.UUID) (bool, error) {
+	return user == s.owner, s.err
+}
+func (s *previewStore) Flags(context.Context) ([]model.FeatureFlag, error) {
+	return []model.FeatureFlag{{Key: model.FlagConnectGarmin, Enabled: true, AllowUserIDs: []uuid.UUID{s.owner}}}, nil
+}
+func (*previewStore) Connections(context.Context, uuid.UUID) ([]store.ConnectionRow, error) {
+	return nil, nil
+}
+func (*previewStore) Accepting(context.Context, uuid.UUID, string, int) (bool, error) {
+	return true, nil
+}
+func (*previewStore) StartConnect(context.Context, uuid.UUID, string, int, store.NewState) error {
+	return nil
+}
+func (s *previewStore) DropPending(context.Context, uuid.UUID, string, string) ([]int64, error) {
+	s.pending = nil
+	s.queued = true
+	return nil, nil
+}
+func (s *previewStore) QueueDeregistration(context.Context, uuid.UUID, string, string, string, []byte, []byte) (int64, error) {
+	s.queued = true
+	return 0, nil
+}
+
+func TestGarminPreviewAPI(t *testing.T) {
+	const policy = "2026-12-17"
+	st := &previewStore{owner: uuid.New()}
+	other := uuid.New()
+	rg := &connRig{t: t, logs: &lockedBuffer{}}
+	log := logx.NewWriter(rg.logs, "api", slog.LevelDebug)
+	reg, err := connect.NewRegistry(asProvider{fake.New("x"), "garmin"}, fake.New("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := sealed.ParseKey(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta := config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: policy}
+	cfg := config.Connect{GarminPreview: true, Caps: map[string]int{"garmin": 1}, CallbackBase: "https://example.invalid"}
+	c := newConnectAPI(st, reg, cfg, key, beta, nil, log)
+	grant := policy
+	h := &handler{conn: c, log: log, beta: beta}
+	mux := newMux(h, muxOptions{log: log, verifier: tokenVerifier{}, ready: func(context.Context) error { return nil }, tick: http.NotFoundHandler(), gate: beta.Gate, attest: config.AppAttest{Mode: config.ModeOff}, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1),
+		loadUser: func(_ context.Context, p auth.Principal) (model.User, error) {
+			return model.User{ID: p.UserID, Consent: &model.Consent{PolicyVersion: grant}}, nil
+		}})
+	rg.srv = httpx.Instrument(log, nil, mux)
+	const path = "/v1/me/connections"
+	for _, u := range []uuid.UUID{st.owner, other} {
+		l := decode[model.ConnectionsResponse](t, rg.do(u, "GET", path, nil), 200)
+		w := rg.do(u, "POST", path+"/garmin/start", nil)
+		if u == st.owner {
+			if len(l.Available) != 1 || l.Available[0].Provider != "garmin" || !l.Available[0].Accepting || w.Code != 200 {
+				t.Fatal("owner could not connect")
+			}
+		} else if len(l.Available) != 0 || w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+			t.Fatal("preview exposed to another account")
+		}
+	}
+	grant = "2026-12-08"
+	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != 403 {
+		t.Fatal("old consent passed start")
+	}
+	if w := rg.do(st.owner, "POST", path+"/garmin/confirm", model.ConnectConfirmPost{Ticket: "placeholder"}); w.Code != 403 {
+		t.Fatal("old consent passed confirm")
+	}
+	grant = policy
+	st.err = errors.New("flag read failed")
+	if w := rg.do(st.owner, "GET", path, nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("list on flag failure returned %d, want 500", w.Code)
+	}
+	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != http.StatusInternalServerError {
+		t.Errorf("start on flag failure returned %d, want 500", w.Code)
+	}
+	t.Run("confirm preserves pending grant on flag failure", func(t *testing.T) {
+		ticket := connect.NewTicket()
+		pending := &store.Pending{UserID: st.owner, Provider: "garmin", ConfirmHash: connect.Hash(ticket)}
+		st.pending = pending
+		w := rg.do(st.owner, "POST", path+"/garmin/confirm", model.ConnectConfirmPost{Ticket: ticket})
+		if w.Code != http.StatusInternalServerError || st.pending != pending || st.queued {
+			t.Fatalf("confirm returned %d, pending preserved=%t, deregistration queued=%t", w.Code, st.pending == pending, st.queued)
+		}
+	})
+	st.err = nil
+	c.cfg.GarminPreview = false
+	if w := rg.do(st.owner, "POST", path+"/garmin/start", nil); w.Code != 404 {
+		t.Fatal("off switch ignored")
+	}
+	rg.assertNoConnectIDs(st.owner.String(), other.String())
+}
+
+func (rg *connRig) assertNoConnectIDs(ids ...string) {
+	rg.t.Helper()
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "connect") || rg.logs.String() == "" {
+		rg.t.Fatal("no telemetry captured")
+	}
+	// The connection's own lines and the metrics. Every line of an authenticated request carries the request's
+	// user_id attribute (the access line and the context handler, as on every route); the preview adds no id of
+	// its own, so that one attribute is taken out before the check.
+	var lines []string
+	for line := range strings.SplitSeq(rg.logs.String(), "\n") {
+		if strings.Contains(line, `"msg":"connect`) || strings.Contains(line, `"message":"connect`) {
+			for _, id := range ids {
+				line = strings.ReplaceAll(line, `"user_id":"`+id+`"`, "")
+			}
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		rg.t.Fatal("no connect line captured")
+	}
+	connectLines := strings.Join(lines, "\n")
+	for _, id := range ids {
+		if strings.Contains(connectLines, id) || strings.Contains(w.Body.String(), id) {
+			rg.t.Fatal("identifier in connection telemetry")
+		}
+	}
+}
+
+func TestGarminPreviewFlowAndRefresh(t *testing.T) {
+	const policy = "2026-12-17"
+	rg := newConnRig(t, func(b *config.Beta, _ *config.AppAttest) { b.PrivacyPolicyVersion = policy })
+	rg.conn.cfg.GarminPreview = true
+	rg.conn.cfg.Caps["garmin"] = 1
+	u, other := rg.account(true), rg.account(true)
+	for _, id := range []uuid.UUID{u, other} {
+		if err := rg.st.GrantConsent(t.Context(), id, policy, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rg.flag("garmin", u)
+	_, redirect := rg.begin(u, "garmin")
+	confirm := model.ConnectConfirmPost{Ticket: redirect.Query().Get("ticket")}
+	const path = "/v1/me/connections/garmin/confirm"
+	if w := rg.do(other, http.MethodPost, path, confirm); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+		t.Fatal("account switch exposed the pending connection")
+	}
+	if w := rg.do(u, http.MethodPost, path, confirm); w.Code != 200 {
+		t.Fatal("owner could not confirm the original grant")
+	}
+	id := rg.other.Calls()[0].ProviderUserID
+	if _, err := rg.pool.Exec(t.Context(), "UPDATE connection_tokens SET refresh_due_at=now()"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rg.conn.refreshStep(t.Context()); err != nil || !rg.other.Called("refresh", id) {
+		t.Fatal("preview did not refresh")
+	}
+	rg.assertNoConnectIDs(u.String(), other.String(), id)
 }

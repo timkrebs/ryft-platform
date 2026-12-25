@@ -73,6 +73,7 @@ KEYS = {
     # the rules between keys and files (garmin only with its secret pin, its client id and a cap above 0).
     "CONNECT_PROVIDERS": (False, r"[a-z][a-z0-9]*(?:,[a-z][a-z0-9]*)*",
                           "empty, or a comma list of provider ids (garmin), each once, no spaces"),
+    "CONNECT_GARMIN_PREVIEW": (True, r"on|off", "on or off"),
     "CONNECT_GARMIN_PUSH_TYPES": (False, r"[a-z]+(?:,[a-z]+)*", "empty, or comma-separated delivery routes"),
     "CONNECT_GARMIN_USER_CAP": (True, r"0|[1-9][0-9]{0,6}", "0 or a whole number of accounts, no leading zero"),
     # The consent cutoff (D259), ingest only: the line required, its value empty (the policy in force) or a
@@ -118,7 +119,7 @@ CONNECT_ON_CLOUD_RUN = ("garmin",)
 # The template placeholders, the only names ever substituted.
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
-        "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
+        "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
         "CONNECT_MIN_POLICY_VERSION",
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
         "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TEST_EVENT", "SENTRY_TRACES_SAMPLE_RATE",

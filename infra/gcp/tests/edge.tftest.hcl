@@ -59,6 +59,7 @@ variables {
   github_repository_id       = "100000001"
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
+  loops_domain_verification  = "loops-example-only"
   serve                      = true
   public_invokers            = true
 }
@@ -702,7 +703,7 @@ run "live_points_the_hosts_at_the_edge" {
   # Cloud DNS holds no CNAME next to an A: none of the root's CNAME sets is at either name.
   assert {
     condition = length([
-      for r in concat(values(google_dns_record_set.mail_cname), google_dns_record_set.site_www_cname, google_dns_record_set.site_docs_cname) : r.name
+      for r in concat(values(google_dns_record_set.mail_cname), google_dns_record_set.site_www_cname, google_dns_record_set.site_docs_cname, google_dns_record_set.site_legal_cname) : r.name
       if contains(["api.ryftlab.de.", "ingest.ryftlab.de."], r.name)
     ]) == 0
     error_message = "edge live: no CNAME at api. or ingest."

@@ -196,3 +196,13 @@ func TestRemoteConfigFitnessTypes(t *testing.T) {
 	}
 	check("revoked consent", false)
 }
+
+func TestAdminRefusesGarminRollout(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "/v1/admin/flags/connect.garmin", strings.NewReader(`{"enabled":true,"rollout_pct":1}`))
+	r.SetPathValue("key", "connect.garmin")
+	w := httptest.NewRecorder()
+	admin{}.putFlag(w, r)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "rollout_pct") {
+		t.Fatal("admin allowed a percentage rollout")
+	}
+}

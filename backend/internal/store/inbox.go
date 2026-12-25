@@ -60,12 +60,12 @@ const (
 )
 
 // StoreInbox is the hook's write. It resolves the items' provider users to accounts with a live link, drops the
-// health deliveries without a current naming grant at or above minPolicy (D259, D433), and in one transaction
+// health deliveries without a current eligible grant at or above minPolicy (D259, D433), and in one transaction
 // inserts or updates one inbox row per item, with the inbox.received event of each new or changed row written by
 // emit in that transaction. Link notices require the live link but no grant. The outcomes line up with items.
 // The conflict update is guarded by user_id (S1), by the payload's digest (an identical re-push is a no-op) and by
 // the version (a lower one is stale, except an undated permission notice).
-func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, items []HookItem,
+func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, gate model.ConnectGate, items []HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) ([]HookOutcome, error) {
 	out := make([]HookOutcome, len(items))
 	if len(items) == 0 {
@@ -124,7 +124,8 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			if rows, err = tx.Query(ctx, `SELECT t.u, c.id FROM unnest($1::uuid[]) AS t(u)
 				JOIN LATERAL (SELECT id, policy_version FROM consents
 				  WHERE user_id = t.u AND kind='health_processing' AND revoked_at IS NULL
-				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2 AND c.policy_version = ANY($3::text[])`, users, minPolicy, model.DirectConnectionPolicyVersions()); err != nil {
+				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2 AND `+connectConsentSQL("c.policy_version", "$5::text", "t.u", "$3", "$4"),
+				users, minPolicy, gate.Versions(provider, false), gate.Versions(provider, true), provider); err != nil {
 				return err
 			}
 			var grant int64
@@ -148,7 +149,7 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			case !ok:
 				out[i] = HookUnknownUser
 				continue
-			case !granted && !notice:
+			case !granted && !notice, gate.PreviewOn(provider) && !gate.PreviewKind(it.Kind):
 				out[i] = HookNoConsent
 				continue
 			case provider == "garmin" && !notice && (it.Covers == nil || !it.Covers(it.Kind, shared[it.ProviderUserID])):

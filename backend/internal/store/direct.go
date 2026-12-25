@@ -87,7 +87,8 @@ type DirectRecord struct {
 	Kind      string
 	RecordID  string                                       // the provider's record id (the inbox row's)
 	Covers    func(kind string, permissions []string) bool // provider rule for this record and its batch
-	MinPolicy string                                       // consent must still meet this cutoff when the write lock is held
+	Gate      model.ConnectGate
+	MinPolicy string // consent must still meet this cutoff when the write lock is held
 	Sleep     []model.SleepSegment
 	Samples   []model.Sample
 	// NightState is the provider's validation state of a night: model.RecordProvisional or RecordFinal.
@@ -127,7 +128,7 @@ func (s *Store) HoldDirect(ctx context.Context, r DirectRecord) (DirectOutcome, 
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Covers)
+		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Gate, r.Covers)
 		if err != nil || o != "" {
 			out = o
 			return err
@@ -154,7 +155,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Covers)
+		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Gate, r.Covers)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -171,7 +172,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 			if x.UserID != r.UserID || x.Provider != r.Provider || x.InboxID == r.InboxID {
 				continue // not this account's: the caller's bug, never stored
 			}
-			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy, r.Covers); err != nil {
+			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy, r.Gate, r.Covers); err != nil {
 				return err
 			} else if o != "" {
 				if o == DirectNotShared {
@@ -318,33 +319,40 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 // replaced by another provider account is told by the confirm's swap deleting the account's inbox rows, and by the
 // hook's owner lookup holding the link's row (StoreInbox).
 //
-// Consent (D320): the current grant (currentConsentSQL's order) must name direct connections and meet minPolicy, and the revision must still
+// Consent (D320): the current grant (currentConsentSQL's order) must pass the gate and meet minPolicy, and the revision must still
 // stand under the grant the hook admitted it under. StoreInbox records that grant's consents.id on every revision
-// it admits (provider_inbox.consent_id). That grant must also be unrevoked, name direct connections and meet
+// it admits (provider_inbox.consent_id). That grant must also be unrevoked, pass the gate and meet
 // minPolicy, including after a rollback to a naming policy (D433). The wall-clock received_at is
 // not compared with granted_at: a regrant after a clock step is dated ahead of wall time, and the hook had
 // admitted the revision under it. A withdrawal revokes every active grant, so a regrant never revives a revision
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
 // A row without a grant id (stored before migration 0074 or by an ingest revision rolled back since) keeps the
 // time check on an eligible grant that predates arrival. Verified deregistrations only erase the bound link.
-func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, covers func(string, []string) bool) (DirectOutcome, error) {
+func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, gate model.ConnectGate, covers func(string, []string) bool) (DirectOutcome, error) {
 	var state string
 	var rev int
 	var consented bool
+	eligible := connectConsentSQL("policy_version", "p.provider", "p.user_id", "$5", "$8")
+	// Keep erasure available after withdrawal. Preview permissions must still pass the account gate (D459).
+	bypassConsent := connect.LinkNotice(provider, kind) && (kind != connect.KindPermissions || !gate.PreviewOn(provider))
+	preview := gate.Versions(provider, true)
+	if !gate.PreviewKind(kind) {
+		preview = nil
+	}
 	err := tx.QueryRow(ctx, `SELECT p.state, p.revision,
-		($7::boolean OR (COALESCE((SELECT policy_version >= $4 AND policy_version = ANY($5::text[]) FROM consents
+		($7::boolean OR (COALESCE((SELECT policy_version >= $4 AND `+eligible+` FROM consents
 			WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
 			ORDER BY granted_at DESC, id DESC LIMIT 1), false)
 		AND CASE WHEN p.consent_id IS NOT NULL
 			THEN EXISTS (SELECT 1 FROM consents
 				WHERE id=p.consent_id AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-				AND policy_version >= $4 AND policy_version = ANY($5::text[]))
+				AND policy_version >= $4 AND `+eligible+`)
 			ELSE EXISTS (SELECT 1 FROM consents
 				WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-				AND policy_version >= $4 AND policy_version = ANY($5::text[]) AND granted_at <= p.received_at)
+				AND policy_version >= $4 AND `+eligible+` AND granted_at <= p.received_at)
 			END))
 		FROM provider_inbox p
-		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, model.DirectConnectionPolicyVersions(), kind, connect.LinkNotice(provider, kind)).Scan(&state, &rev, &consented)
+		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, gate.Versions(provider, false), kind, bypassConsent, preview).Scan(&state, &rev, &consented)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
 		return DirectNotPending, nil
 	}
@@ -390,14 +398,14 @@ func markInbox(ctx context.Context, tx pgx.Tx, id int64, state, code string) err
 // lock the link becomes revoked / provider_revoked (provider user id and permissions cleared, S6), the direct data
 // and the direct source go, the days are queued and Emit runs. Delete the notice with the rest of the
 // inbox so its provider account key is free for a new owner. The tokens stay for api's purge.
-func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string,
+func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate,
 	emit func(tx pgx.Tx, days []string) error) (DirectResult, error) {
 	var out DirectResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy, nil)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy, gate, nil)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -434,13 +442,13 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 // gone: a connected link becomes needs_reauth / permissions; with nothing missing a link that a permission change
 // suspended becomes connected again. A needs_reauth for another reason (a failed refresh) is left alone. The list
 // and status commit together. A change of provider account deletes the old inbox rows under the same lock.
-func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, permissions []string, missing bool, covers func(string, []string) bool) (DirectOutcome, error) {
+func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, permissions []string, missing bool, covers func(string, []string) bool) (DirectOutcome, error) {
 	var out DirectOutcome
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy, nil)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy, gate, nil)
 		if err != nil || o != "" {
 			out = o
 			return err
