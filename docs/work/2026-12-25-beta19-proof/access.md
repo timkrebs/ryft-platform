@@ -12,8 +12,10 @@ are in production's database: `prod: owner`.
 - `test`: ran green in this session on this Mac (`go test -run … -v`, leaf results read, a parent PASS whose subtests
   all skip counts as a skip).
 - `test-ci`: a Postgres-backed test. It skips here (no `RYFT_TEST_POSTGRES_URL`: a scratch server and the compose lock
-  both needed approval in this headless session). CI's `test` job runs it against Postgres and fails on a skip
-  (`ci.yml` "a skip fails the step"); it counts as green once this PR's CI is green.
+  both needed approval in this headless session). CI's `test` job runs the whole suite with `RYFT_TEST_POSTGRES_URL`
+  set (`.github/workflows/ci.yml:223`), where these tests skip only without that variable. Run 51792313478 on this PR
+  (head 5e71b6b6) was green; the job keeps per-test results in a JSON file and prints only failures, so a single
+  test's pass is not in its log.
 - `code`: read only. `docs`: only documented. `prod: owner`: only production can show it.
 
 Paths are under `backend/` unless they start with `docs/`, `deploy/` or `scripts/`. API.md line numbers are at e2f59c04.
