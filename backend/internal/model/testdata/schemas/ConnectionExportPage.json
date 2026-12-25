@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "connection": {
+      "$ref": "Connection",
+      "nullable": true
+    },
+    "next_after": {
+      "nullable": true,
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "samples": {
+      "items": {
+        "$ref": "ConnectionExportSample"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "sleep_segments": {
+      "items": {
+        "$ref": "ConnectionExportSleepSegment"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "workouts": {
+      "items": {
+        "$ref": "ConnectionExportWorkout"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "connection",
+    "next_after",
+    "provider",
+    "samples",
+    "sleep_segments",
+    "workouts"
+  ],
+  "title": "ConnectionExportPage",
+  "type": "object"
+}

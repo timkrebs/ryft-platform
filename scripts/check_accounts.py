@@ -24,7 +24,7 @@ DOMAIN = os.environ.get("SMOKE_EMAIL_DOMAIN", "ryftlab.de")
 WORKOUT_EXPORT = "/v1/workouts?include_hidden=true"
 EXPORT_PATHS = ("/v1/me", "/v1/days", WORKOUT_EXPORT, "/v1/sessions", "/v1/me/status",
                 "/v1/me/nutrition-export", "/v1/me/hydration-export", "/v1/coach/decisions",
-                "/v1/recovery/checkins")
+                "/v1/recovery/checkins", "/v1/me/connections/garmin/export")
 AGE_EXPORT = "/v1/age"
 
 

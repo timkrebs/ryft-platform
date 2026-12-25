@@ -27,6 +27,10 @@ func TestBetaGate(t *testing.T) {
 		{"GET", "/v1/days", without, 403}, {"POST", "/v1/devices/x/push", without, 403},
 		{"GET", "/v1/me", without, 204}, {"GET", "/v1/config", without, 204}, {"GET", "/v1/model", without, 204},
 		{"GET", nutritionDiaryExportPath, without, 204},
+		// D466: the connection export is open like the account exports; nothing else under the provider is.
+		{"GET", "/v1/me/connections/garmin/export", without, 204}, {"GET", "/v1/me/connections/garmin/export/x", without, 403},
+		{"POST", "/v1/me/connections/garmin/export", without, 403}, {"GET", "/v1/me/connections//export", without, 403},
+		{"POST", "/v1/me/connections/garmin/start", without, 403},
 		{"POST", "/v1/me/invite", without, 204}, {"POST", "/v1/me/consent", without, 204},
 		{"DELETE", "/v1/me/consent", without, 204}, {"POST", "/v1/feedback", without, 204},
 		{"PATCH", "/v1/me", without, 403}, {"GET", "/v1/days", with, 204},

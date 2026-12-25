@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "end": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "record_id": {
+      "nullable": true,
+      "type": "string"
+    },
+    "record_kind": {
+      "nullable": true,
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "unit": {
+      "type": "string"
+    },
+    "value": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "end",
+    "record_id",
+    "record_kind",
+    "start",
+    "type",
+    "unit",
+    "value"
+  ],
+  "title": "ConnectionExportSample",
+  "type": "object"
+}

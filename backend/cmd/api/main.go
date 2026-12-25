@@ -305,6 +305,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/me/connections/{provider}/start", h.conn.start)
 	api.HandleFunc("POST /v1/me/connections/{provider}/confirm", h.conn.confirm)
 	api.HandleFunc("DELETE /v1/me/connections/{provider}", h.conn.disconnect)
+	api.HandleFunc("GET /v1/me/connections/{provider}/export", h.conn.export) // D466: no consent, no flag, outside the beta gate
 	api.HandleFunc("GET /v1/model", h.modelInfo)
 	api.HandleFunc("GET /v1/age", h.getAge) // RYFT Age and its beta gate (D333–D336)
 	api.HandleFunc("GET /v1/me", h.me)

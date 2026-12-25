@@ -2641,6 +2641,37 @@ app's export needs no change later):
   "record_kind": "activity", "record_id": "a-91be2c07" }
 ```
 
+The three bodies and the workout above, checked against the server's types:
+
+<!-- type: model.ConnectionExportPage*3, model.ConnectionExportWorkout -->
+```json
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "connected", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-24T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": "a1b2c3d4e5f6", "permissions": ["read_sleep", "read_hrv"] },
+  "sleep_segments": [
+    { "start": "2026-12-01T22:41:00Z", "end": "2026-12-01T23:12:00Z", "stage": "core", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" },
+    { "start": "2026-12-01T23:12:00Z", "end": "2026-12-01T23:58:00Z", "stage": "deep", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" } ],
+  "samples": [
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:45:00Z", "end": "2026-12-01T22:45:00Z", "value": 41, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" },
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:50:00Z", "end": "2026-12-01T22:50:00Z", "value": 38, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" } ],
+  "workouts": [],
+  "next_after": "9c3e1f7a0b2d4e6f8a1c3e5f7b9d0a2c" }
+{ "provider": "garmin", "connection": null, "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "revoked", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-20T05:01:40Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": null, "permissions": [] },
+  "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+{ "activity": "running", "start": "2026-12-03T16:02:00Z", "end": "2026-12-03T16:58:30Z",
+  "avg_hr": 156, "max_hr": 181, "energy_kcal": 702, "distance_m": 10240,
+  "record_kind": "activity", "record_id": "a-91be2c07" }
+```
+
 `ConnectionExportPage`:
 
 | Field | Type | Notes |

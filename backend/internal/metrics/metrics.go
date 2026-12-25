@@ -415,6 +415,10 @@ var (
 		Name: "ryft_connect_confirms_total",
 		Help: "POST /v1/me/connections/{provider}/confirm, by provider and outcome: ok, repeat, invalid (an unknown or foreign ticket), expired, replaced, relinked.",
 	}, []string{"provider", "outcome"})
+	ConnectExports = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_connect_exports_total",
+		Help: "GET /v1/me/connections/{provider}/export pages, by provider (a known one, else unknown) and outcome: ok, invalid (400), unknown_provider, error.",
+	}, []string{"provider", "outcome"})
 	ConnectRefreshes = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_token_refreshes_total",
 		Help: "Token refreshes by the api's tick, by provider and outcome: ok, needs_reauth (the provider refused the grant), error (transient; retried with backoff).",

@@ -168,6 +168,10 @@ type Workout struct {
 	AlsoRecordedBy []string `json:"also_recorded_by,omitempty"`
 	// Read-only, only with GET /v1/workouts?include_hidden=true: the primary a hidden duplicate is hidden behind.
 	DuplicateOf *uuid.UUID `json:"duplicate_of,omitempty"`
+	// Read-only (ignored on upload, D466): the providers whose directly delivered records are an input of this
+	// workout's values, distinct and sorted; omitted when none, which is every workout today (no direct workout
+	// or heart-rate curve is stored).
+	Attribution []string `json:"attribution,omitempty"`
 	// Input only, as on Sample.
 	SourceBundleID *string `json:"source_bundle_id,omitempty"`
 	WasUserEntered bool    `json:"was_user_entered,omitempty"`
