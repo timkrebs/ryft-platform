@@ -182,7 +182,7 @@ func failed(ok bool, code string) string {
 // The latest instant: 9999-12-31T23:59:59Z.
 const maxUnix = 253402300799
 
-var integer = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
+var integer = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,17})$`)
 
 // integer takes a field that must be a plain JSON integer: no fraction, no exponent, no string. present is false
 // for an absent or null field.
@@ -290,7 +290,8 @@ func (f fields) sleep(r *connect.Records) string {
 		return code
 	}
 	if len(segments) == 0 {
-		// Assumption (D468) A6: without a usable sleepLevelsMap the night is time in bed only, no asleep stage.
+		// Assumption (D468) A6: a sleepLevelsMap that is absent, empty or holds no stage level makes the night
+		// time in bed only, no asleep stage. Stage intervals that all fail are refused in levels.
 		segments = []model.SleepSegment{{Start: start, End: end, Stage: model.SleepInBed}}
 	}
 	r.Sleep = segments
@@ -323,7 +324,8 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 			continue
 		}
 		// Assumption (D468) A3: each level is an array of objects with startTimeInSeconds and endTimeInSeconds.
-		if json.Unmarshal(byLevel[name], &parts) != nil {
+		// A level that is no array (or null) refuses the night; an element that is no object is dropped.
+		if string(byLevel[name]) == "null" || json.Unmarshal(byLevel[name], &parts) != nil {
 			return nil, "levels"
 		}
 		if total += len(parts); total > connect.MaxRows {
@@ -332,7 +334,8 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 		for _, p := range parts {
 			var part fields
 			if json.Unmarshal(p, &part) != nil || part == nil {
-				return nil, "levels"
+				r.Dropped++
+				continue
 			}
 			s, okStart := part.instant(startKey)
 			e, okEnd := part.instant(endKey)
@@ -359,7 +362,8 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 		}
 		return strings.Compare(a.Stage, b.Stage)
 	})
-	// A later interval starts at the previous one's end; one inside it (or a duplicate) is dropped.
+	// A later interval starts at the previous one's end. One fully inside an earlier one (or a duplicate) is
+	// dropped and counted: the earlier stage wins.
 	kept := out[:0]
 	for _, s := range out {
 		if n := len(kept); n > 0 {
@@ -371,6 +375,10 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 			s.Start = maxTime(s.Start, prev)
 		}
 		kept = append(kept, s)
+	}
+	// Stage intervals arrived and none is usable: a wrong A3 fails loudly instead of becoming a bare in_bed night.
+	if total > 0 && len(kept) == 0 {
+		return nil, "levels"
 	}
 	return kept, ""
 }

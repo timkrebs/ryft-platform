@@ -11,7 +11,8 @@ package garmin
 //	   deep -> deep, light -> core, rem -> rem, awake -> awake; any other level is skipped and counted.
 //	A4 validation: only ENHANCED_FINAL and AUTO_FINAL finalise; anything else, or none, is provisional.
 //	A5 startTimeOffsetInSeconds: the night's local offset, |offset| <= 14 h, never added to an instant.
-//	A6 no usable sleepLevelsMap: one in_bed segment over the window and no asleep stage.
+//	A6 sleepLevelsMap absent, null, empty or with no stage level: one in_bed segment over the window and no
+//	   asleep stage. Stage intervals that all fail (malformed or outside the window) refuse the night (levels).
 
 import (
 	"encoding/json"
@@ -128,6 +129,8 @@ func TestNightCoreFieldsReject(t *testing.T) {
 		{"offset", []any{"startTimeOffsetInSeconds", -50401}},
 		{"offset", []any{"startTimeOffsetInSeconds", raw("3600.5")}},
 		{"offset", []any{"startTimeOffsetInSeconds", "3600"}},
+		{"offset", []any{"startTimeOffsetInSeconds", raw("-0")}},
+		{"duration", []any{"durationInSeconds", raw("-0")}},
 		{"day", []any{"calendarDate", drop}},
 		{"day", []any{"calendarDate", "2026-12-4"}},
 		{"day", []any{"calendarDate", "24.12.2026"}},
@@ -251,7 +254,7 @@ func TestSleepIntervals(t *testing.T) {
 	if !reflect.DeepEqual(r.Sleep, want) || r.Dropped != 8 || r.UnknownFields != 0 {
 		t.Fatalf("segments %+v dropped %d", r.Sleep, r.Dropped)
 	}
-	t.Run("order independent", func(t *testing.T) {
+	t.Run("array order does not change the night", func(t *testing.T) {
 		levels := map[string]any{"light": []any{iv(3000, 4000), iv(0, 1000)}, "deep": []any{iv(1000, 3000)}}
 		a := parse(t, connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", levels))
 		levels["light"] = []any{iv(0, 1000), iv(3000, 4000)}
@@ -260,16 +263,34 @@ func TestSleepIntervals(t *testing.T) {
 			t.Fatal("order changed the night")
 		}
 	})
-	t.Run("time in bed without levels", func(t *testing.T) {
-		for _, levels := range []any{drop, nil, map[string]any{}, map[string]any{"unmeasurable": []any{iv(0, 100)}}, map[string]any{"deep": []any{iv(40000, 41000)}}, map[string]any{"rem": []any{}}} {
+	t.Run("contained interval: the earlier stage wins", func(t *testing.T) {
+		r := parse(t, connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", map[string]any{"light": []any{iv(0, 100)}, "deep": []any{iv(10, 20)}}))
+		if !reflect.DeepEqual(r.Sleep, []model.SleepSegment{{Start: at(0), End: at(100), Stage: model.SleepCore}}) || r.Dropped != 1 {
+			t.Fatalf("%+v dropped %d", r.Sleep, r.Dropped)
+		}
+	})
+	t.Run("time in bed without stage levels", func(t *testing.T) {
+		for _, levels := range []any{drop, nil, map[string]any{}, map[string]any{"unmeasurable": []any{iv(0, 100)}}, map[string]any{"rem": []any{}}} {
 			r := parse(t, connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", levels, "deepSleepDurationInSeconds", 3600))
 			if len(r.Sleep) != 1 || r.Sleep[0] != (model.SleepSegment{Start: at(0), End: at(nightLen), Stage: model.SleepInBed}) {
 				t.Fatalf("%v: %+v", levels, r.Sleep)
 			}
 		}
 	})
-	t.Run("broken structure", func(t *testing.T) {
-		for _, levels := range []any{[]any{}, "deep", 5, map[string]any{"deep": map[string]any{}}, map[string]any{"deep": []any{1}}, map[string]any{"rem": []any{nil}}} {
+	t.Run("elements that are no object are dropped", func(t *testing.T) {
+		r := parse(t, connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", map[string]any{"deep": []any{nil, 1, "x", map[string]any{}, iv(0, 100)}}))
+		if len(r.Sleep) != 1 || r.Sleep[0].Stage != model.SleepDeep || r.Dropped != 4 {
+			t.Fatalf("%+v dropped %d", r.Sleep, r.Dropped)
+		}
+	})
+	t.Run("broken structure or no usable stage interval", func(t *testing.T) {
+		for _, levels := range []any{
+			[]any{}, "deep", 5, map[string]any{"deep": map[string]any{}}, map[string]any{"deep": nil}, map[string]any{"rem": "x"},
+			// All outside the window; all malformed; only a non-stage level survives.
+			map[string]any{"deep": []any{iv(40000, 41000)}, "light": []any{iv(-900, -1)}},
+			map[string]any{"deep": []any{nil, 1, "x", map[string]any{}}, "rem": []any{iv(50, 50)}},
+			map[string]any{"deep": []any{iv(40000, 41000)}, "unmeasurable": []any{iv(0, 100)}},
+		} {
 			if _, err := New(Config{}).ParseRecord(connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", levels)); connect.ParseReason(err) != "levels" {
 				t.Errorf("%v: %v", levels, err)
 			}
