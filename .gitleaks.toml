@@ -88,6 +88,17 @@ paths = ['''(?:^|/)infra/vault/(?:variables\.tf|terraform\.tfvars\.example|tests
 regexTarget = "line"
 regexes = ['''^(?:[^A-Za-z0-9+/=]|[A-Za-z0-9+/=]{1,31}[^A-Za-z0-9+/=]|\\nMIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgA{43}\\nA{87}\\n)*-----END PRIVATE KEY-----[^\n]{0,8}$''']
 
+# The synthetic Garmin shapes (cmd/garmin-shapes, D454, D468): the tool replaces every string value with
+# "<key>-<n>", so Garmin's score qualifier field becomes "qualifierKey-442". generic-api-key fires on the word
+# "key" (entropy about 3.6). The placeholder is the field name and a counter; it grants nothing. Only that exact
+# shape, in the shapes fixtures, under this rule.
+[[allowlists]]
+description = "Placeholder qualifier keys in the synthetic Garmin shape fixtures"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)backend/internal/connect/garmin/testdata/shapes/[a-z0-9-]+\.json$''']
+regexes = ['''^qualifierKey-[0-9]{1,6}$''']
+
 # The admin page's Supabase publishable key (web/config/admin.json). It is public by design:
 # the app binary ships the same key (app/Config/Production.xcconfig), it is meant for clients,
 # and it grants no more than the anon role plus what Row Level Security allows. The service-role
