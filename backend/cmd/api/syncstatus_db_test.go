@@ -237,7 +237,8 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
 	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
-	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, model.ConnectGate{Policy: connPolicy}, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
+	// The gate of the rig's policy in force: Garmin is named only by 2026-12-23 or, during the preview, its account (D455, D466).
+	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, s.conn.connectGate(), []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
 		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
@@ -485,8 +486,13 @@ func TestSyncStatusProviderDelivery(t *testing.T) {
 }
 
 // 4, the edges: the earliest waiting delivery counts, across rows and across providers.
+//
+// The fake is named by the general list and Garmin only by 2026-12-23 (D455), so with the preview off no policy
+// lists both; the preview under 2026-12-08 does (the account the flag's only entry, D459).
 func TestSyncStatusEarliestWaitingDelivery(t *testing.T) {
-	rg := newSyncRig(t)
+	rg := newSyncRig(t, func(b *config.Beta, _ *config.AppAttest) { b.PrivacyPolicyVersion = "2026-12-08" })
+	rg.conn.cfg.GarminPreview = true
+	rg.conn.cfg.Caps["garmin"] = 1
 	u := rg.user()
 	rg.flag("garmin", u)
 	fakeID := rg.link(u, "fake", model.ConnectionConnected)
@@ -580,48 +586,85 @@ func TestSyncStatusProviderStatuses(t *testing.T) {
 	rg.wantSources(st, "healthkit")
 }
 
-// 6. A row exists but the provider is not listed: its flag is off for the account, or this server does not serve it.
+// 6. A row exists but the provider is not listed: the policy in force does not name it, during the preview its flag
+// is off for the account, or this server does not serve it. With the preview off the flag decides nothing (D466).
 func TestSyncStatusProviderListing(t *testing.T) {
-	rg := newSyncRig(t)
-	u, other := rg.user(), rg.user()
-	garminID := rg.link(u, "garmin", model.ConnectionConnected)
-	rg.link(u, "suunto", model.ConnectionConnected) // not in the registry: not served
-	rg.link(other, "garmin", model.ConnectionConnected)
-
-	// The shipped flag is dark: absent although the row exists.
-	rg.wantSources(rg.status(u), "healthkit")
-
-	// A pending delivery of a provider that is not listed holds nothing.
-	rg.deliver("garmin", garminID, time.Minute)
-	if st := rg.status(u); st.Freshness != model.FreshnessCurrent {
-		t.Fatalf("a delivery of an unlisted provider: %s", st.Freshness)
+	suunto := func(rg *syncRig) {
+		rg.t.Helper()
+		// suunto stays absent: the server does not serve it, whatever its flag.
+		if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.suunto", Enabled: true, RolloutPct: 100}); err != nil {
+			rg.t.Fatal(err)
+		}
 	}
+	t.Run("a policy that does not name Garmin", func(t *testing.T) {
+		rg := newSyncRig(t) // 2026-12-01, the preview off
+		u := rg.user()
+		rg.link(u, "garmin", model.ConnectionConnected)
+		for _, allow := range [][]uuid.UUID{nil, {u}} {
+			rg.flag("garmin", allow...)
+			rg.wantSources(rg.status(u), "healthkit")
+		}
+	})
+	t.Run("2026-12-23, the preview off", func(t *testing.T) {
+		rg := newSyncRig(t, withGarminPolicy)
+		u, other := rg.user(), rg.user()
+		garminID := rg.link(u, "garmin", model.ConnectionConnected)
+		rg.link(u, "suunto", model.ConnectionConnected) // not in the registry: not served
+		rg.link(other, "garmin", model.ConnectionConnected)
+		suunto(rg)
+		// No flag row, a disabled one, one that lists only the other account: listed for both accounts each time.
+		for i, allow := range [][]uuid.UUID{nil, {}, {other}} {
+			if i > 0 {
+				rg.flag("garmin", allow...)
+			}
+			rg.wantSources(rg.status(u), "healthkit", "garmin")
+			rg.wantSources(rg.status(other), "healthkit", "garmin")
+		}
+		rg.deliver("garmin", garminID, time.Minute)
+		if x := rg.source(rg.status(u), "garmin"); x.Status != model.SyncSourcePending {
+			t.Fatalf("garmin with its delivery: %+v", x)
+		}
+	})
+	t.Run("the preview", func(t *testing.T) {
+		rg := newSyncRig(t, func(b *config.Beta, _ *config.AppAttest) { b.PrivacyPolicyVersion = "2026-12-17" })
+		rg.conn.cfg.GarminPreview = true
+		rg.conn.cfg.Caps["garmin"] = 1
+		u, other := rg.user(), rg.user()
+		garminID := rg.link(u, "garmin", model.ConnectionConnected)
+		rg.link(u, "suunto", model.ConnectionConnected) // not in the registry: not served
+		rg.link(other, "garmin", model.ConnectionConnected)
 
-	// On for this account only (the allow-list): listed for u, not for the other account.
-	rg.flag("garmin", u)
-	st := rg.status(u)
-	rg.wantSources(st, "healthkit", "garmin")
-	if x := rg.source(st, "garmin"); x.Status != model.SyncSourcePending {
-		t.Fatalf("garmin with its delivery now listed: %+v", x)
-	}
-	rg.wantSources(rg.status(other), "healthkit")
+		// The shipped flag is dark: absent although the row exists.
+		rg.wantSources(rg.status(u), "healthkit")
 
-	// Off again.
-	rg.flag("garmin")
-	rg.wantSources(rg.status(u), "healthkit")
+		// On for this account only (the allow-list): listed for u, not for the other account.
+		rg.flag("garmin", u)
+		rg.deliver("garmin", garminID, time.Minute)
+		st := rg.status(u)
+		rg.wantSources(st, "healthkit", "garmin")
+		if x := rg.source(st, "garmin"); x.Status != model.SyncSourcePending {
+			t.Fatalf("garmin with its delivery listed: %+v", x)
+		}
+		rg.wantSources(rg.status(other), "healthkit")
 
-	// D459: even a stale 100% rollout cannot enable either account.
-	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100}); err != nil {
-		t.Fatal(err)
-	}
-	rg.wantSources(rg.status(other), "healthkit")
-	rg.wantSources(rg.status(u), "healthkit")
-	rg.flag("garmin", u)
-	// suunto stays absent: the server does not serve it, whatever its flag.
-	if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.suunto", Enabled: true, RolloutPct: 100}); err != nil {
-		t.Fatal(err)
-	}
-	rg.wantSources(rg.status(u), "healthkit", "garmin")
+		// Off again: absent, and its waiting delivery holds nothing.
+		rg.flag("garmin")
+		st = rg.status(u)
+		rg.wantSources(st, "healthkit")
+		if st.Freshness != model.FreshnessCurrent {
+			t.Fatalf("a delivery of an unlisted provider: %s", st.Freshness)
+		}
+
+		// D459: even a stale 100% rollout cannot enable either account.
+		if _, _, err := rg.st.PutFlag(context.Background(), model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100}); err != nil {
+			t.Fatal(err)
+		}
+		rg.wantSources(rg.status(other), "healthkit")
+		rg.wantSources(rg.status(u), "healthkit")
+		rg.flag("garmin", u)
+		suunto(rg)
+		rg.wantSources(rg.status(u), "healthkit", "garmin")
+	})
 }
 
 // 7. The gates through the route: each against its own mode; `gate` as before (the first failing gate, any mode).
