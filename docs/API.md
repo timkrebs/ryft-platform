@@ -383,7 +383,7 @@ The server could not read the pause state (`Retry-After: 30`; a `PUT /v1/session
 | `training` | `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`, `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll` (the Train `DELETE`s are never paused) | — |
 | `imports` | `POST /v1/train/import` | — |
 | `connections` | `POST /v1/me/connections/{provider}/start` and `/confirm` | A provider's deliveries are still accepted and kept: nothing is lost. Processing them and refreshing the provider's tokens wait until the resume, so `last_data_at` moves on only after it. |
-| `scoring` | none | Scoring waits. Every event that arrives is kept and scored once after the resume. Uploads still answer `200`. |
+| `scoring` | none | Scoring waits. Every event that arrives is kept and scored once after the resume. Uploads still answer `200`. The pushes a score would have sent (`SESSION_SCORED`, a PR, `ACTIVITY_SCORED`, the silent refresh) are **skipped** for what was scored after the resume: the app reads the new scores on its next refresh. A deletion's rescore does not wait. |
 | `push` | none | No push is sent. A push that falls due during the pause is **skipped**, not sent late. A reminder whose window is still open after the resume (the stale-sync and the no-night morning reminder) can still go out in that window. |
 | `all` | every route above | everything above |
 
@@ -424,7 +424,9 @@ maintenance line.
 
 The operator blocks one account (`POST /v1/admin/users/{id}/block`). From the next request on, also for a session
 that is already signed in, every user route of api and ingest answers `403 account_blocked`. The check runs right
-after the account row is loaded: after the bearer (`401`), before App Attest and every gate.
+after the account row is loaded: after the bearer (`401`), before App Attest and every gate. The one exception is
+ingest's sync, which admits a page that holds only deletions: there App Attest, `update_required` and a `sync` pause
+answer first, then the page is read and anything but deletions is `403 account_blocked` with nothing stored.
 
 ```http
 PUT /v1/sessions/6f1c2a7e-0b9d-4c3e-8a5f-2d1e0c9b8a70 HTTP/2
