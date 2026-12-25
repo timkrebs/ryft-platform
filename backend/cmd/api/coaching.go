@@ -335,7 +335,9 @@ func (h *handler) processWearables(ctx context.Context) error {
 		return nil
 	}
 	// D469: partner deliveries wait, pending and with their attempts untouched, while connections is paused or its
-	// state cannot be read; the retention above runs anyway. A blocked account's are never leased (claim_wearable).
+	// state cannot be read. The retention above runs anyway but keeps them: while connections or all is paused it
+	// purges completed rows only, and a blocked account's pending rows never (purge_wearable, 0124); the unblock and
+	// the resume restart their 7 days. A blocked account's are never leased (claim_wearable).
 	if paused, err := controls.Paused(ctx, h.workerPauses(), model.ScopeConnections); paused {
 		controls.Skipped("api", "wearable_inbox", controls.Cause(err))
 		if err != nil {

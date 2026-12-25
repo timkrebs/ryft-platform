@@ -22,7 +22,7 @@ func TestScoringPauseAndBlockWithPostgres(t *testing.T) {
 		calls++
 		return handleEvent(ctx, quietLog, engine, st, ev)
 	}
-	gated := deferring(quietLog, st, handle)
+	gated := deferring(quietLog, st, handle, handle)
 	refreshed := 0
 	pass := passWork(quietLog, st, handle, func(context.Context) { refreshed++ })
 	ev := model.IngestedEvent{UserID: user, Days: []string{time.Now().UTC().Format(time.DateOnly)}, Reason: model.ReasonSync, RequestID: "rid"}
@@ -90,6 +90,11 @@ func TestScoringPauseAndBlockWithPostgres(t *testing.T) {
 	if calls != 1 || deferred() != 1 {
 		t.Fatalf("blocked: %d scored, %d deferred", calls, deferred())
 	}
+	// SEC1: a deletion's event passes the block, scored at once and not kept.
+	erased := model.IngestedEvent{UserID: user, Days: ev.Days, Reason: model.ReasonDisconnect}
+	if err := gated(ctx, erased); err != nil || calls != 2 || deferred() != 1 {
+		t.Fatalf("a blocked account's disconnect: %v, %d scored, %d deferred", err, calls, deferred())
+	}
 	if active, err := st.ActiveUsers(ctx, time.Now().Add(-activeWindow)); err != nil || len(active) != 0 {
 		t.Fatalf("the timer pass lists a blocked account: %v %v", active, err)
 	}
@@ -97,7 +102,7 @@ func TestScoringPauseAndBlockWithPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(ctx)
-	if calls != 2 || deferred() != 0 {
+	if calls != 3 || deferred() != 0 {
 		t.Fatalf("after the unblock: %d scored, %d deferred", calls, deferred())
 	}
 }

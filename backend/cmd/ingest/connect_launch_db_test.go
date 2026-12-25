@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,8 +21,8 @@ import (
 )
 
 // D469 on Postgres: a pending inbox row older than the 7-day expiry survives the tick while connections is paused,
-// while all is paused and while its account is blocked, and expires normally once nothing holds it. Skips without
-// RYFT_TEST_POSTGRES_URL.
+// while all is paused and while its account is blocked, and once released (the hold never counts toward its age)
+// it is republished and processed, not expired. Skips without RYFT_TEST_POSTGRES_URL.
 func TestConnectTickHoldsPausedAndBlockedRowsOnPostgres(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -47,7 +49,9 @@ func TestConnectTickHoldsPausedAndBlockedRowsOnPostgres(t *testing.T) {
 	hook.pauses = st.MaintenancePauses
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /connect/{provider}/push", hook.push)
-	body := `{"items":[{"kind":"hrv","record_id":"old-` + puid + `","user":"` + puid + `","version":1,"hrv":{"start":"2026-12-01T03:00:00Z","end":"2026-12-01T03:05:00Z","rmssd_ms":48.5}}]}`
+	at := time.Now().UTC().Add(-10 * time.Hour).Truncate(time.Second)
+	body := `{"items":[{"kind":"hrv","record_id":"old-` + puid + `","user":"` + puid + `","version":1,"hrv":{"start":"` +
+		at.Format(time.RFC3339) + `","end":"` + at.Add(5*time.Minute).Format(time.RFC3339) + `","rmssd_ms":48.5}}]}`
 	r := httptest.NewRequest(http.MethodPost, "/connect/fake/push", strings.NewReader(body))
 	r.Header.Set(fake.SignatureHeader, fake.Sign(fakeSecret, []byte(body)))
 	w := httptest.NewRecorder()
@@ -95,10 +99,26 @@ func TestConnectTickHoldsPausedAndBlockedRowsOnPostgres(t *testing.T) {
 	if err := st.UnblockAccount(ctx, user, audit("DELETE /v1/admin/users/{id}/block")); err != nil {
 		t.Fatal(err)
 	}
+	// Released: the hold never counts, so the first tick after the unblock republishes the row instead of
+	// expiring it, and its event processes it.
 	if err := hook.tick(ctx); err != nil {
 		t.Fatalf("open: tick: %v", err)
 	}
-	if s := state(); s != "failed" {
-		t.Fatalf("nothing holds it: the 8-day row is %s, not expired", s)
+	if s := state(); s != "pending" {
+		t.Fatalf("released: the 8-day row is %s on the first tick after the unblock", s)
+	}
+	var payload []byte
+	if err := pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE routing_key='inbox.received' ORDER BY id DESC LIMIT 1`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var ev model.InboxReceivedEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := hook.consume(ctx, ev); err != nil {
+		t.Fatalf("consume after the unblock: %v", err)
+	}
+	if s := state(); s != "processed" {
+		t.Fatalf("after the unblock the 8-day row is %s, not processed", s)
 	}
 }

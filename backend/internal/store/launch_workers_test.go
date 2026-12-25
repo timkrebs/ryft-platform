@@ -116,6 +116,125 @@ func TestWearableClaimLeavesABlockedAccountOut(t *testing.T) {
 	}
 }
 
+// D469: the wearable retention never deletes a held delivery. An 8-day-old pending row survives the purge while its
+// account is blocked and while connections or all is paused (a completed row still goes then); the unblock and the
+// resume release it (due now: the hold never counts toward its 7 days), and a row nothing holds goes as before.
+func TestWearablePurgeKeepsHeldDeliveries(t *testing.T) {
+	f := newLeaseFixture(t)
+	f.enqueue(t)
+	pending := func() int {
+		t.Helper()
+		var n int
+		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM nutrition.wearable_inbox WHERE completed_at IS NULL`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	age := func() {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, `UPDATE nutrition.wearable_inbox SET due_at = now() - interval '8 days' WHERE completed_at IS NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	purge := func() {
+		t.Helper()
+		if err := f.st.PurgeWearableInbox(f.ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := pending()
+	if held == 0 {
+		t.Fatal("the fixture queued no delivery")
+	}
+	age()
+	if err := f.st.BlockAccount(f.ctx, f.owner, launchAudit("POST /v1/admin/users/{id}/block", "")); err != nil {
+		t.Fatal(err)
+	}
+	purge()
+	if pending() != held {
+		t.Fatal("a blocked account's 8-day delivery was purged")
+	}
+	if err := f.st.UnblockAccount(f.ctx, f.owner, launchAudit("DELETE /v1/admin/users/{id}/block", "")); err != nil {
+		t.Fatal(err)
+	}
+	purge()
+	if pending() != held {
+		t.Fatal("the unblock did not release the delivery: purged on the first pass after it")
+	}
+	for _, scope := range []string{model.ScopeConnections, model.ScopeAll} {
+		age()
+		if _, err := f.pool.Exec(f.ctx, `INSERT INTO nutrition.wearable_inbox (provider, provider_user, digest, body, completed_at)
+			SELECT provider, provider_user, decode(md5(clock_timestamp()::text), 'hex'), '{}', now() - interval '40 days' FROM nutrition.wearable_links LIMIT 1`); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.PauseScope(f.ctx, scope, 300, "window", launchAudit("POST /v1/admin/maintenance/{scope}", "window")); err != nil {
+			t.Fatal(err)
+		}
+		purge()
+		var completed int
+		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM nutrition.wearable_inbox WHERE completed_at IS NOT NULL`).Scan(&completed); err != nil {
+			t.Fatal(err)
+		}
+		if pending() != held || completed != 0 {
+			t.Fatalf("%s paused: %d pending (want %d kept), %d old completed (want 0: still purged)", scope, pending(), held, completed)
+		}
+		if err := f.st.ResumeScope(f.ctx, scope, launchAudit("DELETE /v1/admin/maintenance/{scope}", "")); err != nil {
+			t.Fatal(err)
+		}
+		purge()
+		if pending() != held {
+			t.Fatalf("%s resumed: the released delivery was purged", scope)
+		}
+	}
+	age()
+	purge()
+	if pending() != 0 {
+		t.Fatal("an 8-day delivery nothing holds is purged as before")
+	}
+}
+
+// D469, as ryft_api: the withdrawal deletes the account's deferred scoring events in its transaction (another
+// account's stay), and the unblock and the resume release held inbox rows under the api's own grants.
+func TestWithdrawalAndReleaseAsAPI(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	api, ss := asPushRole(t, pool, "ryft_api"), asPushRole(t, pool, "ryft_scoring")
+	a, b := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{a, b} {
+		if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantConsent(ctx, id, "2026-12-08", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := ss.DeferScoring(ctx, "e-"+id.String(), id, []byte(`{"user_id":"`+id.String()+`","days":["2026-12-25"],"reason":"sync"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := api.RevokeConsent(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	count := func(id uuid.UUID) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM scoring_deferred WHERE user_id=$1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count(a) != 0 || count(b) != 1 {
+		t.Fatalf("after a's withdrawal: a %d, b %d deferred rows", count(a), count(b))
+	}
+	if err := api.BlockAccount(ctx, b, launchAudit("POST /v1/admin/users/{id}/block", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.UnblockAccount(ctx, b, launchAudit("DELETE /v1/admin/users/{id}/block", "")); err != nil {
+		t.Fatalf("the unblock's release as ryft_api: %v", err)
+	}
+	if err := api.ResumeScope(ctx, model.ScopeConnections, launchAudit("DELETE /v1/admin/maintenance/{scope}", "")); err != nil {
+		t.Fatalf("the resume's release as ryft_api: %v", err)
+	}
+}
+
 // scoring_deferred as ryft_scoring: a redelivery is one row, a blocked account's rows are not listed until the
 // unblock, the list is oldest first, a row goes only when dropped, a deleted account's event is ErrNotFound, and the
 // account's deletion takes its rows.
@@ -141,20 +260,33 @@ func TestDeferredScoringRows(t *testing.T) {
 	if err := ss.DeferScoring(ctx, "e9", uuid.New(), []byte(`{}`)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a deleted account's event: %v", err)
 	}
-	ids := func() []string {
+	page := func(after DeferredCursor, limit int) []DeferredEvent {
 		t.Helper()
-		rows, err := ss.DeferredScoring(ctx, 10)
+		rows, err := ss.DeferredScoring(ctx, after, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return rows
+	}
+	ids := func() []string {
+		t.Helper()
 		var out []string
-		for _, r := range rows {
+		for _, r := range page(DeferredCursor{}, 10) {
 			out = append(out, r.ID)
 		}
 		return out
 	}
 	if got := ids(); !slices.Equal(got, []string{"e1", "e2", "e3"}) {
 		t.Fatalf("a redelivery is one row, oldest first: %v", got)
+	}
+	// Paging: a read after a row continues behind it.
+	if first := page(DeferredCursor{}, 1); len(first) != 1 || first[0].ID != "e1" {
+		t.Fatalf("the first page: %+v", first)
+	} else if rest := page(first[0].After(), 10); len(rest) != 2 || rest[0].ID != "e2" || rest[1].ID != "e3" {
+		t.Fatalf("the page after e1: %+v", rest)
+	}
+	if age, err := ss.OldestDeferredScoring(ctx); err != nil || age <= 0 || age > time.Minute {
+		t.Fatalf("the oldest deferred row's age: %v %v", age, err)
 	}
 	setBlocked(t, pool, a, true)
 	if got := ids(); !slices.Equal(got, []string{"e2"}) {
@@ -237,10 +369,19 @@ func TestInboxAndRefreshHoldABlockedAccount(t *testing.T) {
 		t.Fatalf("a blocked account's refresh is claimed: %+v %v", due, err)
 	}
 
-	setBlocked(t, pool, u, false)
-	// Unblocked, the held row expires as any other, and the purge removes it in its time.
+	if err := st.UnblockAccount(ctx, u, launchAudit("DELETE /v1/admin/users/{id}/block", "")); err != nil {
+		t.Fatal(err)
+	}
+	// The hold never counts: the unblock restarts the 8-day row's expiry, so it gets the full 7 days again.
+	if n, err := st.ExpireInbox(ctx, 500); err != nil || n != 0 {
+		t.Fatalf("a released row expired on the first expiry after the unblock: %d %v", n, err)
+	}
+	// 7 days after the release it expires as any other row, and the purge removes it in its time.
+	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET hold_released_at = now() - interval '8 days' WHERE record_id = 'ancient'`); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := st.ExpireInbox(ctx, 500); err != nil || n != 1 {
-		t.Fatalf("the expiry after the unblock: %d %v", n, err)
+		t.Fatalf("the expiry 7 days after the release: %d %v", n, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET processed_at = now() - interval '30 days' WHERE record_id = 'ancient'`); err != nil {
 		t.Fatal(err)

@@ -378,13 +378,15 @@ func (s *Store) RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.
 }
 
 // ExpireInbox fails the pending rows older than InboxExpireAfter (code expired), at most limit. A blocked account's
-// rows are held, not expired (D469: a block never loses the account's data); they expire after the unblock, and an
-// account deletion still removes them. The caller skips the expiry while connections is paused.
+// rows are held, not expired (D469: a block never loses the account's data), and an account deletion still removes
+// them. The caller skips the expiry while connections is paused. The age counts from the release of a hold
+// (hold_released_at, set by the unblock and the resume) when there was one, so the hold never counts: a released
+// row has the full InboxExpireAfter again.
 func (s *Store) ExpireInbox(ctx context.Context, limit int) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE provider_inbox SET state='failed', error='expired', processed_at=now()
-		WHERE state='pending' AND received_at < now() - $1::interval
+		WHERE state='pending' AND COALESCE(hold_released_at, received_at) < now() - $1::interval
 		  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = provider_inbox.user_id AND u.blocked_at IS NOT NULL)
-		  AND id IN (SELECT i.id FROM provider_inbox i WHERE i.state='pending' AND i.received_at < now() - $1::interval
+		  AND id IN (SELECT i.id FROM provider_inbox i WHERE i.state='pending' AND COALESCE(i.hold_released_at, i.received_at) < now() - $1::interval
 		    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = i.user_id AND u.blocked_at IS NOT NULL) LIMIT $2)`,
 		fmt.Sprintf("%d seconds", int(InboxExpireAfter.Seconds())), limit)
 	return tag.RowsAffected(), err

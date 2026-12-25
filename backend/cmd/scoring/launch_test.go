@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,6 +26,27 @@ type fakeDefer struct {
 	blockErr error
 	gone     map[uuid.UUID]bool
 	rows     []store.DeferredEvent
+	seq      int
+	limits   []int // every read's limit
+}
+
+// put keeps ev as DeferScoring would, received after every row before it.
+func (f *fakeDefer) put(t *testing.T, ev model.IngestedEvent) string {
+	t.Helper()
+	id, body, err := deferredEvent(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DeferScoring(t.Context(), id, ev.UserID, body); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// putRaw keeps a row as it is stored (a body that may not decode).
+func (f *fakeDefer) putRaw(id string, user uuid.UUID, body string) {
+	f.seq++
+	f.rows = append(f.rows, store.DeferredEvent{ID: id, User: user, Event: []byte(body), ReceivedAt: time.Unix(int64(f.seq), 0)})
 }
 
 func (f *fakeDefer) MaintenancePauses(context.Context) ([]model.AdminMaintenancePause, error) {
@@ -47,15 +69,17 @@ func (f *fakeDefer) DeferScoring(_ context.Context, id string, user uuid.UUID, e
 		return store.ErrNotFound
 	}
 	if !slices.ContainsFunc(f.rows, func(r store.DeferredEvent) bool { return r.ID == id }) {
-		f.rows = append(f.rows, store.DeferredEvent{ID: id, User: user, Event: event})
+		f.putRaw(id, user, string(event))
 	}
 	return nil
 }
 
-func (f *fakeDefer) DeferredScoring(_ context.Context, limit int) ([]store.DeferredEvent, error) {
+func (f *fakeDefer) DeferredScoring(_ context.Context, after store.DeferredCursor, limit int) ([]store.DeferredEvent, error) {
+	f.limits = append(f.limits, limit)
 	var out []store.DeferredEvent
-	for _, r := range f.rows {
-		if !f.blocked[r.User] && len(out) < limit {
+	for _, r := range f.rows { // in received order
+		past := r.ReceivedAt.After(after.At) || r.ReceivedAt.Equal(after.At) && r.ID > after.ID
+		if past && !f.blocked[r.User] && len(out) < limit {
 			out = append(out, r)
 		}
 	}
@@ -116,7 +140,7 @@ func TestScoringPauseDefersAndDrainsOnce(t *testing.T) {
 	for _, scope := range []string{model.ScopeScoring, model.ScopeAll} {
 		t.Run(scope, func(t *testing.T) {
 			st, h := &fakeDefer{paused: []string{scope}}, &countingHandle{}
-			gated := deferring(quietLog, st, h.handle)
+			gated := deferring(quietLog, st, h.handle, h.handle)
 			u := uuid.New()
 			for _, ev := range []model.IngestedEvent{syncEvent(u, "2026-12-25"), syncEvent(u, "2026-12-25")} {
 				if err := gated(t.Context(), ev); err != nil {
@@ -151,7 +175,7 @@ func TestScoringPauseDefersAndDrainsOnce(t *testing.T) {
 func TestScoringBlockDefersUntilTheUnblock(t *testing.T) {
 	blocked, open := uuid.New(), uuid.New()
 	st, h := &fakeDefer{blocked: map[uuid.UUID]bool{blocked: true}}, &countingHandle{}
-	gated := deferring(quietLog, st, h.handle)
+	gated := deferring(quietLog, st, h.handle, h.handle)
 	for _, u := range []uuid.UUID{blocked, open} {
 		if err := gated(t.Context(), syncEvent(u, "2026-12-25")); err != nil {
 			t.Fatal(err)
@@ -181,7 +205,7 @@ func TestScoringFailedReadsRetry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &countingHandle{}
-			err := deferring(quietLog, st, h.handle)(t.Context(), syncEvent(uuid.New(), "2026-12-25"))
+			err := deferring(quietLog, st, h.handle, h.handle)(t.Context(), syncEvent(uuid.New(), "2026-12-25"))
 			if err == nil || events.IsPermanent(err) || events.IsBad(err) {
 				t.Fatalf("want a retry, got %v", err)
 			}
@@ -203,7 +227,7 @@ func TestScoringFailedReadsRetry(t *testing.T) {
 func TestScoringOpenWithoutAPauseOrBlock(t *testing.T) {
 	gone := uuid.New()
 	st, h := &fakeDefer{paused: []string{model.ScopeSync, model.ScopePush, "rescoring"}, gone: map[uuid.UUID]bool{gone: true}}, &countingHandle{}
-	gated := deferring(quietLog, st, h.handle)
+	gated := deferring(quietLog, st, h.handle, h.handle)
 	for _, u := range []uuid.UUID{uuid.New(), gone} {
 		if err := gated(t.Context(), syncEvent(u, "2026-12-25")); err != nil {
 			t.Fatal(err)
@@ -225,8 +249,7 @@ func TestScoringDrainKeepsAFailedReplay(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	st := &fakeDefer{}
 	for _, u := range []uuid.UUID{a, b} {
-		id, body, _ := deferredEvent(syncEvent(u, "2026-12-25"))
-		st.rows = append(st.rows, store.DeferredEvent{ID: id, User: u, Event: body})
+		st.put(t, syncEvent(u, "2026-12-25"))
 	}
 	calls := map[uuid.UUID]int{}
 	handle := func(_ context.Context, ev model.IngestedEvent) error {
@@ -252,9 +275,7 @@ func TestScoringDrainKeepsAFailedReplay(t *testing.T) {
 func TestScoringDrainRespectsTheBudget(t *testing.T) {
 	st := &fakeDefer{}
 	for i := range 5 {
-		u := uuid.New()
-		id, body, _ := deferredEvent(syncEvent(u, fmt.Sprintf("2026-12-%02d", 20+i)))
-		st.rows = append(st.rows, store.DeferredEvent{ID: id, User: u, Event: body})
+		st.put(t, syncEvent(uuid.New(), fmt.Sprintf("2026-12-%02d", 20+i)))
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	n := 0
@@ -266,5 +287,149 @@ func TestScoringDrainRespectsTheBudget(t *testing.T) {
 	})
 	if n != 2 || len(st.rows) != 3 {
 		t.Fatalf("replayed %d, rows left %d (want 2 and 3)", n, len(st.rows))
+	}
+}
+
+// CR4: more failing rows than a page never stall the drain: it pages past them (each tried once a pass), reaches
+// the good row behind them, and every read takes the same limit.
+func TestScoringDrainPagesPastFailures(t *testing.T) {
+	st := &fakeDefer{}
+	failing := map[uuid.UUID]bool{}
+	for range drainBatch + 20 {
+		u := uuid.New()
+		failing[u] = true
+		st.put(t, syncEvent(u, "2026-12-25"))
+	}
+	good := uuid.New()
+	st.put(t, syncEvent(good, "2026-12-25"))
+	calls := map[uuid.UUID]int{}
+	drainDeferred(t.Context(), quietLog, st, func(_ context.Context, ev model.IngestedEvent) error {
+		calls[ev.UserID]++
+		if failing[ev.UserID] {
+			return errors.New("transient")
+		}
+		return nil
+	})
+	if calls[good] != 1 || len(st.rows) != drainBatch+20 {
+		t.Fatalf("the good row behind %d failures: called %d, rows left %d", drainBatch+20, calls[good], len(st.rows))
+	}
+	for u := range failing {
+		if calls[u] != 1 {
+			t.Fatalf("a failing row tried %d times in one pass", calls[u])
+		}
+	}
+	for _, l := range st.limits {
+		if l != drainBatch {
+			t.Fatalf("a read's limit grew: %v", st.limits)
+		}
+	}
+}
+
+// CR4: a row that does not decode, and one whose replay is a bad event, are dropped (deleted, counted), never
+// retried each pass; a coalesced event that is bad is replayed row by row, so only the bad row goes.
+func TestScoringDrainDropsBadRows(t *testing.T) {
+	st, u, v := &fakeDefer{}, uuid.New(), uuid.New()
+	st.putRaw("garbled", u, `{"days":`)
+	st.put(t, syncEvent(u, "bad-day"))
+	st.put(t, syncEvent(u, "2026-12-24"))
+	st.put(t, syncEvent(v, "bad-day"))
+	var scored []model.IngestedEvent
+	drainDeferred(t.Context(), quietLog, st, func(_ context.Context, ev model.IngestedEvent) error {
+		scored = append(scored, ev)
+		if slices.Contains(ev.Days, "bad-day") {
+			return events.Bad(errors.New("not a day"))
+		}
+		return nil
+	})
+	if len(st.rows) != 0 {
+		t.Fatalf("rows left: %+v", st.rows)
+	}
+	// u: the coalesced event (bad), then row by row: the bad one and the good one; v: its one bad row.
+	if len(scored) != 4 || !slices.Equal(scored[0].Days, []string{"2026-12-24", "bad-day"}) {
+		t.Fatalf("scored %+v", scored)
+	}
+}
+
+// SRE3: one account's deferred syncs are scored as one event with the union of their days; a range is replayed on
+// its own; nothing is announced (no session id reaches score: the drain is score only); every row goes.
+func TestScoringDrainCoalescesPerAccount(t *testing.T) {
+	st, u, other := &fakeDefer{}, uuid.New(), uuid.New()
+	session := uuid.New()
+	st.put(t, syncEvent(u, "2026-12-23", "2026-12-24"))
+	st.put(t, model.IngestedEvent{UserID: u, Days: []string{"2026-12-24"}, Reason: "session_completed", SessionID: &session})
+	st.put(t, syncEvent(other, "2026-12-20"))
+	st.put(t, model.IngestedEvent{UserID: u, Days: []string{"2026-12-01", "2026-12-10"}, Reason: "recompute"})
+	st.put(t, syncEvent(u, "2026-12-25"))
+	var scored []model.IngestedEvent
+	drainDeferred(t.Context(), quietLog, st, func(_ context.Context, ev model.IngestedEvent) error {
+		scored = append(scored, ev)
+		return nil
+	})
+	if len(st.rows) != 0 || len(scored) != 3 {
+		t.Fatalf("scored %+v, rows left %d", scored, len(st.rows))
+	}
+	first := scored[0]
+	if first.UserID != u || first.Reason != reasonDrained || first.SessionID != nil ||
+		!slices.Equal(first.Days, []string{"2026-12-23", "2026-12-24", "2026-12-25"}) {
+		t.Fatalf("the coalesced event: %+v", first)
+	}
+	if r := scored[1]; r.UserID != u || r.Reason != "recompute" || !slices.Equal(r.Days, []string{"2026-12-01", "2026-12-10"}) {
+		t.Fatalf("the range: %+v", r)
+	}
+	if o := scored[2]; o.UserID != other || o.Reason != model.ReasonSync {
+		t.Fatalf("the other account: %+v", o)
+	}
+}
+
+// SEC1: a deletion's event (a disconnect, a session's deletion) is never held: under a scoring pause, an unknown
+// pause state, a block or an unknown block it is scored at once through quiet (score only, nothing announced) and
+// nothing is deferred. Any other event of a blocked account is still deferred.
+func TestScoringDeletionEventsPassTheHolds(t *testing.T) {
+	u := uuid.New()
+	disconnect := model.IngestedEvent{UserID: u, Days: []string{"2026-12-24"}, Reason: model.ReasonDisconnect}
+	deleted := model.IngestedEvent{UserID: u, Days: []string{"2026-12-24"}, Reason: reasonSession}
+	for name, st := range map[string]*fakeDefer{
+		"paused":        {paused: []string{model.ScopeScoring}},
+		"all paused":    {paused: []string{model.ScopeAll}},
+		"pause unknown": {pauseErr: errors.New("db down")},
+		"blocked":       {blocked: map[uuid.UUID]bool{u: true}},
+		"block unknown": {blockErr: errors.New("db down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, q := &countingHandle{}, &countingHandle{}
+			gated := deferring(quietLog, st, h.handle, q.handle)
+			for _, ev := range []model.IngestedEvent{disconnect, deleted} {
+				if err := gated(t.Context(), ev); err != nil {
+					t.Fatalf("%s: %v", ev.Reason, err)
+				}
+			}
+			if len(q.scored) != 2 || len(h.scored) != 0 || len(st.rows) != 0 {
+				t.Fatalf("quiet %d, announced %d, deferred %d (want 2, 0, 0)", len(q.scored), len(h.scored), len(st.rows))
+			}
+		})
+	}
+	st, h, q := &fakeDefer{blocked: map[uuid.UUID]bool{u: true}}, &countingHandle{}, &countingHandle{}
+	if err := deferring(quietLog, st, h.handle, q.handle)(t.Context(), syncEvent(u, "2026-12-24")); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.scored)+len(h.scored) != 0 || len(st.rows) != 1 {
+		t.Fatalf("a blocked account's sync: quiet %d, announced %d, deferred %d", len(q.scored), len(h.scored), len(st.rows))
+	}
+	// Open: a deletion's event takes the push's whole handler as before.
+	st, h, q = &fakeDefer{}, &countingHandle{}, &countingHandle{}
+	if err := deferring(quietLog, st, h.handle, q.handle)(t.Context(), disconnect); err != nil || len(h.scored) != 1 || len(q.scored) != 0 {
+		t.Fatalf("open: %v, handled %d, quiet %d", err, len(h.scored), len(q.scored))
+	}
+}
+
+// scoreOnly drops a deleted account's event (Permanent) and passes every other answer through.
+func TestScoreOnly(t *testing.T) {
+	gone := scoreOnly(func(context.Context, model.IngestedEvent) error { return store.ErrNotFound })
+	if err := gone(t.Context(), syncEvent(uuid.New(), "2026-12-24")); !events.IsPermanent(err) {
+		t.Fatalf("a deleted account: %v", err)
+	}
+	fails := errors.New("transient")
+	if err := scoreOnly(func(context.Context, model.IngestedEvent) error { return fails })(t.Context(), syncEvent(uuid.New())); !errors.Is(err, fails) {
+		t.Fatalf("a failure: %v", err)
 	}
 }

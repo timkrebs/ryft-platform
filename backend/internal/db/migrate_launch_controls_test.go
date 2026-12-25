@@ -25,6 +25,21 @@ func TestLaunchControlsGrants(t *testing.T) {
 	for _, p := range []string{"SELECT", "INSERT", "DELETE"} {
 		want[grant{"ryft_scoring", "public.scoring_deferred", p}] = true
 	}
+	want[grant{"ryft_api", "public.scoring_deferred", "DELETE"}] = true // the withdrawal; it reads user_id only
+	if !scalar[bool](t, pool, `SELECT has_column_privilege('ryft_api', 'public.scoring_deferred', 'user_id', 'SELECT')`) ||
+		scalar[bool](t, pool, `SELECT has_column_privilege('ryft_api', 'public.scoring_deferred', 'event', 'SELECT')`) {
+		t.Error("ryft_api reads scoring_deferred beyond user_id")
+	}
+	// The release of held inbox rows: the api updates hold_released_at and nothing else of provider_inbox.
+	for col, want := range map[string]bool{"hold_released_at": true, "state": false, "received_at": false} {
+		if got := scalar[bool](t, pool, `SELECT has_column_privilege('ryft_api', 'public.provider_inbox', $1, 'UPDATE')`, col); got != want {
+			t.Errorf("ryft_api UPDATE provider_inbox.%s: %v", col, got)
+		}
+	}
+	if !scalar[bool](t, pool, `SELECT has_function_privilege('ryft_api', 'nutrition.release_wearable(uuid)', 'EXECUTE')`) ||
+		scalar[bool](t, pool, `SELECT has_function_privilege('ryft_scoring', 'nutrition.release_wearable(uuid)', 'EXECUTE')`) {
+		t.Error("nutrition.release_wearable: only the api executes it")
+	}
 	for _, role := range []string{"ryft_api", "ryft_ingest", "ryft_scoring", "ryft_notify", "anon", "authenticated"} {
 		for _, table := range []string{"public.maintenance_pauses", "public.scoring_deferred"} {
 			for _, priv := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"} {
