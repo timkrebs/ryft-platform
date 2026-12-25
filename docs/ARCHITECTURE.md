@@ -256,9 +256,9 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/behavior` | owns the journal's arithmetic: the fixed ids of the built-in behaviors, what an entry may hold, and how a behavior changes the morning after. | model, train | 1 file |
 | `internal/coach` | assembles the daily brief shared by the API and notification producers. | flags, model, periodization, scoring, store | 8 files |
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 8 files |
-| `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 3 files |
+| `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 2 files |
+| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 4 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |
 | `internal/controls` | is the account block, the minimum app build and the maintenance pauses as middleware on the user routes of api and ingest (D469). | auth, config, gate, httpx, metrics, model | 2 files |
 | `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 39 files (Postgres) |

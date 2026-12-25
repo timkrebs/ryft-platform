@@ -1,5 +1,5 @@
 {
-  "userId":"synthetic-user", "summaryId":"synthetic-hrv", "changeTimeInSeconds":7,
-  "startTimeInSeconds":1700000000, "durationInSeconds":28800,
-  "nightlyAverage":33.5, "highestFiveMinuteAverage":45, "values":{"0":31,"300":36}
+  "userId":"user-1", "summaryId":"summary-1", "calendarDate":"2023-11-15",
+  "startTimeInSeconds":1700000000, "startTimeOffsetInSeconds":3600, "durationInSeconds":28800,
+  "lastNightAvg":33.5, "lastNight5MinHigh":45, "hrvValues":{"0":31,"300":36}
 }

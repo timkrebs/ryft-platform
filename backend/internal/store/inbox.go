@@ -441,12 +441,36 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 	return a, err
 }
 
+// ReadGarminShapes runs GarminShapes in its own READ ONLY transaction and always rolls it back (D468).
+func (s *Store) ReadGarminShapes(ctx context.Context, user uuid.UUID, parseFailures bool, visit func(string, []byte) error) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return GarminShapes(ctx, tx, user, parseFailures, visit)
+}
+
+// ErrNotReadOnly means GarminShapes was handed a transaction that could write.
+var ErrNotReadOnly = errors.New("store: transaction is not read only")
+
 // GarminShapes streams one account's retained items to the operator's in-memory replacement step.
 // The caller never receives an account identifier or a record key as a filename.
-func (s *Store) GarminShapes(ctx context.Context, user uuid.UUID, visit func(string, []byte) error) error {
-	rows, err := s.pool.Query(ctx, `SELECT kind,payload::text FROM provider_inbox
+// With parseFailures only the items that failed with error 'parse' are visited.
+// Every read runs in tx, which must be read only (BEGIN READ ONLY, D468): a pooler in transaction mode drops
+// startup parameters, but a transaction pins one server connection. The caller rolls tx back, never commits.
+func GarminShapes(ctx context.Context, tx pgx.Tx, user uuid.UUID, parseFailures bool, visit func(string, []byte) error) error {
+	var readOnly string
+	if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
+		return err
+	}
+	if readOnly != "on" {
+		return ErrNotReadOnly
+	}
+	rows, err := tx.Query(ctx, `SELECT kind,payload::text FROM provider_inbox
 		WHERE provider='garmin' AND user_id=$1 AND state IN ('held','pending','failed') AND payload IS NOT NULL
-		ORDER BY kind, id`, user)
+		  AND (NOT $2::bool OR (state='failed' AND error='parse'))
+		ORDER BY kind, id`, user, parseFailures)
 	if err != nil {
 		return err
 	}
