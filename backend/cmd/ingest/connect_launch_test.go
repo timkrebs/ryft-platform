@@ -111,18 +111,19 @@ func TestConnectInboxHoldsABlockedAccount(t *testing.T) {
 	}
 }
 
-// The tick: no republish while connections is paused (or its state cannot be read: then the step fails), the expiry
-// and the purge always. Absent pause: as before.
+// The tick: no republish and no expiry while connections or all is paused (or its state cannot be read: then the
+// step fails), so a paused row never expires; the purge always. Absent pause: as before.
 func TestConnectTickWhilePaused(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		pauses    controls.Pauses
-		republish int
-		fails     bool
+		name   string
+		pauses controls.Pauses
+		sweeps int // republish and expiry
+		fails  bool
 	}{
 		{"no pause", nil, 1, false},
 		{"another scope", connectPauses(model.ScopePush), 1, false},
 		{"paused", connectPauses(model.ScopeConnections), 0, false},
+		{"all paused", connectPauses(model.ScopeAll), 0, false},
 		{"unknown", unreadablePauses, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,7 +132,7 @@ func TestConnectTickWhilePaused(t *testing.T) {
 			rg.hook.st = counter
 			rg.hook.pauses = tc.pauses
 			err := rg.hook.tick(context.Background())
-			if (err != nil) != tc.fails || counter.republish != tc.republish || counter.expire != 1 || counter.purge != 1 {
+			if (err != nil) != tc.fails || counter.republish != tc.sweeps || counter.expire != tc.sweeps || counter.purge != 1 {
 				t.Fatalf("err %v republish %d expire %d purge %d", err, counter.republish, counter.expire, counter.purge)
 			}
 		})

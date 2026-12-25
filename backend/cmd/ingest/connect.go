@@ -650,22 +650,26 @@ func (c *connectHook) tick(ctx context.Context) error {
 			}
 			return c.insert(ctx, tx, m)
 		}
-		// D469: no republish while connections is paused (or its state cannot be read); the rows wait pending.
-		// Expiry, the purge and the gauges keep running, for blocked accounts too.
+		// D469: no republish and no expiry while connections is paused (or its state cannot be read): the rows wait
+		// pending, none is lost to the pause. The purge (no pending row) and the gauges keep running. A blocked
+		// account's rows are held by the store's queries themselves.
 		if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
 			controls.Skipped("ingest", "connect_republish", controls.Cause(err))
+			controls.Skipped("ingest", "connect_expire", controls.Cause(err))
 			if err != nil {
-				errs = append(errs, fmt.Errorf("republish: the pause state could not be read: %w", err))
+				errs = append(errs, fmt.Errorf("republish and expire: the pause state could not be read: %w", err))
 			}
-		} else if n, err := c.st.RepublishInbox(ctx, republishBatch, emit); err != nil {
-			errs = append(errs, fmt.Errorf("republish: %w", err))
-		} else if n > 0 {
-			c.log.InfoContext(ctx, "connect inbox republished", "rows", n)
-		}
-		if n, err := c.st.ExpireInbox(ctx, inboxBatch); err != nil {
-			errs = append(errs, fmt.Errorf("expire: %w", err))
-		} else if n > 0 {
-			c.log.InfoContext(ctx, "connect inbox expired", "rows", n)
+		} else {
+			if n, err := c.st.RepublishInbox(ctx, republishBatch, emit); err != nil {
+				errs = append(errs, fmt.Errorf("republish: %w", err))
+			} else if n > 0 {
+				c.log.InfoContext(ctx, "connect inbox republished", "rows", n)
+			}
+			if n, err := c.st.ExpireInbox(ctx, inboxBatch); err != nil {
+				errs = append(errs, fmt.Errorf("expire: %w", err))
+			} else if n > 0 {
+				c.log.InfoContext(ctx, "connect inbox expired", "rows", n)
+			}
 		}
 		purged, err := c.st.PurgeInbox(ctx, inboxBatch)
 		for state, n := range purged {

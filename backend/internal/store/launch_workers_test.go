@@ -222,14 +222,12 @@ func TestInboxAndRefreshHoldABlockedAccount(t *testing.T) {
 	if got := republish(); !slices.Equal(got, []string{"deregistration"}) {
 		t.Fatalf("a blocked account's republish: %v", got)
 	}
-	if n, err := st.ExpireInbox(ctx, 500); err != nil || n != 1 {
-		t.Fatalf("the expiry runs for a blocked account: %d %v", n, err)
+	// The 8-day row is held, not expired, while the account is blocked: a block never loses its data.
+	if n, err := st.ExpireInbox(ctx, 500); err != nil || n != 0 {
+		t.Fatalf("a blocked account's row expired: %d %v", n, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET processed_at = now() - interval '30 days' WHERE record_id = 'ancient'`); err != nil {
-		t.Fatal(err)
-	}
-	if purged, err := st.PurgeInbox(ctx, 500); err != nil || purged["failed"] != 1 {
-		t.Fatalf("the purge runs for a blocked account: %v %v", purged, err)
+	if purged, err := st.PurgeInbox(ctx, 500); err != nil || purged["failed"] != 0 {
+		t.Fatalf("a blocked account's pending row purged: %v %v", purged, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at = now() - interval '1 minute' WHERE user_id = $1`, u); err != nil {
 		t.Fatal(err)
@@ -240,6 +238,16 @@ func TestInboxAndRefreshHoldABlockedAccount(t *testing.T) {
 	}
 
 	setBlocked(t, pool, u, false)
+	// Unblocked, the held row expires as any other, and the purge removes it in its time.
+	if n, err := st.ExpireInbox(ctx, 500); err != nil || n != 1 {
+		t.Fatalf("the expiry after the unblock: %d %v", n, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET processed_at = now() - interval '30 days' WHERE record_id = 'ancient'`); err != nil {
+		t.Fatal(err)
+	}
+	if purged, err := st.PurgeInbox(ctx, 500); err != nil || purged["failed"] != 1 {
+		t.Fatalf("the purge after the unblock: %v %v", purged, err)
+	}
 	if got := republish(); !slices.Equal(got, []string{"deregistration", "sleep"}) {
 		t.Fatalf("after the unblock: %v", got)
 	}
@@ -248,5 +256,67 @@ func TestInboxAndRefreshHoldABlockedAccount(t *testing.T) {
 	}
 	if row, err := st.InboxRow(ctx, held); err != nil || row.Blocked || row.State != "pending" || row.Attempts != 0 {
 		t.Fatalf("held untouched: %+v %v", row, err)
+	}
+}
+
+// D469, the block race, as ryft_notify: the claim itself re-reads the block and the push pause, so a block or a
+// pause that commits after notify's candidate and recipient reads claims (and so sends) nothing; the claim is
+// refused with ErrAccountBlocked or ErrPushPaused and writes no row. Once open, the same claims are taken.
+func TestClaimsRecheckBlockAndPauseAsNotify(t *testing.T) {
+	_, pool, a, _ := pushAccounts(t)
+	ctx := context.Background()
+	ns := asNotify(t, pool)
+	now := time.Now().UTC()
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, a); err != nil {
+		t.Fatal(err)
+	}
+	workout := uuid.New()
+	nine := 9.4
+	if _, err := pool.Exec(ctx, `INSERT INTO workouts (id, user_id, activity, start_at, end_at, source, strain)
+		VALUES ($1, $2, 'running', $3, $4, 'com.apple.health', $5)`, workout, a, now.Add(-2*time.Hour), now.Add(-time.Hour), &nine); err != nil {
+		t.Fatal(err)
+	}
+	day := now.Format(time.DateOnly)
+	claims := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM notifications_sent WHERE user_id = $1`, a).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	refused := func(want error) {
+		t.Helper()
+		if _, ok, err := ns.ClaimNotificationAt(ctx, a, day, model.NotifyMorningScore); ok || !errors.Is(err, want) {
+			t.Fatalf("morning claim: %v %v, want %v", ok, err, want)
+		}
+		if ok, err := ns.ClaimActivity(ctx, a, day, workout); ok || !errors.Is(err, want) {
+			t.Fatalf("activity claim: %v %v, want %v", ok, err, want)
+		}
+		if n := claims(); n != 0 {
+			t.Fatalf("a refused claim wrote %d rows", n)
+		}
+	}
+
+	setBlocked(t, pool, a, true)
+	refused(ErrAccountBlocked)
+	setBlocked(t, pool, a, false)
+	for _, scope := range []string{model.ScopePush, model.ScopeAll} {
+		if _, err := pool.Exec(ctx, `INSERT INTO maintenance_pauses (scope, retry_after_sec, reason) VALUES ($1, 300, 'window')`, scope); err != nil {
+			t.Fatal(err)
+		}
+		refused(ErrPushPaused)
+		if _, err := pool.Exec(ctx, `DELETE FROM maintenance_pauses`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO maintenance_pauses (scope, retry_after_sec, reason) VALUES ('sync', 300, 'window')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := ns.ClaimNotificationAt(ctx, a, day, model.NotifyMorningScore); !ok || err != nil {
+		t.Fatalf("open (another scope paused): morning claim %v %v", ok, err)
+	}
+	if ok, err := ns.ClaimActivity(ctx, a, day, workout); !ok || err != nil {
+		t.Fatalf("open: activity claim %v %v", ok, err)
 	}
 }

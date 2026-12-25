@@ -335,6 +335,9 @@ func (s *Store) ClaimActivity(ctx context.Context, user uuid.UUID, day string, w
 			}
 			return err
 		}
+		if err := claimOpen(ctx, tx, user); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `WITH RECURSIVE w AS (
 			SELECT id FROM workouts WHERE user_id = $1 AND id = $2 AND `+announceableWorkout+`
 		), `+activityChainSQL+`
@@ -425,6 +428,28 @@ func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient
 // no other row has it.
 const undeliveredDevices = -1
 
+// ErrPushPaused is a claim refused because the push scope (or all) is paused (D469).
+var ErrPushPaused = errors.New("push is paused")
+
+// claimOpen is the launch controls' check inside a claim's transaction (D469): ErrAccountBlocked for a blocked
+// account, ErrPushPaused while push or all is paused, so a block or a pause that committed after the caller's read
+// claims nothing. Read at the claim, with no cache; an error writes nothing.
+func claimOpen(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	var blocked, paused bool
+	if err := tx.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM users WHERE id = $1 AND blocked_at IS NOT NULL),
+		EXISTS (SELECT 1 FROM maintenance_pauses WHERE scope IN ($2, $3))`, user, model.ScopePush, model.ScopeAll).Scan(&blocked, &paused); err != nil {
+		return err
+	}
+	switch {
+	case blocked:
+		return ErrAccountBlocked
+	case paused:
+		return ErrPushPaused
+	}
+	return nil
+}
+
 // ClaimNotification reserves the user's one notification of category for day;
 // false when it was claimed before (sent, or being sent by another delivery). See
 // ClaimNotificationAt.
@@ -441,12 +466,17 @@ func (s *Store) ClaimNotification(ctx context.Context, userID uuid.UUID, day, ca
 // before the withdrawal is not sent under the new grant. A new policy version's grant without a
 // withdrawal (grantConsent keeps the old row) does not count.
 func (s *Store) ClaimNotificationAt(ctx context.Context, userID uuid.UUID, day, category string) (claimedAt time.Time, ok bool, err error) {
-	err = s.pool.QueryRow(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := claimOpen(ctx, tx, userID); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
 		ON CONFLICT (user_id, day, category) DO UPDATE SET devices = 0, sent_at = now()
 		WHERE notifications_sent.devices = $4
 		  AND NOT EXISTS (SELECT 1 FROM consents g WHERE g.user_id = $1 AND g.kind = 'health_processing'
 		    AND g.revoked_at > notifications_sent.sent_at)
 		RETURNING sent_at`, userID, day, category, undeliveredDevices).Scan(&claimedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
@@ -831,6 +861,9 @@ func (s *Store) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since s
 		}
 		on, err := todayRecommendationOn(ctx, tx, user)
 		if err != nil || !on {
+			return err
+		}
+		if err := claimOpen(ctx, tx, user); err != nil {
 			return err
 		}
 		var claimedOn string

@@ -149,6 +149,9 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		return nil
 	}
 	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, observed.Since, result.GuardrailOpen, result.NutritionGrant)
+	if refused, settled := claimRefused(ctx, category, err); refused {
+		return pausedOK(settled) // blocked or paused since the reads above: nothing claimed (D469)
+	}
 	if err != nil {
 		return err
 	}

@@ -384,7 +384,7 @@ The server could not read the pause state (`Retry-After: 30`; a `PUT /v1/session
 | `imports` | `POST /v1/train/import` | — |
 | `connections` | `POST /v1/me/connections/{provider}/start` and `/confirm` | A provider's deliveries are still accepted and kept: nothing is lost. Processing them and refreshing the provider's tokens wait until the resume, so `last_data_at` moves on only after it. |
 | `scoring` | none | Scoring waits. Every event that arrives is kept and scored once after the resume. Uploads still answer `200`. |
-| `push` | none | No push is sent. A push that falls due during the pause is **skipped**, not sent late. |
+| `push` | none | No push is sent. A push that falls due during the pause is **skipped**, not sent late. A reminder whose window is still open after the resume (the stale-sync and the no-night morning reminder) can still go out in that window. |
 | `all` | every route above | everything above |
 
 **Never paused:** the health paths, `POST /internal/tick`, every `/v1/admin/*` route, the webhooks

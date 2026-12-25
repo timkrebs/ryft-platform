@@ -145,6 +145,47 @@ func TestPushPausedMorningIsNotDeferred(t *testing.T) {
 	}
 }
 
+// claimRefusingStore is the store's claim when a block or a push pause committed after notify's reads: the claim
+// itself refuses (store.claimOpen) and writes nothing.
+type claimRefusingStore struct {
+	*fakeStore
+	err error
+}
+
+func (f *claimRefusingStore) ClaimNotificationAt(context.Context, uuid.UUID, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, f.err
+}
+
+func (f *claimRefusingStore) ClaimActivity(context.Context, uuid.UUID, string, uuid.UUID) (bool, error) {
+	return false, f.err
+}
+
+// D469, the block race: the pause read and the recipient said open, then the claim refused. Nothing is sent, every
+// event is acked (not retried, not sent later) and the ticks' steps do not fail.
+func TestClaimRefusedAtTheClaimSendsNothing(t *testing.T) {
+	for _, refusal := range []error{store.ErrAccountBlocked, store.ErrPushPaused} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			s, st, ap, evs := launchFixture(t)
+			s.St = &claimRefusingStore{fakeStore: st, err: refusal}
+			for _, ev := range evs {
+				if err := s.Handle(t.Context(), ev); err != nil {
+					t.Errorf("%s: %v", ev.Reason(), err)
+				}
+			}
+			for name, tick := range map[string]func(context.Context) error{"stale": s.CheckStale, "morning": s.CheckMorning} {
+				if err := tick(t.Context()); err != nil {
+					t.Errorf("%s check: %v", name, err)
+				}
+			}
+			// Only the unclaimed silent refresh (no alert, no text) can still go out in this window: it has no
+			// claim to refuse, and its own pause and block reads sit right before its send.
+			if ap.count("alert") != 0 || len(st.held()) != 0 {
+				t.Fatalf("sent %v, claimed %v", ap.sent, st.held())
+			}
+		})
+	}
+}
+
 // D469: a blocked account gets nothing: every event is acked without a claim or a send (not dropped as a deleted
 // account's, not retried).
 func TestBlockedAccountGetsNoPush(t *testing.T) {

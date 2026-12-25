@@ -193,6 +193,23 @@ func (s *Service) pushPaused(ctx context.Context, category string) (bool, error)
 	return true, nil
 }
 
+// claimRefused settles a claim the store refused at the claim itself (D469): a block or a push pause that landed
+// after the caller's reads. A blocked account is counted and settled (nil), a pause is errPushPaused (the caller
+// stops, pausedOK). refused is false for any other err, which the caller handles as before.
+func claimRefused(ctx context.Context, category string, err error) (refused bool, settled error) {
+	switch {
+	case errors.Is(err, store.ErrAccountBlocked):
+		count(category, "blocked")
+		traceFrom(ctx).gate(ReasonBlocked)
+		return true, nil
+	case errors.Is(err, store.ErrPushPaused):
+		count(category, "paused")
+		traceFrom(ctx).gate(ReasonPaused)
+		return true, errPushPaused
+	}
+	return false, nil
+}
+
 // tickPaused is pushPaused for a tick's whole pass (the stale and the morning check): a paused pass does nothing,
 // and one whose pause state cannot be read does nothing and fails the step.
 func (s *Service) tickPaused(ctx context.Context, work string) (bool, error) {
@@ -441,6 +458,9 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 		return err
 	}
 	claimedAt, claimed, err := s.St.ClaimNotificationAt(ctx, r.ID, day, category)
+	if refused, settled := claimRefused(ctx, category, err); refused {
+		return settled
+	}
 	if err != nil {
 		return err
 	}
@@ -897,6 +917,9 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 		// The claim re-checks, under the lock the fold and duplicate writers take, that this workout is still
 		// the kept copy and that nothing in its chain is claimed: one activity, one claim, in any order.
 		claimed, err := s.St.ClaimActivity(ctx, r.ID, day, a.ID)
+		if refused, settled := claimRefused(ctx, model.NotifyActivityScored, err); refused {
+			return pausedOK(settled) // blocked or paused since the read: this and the rest claim nothing
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -995,6 +1018,9 @@ func (s *Service) CheckMorning(ctx context.Context) error {
 
 func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) error {
 	claimedAt, claimed, err := s.St.ClaimNotificationAt(ctx, r.ID, day, model.NotifyMorningScore)
+	if refused, settled := claimRefused(ctx, model.NotifyMorningScore, err); refused {
+		return pausedOK(settled) // blocked or paused since the tick's read: nothing claimed
+	}
 	if err != nil {
 		return err
 	}
