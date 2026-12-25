@@ -6315,9 +6315,11 @@ Nothing to do on RYFT's side: every step retries on its own (refresh and deregis
 tick, the provider's own push retries, phase 2: confirm its policy). Check the provider's status page,
 and tell testers that new data from it waits. Do **not** take the provider out of
 `CONNECT_PROVIDERS` for an outage: the hook would answer `404` to the pushes that do come, and starts
-and confirms `404` as well. To stop new connections only (the existing ones keep flowing), turn the
-flag off for everyone (**Feature flags**, the kill switch, on `connect.garmin`); it never gates a
-disconnect.
+and confirms `404` as well. To stop new connections only (the existing ones keep flowing): during the
+preview, turn the flag off for everyone (**Feature flags**, the kill switch, on `connect.garmin`); since
+privacy 2026-12-23 with `CONNECT_GARMIN_PREVIEW=off` (D466) the flag decides nothing, so lower
+`CONNECT_GARMIN_USER_CAP` in `deploy/run/config.env` by PR to the number of connections there are now (at least
+1; api counts connected and `needs_reauth` links plus pending starts). Neither ever gates a disconnect.
 
 For a security emergency after a direct connector is approved, remove that provider from
 `CONNECT_PROVIDERS` and use the existing **api** and **ingest** deployment path. Verify that active
