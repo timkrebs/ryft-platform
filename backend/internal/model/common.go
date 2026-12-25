@@ -65,6 +65,19 @@ const (
 	CodePlusPurchaseNotFound = "plus_purchase_not_found"
 )
 
+// Launch controls (D469; docs/API.md → Conventions → Launch controls).
+const (
+	// CodeAccountBlocked: 403 on every user route of api and ingest outside the narrow path, for an account the
+	// operator blocked. Nothing is deleted; the app keeps its local data and its outbox.
+	CodeAccountBlocked = "account_blocked"
+	// CodeUpdateRequired: 403 while X-RYFT-App-Build is below APP_MIN_BUILD_HARD, on every user route except
+	// GET /v1/config and the narrow path. A missing or malformed header is never refused.
+	CodeUpdateRequired = "update_required"
+	// CodeMaintenance: 503 with Retry-After, scope and state while the route's scope is paused, or while the
+	// pause state could not be read (state "unknown", Retry-After 30).
+	CodeMaintenance = "maintenance"
+)
+
 // Meal recognition messages are the literal bodies documented in the API.
 const (
 	MessageAIConsentRequired  = "AI consent for meal photos is required"

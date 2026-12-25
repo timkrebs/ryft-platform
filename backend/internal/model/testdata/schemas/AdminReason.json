@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "title": "AdminReason",
+  "type": "object"
+}
