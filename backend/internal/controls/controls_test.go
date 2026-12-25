@@ -205,7 +205,7 @@ func TestFailedPauseReadIsUnknownForThatScopeOnly(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}
-	req := httptest.NewRequest("POST", "/v1/sync", nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/sync", nil)
 	ctx, cancel := context.WithTimeout(req.Context(), 50*time.Millisecond)
 	defer cancel()
 	rec := httptest.NewRecorder()
@@ -265,7 +265,7 @@ func TestMinimumBuild(t *testing.T) {
 		{config.AppMinBuild{Soft: "20261220"}, "20261220", model.AppUpdateNone},
 		{config.AppMinBuild{Soft: "20261220", Hard: "20261210"}, "20261201.080000", model.AppUpdateHard},
 	} {
-		r := httptest.NewRequest("GET", "/v1/config", nil)
+		r := httptest.NewRequest(http.MethodGet, "/v1/config", nil)
 		if c.build != "" {
 			r.Header.Set(model.HeaderAppBuild, c.build)
 		}

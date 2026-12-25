@@ -4767,6 +4767,297 @@ and `make cloudrun-check` refuses that combination. After its deploy:
 
 Undo: revert that PR, which sets both back together.
 
+### Launch controls (D469)
+
+Three levers for the public beta: pause one part of the service, put one account on hold, and require
+a newer app build. The contract is `docs/API.md` → Conventions → **Launch controls**, and the admin side is
+API.md → Admin → **Account block and maintenance (D469)**. All three are **open unless you turn them on**.
+None of them deletes data. A pause or a block is stored in the database and read on every request, with no
+cache, so a change reaches the next request. Nothing has to be restarted.
+
+Every call here uses `adm` and `API` from **GCP → The beta gate: warn, then on → 1** (the admin key off
+argv; `unset ADMIN_API_KEY` when done). Every change writes an audit row with you as the actor and your
+reason. A reason is for you: a ticket or a short why, **never an email or a health value**. In zsh, run
+`setopt interactivecomments` first. The SQL below is read-only: run it in Supabase's SQL editor as the
+owner (or `psql` as the owner, GCP 7), inside `BEGIN READ ONLY; … ROLLBACK;`. It prints user ids, so keep
+it off shared screens. Never select `scoring_deferred.event` or `provider_inbox.payload`. The log reads use:
+
+```bash
+L=(--project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs)
+```
+
+**A probe as the smoke user** (it stores nothing, open or paused). It mints a token as in **Deploy, roll
+back, rotate**, under **The smoke authentication**:
+
+```bash
+d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token" && TOKEN=$(cat "$d/token"); rm -rf "$d"
+sm() { printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- -H 'Content-Type: application/json' "$@"; }
+sm "$API/v1/config" | jq '{invite_required, maintenance, app_update}'      # what the app reads
+sm -X POST https://ingest.ryftlab.de/v1/sync -d '{' -o /dev/null -w '%{http_code}\n'
+                                       # 503 while sync (or all) is paused; 400 when open (a broken body)
+sm -X PUT "$API/v1/sessions/00000000-0000-4000-8000-000000000000" -d '{' -o /dev/null -w '%{http_code}\n'
+                                       # 503 while training (or all) is paused; 400 when open
+unset TOKEN
+```
+
+**Don't merge to `main` while `sync`, `scoring` or `all` is paused, or while the smoke user is blocked.**
+`deploy.yml` runs `make smoke-prod` after each rollout. The smoke sends a sync and waits 60 s for its score.
+Under those pauses it fails, and the deploy rolls back. The `training`, `imports`, `connections` and `push`
+pauses don't touch the smoke. **Never block the smoke user** (`SMOKE_USER_ID` in `deploy/run/config.env`).
+
+#### Pause a scope, list, resume
+
+| Scope | What stops | What the app sees |
+| --- | --- | --- |
+| `sync` | ingest `POST /v1/sync`, `POST /v1/wearables/healthkit/sync` | `503 maintenance`. It keeps the data on the device, retries after `Retry-After`, and shows "Uploads are paused for maintenance." |
+| `training` | `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`, `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll` (never the Train `DELETE`s) | `503 maintenance`. The edits stay queued, in order. |
+| `imports` | `POST /v1/train/import` | `503 maintenance`. "Imports are paused for maintenance." |
+| `connections` | `POST /v1/me/connections/{provider}/start` and `/confirm`; the processing of the provider inbox (ingest), the token refresh, and the partner pilot's wearable inbox (api) | `503 maintenance` on Connect. **Partner pushes are still accepted into the inbox**: they wait `pending` and are processed after the resume. A paused row never expires. |
+| `scoring` | scoring: each event is kept in `scoring_deferred` and acked, and the timer pass is skipped | Uploads still answer `200`. Scores arrive late, and `GET /v1/me/sync` shows the days as pending. |
+| `push` | notify: nothing is claimed or sent | Nothing. **A push that falls due in the pause is skipped, not sent late.** A stale-sync or no-night reminder whose window is still open after the resume can still go out. |
+| `all` | every scope above | everything above |
+
+**Never paused:** the health paths, `POST /internal/tick`, every `/v1/admin/*` route, the webhooks and a
+provider's deliveries, every `DELETE` (`DELETE /v1/me` included), the consent routes, `POST /v1/me/ai-consent`,
+the exports and every `GET`. A route that no scope lists is never paused (the journal, check-ins, Hydration,
+`PATCH /v1/me`, `POST /v1/feedback`).
+
+**Before** you pause:
+
+```bash
+adm "$API/v1/admin/maintenance" | jq                           # {"paused": []}: nothing is paused
+# the probe above: config's maintenance.paused is [], the sync probe is 400
+```
+
+Pause a scope. `retry_after_sec` is 30–3600 and defaults to 300. It is the app's next try, not the end of the
+pause. A repeat on a paused scope keeps `since` and replaces the reason and `retry_after_sec`.
+
+```bash
+adm -X POST "$API/v1/admin/maintenance/sync" \
+  -d '{"reason": "Database maintenance, ticket OPS-31", "retry_after_sec": 300}' -w '%{http_code}\n'   # 204
+adm "$API/v1/admin/maintenance" | jq                           # the row: scope, retry_after_sec, since, reason, paused_by
+```
+
+`422` means a scope this build doesn't know (`sync`, `training`, `imports`, `connections`, `scoring`, `push`,
+`all`), a reason missing or over 200 characters, or `retry_after_sec` out of range. Nothing was paused.
+
+**After** you pause: the probe gives `503` for the scope, and config lists it. The refusals show on the access
+lines:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND (resource.labels.service_name="api" OR resource.labels.service_name="ingest") AND jsonPayload.message="http" AND jsonPayload.code="maintenance"' \
+  "${L[@]}" --freshness=1h --limit=50 --format='value(timestamp,resource.labels.service_name,jsonPayload.route,jsonPayload.status)'
+```
+
+Expect **RYFT · 5xx over 2 %** to fire for api or ingest while `sync`, `training`, `imports`, `connections`
+or `all` is paused and testers are active. The app's `503`s count as 5xx. That is the pause, not a fault.
+A `connections` pause of over 36 hours can raise the notice `connect no data`, because `last_data_at` waits
+for the resume.
+
+Resume (a reason is required here too; `204` also when the scope wasn't paused):
+
+```bash
+adm -X DELETE "$API/v1/admin/maintenance/sync" -d '{"reason": "Maintenance done, ticket OPS-31"}' -w '%{http_code}\n'   # 204
+adm "$API/v1/admin/maintenance" | jq                           # {"paused": []}
+```
+
+**After** you resume: the probe is back to `400`, and config's `maintenance.paused` is `[]`. The app's next
+retry goes through. A repeat of something stored before the pause answers `200` with
+`X-RYFT-Already-Stored: true`, so one copy is kept.
+
+**Scoring catches up by itself.** The next tick after the resume (every 15 minutes) drains `scoring_deferred`
+first, oldest first, in batches of 100, through the same idempotent handler (D100), before its own pass.
+Events that arrive after the resume are scored at once. Check that the queue is drained (only a blocked
+account's rows stay):
+
+```sql
+BEGIN READ ONLY;
+SELECT u.blocked_at IS NOT NULL AS blocked, count(*) AS waiting, min(d.received_at) AS oldest
+  FROM scoring_deferred d JOIN users u ON u.id = d.user_id GROUP BY 1;
+-- drained: no row with blocked = false. Rows that sit through two ticks: the log read below
+ROLLBACK;
+```
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="scoring" AND (jsonPayload.message="tick" OR jsonPayload.message="replay a deferred scoring event" OR jsonPayload.message="a deferred scoring event does not decode")' \
+  "${L[@]}" --freshness=1h --limit=20 --format='value(timestamp,jsonPayload.message,jsonPayload.result,jsonPayload.err)'
+                                       # tick result ok and no replay errors: the drain went through
+```
+
+A row that keeps failing stays and is retried once per tick. Don't delete it: it is an event the handler
+can't score (**When a tester's scores do not appear**). For `push`, the skipped pushes show as notify's
+`push decision` lines with `reason` `paused`. For `connections`, the inbox shows the rows waiting and then
+draining:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="notify" AND jsonPayload.message="push decision" AND jsonPayload.reason="paused"' \
+  "${L[@]}" --freshness=1d --limit=50 --format='value(timestamp,jsonPayload.trigger,jsonPayload.category)'
+```
+
+```sql
+BEGIN READ ONLY;
+SELECT provider, state, count(*), min(received_at) AS oldest FROM provider_inbox
+ WHERE state = 'pending' GROUP BY 1, 2;      -- grows during a connections pause, falls after the resume's ticks
+ROLLBACK;
+```
+
+#### Block and unblock an account
+
+A block puts one account on hold. From its next request on, also in a session already signed in, every user
+route of api and ingest answers `403 account_blocked`. **Nothing is deleted.** While the block lasts, no push is
+sent to the account, and its scoring, coaching and provider processing wait (kept, processed after the
+unblock). Retention purges, the erasure after a withdrawal and account deletion keep running.
+
+**The narrow path** is all a blocked account can still do: every `DELETE` on api (account deletion, the consent
+withdrawal, a connection, each per-item delete), `POST /v1/me/ai-consent` with `declined` only, `POST
+/v1/me/apple-authorization` (for the deletion), the exports (`GET /v1/me/nutrition-export`, `GET
+/v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`) and the three App Attest routes.
+`GET /v1/config`, `GET /v1/me` and every sync are refused. The app shows the block screen with export,
+withdrawal and deletion.
+
+**Old builds** don't know `account_blocked`. A build from before the public beta build may drop its queued
+edits on the code-less `403`. The server keeps everything, but edits held only on the device can be lost.
+Block such an account only when that is acceptable, and tell the tester.
+
+**Before:** find the account and note its id (`GET /v1/admin/users/{id}` takes the first 8 hex digits; `409`
+when they are ambiguous). The user view doesn't show the block, so read it from the database:
+
+```bash
+adm "$API/v1/admin/users/<first 8 digits>" | jq '{id, created_at, provider}'
+```
+
+```sql
+BEGIN READ ONLY;
+SELECT id, blocked_at FROM users WHERE id = '<user uuid>';     -- blocked_at null: not blocked
+ROLLBACK;
+```
+
+Block, and unblock. The reason is required both ways (1–200 characters). The change and its audit row commit in
+one transaction. A repeat is `204` and is audited again.
+
+```bash
+adm -X POST   "$API/v1/admin/users/<id>/block" -d '{"reason": "Abuse of the feedback form, ticket 2026-118"}' -w '%{http_code}\n'   # 204
+adm -X DELETE "$API/v1/admin/users/<id>/block" -d '{"reason": "Resolved with the tester, ticket 2026-118"}' -w '%{http_code}\n'  # 204
+```
+
+`404` means no such account, and `422` means the reason is missing or too long. Nothing changed.
+
+**After:** `blocked_at` is set, or null again after an unblock (the SQL above). The account's refusals show on
+the access lines (`jsonPayload.code="account_blocked"`, the read above with that code; the line has no user
+id). After an unblock, the app sends `GET /v1/config`, `GET /v1/me`, then its outbox in order. The next tick
+drains the account's deferred scoring events (the queue SQL above: its `blocked = true` row goes), and held
+inbox rows are processed.
+
+**The audit** (read-only). Every block, unblock, pause and resume, with actor, status, request id and reason:
+
+```bash
+adm "$API/v1/admin/audit?since=2026-12-25" \
+  | jq -c '.[] | select(.action | test("/block$|^(POST|DELETE) /v1/admin/maintenance/")) | {at, actor, action, target_user, status, details}'
+```
+
+```sql
+BEGIN READ ONLY;
+SELECT at, action, target_user, status, request_id, key_fingerprint, actor_user, details
+  FROM admin_audit
+ WHERE action LIKE '% /v1/admin/users/{id}/block' OR action LIKE '% /v1/admin/maintenance/{scope}'
+ ORDER BY at DESC LIMIT 50;
+ROLLBACK;
+```
+
+#### Minimum build
+
+`APP_MIN_BUILD_SOFT` and `APP_MIN_BUILD_HARD` are compared with the app's `X-RYFT-App-Build` (CFBundleVersion,
+for example `20261224.101500`), component by component. A request without the header, with a malformed one, or
+while the minimum is empty is always admitted. **Soft** never refuses: `GET /v1/config` → `app_update.state`
+says `soft` and the app shows a dismissable hint. **Hard** answers `403 update_required` on every user route
+except `GET /v1/config` and the narrow path. The app shows the update screen.
+
+**Git is the only way.** Set them in `deploy/run/config.env` in a PR. Its merge makes `deploy.yml` roll api
+and ingest. Never `gcloud run services update`. Both lines are in `config.env` and empty by default.
+`make cloudrun-check` (CI's `manifests` job) refuses a value that isn't a build, and a hard minimum above the
+soft one. So a hard minimum always comes with a soft one at or above it.
+
+**Soft first, always.** Set `APP_MIN_BUILD_SOFT` to the fixed build once it is in TestFlight. Let testers update.
+
+**Hard only for a critical problem** (data loss, wrong scores, a privacy fault in an old build), and only when
+both hold:
+1. the fixed build is **available to the affected testers in TestFlight now** (they can install it), and
+2. it is **at or above the first build that handles `update_required`** (the public beta build).
+
+Otherwise don't set it. An older build reads `update_required` as a `403` without a code and **may drop its
+queued edits**. Tell the affected testers before the merge.
+
+```bash
+# the PR: one line each in deploy/run/config.env
+#   APP_MIN_BUILD_SOFT=20260119.090000
+#   APP_MIN_BUILD_HARD=                 # empty unless the two conditions above hold; never above the soft one
+make cloudrun-check                     # green, then the PR; its merge rolls api and ingest
+```
+
+**After the deploy:** each api and ingest instance logs the minimums at start. An ERROR line `app min build`
+means a malformed value, which counts as empty (no minimum). Fix it in a PR.
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND (resource.labels.service_name="api" OR resource.labels.service_name="ingest") AND jsonPayload.message="app min build"' \
+  "${L[@]}" --freshness=1d --limit=6 --format='value(timestamp,severity,resource.labels.service_name,resource.labels.revision_name,jsonPayload.soft,jsonPayload.hard,jsonPayload.err)'
+# the probe's sm, with a build header: app_update.state soft or hard below the minimum, none at or above it
+sm -H 'X-RYFT-App-Build: 20260101.000000' "$API/v1/config" | jq .app_update
+```
+
+`make smoke-prod` sends no build header, so a minimum never fails it. **Roll back** by emptying the value in a
+PR (`APP_MIN_BUILD_HARD=`). The merge rolls the services, and the next request is admitted.
+
+#### When the state can't be read
+
+A failed or slow (over 3 s) read of the pause state **pauses that scope**: its routes answer `503 maintenance`
+with `state: "unknown"` and `Retry-After: 30`. Other scopes and the never-paused routes still answer. Scoring
+skips its pass and lets Pub/Sub redeliver the event. Notify sends nothing and lets Pub/Sub retry. So **RYFT ·
+5xx over 2 %** fires, and after 5 minutes **Event backlog** fires too. A failed block read fails that request
+as before (`503`).
+
+What to check, in order:
+
+```bash
+# 1. Which service, which scope, which error:
+gcloud logging read 'resource.type="cloud_run_revision" AND jsonPayload.message="maintenance state unknown"' \
+  "${L[@]}" --freshness=1h --limit=20 --format='value(timestamp,resource.labels.service_name,jsonPayload.scope,jsonPayload.err)'
+# 2. Whether the api reads it (500 here when it can't):
+adm "$API/v1/admin/maintenance" -w '\n%{http_code}\n'
+# 3. The database behind it: /health/ready, then Supabase's status (Supabase pause or outage)
+curl -sS -o /dev/null -w '%{http_code}\n' "$API/health/ready"
+```
+
+```sql
+-- 4. The table and its grants (as the owner, read-only):
+BEGIN READ ONLY;
+SELECT scope, retry_after_sec, paused_at FROM maintenance_pauses;
+SELECT grantee, privilege_type FROM information_schema.role_table_grants WHERE table_name = 'maintenance_pauses';
+--   SELECT for ryft_ingest, ryft_scoring, ryft_notify; all four for ryft_api (migration 0124)
+SELECT policyname, roles FROM pg_policies WHERE tablename = 'maintenance_pauses';
+ROLLBACK;
+```
+
+A timeout or connection error is the database (Supabase, the pooler). A `permission denied` is a grant or a
+policy, after a migration or a role change: restore it with a new migration, never by hand. A row with a
+scope this build doesn't know is ignored and never causes this.
+
+**Never "fix" it by deleting rows.** Don't delete from `maintenance_pauses` (the resume does that, with its
+audit), don't touch `users.blocked_at` (only the block routes do, with their audit), and never delete from
+`scoring_deferred` (those are events not yet scored: deleting them loses scores). When the admin routes can't
+answer, the api or the database is the problem: fix that first. Then resume or unblock through the routes. If
+you think a row must change by hand, stop and decide it with a decision file first.
+
+#### Invite and the Garmin cap
+
+- **The invite stays off.** `BETA_GATE=off` in `deploy/run/config.env`, so `GET /v1/config` →
+  `invite_required` is `false`, and no one is asked for a code. Switching it on goes through **The beta gate:
+  warn, then on** above (a PR to `warn` first, never straight to `on`).
+- **The Garmin cap** is `CONNECT_GARMIN_USER_CAP` in `deploy/run/config.env`, currently `1` (the owner's account,
+  D457). The owner's decision is 100. That is a PR, not done here. `check_cloudrun.py` requires `1` while
+  `CONNECT_GARMIN_PREVIEW=on`, so the raise goes with, or after, the publication PR that sets the preview `off`
+  (and its privacy text, **Direct connections**). A full cap is not an error: the app sees
+  `available[].accepting: false` and keeps Apple Health (**Direct connections → The cap**).
+
 ## Workout copies (RFT-216)
 
 1. Run [workout_copies_counts.sql](../scripts/sql/workout_copies_counts.sql) in the Supabase SQL editor.

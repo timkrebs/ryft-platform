@@ -51,6 +51,9 @@ spec:
             - { name: APP_ATTEST, value: "${APP_ATTEST}" }
             - { name: APP_ATTEST_EXEMPT_USERS, value: "${APP_ATTEST_EXEMPT_USERS}" }
             - { name: APP_ATTEST_TOKEN_KEYS, valueFrom: { secretKeyRef: { name: app-attest-token-key, key: "1" } } }
+            # The minimum app build (D469) from config.env, as in api.yaml: empty is no minimum.
+            - { name: APP_MIN_BUILD_SOFT, value: "${APP_MIN_BUILD_SOFT}" }
+            - { name: APP_MIN_BUILD_HARD, value: "${APP_MIN_BUILD_HARD}" }
             # Direct connections (D257, design §9): the providers whose pushes the hook takes, the same line of
             # config.env as api's (check_cloudrun.py refuses a difference).
             # D453 activation pins CONNECT_GARMIN_PUSH_SEGMENT to connect-garmin-push-segment version n,
