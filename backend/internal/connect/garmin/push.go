@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -136,38 +137,110 @@ func (f fields) unknown(r *connect.Records) {
 }
 
 // ParseRecord maps one item, after the hook has resolved the header. No provider data is applied yet (D452).
+// A failure is a connect.ParseError (connect.ErrBadRecord) with a bounded code (D468).
 func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records, error) {
 	var f fields
 	var r connect.Records
 	if json.Unmarshal(raw, &f) != nil || f == nil {
-		return r, connect.ErrBadRecord
+		return r, connect.ParseError{Code: "type"}
 	}
 	for _, name := range []string{"userId", "summaryId", "changeTimeInSeconds", "kind"} {
 		delete(f, name)
 	}
-	var ok bool
+	code := "type"
 	switch kind {
 	case connect.KindSleep:
-		ok = f.sleep(&r)
+		code = f.sleep(&r)
 	case connect.KindHRV:
-		ok = f.hrv(&r)
+		code = f.hrv(&r)
 	case connect.KindDaily:
-		ok = f.daily(&r)
+		code = failed(f.daily(&r), "daily")
 	case connect.KindActivity:
-		ok = f.activity(&r)
+		code = failed(f.activity(&r), "activity")
 	case connect.KindDeregistration:
-		ok = true
+		code = ""
 	case connect.KindPermissions:
 		a, err := readPermissions(raw)
-		ok = err == nil
+		code = failed(err == nil, "permissions")
 		r.Permissions = a.Permissions
 		delete(f, "permissions")
 	}
 	f.unknown(&r)
-	if !ok {
-		return r, connect.ErrBadRecord
+	if code != "" {
+		return r, connect.ParseError{Code: code}
 	}
 	return r, nil
+}
+
+func failed(ok bool, code string) string {
+	if ok {
+		return ""
+	}
+	return code
+}
+
+// The latest instant: 9999-12-31T23:59:59Z.
+const maxUnix = 253402300799
+
+var integer = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
+
+// integer takes a field that must be a plain JSON integer: no fraction, no exponent, no string. present is false
+// for an absent or null field.
+func (f fields) integer(name string) (n int64, present, ok bool) {
+	v := f[name]
+	delete(f, name)
+	if v == nil || string(v) == "null" {
+		return 0, false, false
+	}
+	if !integer.Match(v) {
+		return 0, true, false
+	}
+	n, err := strconv.ParseInt(string(v), 10, 64)
+	return n, true, err == nil
+}
+
+// instant is a Unix second after the epoch, at most maxUnix.
+func (f fields) instant(name string) (time.Time, bool) {
+	sec, _, ok := f.integer(name)
+	if !ok || sec <= 0 || sec > maxUnix {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0).UTC(), true
+}
+
+// night reads a summary's window, local offset and wake day (D468). The instants are UTC and stay UTC: the
+// offset is carried in Records, never added. It returns a reason code, or "".
+func (f fields) night(r *connect.Records) (start, end time.Time, code string) {
+	start, ok := f.instant(startKey)
+	if !ok {
+		return start, start, "start"
+	}
+	d, _, ok := f.integer(durationKey)
+	if !ok || d <= 0 || d > int64(connect.MaxSpan/time.Second) || start.Unix()+d > maxUnix {
+		return start, start, "duration"
+	}
+	end = start.Add(time.Duration(d) * time.Second)
+	// Assumption (D468) A5: startTimeOffsetInSeconds is the night's local offset, |offset| <= 14 h.
+	off, _, ok := f.integer(offsetKey)
+	if !ok || off < -maxOffset || off > maxOffset {
+		return start, end, "offset"
+	}
+	var day string
+	if !f.take(dayKey, &day) {
+		return start, end, "day"
+	}
+	wake, err := time.Parse(time.DateOnly, day)
+	if err != nil || wake.Format(time.DateOnly) != day {
+		return start, end, "day"
+	}
+	// The wake day is the local date of the night's end, give or take a day.
+	local := end.Add(time.Duration(off) * time.Second)
+	y, m, dd := local.Date()
+	if gap := time.Date(y, m, dd, 0, 0, 0, 0, time.UTC).Sub(wake); gap > 24*time.Hour || gap < -24*time.Hour {
+		return start, end, "day"
+	}
+	r.Offset, r.Day = int32(off), day
+	return start, end, ""
 }
 
 // Timestamps are Unix seconds.
@@ -188,62 +261,176 @@ func (f fields) span() (time.Time, time.Time, bool) {
 	return at, at.Add(time.Duration(d) * time.Second), true
 }
 
-func (f fields) sleep(r *connect.Records) bool {
-	var parts []fields
-	if !f.take(segmentsKey, &parts) || len(parts) == 0 || len(parts) > connect.MaxRows {
-		return false
+// sleep maps a sleep summary (D468): the levels' intervals inside the night's window, sorted, without overlaps,
+// gaps left as gaps. The duration sums are checked, never turned into stages.
+func (f fields) sleep(r *connect.Records) string {
+	start, end, code := f.night(r)
+	if code != "" {
+		return code
 	}
-	if f[stateKey] != nil {
-		var state string
-		if !f.take(stateKey, &state) {
-			return false
-		}
-		switch strings.ToLower(state) {
-		case model.RecordFinal, model.RecordProvisional:
-			r.NightState = strings.ToLower(state)
-		default:
-			return false
+	// Assumption (D468) A4: an allowlist finalises; any other validation, or none, is provisional, never refused.
+	r.NightState = model.RecordProvisional
+	var state string
+	if f[validationKey] != nil && string(f[validationKey]) != "null" && !f.take(validationKey, &state) {
+		r.Dropped++
+	} else if finalValidation[state] {
+		r.NightState = model.RecordFinal
+	}
+	delete(f, validationKey)
+	for _, name := range sleepSums {
+		if n, present, ok := f.integer(name); present && (!ok || n < 0) {
+			r.Dropped++
 		}
 	}
-	for _, part := range parts {
-		start, end, ok := part.span()
-		var stage string
-		if !ok || !part.take(stageKey, &stage) || stages[stage] == "" {
-			return false
-		}
-		part.unknown(r)
-		r.Sleep = append(r.Sleep, model.SleepSegment{Start: start, End: end, Stage: stages[stage]})
+	for _, name := range sleepIgnored {
+		delete(f, name)
 	}
-	return true
+	segments, code := f.levels(r, start, end)
+	if code != "" {
+		return code
+	}
+	if len(segments) == 0 {
+		// Assumption (D468) A6: without a usable sleepLevelsMap the night is time in bed only, no asleep stage.
+		segments = []model.SleepSegment{{Start: start, End: end, Stage: model.SleepInBed}}
+	}
+	r.Sleep = segments
+	return ""
 }
 
-// HRV fields, provisional until the owner's recorded shapes (D454). The average covers
-// the night. Individual values are points at second offsets. The maximum isn't a sample.
-func (f fields) hrv(r *connect.Records) bool {
-	start, end, ok := f.span()
+// levels reads sleepLevelsMap. A broken structure refuses the night; a broken interval is dropped and counted.
+func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepSegment, string) {
+	raw := f[levelsKey]
+	delete(f, levelsKey)
+	if raw == nil || string(raw) == "null" {
+		return nil, ""
+	}
+	var byLevel map[string]json.RawMessage
+	if json.Unmarshal(raw, &byLevel) != nil || byLevel == nil {
+		return nil, "levels"
+	}
+	var out []model.SleepSegment
+	total := 0
+	// Sorted, so a refusal does not depend on map order. Level names never reach a log.
+	for _, name := range slices.Sorted(maps.Keys(byLevel)) {
+		var parts []json.RawMessage
+		if levels[name] == "" {
+			// Not a stage: its intervals are skipped and counted.
+			if json.Unmarshal(byLevel[name], &parts) == nil {
+				r.Dropped += len(parts)
+			} else {
+				r.Dropped++
+			}
+			continue
+		}
+		// Assumption (D468) A3: each level is an array of objects with startTimeInSeconds and endTimeInSeconds.
+		if json.Unmarshal(byLevel[name], &parts) != nil {
+			return nil, "levels"
+		}
+		if total += len(parts); total > connect.MaxRows {
+			return nil, "size"
+		}
+		for _, p := range parts {
+			var part fields
+			if json.Unmarshal(p, &part) != nil || part == nil {
+				return nil, "levels"
+			}
+			s, okStart := part.instant(startKey)
+			e, okEnd := part.instant(endKey)
+			part.unknown(r)
+			if !okStart || !okEnd || !e.After(s) {
+				r.Dropped++
+				continue
+			}
+			// Clip to the night's window; nothing left is dropped.
+			s, e = maxTime(s, start), minTime(e, end)
+			if !e.After(s) {
+				r.Dropped++
+				continue
+			}
+			out = append(out, model.SleepSegment{Start: s, End: e, Stage: levels[name]})
+		}
+	}
+	slices.SortFunc(out, func(a, b model.SleepSegment) int {
+		if c := a.Start.Compare(b.Start); c != 0 {
+			return c
+		}
+		if c := a.End.Compare(b.End); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Stage, b.Stage)
+	})
+	// A later interval starts at the previous one's end; one inside it (or a duplicate) is dropped.
+	kept := out[:0]
+	for _, s := range out {
+		if n := len(kept); n > 0 {
+			prev := kept[n-1].End
+			if !s.End.After(prev) {
+				r.Dropped++
+				continue
+			}
+			s.Start = maxTime(s.Start, prev)
+		}
+		kept = append(kept, s)
+	}
+	return kept, ""
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// hrv maps an HRV summary (D468). The night's average is one sample over the window; the values are points.
+// The 5-minute high is a separate maximum, never a sample. Missing HRV is never zero.
+func (f fields) hrv(r *connect.Records) string {
+	start, end, code := f.night(r)
+	if code != "" {
+		return code
+	}
+	// Assumption (D468) A2: lastNightAvg is the night's RMSSD mean in ms, one sample spanning the window.
 	var avg float64
-	if !ok || !f.take(averageKey, &avg) || avg <= 0 {
-		return false
+	if !f.take(averageKey, &avg) || avg <= 0 || math.IsInf(avg, 0) || math.IsNaN(avg) {
+		return "average"
 	}
 	r.Samples = []model.Sample{{Type: model.SampleHRVRMSSD, Start: start, End: end, Value: avg, Unit: "ms"}}
 	delete(f, highestKey)
-	if f[valuesKey] == nil {
-		return true
+	raw := f[valuesKey]
+	delete(f, valuesKey)
+	if raw == nil || string(raw) == "null" {
+		return ""
 	}
-	var values map[string]float64
-	if !f.take(valuesKey, &values) || len(values) >= connect.MaxRows {
-		return false
+	var values map[string]json.RawMessage
+	if json.Unmarshal(raw, &values) != nil || values == nil {
+		r.Dropped++
+		return ""
 	}
+	if len(values) >= connect.MaxRows {
+		return "size"
+	}
+	window := int64(end.Sub(start) / time.Second)
 	for k, v := range values {
-		off, err := strconv.ParseInt(k, 10, 32)
-		if err != nil || strconv.FormatInt(off, 10) != k || off < 0 || off > int64(end.Sub(start)/time.Second) || v <= 0 {
-			return false
+		// Assumption (D468) A1: keys are canonical decimal second offsets from the start, values RMSSD in ms of
+		// a 5-minute window. A point is an instant (Start == End).
+		off, err := strconv.ParseInt(k, 10, 64)
+		var ms float64
+		if err != nil || strconv.FormatInt(off, 10) != k || off < 0 || off > window || json.Unmarshal(v, &ms) != nil || ms <= 0 {
+			r.Dropped++
+			continue
 		}
 		at := start.Add(time.Duration(off) * time.Second)
-		r.Samples = append(r.Samples, model.Sample{Type: model.SampleHRVRMSSD, Start: at, End: at, Value: v, Unit: "ms"})
+		r.Samples = append(r.Samples, model.Sample{Type: model.SampleHRVRMSSD, Start: at, End: at, Value: ms, Unit: "ms"})
 	}
 	slices.SortFunc(r.Samples[1:], func(a, b model.Sample) int { return a.Start.Compare(b.Start) })
-	return true
+	return ""
 }
 
 // Daily fields, provisional until the owner's recorded shapes (D454).

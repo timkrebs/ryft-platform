@@ -32,7 +32,7 @@ import (
 var testSegment = strings.Repeat("a", 48)
 var oldSegment = strings.Repeat("b", 48)
 
-const testDelivery = `{"hrv":[{"userId":"synthetic-user","summaryId":"synthetic-record","nightlyAverage":987.65}]}`
+const testDelivery = `{"hrv":[{"userId":"synthetic-user","summaryId":"synthetic-record","lastNightAvg":987.65}]}`
 
 func garminMux(t *testing.T, rg *hookRig, served, enabled bool) http.Handler {
 	t.Helper()
@@ -230,7 +230,9 @@ func TestGarminNoticesAndHold(t *testing.T) {
 		}
 		return e
 	}
-	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","startTimeInSeconds":%d,"durationInSeconds":1200,"nightlyAverage":23,"unexpected":"private-value"}`, rg.now.Add(-time.Hour).Unix())
+	start := rg.now.Add(-time.Hour)
+	data := fmt.Sprintf(`{"userId":"synthetic-user","summaryId":"synthetic-record","calendarDate":%q,"startTimeInSeconds":%d,"startTimeOffsetInSeconds":3600,"durationInSeconds":1200,"lastNightAvg":23,"unexpected":"private-value"}`,
+		start.Add(80*time.Minute).Format(time.DateOnly), start.Unix())
 	send("hrv", data, 404)
 	send("permissions", `{"userId":"synthetic-user","summaryId":"item","changeTimeInSeconds":7,"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`, 200)
 	// Exercise StoreInbox's locked grant check with an otherwise eligible link.
@@ -309,6 +311,84 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 				t.Fatal("held after withdrawal")
 			}
 		})
+	}
+}
+
+// A delivery in the structure the owner observed (D468) is accepted, parsed and held: never applied.
+func TestGarminNewShapesHeld(t *testing.T) {
+	night := time.Date(2026, 11, 23, 21, 5, 0, 0, time.UTC) // 22:05 local to 06:05 local on the wake day
+	common := fmt.Sprintf(`"userId":"user-1","summaryId":"summary-1","calendarDate":"2026-11-24","startTimeInSeconds":%d,"startTimeOffsetInSeconds":3600,"durationInSeconds":28800`, night.Unix())
+	hrv := `{` + common + `,"lastNightAvg":41.37,"lastNight5MinHigh":66.91,"hrvValues":{"0":40.13,"300":"bad"}}`
+	sleep := `{` + common + fmt.Sprintf(`,"validation":"ENHANCED_TENTATIVE","sleepScores":{},"overallSleepScore":{},"remSleepInSeconds":0,"sleepLevelsMap":{"deep":[{"startTimeInSeconds":%d,"endTimeInSeconds":%d}],"unmeasurable":[]}}`,
+		night.Unix()+600, night.Unix()+3600)
+	for _, tc := range [][2]string{{"hrv", hrv}, {"sleeps", sleep}} {
+		route, item := tc[0], tc[1]
+		t.Run(route, func(t *testing.T) {
+			rg := newRig(t)
+			rg.hook.garmin.MaxBytes = 4096
+			srv := garminMux(t, rg, true, true)
+			rg.hook.minPolicy = "2026-12-01"
+			rg.st.user = consented()
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+item+`]}`))
+			if w.Code != 200 || !strings.Contains(rg.log.String(), `"outcome":"accepted"`) || len(rg.events) != 1 || len(rg.st.stored) != 1 {
+				t.Fatal("not accepted")
+			}
+			ev, err := events.DecodeInboxReceived(rg.events[0].Key, rg.events[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := rg.st.stored[0][0]
+			rg.st.row = store.InboxItem{ID: ev.InboxID, UserID: ev.UserID, Revision: ev.Revision, Provider: "garmin", Kind: it.Kind, RecordID: it.RecordID, State: "pending", Payload: it.Payload}
+			if err := rg.hook.consume(t.Context(), ev); err != nil {
+				t.Fatal(err)
+			}
+			if len(rg.st.held) != 1 || len(rg.st.applied) != 0 || len(rg.st.finished) != 0 || rg.flush != 0 || rg.st.bumps != 1 {
+				t.Fatalf("not held: finished %v", rg.st.finished)
+			}
+			h := rg.st.held[0]
+			log := rg.log.String()
+			switch route {
+			case "hrv":
+				if len(h.Samples) != 2 || h.Samples[0].Value != 41.37 || !strings.Contains(log, `"msg":"connect dropped"`) || !strings.Contains(log, `"provider":"garmin","kind":"hrv","count":1}`) {
+					t.Fatalf("hrv held as %+v", h.Samples)
+				}
+			case "sleeps":
+				if len(h.Sleep) != 1 || h.Sleep[0].Stage != model.SleepDeep || h.NightState != model.RecordProvisional || strings.Contains(log, "connect unknown fields") {
+					t.Fatalf("sleep held as %+v", h.Sleep)
+				}
+			}
+			for _, s := range []string{"user-1", "summary-1", "41.37", "66.91", "40.13", "2026-11-24", "unmeasurable", "ENHANCED"} {
+				if strings.Contains(log, s) {
+					t.Errorf("leaked %s", s)
+				}
+			}
+		})
+	}
+}
+
+// A parse failure logs a bounded reason; the inbox error stays parse and no value is logged (D468).
+func TestGarminParseFailureReason(t *testing.T) {
+	const window = `"startTimeInSeconds":1700000000,"startTimeOffsetInSeconds":3600,"durationInSeconds":28800`
+	for _, tc := range [][2]string{
+		{`{"calendarDate":"2026-13-99",` + window + `,"lastNightAvg":41.37}`, "day"},
+		{`{"calendarDate":"2023-11-15",` + window + `,"lastNightAvg":"41.37"}`, "average"},
+		{`[41.37]`, "type"},
+	} {
+		payload, reason := tc[0], tc[1]
+		rg := newRig(t)
+		garminMux(t, rg, true, true)
+		rg.hook.minPolicy = "2026-12-01"
+		rg.st.user = consented()
+		row := store.InboxItem{ID: 1, UserID: uuid.New(), Revision: 1, Provider: "garmin", Kind: connect.KindHRV, State: "pending", Payload: []byte(payload)}
+		if err := rg.consume(row); err != nil {
+			t.Fatal(err)
+		}
+		log := rg.log.String()
+		if !reflect.DeepEqual(rg.st.finished, []string{"failed/parse"}) || len(rg.st.held) != 0 || !strings.Contains(log, `"msg":"connect parse failed"`) || !strings.Contains(log, `"provider":"garmin","kind":"hrv","reason":"`+reason+`"}`) ||
+			strings.Contains(log, "41.37") || strings.Contains(log, "2026-13-99") {
+			t.Errorf("%s: finished %v", reason, rg.st.finished)
+		}
 	}
 }
 

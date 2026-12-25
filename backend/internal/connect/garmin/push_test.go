@@ -22,31 +22,39 @@ func TestSyntheticShapes(t *testing.T) {
 				t.Fatal(err)
 			}
 			items, err := SplitPush(kind, fmt.Appendf(nil, `{"%s":[%s]}`, key, raw))
-			wantVersion := int64(7)
-			if kind == connect.KindDeregistration {
+			wantVersion, wantUser := int64(7), "synthetic-user"
+			switch kind {
+			case connect.KindDeregistration:
 				wantVersion = 0
+			case connect.KindSleep, connect.KindHRV:
+				// The observed structure (D468) carries no change time.
+				wantVersion, wantUser = 0, "user-1"
 			}
-			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != "synthetic-user" {
+			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != wantUser {
 				t.Fatal("header")
 			}
 			rec, err := p.ParseRecord(kind, items[0].Payload)
-			if err != nil || rec.UnknownFields != 0 {
+			if err != nil || rec.UnknownFields != 0 || rec.Dropped != 0 {
 				t.Fatal("parse")
 			}
 			at := time.Unix(1700000000, 0).UTC()
 			switch kind {
 			case "sleep":
-				if len(rec.Sleep) != 6 || rec.NightState != model.RecordFinal {
+				if len(rec.Sleep) != 5 || rec.NightState != model.RecordFinal || rec.Offset != 3600 || rec.Day != "2023-11-15" {
 					t.Fatal("night")
 				}
-				for i, stage := range []string{model.SleepInBed, model.SleepAsleep, model.SleepCore, model.SleepDeep, model.SleepREM, model.SleepAwake} {
+				for i, want := range []struct {
+					stage    string
+					from, to int
+				}{{model.SleepCore, 0, 3600}, {model.SleepDeep, 3600, 7200}, {model.SleepREM, 7200, 10200}, {model.SleepAwake, 10200, 10800}, {model.SleepCore, 10800, 18000}} {
 					s := rec.Sleep[i]
-					if s.Stage != stage || !s.Start.Equal(at.Add(time.Duration(i)*time.Minute)) || s.End.Sub(s.Start) != time.Minute {
+					if s.Stage != want.stage || !s.Start.Equal(at.Add(time.Duration(want.from)*time.Second)) || !s.End.Equal(at.Add(time.Duration(want.to)*time.Second)) {
 						t.Fatal("stage")
 					}
 				}
 			case "hrv":
-				if len(rec.Samples) != 3 || rec.Samples[0].Type != model.SampleHRVRMSSD || rec.Samples[0].Value != 33.5 || rec.Samples[1].Value != 31 || rec.Samples[2].Value != 36 || rec.Samples[2].Start.Sub(at) != 5*time.Minute || rec.Samples[0].Unit != "ms" {
+				if len(rec.Samples) != 3 || rec.Samples[0].Type != model.SampleHRVRMSSD || rec.Samples[0].Value != 33.5 || rec.Samples[1].Value != 31 || rec.Samples[2].Value != 36 || rec.Samples[2].Start.Sub(at) != 5*time.Minute || rec.Samples[0].Unit != "ms" ||
+					!rec.Samples[0].End.Equal(at.Add(8*time.Hour)) || rec.Offset != 3600 || rec.Day != "2023-11-15" {
 					t.Fatal("hrv")
 				}
 			case "daily":

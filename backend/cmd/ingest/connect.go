@@ -384,7 +384,13 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	if n == 1 && rec.UnknownFields > 0 {
 		c.log.InfoContext(ctx, "connect unknown fields", "provider", row.Provider, "kind", labelKind(row.Kind), "count", rec.UnknownFields, "names", rec.UnknownNames)
 	}
+	if n == 1 && rec.Dropped > 0 {
+		// Points and intervals the mapping left out (D468): a count only.
+		c.log.InfoContext(ctx, "connect dropped", "provider", row.Provider, "kind", labelKind(row.Kind), "count", rec.Dropped)
+	}
 	if err != nil {
+		// The reason is a code from connect's fixed set, or "other" (D468); the inbox error stays parse.
+		c.log.InfoContext(ctx, "connect parse failed", "provider", row.Provider, "kind", labelKind(row.Kind), "reason", connect.ParseReason(err))
 		return c.finish(ctx, row, "failed", "parse")
 	}
 	emit := func(reason string) func(tx pgx.Tx, days []string) error {

@@ -144,20 +144,43 @@ const (
 	durationKey = "durationInSeconds"
 )
 
-// Sleep fields and stages, provisional until the owner's recorded shapes (D454).
-var stages = map[string]string{"IN_BED": model.SleepInBed, "ASLEEP": model.SleepAsleep, "LIGHT": model.SleepCore, "DEEP": model.SleepDeep, "REM": model.SleepREM, "AWAKE": model.SleepAwake}
-
+// The outer structure of a sleep and an HRV summary as the owner observed it (D468): key names and JSON types.
+// The inner shapes are assumptions, each marked "Assumption (D468)", until the owner's failed-*.json arrive.
 const (
-	segmentsKey = "segments"
-	stageKey    = "stage"
-	stateKey    = "nightState"
+	dayKey    = "calendarDate"             // the wake day, YYYY-MM-DD
+	offsetKey = "startTimeOffsetInSeconds" // the night's local offset; never added to an instant
+	endKey    = "endTimeInSeconds"         // of an interval in sleepLevelsMap
 )
 
-// HRV fields, provisional until the owner's recorded shapes (D454).
+// Assumption (D468) A5: the local offset of the night is at most 14 hours either way.
+const maxOffset = 14 * 60 * 60
+
+// Sleep fields (D468).
 const (
-	averageKey = "nightlyAverage"
-	highestKey = "highestFiveMinuteAverage"
-	valuesKey  = "values"
+	levelsKey     = "sleepLevelsMap"
+	validationKey = "validation"
+)
+
+// Assumption (D468) A3: sleepLevelsMap's keys are level names. Others (unmeasurable, anything new) are no stage:
+// their intervals are skipped and counted.
+var levels = map[string]string{"deep": model.SleepDeep, "light": model.SleepCore, "rem": model.SleepREM, "awake": model.SleepAwake}
+
+// Assumption (D468) A4: only these validation values finalise a night. Every other one, or none, is provisional.
+var finalValidation = map[string]bool{"ENHANCED_FINAL": true, "AUTO_FINAL": true}
+
+// The night's duration sums: consumed and checked, never turned into stages (D468). Naps and unmeasurable time
+// are never sleep.
+var sleepSums = []string{"awakeDurationInSeconds", "deepSleepDurationInSeconds", "lightSleepDurationInSeconds",
+	"remSleepInSeconds", "totalNapDurationInSeconds", "unmeasurableSleepInSeconds"}
+
+// The provider's own scores and the optional respiration and SpO2 series: consumed, never used (D468).
+var sleepIgnored = []string{"overallSleepScore", "sleepScores", "timeOffsetSleepRespiration", "timeOffsetSleepSpo2"}
+
+// HRV fields (D468).
+const (
+	averageKey = "lastNightAvg"
+	highestKey = "lastNight5MinHigh" // a separate maximum, never a sample
+	valuesKey  = "hrvValues"
 )
 
 // Daily fields, provisional until the owner's recorded shapes (D454).
