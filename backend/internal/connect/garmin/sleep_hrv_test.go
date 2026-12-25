@@ -270,7 +270,7 @@ func TestSleepIntervals(t *testing.T) {
 		}
 	})
 	t.Run("time in bed without stage levels", func(t *testing.T) {
-		for _, levels := range []any{drop, nil, map[string]any{}, map[string]any{"unmeasurable": []any{iv(0, 100)}}, map[string]any{"rem": []any{}}} {
+		for _, levels := range []any{drop, nil, map[string]any{}, map[string]any{"unmeasurable": []any{iv(0, 100)}}, map[string]any{"rem": []any{}}, map[string]any{"deep": nil}} {
 			r := parse(t, connect.KindSleep, item(connect.KindSleep, "sleepLevelsMap", levels, "deepSleepDurationInSeconds", 3600))
 			if len(r.Sleep) != 1 || r.Sleep[0] != (model.SleepSegment{Start: at(0), End: at(nightLen), Stage: model.SleepInBed}) {
 				t.Fatalf("%v: %+v", levels, r.Sleep)
@@ -285,7 +285,7 @@ func TestSleepIntervals(t *testing.T) {
 	})
 	t.Run("broken structure or no usable stage interval", func(t *testing.T) {
 		for _, levels := range []any{
-			[]any{}, "deep", 5, map[string]any{"deep": map[string]any{}}, map[string]any{"deep": nil}, map[string]any{"rem": "x"},
+			[]any{}, "deep", 5, map[string]any{"deep": map[string]any{}}, map[string]any{"rem": "x"},
 			// All outside the window; all malformed; only a non-stage level survives.
 			map[string]any{"deep": []any{iv(40000, 41000)}, "light": []any{iv(-900, -1)}},
 			map[string]any{"deep": []any{nil, 1, "x", map[string]any{}}, "rem": []any{iv(50, 50)}},

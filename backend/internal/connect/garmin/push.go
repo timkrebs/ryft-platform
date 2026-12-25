@@ -324,8 +324,8 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 			continue
 		}
 		// Assumption (D468) A3: each level is an array of objects with startTimeInSeconds and endTimeInSeconds.
-		// A level that is no array (or null) refuses the night; an element that is no object is dropped.
-		if string(byLevel[name]) == "null" || json.Unmarshal(byLevel[name], &parts) != nil {
+		// A level that is no array refuses the night; null is an empty level; an element that is no object is dropped.
+		if json.Unmarshal(byLevel[name], &parts) != nil {
 			return nil, "levels"
 		}
 		if total += len(parts); total > connect.MaxRows {
