@@ -147,6 +147,10 @@ func TestGarminHoldLifecycle(t *testing.T) {
 				must(err)
 			case "delete":
 				must(st.DeleteUser(ctx, u))
+				// The grant is queued for the provider's sign-off (api's tick attempts it, D257).
+				if q, err := st.UserDeregistrations(ctx, u); err != nil || len(q) != 1 || q[0].Provider != "garmin" || q[0].Reason != "account_deleted" || len(q[0].AccessEnc) == 0 {
+					t.Fatalf("deregistration after the account deletion: %+v %v", q, err)
+				}
 			case "move":
 				other := newGarminAccount(t, st)
 				linkGarmin(t, st, other, "owner")

@@ -117,11 +117,17 @@ func TestGarminDisconnect(t *testing.T) {
 				VALUES ($1,'hrv_rmssd',now(),now(),50,'ms','ryft-direct-garmin','direct','garmin')`, user); err != nil {
 				t.Fatal(err)
 			}
+			// A delivery still waiting in the inbox goes with the connection.
+			if _, err := rg.pool.Exec(ctx, `INSERT INTO provider_inbox (provider,kind,record_id,user_id,payload,payload_sha256)
+				VALUES ('garmin','hrv','synthetic-record',$1,'{}',sha256('{}'::bytea))`, user); err != nil {
+				t.Fatal(err)
+			}
 			rg.flag("garmin")
 			gone := metrics.ConnectDeregistrations.WithLabelValues("garmin", "disconnect", depGone)
 			before := testutil.ToFloat64(gone)
 			del := decode[model.ConnectionDeleted](t, rg.do(user, "DELETE", "/v1/me/connections/garmin", nil), 200)
-			if !del.DataDeleted || del.Deregistered == nil || *del.Deregistered == tc.retry || rowsOf(t, rg.pool, `SELECT count(*) FROM samples WHERE user_id=$1`, user) != 0 || rowsOf(t, rg.pool, `SELECT count(*) FROM connections WHERE user_id=$1`, user) != 0 {
+			if !del.DataDeleted || del.Deregistered == nil || *del.Deregistered == tc.retry || rowsOf(t, rg.pool, `SELECT count(*) FROM samples WHERE user_id=$1`, user) != 0 || rowsOf(t, rg.pool, `SELECT count(*) FROM connections WHERE user_id=$1`, user) != 0 ||
+				rowsOf(t, rg.pool, `SELECT count(*) FROM provider_inbox WHERE user_id=$1`, user) != 0 {
 				t.Fatal("disconnect did not delete data or report provider outcome")
 			}
 			if tc.retry {
