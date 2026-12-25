@@ -824,9 +824,25 @@ func TestNotifyReadsAndClaims(t *testing.T) {
 	if err := st.RegisterPushToken(ctx, a, uuid.New(), model.PushRegistration{Token: hexToken(a), Env: "production", Locale: "en"}); err != nil {
 		t.Fatal(err)
 	}
+	if denied, err := ns.StaleCandidates(ctx, now); err != nil || len(denied) != 0 {
+		t.Fatalf("no grant: %d candidates, %v", len(denied), err)
+	}
+	if err := st.GrantConsent(ctx, a, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
 	cands, err := ns.StaleCandidates(ctx, now)
 	if err != nil || len(cands) != 1 || cands[0].LastSample == nil || !cands[0].LastSample.Equal(now.Add(-21*time.Hour)) || len(cands[0].Tokens) != 1 {
 		t.Fatalf("stale candidates %+v %v", cands, err)
+	}
+
+	if err := st.RevokeConsent(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if denied, err := ns.StaleCandidates(ctx, now); err != nil || len(denied) != 0 {
+		t.Fatalf("after withdrawal: %d candidates, %v", len(denied), err)
+	}
+	if err := st.GrantConsent(ctx, a, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := ns.PushDelivered(ctx, hexToken(a)); err != nil {

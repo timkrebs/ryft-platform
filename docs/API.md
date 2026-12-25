@@ -2969,7 +2969,7 @@ bundle ID as topic. **Until the APNs key is configured** (Apple Developer Progra
 | `ACTIVITY_SCORED` (D435) | A workout from Apple Health or a connected provider has its strain (scoring has run after a sync), within 12 h of its end: **one per workout, once**. A copy that replaced an announced workout (a fold, or a cross-source duplicate shown under another) is not announced again. Not for a strength session (`SESSION_SCORED`), an import or a disconnect. **Not a toggle of its own:** the `SESSION_SCORED` toggle turns it off. A workout scored while that toggle is off or during quiet hours is never announced later. | `ACTIVITY_SCORED_TITLE` · `ACTIVITY_SCORED_BODY` (strain) | `https://ryftlab.de/day/<day of the workout's start>` |
 | `SESSION_SCORED` | A completed strength session has its load (scoring has run), within 12 h of its end. The first one each day; not during quiet hours. | `SESSION_SCORED_TITLE` (session title) or `SESSION_SCORED_TITLE_UNTITLED` · `SESSION_SCORED_BODY` (strain), `_PR` (strain) or `_PRS` (strain, number of records) | `https://ryftlab.de/train/session/<id>` |
 | `PR` | Instead of `SESSION_SCORED` when that category is off and the session set a record. | `PR_TITLE` (exercise name) · `PR_BODY_E1RM`, `_MAX_WEIGHT`, `_MAX_REPS` or `_MAX_VOLUME` (value) | `https://ryftlab.de/train/session/<id>` |
-| `SYNC_STALE` | No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | `SYNC_STALE_TITLE` · `SYNC_STALE_BODY` (hours) | — |
+| `SYNC_STALE` | Requires current health processing consent at selection and again before each send. No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | `SYNC_STALE_TITLE` · `SYNC_STALE_BODY` (hours) | — |
 | `COACH_GUARDRAIL` | The daily brief lists a fuel guardrail (`CoachGuardrail`) for the first time in its period (the run of days the brief's availability is `YELLOW` or `RED`, either, from `since`; a change between `YELLOW` and `RED` stays in the same period, only a `GREEN` day ends it): **at most once per guardrail period**, never during quiet hours. | `COACH_GUARDRAIL_TITLE` · `COACH_GUARDRAIL_BODY`, **no arguments and no health value** | `https://ryftlab.de/day/<day>` |
 
 With every `MORNING_SCORE` event, also when that category is off or quiet hours hold
@@ -6042,7 +6042,12 @@ Rules:
 
 - **Merge while `in_progress`.** Exercises and sets are matched by `id`. Ones in the body
   are inserted or updated; ones the server has but the body leaves out are **kept** (an
-  older queued save never deletes newer sets).
+  older queued save never deletes newer sets). If a retained exercise or set would
+  occupy the same position as an incoming one, the incoming position wins. The
+  retained item gets the lowest free nonnegative position without displacing other
+  unique positions. Use the positions in the returned session.
+  A merge exceeding the exercise or set limits or attaching the same set to two
+  exercises returns the unchanged server session with `409`.
 - **Conflict.** When a set exists on both sides and the server's `updated_at` is later
   than the body's, nothing is written and the answer is **`409` with the server's
   `Session` as the body** (not the error shape). Merge by set id, keep the later
@@ -10222,6 +10227,8 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-25 | **Session saves.** Colliding positions from concurrent saves are reconciled on the server. An unrepresentable merge returns the existing conflict response. No new fields. |
+| 2026-12-25 | **[Push](#push-notifications).** The sync reminder checks health consent at selection and at each delivery attempt, including retries. Withdrawing consent stops further sends. No payload or category change. |
 | 2026-12-23 | **The journal and behavior writes need a consent; both sync paths share one rate limit (D464). Additive: no field, route or `code` is new, renamed or removed.** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` now answer `403` with the existing `code` `consent_required` when the account has no current consent to the privacy policy in force (never given, withdrawn, or to an older version), like the six Train writes and the check-in: the check comes before the body is read (so before any `400`, `409` or `422` of the routes) and nothing is stored. `CONSENT_ENFORCE=warn` acts as `on`; `off` serves. The store rechecks the admitting grant under the account's lock: a write admitted before a withdrawal that commits after it answers the same `403` and stores nothing; a write after a new grant works. `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Before this entry such a write without a consent was stored; stored entries are untouched. `POST /v1/wearables/healthkit/sync` now draws from the per-user budget of `POST /v1/sync` (bursts of 60, then 2 per second, one bucket for both paths) instead of the default 10 per second. **The app:** none needed: these writes go once, online only, and already treat a `403` as refused; `consent_required` shows the consent step, and the user saves or changes again after it. **Swift:** none (`APIErrorCode.consentRequired` exists; `JournalPut`, `BehaviorsPatch` and `BehaviorInput` are unchanged). |
 | 2026-12-22 | **Account deletion (D451).** Clarified that `DELETE /v1/me` reports `connections_deregistered: false` while a queued grant waits for its next retry. No change to the response or Swift. |
 | 2026-12-22 | **Connection permissions (D451).** Provider notices update the existing `Connection.permissions` list after confirm. The fields and statuses stay the same. **Swift:** none. |

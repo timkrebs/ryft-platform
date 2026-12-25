@@ -1706,3 +1706,29 @@ func TestAccountStampFailureClaims(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckStaleStopsOnConsentChange(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		withdraw, regrant, want int
+	}{
+		{"before first send", 1, 0, 0},
+		{"between devices", 2, 0, 1},
+		{"new grant between devices", 0, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 19, 12, 0, 0, 0, berlin)
+			s, st, ap := service(now, model.NotificationPrefs{})
+			last := now.Add(-StaleAfter - time.Hour)
+			st.recipient.LastSample = &last
+			st.stale = []store.Recipient{st.recipient}
+			st.withdrawAt, st.regrantAt = tc.withdraw, tc.regrant
+			if err := s.CheckStale(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(ap.sent) != tc.want {
+				t.Fatalf("sent %d, want %d", len(ap.sent), tc.want)
+			}
+		})
+	}
+}
