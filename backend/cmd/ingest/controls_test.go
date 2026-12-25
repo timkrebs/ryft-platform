@@ -76,7 +76,12 @@ func newIngestLaunch(t *testing.T, builds config.AppMinBuild) *ingestLaunch {
 
 func (l *ingestLaunch) sync(path string, headers ...string) (int, model.APIError, http.Header) {
 	l.t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"device_id":"`+uuid.NewString()+`","samples":[],"sleep":[],"workouts":[]}`))
+	return l.syncBody(path, `{"device_id":"`+uuid.NewString()+`","samples":[],"sleep":[],"workouts":[]}`, headers...)
+}
+
+func (l *ingestLaunch) syncBody(path, body string, headers ...string) (int, model.APIError, http.Header) {
+	l.t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+ingestControlsKey+":"+uuid.NewString())
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
@@ -103,13 +108,27 @@ func TestIngestLaunchControls(t *testing.T) {
 	paths := []string{"/v1/sync", "/v1/wearables/healthkit/sync"}
 	at := time.Now()
 
+	// A blocked account's upload is decided from its page (SEC3), so the chain's answers come first: below the hard
+	// minimum update_required, paused maintenance; then a page with anything but deletions is account_blocked,
+	// before the invite and consent gates.
 	l.user = model.User{TZ: "UTC", BlockedAt: &at} // no access, no consent either
 	l.pauses = []model.AdminMaintenancePause{{Scope: model.ScopeSync, RetryAfterSec: 300}}
+	if _, e, _ := l.sync("/v1/sync", model.HeaderAppBuild, "20261201"); ingestCode(e) != model.CodeUpdateRequired {
+		t.Errorf("blocked + hard + paused: %+v", e)
+	}
+	if _, e, _ := l.sync("/v1/sync"); ingestCode(e) != model.CodeMaintenance {
+		t.Errorf("blocked + paused: %+v", e)
+	}
+	l.pauses = nil
 	for _, p := range paths {
-		if status, e, _ := l.sync(p, model.HeaderAppBuild, "20261201"); status != 403 || ingestCode(e) != model.CodeAccountBlocked {
-			t.Errorf("%s blocked: %d %+v", p, status, e)
+		if status, e, _ := l.sync(p); status != 403 || ingestCode(e) != model.CodeAccountBlocked {
+			t.Errorf("%s blocked, an empty page: %d %+v", p, status, e)
 		}
 	}
+	if _, e, _ := l.syncBody("/v1/sync", `{"device_id":"`+uuid.NewString()+`","samples":[],"sleep":[],"workouts":[],"deleted":[{"kind":"sample","id":"`+uuid.NewString()+`"}]}`); ingestCode(e) != model.CodeInviteRequired {
+		t.Errorf("blocked, deletions only: the gates answer next, got %+v", e)
+	}
+	l.pauses = []model.AdminMaintenancePause{{Scope: model.ScopeSync, RetryAfterSec: 300}}
 	l.user.BlockedAt = nil
 	if _, e, _ := l.sync("/v1/sync", model.HeaderAppBuild, "20261201"); ingestCode(e) != model.CodeUpdateRequired {
 		t.Errorf("hard + paused: %+v", e)

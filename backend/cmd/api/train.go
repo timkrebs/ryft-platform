@@ -564,9 +564,12 @@ func (h *handler) completeSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "ended_at must not be before started_at")
 		return
 	}
+	// A repeat (D469, review CR3): already completed, and the same ended_at and bodyweight as stored.
+	repeat := wasCompleted && s.EndedAt != nil && s.EndedAt.Equal(end)
 	s.EndedAt = &end
 	if body.BodyweightKG != nil {
 		bw := min(max(*body.BodyweightKG, 30), 300)
+		repeat = repeat && s.BodyweightKG != nil && *s.BodyweightKG == bw
 		s.BodyweightKG = &bw
 	}
 	s.Status = model.SessionCompleted
@@ -582,8 +585,8 @@ func (h *handler) completeSession(w http.ResponseWriter, r *http.Request) {
 				h.log.ErrorContext(ctx, "advance enrolment", "err", err)
 			}
 		}
-	} else {
-		// A repeat (D469): recomputed as before, and the same session as the first answer.
+	} else if repeat {
+		// Recomputed as before, and the same session as the first answer.
 		w.Header().Set(model.HeaderAlreadyStored, "true")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)

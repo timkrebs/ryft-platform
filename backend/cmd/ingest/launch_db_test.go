@@ -47,16 +47,17 @@ func TestIngestLaunchControlsOnPostgres(t *testing.T) {
 		return n
 	}
 	at := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	steps := uuid.New()
 	page := part{
 		samples: []map[string]any{
 			recSample("resting_hr", at, 52, "watch", ptr(uuid.New())),
 			recSample("hrv_sdnn", at.Add(time.Minute), 61, "watch", ptr(uuid.New())),
-			recSample("steps", at.Add(2*time.Minute), 120, "watch", ptr(uuid.New())),
+			recSample("steps", at.Add(2*time.Minute), 120, "watch", &steps),
 		},
 		workouts: []map[string]any{recWorkout(uuid.New(), at, "watch")},
 	}.body()
-	post := func() (*httptest.ResponseRecorder, delOut) {
-		req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(page))
+	postBody := func(body string) (*httptest.ResponseRecorder, delOut) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+ingestControlsKey+":"+id.String())
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -64,6 +65,7 @@ func TestIngestLaunchControlsOnPostgres(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec, out
 	}
+	post := func() (*httptest.ResponseRecorder, delOut) { return postBody(page) }
 	code := func(rec *httptest.ResponseRecorder) string {
 		var e model.APIError
 		_ = json.Unmarshal(rec.Body.Bytes(), &e)
@@ -110,5 +112,27 @@ func TestIngestLaunchControlsOnPostgres(t *testing.T) {
 	}
 	if n := count(`SELECT count(*) FROM samples WHERE user_id=$1`); n != 3 {
 		t.Errorf("samples: %d", n)
+	}
+
+	// Blocked again (SEC3): a page of deletions only is applied; a page with a deletion and a sample is refused
+	// whole, the deletion included, and stores nothing.
+	if err := st.BlockAccount(ctx, id, audit("POST /v1/admin/users/{id}/block")); err != nil {
+		t.Fatal(err)
+	}
+	fresh := uuid.New()
+	mixed := part{samples: []map[string]any{recSample("resting_hr", at.Add(5*time.Minute), 50, "watch", &fresh)},
+		deleted: []map[string]any{del("sample", steps)}}.body()
+	if rec, _ := postBody(mixed); rec.Code != 403 || code(rec) != model.CodeAccountBlocked {
+		t.Fatalf("blocked, a sample and a deletion: %d %s", rec.Code, rec.Body)
+	}
+	if n := count(`SELECT count(*) FROM samples WHERE user_id=$1`); n != 3 {
+		t.Fatalf("a refused page changed the samples: %d", n)
+	}
+	rec, gone := postBody(part{deleted: []map[string]any{del("sample", steps)}}.body())
+	if rec.Code != 200 || gone.Deleted.Samples != 1 {
+		t.Fatalf("blocked, deletions only: %d %s", rec.Code, rec.Body)
+	}
+	if n := count(`SELECT count(*) FROM samples WHERE user_id=$1`); n != 2 {
+		t.Errorf("samples after the deletion: %d", n)
 	}
 }

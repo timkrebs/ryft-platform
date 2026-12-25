@@ -24,6 +24,9 @@ type Class struct {
 	Config bool
 	// Scope is the maintenance scope of the route (a model.Scope* value but ScopeAll); "" = never paused.
 	Scope string
+	// BodyBlock: Block lets a blocked account through and the handler decides from the body (ingest's sync: a page
+	// of deletions only is applied, anything else is RefuseBlocked before anything is stored; review SEC3).
+	BodyBlock bool
 }
 
 // The classes a Table holds.
@@ -36,6 +39,9 @@ var (
 // In is the class of a route the scope pauses.
 func In(scope string) Class { return Class{Scope: scope} }
 
+// InBodyBlock is In(scope) for a route whose handler decides a blocked account's request from its body.
+func InBodyBlock(scope string) Class { return Class{Scope: scope, BodyBlock: true} }
+
 // Table is a service's classification of its user routes, by ServeMux pattern. A pattern missing from it is
 // Plain: a block and the hard minimum refuse it, no pause covers it. Each service's test fails on a missing one.
 type Table map[string]Class
@@ -43,7 +49,8 @@ type Table map[string]Class
 // Pauses reads every stored pause of a known scope (store.MaintenancePauses).
 type Pauses func(ctx context.Context) ([]model.AdminMaintenancePause, error)
 
-// pauseReadTimeout bounds the read of the pause state; past it the request's scope is unknown (closed).
+// pauseReadTimeout bounds the separate reads of the pause state (GET /v1/config, the workers); past it the state
+// is unknown (closed). A covered request reads on its own deadline instead (admitScope).
 const pauseReadTimeout = 3 * time.Second
 
 // unknownRetryAfter is the Retry-After of a 503 whose pause state could not be read.
@@ -82,7 +89,7 @@ func (c *Controls) Class(r *http.Request) Class {
 // it passes: there is no block to read.
 func (c *Controls) Block(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if u, ok := auth.UserFrom(r.Context()); ok && u.Blocked() && !c.Class(r).Narrow {
+		if u, ok := auth.UserFrom(r.Context()); ok && u.Blocked() && !c.Class(r).Narrow && !c.Class(r).BodyBlock {
 			c.RefuseBlocked(w, r)
 			return
 		}
@@ -131,18 +138,18 @@ func (c *Controls) RefuseUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // admitScope reads the pause state for a request of scope and answers 503 maintenance when the scope or all is
-// paused, or when the state cannot be read. True when the request may go on.
+// paused, or when the state cannot be read. True when the request may go on. The read runs on the request's own
+// context and deadline (the service's request timeout, the client's hang-up), not a budget of its own: a slow
+// database makes the request slow, as its handler's queries would, instead of a 503 unknown (review SRE2).
 func (c *Controls) admitScope(w http.ResponseWriter, r *http.Request, scope string) bool {
 	if c.Pauses == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), pauseReadTimeout)
-	defer cancel()
-	pauses, err := c.Pauses(ctx)
+	pauses, err := c.Pauses(r.Context())
 	if err != nil {
 		// Closed for this scope only: a failed read never lifts a pause. The error is the database's, never a
-		// value of the request.
-		c.log().WarnContext(r.Context(), "maintenance state unknown", "scope", scope, "err", err)
+		// value of the request. An error line (Sentry): unknown is a fault, not the operator's pause.
+		c.log().ErrorContext(r.Context(), "maintenance state unknown", "scope", scope, "err", err)
 		c.refuseMaintenance(w, r, scope, model.MaintenanceStateUnknown, unknownRetryAfter)
 		return false
 	}
@@ -217,7 +224,10 @@ func Covering(pauses []model.AdminMaintenancePause, scope string) (named string,
 
 func (c *Controls) refuseMaintenance(w http.ResponseWriter, r *http.Request, scope, state string, retryAfterSec int) {
 	c.count(model.CodeMaintenance, scope, state)
-	httpx.MarkExpectedUnavailable(r)
+	if state == model.MaintenancePaused {
+		// Only the operator's pause is an expected 503; an unknown state is a fault and counts against availability.
+		httpx.MarkExpectedUnavailable(r)
+	}
 	httpx.SetCode(r, model.CodeMaintenance)
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
 	msg := msgMaintenance
@@ -262,7 +272,7 @@ func (c *Controls) MaintenanceState(ctx context.Context) model.MaintenanceState 
 	defer cancel()
 	pauses, err := c.Pauses(ctx)
 	if err != nil {
-		c.log().WarnContext(ctx, "maintenance state unknown", "scope", "config", "err", err)
+		c.log().ErrorContext(ctx, "maintenance state unknown", "scope", "config", "err", err)
 		return model.MaintenanceState{State: model.MaintenanceUnknown, Paused: []model.MaintenancePause{}}
 	}
 	for _, p := range pauses {

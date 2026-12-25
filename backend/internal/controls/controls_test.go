@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -212,6 +214,38 @@ func TestFailedPauseReadIsUnknownForThatScopeOnly(t *testing.T) {
 	slow.Launch(http.NotFoundHandler()).ServeHTTP(rec, req.WithContext(ctx))
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"state":"unknown"`) {
 		t.Errorf("slow read: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Only the operator's pause is an expected 503 (review SRE1): an unknown state counts against availability and is an
+// error line, which names the scope and never an account.
+func TestOnlyAPauseIsExpectedUnavailable(t *testing.T) {
+	var logs strings.Builder
+	for _, c := range []struct {
+		name     string
+		read     Pauses
+		expected bool
+	}{
+		{"paused", func(context.Context) ([]model.AdminMaintenancePause, error) {
+			return []model.AdminMaintenancePause{{Scope: model.ScopeSync, RetryAfterSec: 60}}, nil
+		}, true},
+		{"unknown", func(context.Context) ([]model.AdminMaintenancePause, error) {
+			return nil, errors.New("connection refused")
+		}, false},
+	} {
+		ctrl := &Controls{Lookup: func(*http.Request) string { return "POST /v1/sync" }, Table: benchTable, Pauses: c.read,
+			Log: slog.New(slog.NewJSONHandler(&logs, nil))}
+		marked := false
+		req := httptest.NewRequest(http.MethodPost, "/v1/sync", nil)
+		req = req.WithContext(httpx.WithExpectedUnavailable(req.Context(), func() { marked = true }))
+		rec := httptest.NewRecorder()
+		ctrl.Launch(http.NotFoundHandler()).ServeHTTP(rec, req)
+		if rec.Code != 503 || marked != c.expected {
+			t.Errorf("%s: %d, marked expected %v", c.name, rec.Code, marked)
+		}
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR","msg":"maintenance state unknown","scope":"sync"`) {
+		t.Errorf("the unknown state's line: %s", logs.String())
 	}
 }
 

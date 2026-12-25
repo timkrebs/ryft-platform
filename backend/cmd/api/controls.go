@@ -30,12 +30,13 @@ var (
 )
 
 // apiControls classifies every user route of the api, by its ServeMux pattern. Every DELETE is on the narrow path;
-// besides them only the withdrawals, the Apple revocation, the exports and App Attest are. A new route goes here
+// besides them only GET /v1/me, the withdrawals, the Apple revocation, the exports and the reads the documented data
+// export is built from, and App Attest are (docs/API.md → Account block → The narrow path). A new route goes here
 // or TestEveryUserRouteIsClassified fails.
 var apiControls = controls.Table{
 	// The account, its settings and its consents.
 	"GET /v1/config":                  controls.ConfigRead,
-	"GET /v1/me":                      plain,
+	"GET /v1/me":                      narrow, // the block screen shows the consent state (review SEC2)
 	"PATCH /v1/me":                    plain,
 	"DELETE /v1/me":                   narrow,
 	"PATCH /v1/me/notifications":      plain,
@@ -45,7 +46,7 @@ var apiControls = controls.Table{
 	"POST /v1/me/apple-authorization": narrow,
 	"POST /v1/me/invite":              plain,
 	"GET /v1/me/sync":                 plain,
-	"GET /v1/me/status":               plain,
+	"GET /v1/me/status":               narrow, // the data export reads it
 	"PUT /v1/me/status":               plain,
 	"DELETE /v1/me/status":            narrow,
 	"GET /v1/me/plus/token":           plain,
@@ -54,7 +55,7 @@ var apiControls = controls.Table{
 	"POST /v1/devices/{id}/push":      plain,
 	"DELETE /v1/devices/{id}/push":    narrow,
 	"GET /v1/model":                   plain,
-	"GET /v1/age":                     plain,
+	"GET /v1/age":                     narrow, // the data export reads history
 	"POST /v1/recompute":              plain,
 	// The exports.
 	"GET " + nutritionDiaryExportPath: narrow,
@@ -70,13 +71,13 @@ var apiControls = controls.Table{
 	"POST /v1/me/connections/{provider}/start":   controls.In(model.ScopeConnections),
 	"POST /v1/me/connections/{provider}/confirm": controls.In(model.ScopeConnections),
 	"DELETE /v1/me/connections/{provider}":       narrow,
-	// Reads of the scores and the coach.
-	"GET /v1/days":              plain,
-	"GET /v1/days/{day}":        plain,
+	// Reads of the scores and the coach; the day routes and the workouts feed the data export (narrow, SEC2).
+	"GET /v1/days":              narrow,
+	"GET /v1/days/{day}":        narrow,
 	"GET " + coachBriefPath:     plain,
 	"GET /v1/sleep":             plain,
 	"GET /v1/sleep/plan":        plain,
-	"GET /v1/workouts":          plain,
+	"GET /v1/workouts":          narrow,
 	"GET /v1/workouts/{id}":     plain,
 	"GET /v1/trends":            plain,
 	"GET /v1/insights":          plain,
@@ -87,7 +88,8 @@ var apiControls = controls.Table{
 	"GET /v1/behaviors/impact":  plain,
 	"GET /v1/journal/{day}":     plain,
 	"PUT /v1/journal/{day}":     plain,
-	// Train: the writes pause with training, the DELETEs never; the import has its own scope.
+	// Train: the writes pause with training, the DELETEs never; the import has its own scope. The session reads
+	// feed the training export (narrow, SEC2).
 	"GET /v1/exercises":               plain,
 	"POST /v1/exercises":              training,
 	"PATCH /v1/exercises/{id}":        training,
@@ -100,8 +102,8 @@ var apiControls = controls.Table{
 	"PUT /v1/plans/{id}":              training,
 	"DELETE /v1/plans/{id}":           narrow,
 	"POST /v1/plans/{id}/enroll":      training,
-	"GET /v1/sessions":                plain,
-	"GET /v1/sessions/{id}":           plain,
+	"GET /v1/sessions":                narrow,
+	"GET /v1/sessions/{id}":           narrow,
 	"PUT /v1/sessions/{id}":           training,
 	"DELETE /v1/sessions/{id}":        narrow,
 	"POST /v1/sessions/{id}/complete": training,
@@ -152,11 +154,11 @@ var apiControls = controls.Table{
 	"GET /v1/hydration/changes":            plain,
 	"GET /v1/hydration/daily":              plain,
 	"GET /v1/hydration/summary":            plain,
-	// Recovery.
+	// Recovery: the range read feeds the data export (narrow, SEC2).
 	"PUT /v1/recovery/checkins/{date}":    plain,
 	"GET /v1/recovery/checkins/{date}":    plain,
 	"DELETE /v1/recovery/checkins/{date}": narrow,
-	"GET /v1/recovery/checkins":           plain,
+	"GET /v1/recovery/checkins":           narrow,
 	"GET /v1/recovery/status":             plain,
 	"PUT /v1/workouts/{id}/rpe":           plain,
 	"DELETE /v1/workouts/{id}/rpe":        narrow,

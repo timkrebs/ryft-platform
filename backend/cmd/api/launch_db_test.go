@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -129,10 +130,10 @@ func sessionBody(id uuid.UUID) map[string]any {
 		"exercises": []any{map[string]any{"id": uuid.NewString(), "exercise_id": pullUpID, "position": 0, "notes": "", "sets": sets}}}
 }
 
-// Block → the next request of the signed-in token is 403 account_blocked on the api (GET /v1/config and GET
-// /v1/me included); the narrow path answers (the export, a declined AI choice, the withdrawal); a granted AI
-// choice is refused; unblock → served again; nothing was deleted; each call has one audit row with the actor and
-// the reason.
+// Block → the next request of the signed-in token is 403 account_blocked on the api (GET /v1/config included);
+// the narrow path answers (GET /v1/me, the session reads, the export, a declined AI choice, the withdrawal); a
+// granted AI choice is refused; unblock → served again; nothing was deleted; each call has one audit row with the
+// actor and the reason.
 func TestBlockAndUnblockThroughTheAPI(t *testing.T) {
 	d := newLaunchDB(t, config.AppMinBuild{}, nil)
 	id, bearer := d.user()
@@ -146,7 +147,7 @@ func TestBlockAndUnblockThroughTheAPI(t *testing.T) {
 	path := "/v1/admin/users/" + id.String()[:8] + "/block"
 	d.admin("POST", path, `{"reason":"  ticket 2026-118  "}`)
 	d.admin("POST", path, `{"reason":"ticket 2026-118, again"}`) // idempotent, audited again
-	for _, r := range []struct{ method, path string }{{"GET", "/v1/me"}, {"GET", "/v1/config"}, {"GET", "/v1/sessions/" + sid.String()},
+	for _, r := range []struct{ method, path string }{{"GET", "/v1/insights"}, {"GET", "/v1/config"}, {"PUT", "/v1/sessions/" + sid.String()},
 		{"PUT", "/v1/journal/2026-12-20"}, {"POST", "/v1/train/import"}} {
 		rec := d.call(bearer, r.method, r.path, `{}`)
 		if e := launchError(t, rec); rec.Code != 403 || launchCode(e) != model.CodeAccountBlocked || e.RequestID == "" {
@@ -155,6 +156,12 @@ func TestBlockAndUnblockThroughTheAPI(t *testing.T) {
 	}
 	if rec := d.call(bearer, "GET", "/v1/me/hydration-export", nil); rec.Code == 403 {
 		t.Errorf("the export: %d %s", rec.Code, rec.Body)
+	}
+	// The block screen's account read and the training export's reads answer (review SEC2).
+	for _, p := range []string{"/v1/me", "/v1/sessions", "/v1/sessions/" + sid.String()} {
+		if rec := d.call(bearer, "GET", p, nil); rec.Code != 200 {
+			t.Errorf("GET %s while blocked: %d %s", p, rec.Code, rec.Body)
+		}
 	}
 	granted := `{"purpose":"meal_photo","choice":"granted","policy_version":"` + benchPolicy + `","app_version":"1.0","revision":"r"}`
 	if rec := d.call(bearer, "POST", "/v1/me/ai-consent", granted); rec.Code != 403 || launchCode(launchError(t, rec)) != model.CodeAccountBlocked {
@@ -168,7 +175,7 @@ func TestBlockAndUnblockThroughTheAPI(t *testing.T) {
 		t.Errorf("sessions while blocked: %d", n)
 	}
 	d.admin("DELETE", path, `{"reason":"resolved"}`)
-	if rec := d.call(bearer, "GET", "/v1/sessions/"+sid.String(), nil); rec.Code != 200 {
+	if rec := d.call(bearer, "GET", "/v1/config", nil); rec.Code != 200 {
 		t.Errorf("unblocked: %d %s", rec.Code, rec.Body)
 	}
 	if rec := d.call(bearer, "DELETE", "/v1/me/consent", nil); rec.Code != http.StatusNoContent {
@@ -309,6 +316,20 @@ func TestTrainingPauseAndLostAnswers(t *testing.T) {
 	if *repeat.WorkoutID != *done.WorkoutID || *repeat.MuscularTRIMP != *done.MuscularTRIMP || len(repeat.PRs) != len(done.PRs) {
 		t.Errorf("the repeat's session differs: %+v vs %+v", repeat, done)
 	}
+	// A completion that changes ended_at or the bodyweight is no repeat (review CR3); the same values again are.
+	c3 := d.call(bearer, "POST", "/v1/sessions/"+sid.String()+"/complete", `{"bodyweight_kg":81}`)
+	if c3.Code != 200 || c3.Header().Get(model.HeaderAlreadyStored) != "" {
+		t.Errorf("complete with a new bodyweight: %d %v", c3.Code, c3.Header())
+	}
+	c4 := d.call(bearer, "POST", "/v1/sessions/"+sid.String()+"/complete", `{"bodyweight_kg":81}`)
+	if c4.Code != 200 || c4.Header().Get(model.HeaderAlreadyStored) != "true" {
+		t.Errorf("the same bodyweight again: %d %v", c4.Code, c4.Header())
+	}
+	later := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	if c5 := d.call(bearer, "POST", "/v1/sessions/"+sid.String()+"/complete", `{"ended_at":"`+later+`"}`); c5.Code != 200 ||
+		c5.Header().Get(model.HeaderAlreadyStored) != "" {
+		t.Errorf("complete with a new ended_at: %d %v", c5.Code, c5.Header())
+	}
 	if n := d.count(`SELECT count(*) FROM workouts WHERE user_id=$1`, id); n != 1 {
 		t.Errorf("workouts: %d", n)
 	}
@@ -354,9 +375,12 @@ func TestConfigLaunchFields(t *testing.T) {
 			t.Errorf("%q: %s", build, m["app_update"])
 		}
 	}
-	if rec := d.call(bearer, "GET", "/v1/me", nil, model.HeaderAppBuild, "20261201.080000"); rec.Code != 403 ||
+	if rec := d.call(bearer, "GET", "/v1/insights", nil, model.HeaderAppBuild, "20261201.080000"); rec.Code != 403 ||
 		launchCode(launchError(t, rec)) != model.CodeUpdateRequired {
-		t.Errorf("GET /v1/me below hard: %d %s", rec.Code, rec.Body)
+		t.Errorf("GET /v1/insights below hard: %d %s", rec.Code, rec.Body)
+	}
+	if rec := d.call(bearer, "GET", "/v1/me", nil, model.HeaderAppBuild, "20261201.080000"); rec.Code != 200 {
+		t.Errorf("GET /v1/me (narrow) below hard: %d %s", rec.Code, rec.Body)
 	}
 	sid := uuid.New()
 	if rec := d.call(bearer, "PUT", "/v1/sessions/"+sid.String(), sessionBody(sid)); rec.Code != 503 ||
@@ -365,5 +389,36 @@ func TestConfigLaunchFields(t *testing.T) {
 	}
 	if rec := d.call(bearer, "GET", "/v1/me", nil); rec.Code != 200 {
 		t.Errorf("GET /v1/me without a build, the state unknown: %d", rec.Code)
+	}
+}
+
+// A block between the start and the provider's callback (review CR7): the callback answers the failure redirect,
+// exchanges nothing and stores no pending grant; unblocked, a new flow completes.
+func TestCallbackRefusesABlockedAccount(t *testing.T) {
+	rg := newConnRig(t)
+	u := rg.account()
+	flow := func() string {
+		st := decode[model.ConnectStart](t, rg.do(u, "POST", "/v1/me/connections/fake/start", nil), 200)
+		x, _ := url.Parse(st.AuthorizeURL)
+		return "/v1/connect/fake/callback?state=" + x.Query().Get("state") + "&code=" + url.QueryEscape(x.Query().Get("code"))
+	}
+	audit := store.AuditEntry{KeyFingerprint: "3fa1c2d9", Action: "POST /v1/admin/users/{id}/block", TargetUser: &u, Status: 204,
+		RequestID: uuid.NewString()}
+	path := flow()
+	if err := rg.st.BlockAccount(context.Background(), u, audit); err != nil {
+		t.Fatal(err)
+	}
+	w := rg.do(uuid.Nil, "GET", path, nil)
+	if w.Code != 302 || w.Header().Get("Location") != "ryft://connect/fake?status=error" {
+		t.Fatalf("blocked callback: %d %v", w.Code, w.Header())
+	}
+	if n := rowsOf(t, rg.pool, `SELECT count(*) FROM connection_pending WHERE user_id=$1`, u); n != 0 {
+		t.Errorf("a blocked callback stored %d pending grants", n)
+	}
+	if err := rg.st.UnblockAccount(context.Background(), u, audit); err != nil {
+		t.Fatal(err)
+	}
+	if w := rg.do(uuid.Nil, "GET", flow(), nil); !strings.Contains(w.Header().Get("Location"), "status=ok") {
+		t.Errorf("unblocked callback: %d %v", w.Code, w.Header())
 	}
 }

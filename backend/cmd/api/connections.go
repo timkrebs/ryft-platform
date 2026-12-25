@@ -401,6 +401,7 @@ const (
 	reasonStateUnknown, reasonStateExpired    = "state_unknown", "state_expired"
 	reasonExchange, reasonNoAccount           = "exchange_failed", "no_account"
 	reasonNoConsent, reasonCap, reasonUnknown = "no_consent", "cap", "provider_unknown"
+	reasonBlocked                             = "account_blocked" // D469: the account was blocked after the start
 )
 
 // callbackOut redirects the browser to the app: ryft://connect/<provider>?status=<s>[&ticket=<t>]. No body, no
@@ -474,6 +475,11 @@ func (c *connectAPI) callback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		reason = reasonExchange
 		c.log.ErrorContext(ctx, "connect callback user", "err", err)
+		return
+	case user.Blocked():
+		// A block between the start and the callback (D469, review CR7): no exchange, nothing stored; the app gets
+		// the failure redirect it gets today, and its confirm would answer 403 account_blocked anyway.
+		reason = reasonBlocked
 		return
 	case c.requiresConsent(name) && !gate.Consented(c.beta, user):
 		reason = reasonNoConsent

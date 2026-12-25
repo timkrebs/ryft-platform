@@ -228,20 +228,29 @@ func (h *handler) userRoutes() *controls.Mux {
 }
 
 // ingestControls classifies ingest's user routes (D469): both uploads pause with sync; ingest serves no route of
-// the narrow path, so a blocked account gets account_blocked on every one.
+// the narrow path. A blocked account's upload is decided from its page (sync: deletions only are applied, SEC3).
 var ingestControls = controls.Table{
-	"POST /v1/sync":                     controls.In(model.ScopeSync),
-	"POST /v1/wearables/healthkit/sync": controls.In(model.ScopeSync),
+	"POST /v1/sync":                     controls.InBodyBlock(model.ScopeSync),
+	"POST /v1/wearables/healthkit/sync": controls.InBodyBlock(model.ScopeSync),
 	"/v1/":                              controls.Plain,
 }
 
 // launchControls are ingest's controls: h.pauses, else h.st's pause state (none without a store), and h.builds.
+// The sync reads them through h.launch.
 func (h *handler) launchControls(lookup func(*http.Request) string) *controls.Controls {
 	pauses := h.pauses
 	if pauses == nil && h.st != nil {
 		pauses = h.st.MaintenancePauses
 	}
-	return &controls.Controls{Service: "ingest", Lookup: lookup, Table: ingestControls, Pauses: pauses, Builds: h.builds, Log: h.log}
+	h.launch = &controls.Controls{Service: "ingest", Lookup: lookup, Table: ingestControls, Pauses: pauses, Builds: h.builds, Log: h.log}
+	return h.launch
+}
+
+// deletionsOnly says whether a sync page carries deletions and nothing a blocked account may not store: no sample,
+// night or workout (D469, SEC3). The device fields and the cursor ride along: the cursor is what lets the app's
+// deletion stream move on, and neither is health data.
+func deletionsOnly(req model.SyncRequest) bool {
+	return len(req.Deleted) > 0 && len(req.Samples) == 0 && len(req.Sleep) == 0 && len(req.Workouts) == 0
 }
 
 // syncTimeout bounds one upload's database work; it stays inside the server's
@@ -269,6 +278,7 @@ type handler struct {
 	// pauses reads the maintenance pauses; nil is st's. builds are APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD (D469).
 	pauses controls.Pauses
 	builds config.AppMinBuild
+	launch *controls.Controls // set by launchControls (newMux)
 	// namesFitness reports whether the policy covers the new sample types; nil is model.NamesProfileBody.
 	namesFitness func(string) bool
 	// now is the clock of the upload window (screen); nil is time.Now (tests pin it to fixed dates).
@@ -296,8 +306,9 @@ func (h *handler) admitted(w http.ResponseWriter, r *http.Request, user model.Us
 }
 
 func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
-	// Before reading the body: a refused upload costs no 32 MiB parse.
-	if user, _ := auth.UserFrom(r.Context()); !h.admitted(w, r, user) {
+	// Before reading the body: a refused upload costs no 32 MiB parse. A blocked account's page is read first: its
+	// answer (account_blocked, or the gates for a page of deletions only) comes from the page (D469, SEC3).
+	if user, _ := auth.UserFrom(r.Context()); !user.Blocked() && !h.admitted(w, r, user) {
 		return
 	}
 	var req model.SyncRequest
@@ -318,6 +329,17 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	user, _ := auth.UserFrom(ctx)
+	if user.Blocked() {
+		// A block never stops a deletion (D469, SEC3); anything else is refused before anything is stored. A page
+		// of deletions only then meets the invite and consent gates like any upload.
+		if !deletionsOnly(req) {
+			h.launch.RefuseBlocked(w, r)
+			return
+		}
+		if !h.admitted(w, r, user) {
+			return
+		}
+	}
 	userID := user.ID
 	// The Fitness gate first (Codex #286): a sample the account may not sync is dropped unread, so neither
 	// screen's counts nor the log below say anything about it.

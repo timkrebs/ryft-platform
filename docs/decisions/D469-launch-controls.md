@@ -10,7 +10,10 @@ Launch controls; the design and tickets are in `docs/work/2026-12-25-launch-cont
    `connections`, `scoring`, `push`, or `all`); no row is open, and a row with a scope this build does not know is
    ignored. A covered route answers `503 maintenance` with `Retry-After`, `scope` and `state: "paused"` before it reads
    the body, so nothing is stored half. The state is read on every covered request, with no cache: no timeout or empty
-   cache lifts a pause. A failed read answers `503` with `state: "unknown"` for that scope only. Scoring defers the
+   cache lifts a pause. A failed read answers `503` with `state: "unknown"` for that scope only; it is an error line
+   and counts against availability, while a `paused` 503 is expected. A covered request reads within its own time
+   limit (review SRE2: folding the read into the user query would need a field on `model.User`, outside this
+   round's files; `GET /v1/config` and the workers keep their 3 s bound). Scoring defers the
    events of a pause in `scoring_deferred` and drains them on resume through its idempotent handler (D100), so nothing
    is lost to retries or the dead-letter topic. A push due in a `push` pause is skipped, not sent late, and nothing is
    claimed. Partner pushes are still accepted into the inbox; only their processing waits. Health, admin, the tick,
@@ -24,6 +27,14 @@ Launch controls; the design and tickets are in `docs/work/2026-12-25-launch-cont
 4. **The narrow path of a blocked account.** Only these routes answer it: every `DELETE` (the account, consent,
    connections, per-item deletions), `POST /v1/me/ai-consent` with `declined` (a `granted` is `403 account_blocked`),
    `POST /v1/me/apple-authorization` (the Apple revocation for a deletion), the exports, and the App Attest routes.
+   Review round 1 (the lead's call, the owner may reverse it): also `GET /v1/me`, so the block screen shows the
+   consent state, and the reads API.md names as what the data export is built from (`GET /v1/sessions`,
+   `GET /v1/sessions/{id}`, `GET /v1/workouts`, `GET /v1/days`, `GET /v1/days/{day}`, `GET /v1/age`,
+   `GET /v1/me/status`, `GET /v1/recovery/checkins`). On ingest a sync page of deletions only (no sample, night or
+   workout; the device fields and the cursor may ride along) is applied for a blocked account; any other page is
+   `403 account_blocked` with nothing stored, decided from the page, so App Attest, the hard minimum and the sync
+   pause answer first there. A `granted` AI choice is likewise read after App Attest. The provider callback refuses a
+   blocked account (`status=error`, nothing exchanged or stored).
    The allow-list is one table with a test that walks the mux, so a new route is classified or the test fails. A block
    or a pause never hides deletion, withdrawal or export.
 5. **Minimum build.** `APP_MIN_BUILD_SOFT` and `APP_MIN_BUILD_HARD` (env, empty by default) are compared component-wise
@@ -40,7 +51,8 @@ unknown build admitted). A stored block or pause is enforced from the stored sta
 for that account or scope only when it cannot be read.
 
 **Repeats.** A repeat after a lost answer stores nothing new and says so: sync counts it in `ignored.*.duplicate`, a
-session `PUT` answers `200`, `complete` the same body, each with `X-RYFT-Already-Stored: true`.
+session `PUT` answers `200`, `complete` the same body, each with `X-RYFT-Already-Stored: true` (`complete` only
+when `ended_at` and the bodyweight equal the stored ones).
 
 **Why.** The beta needs a way to stop one part without stopping everything, to stop one account without deleting it,
 and an update lever for a critical bug. Reading state on each request is the only way the owner's "never lifted by a

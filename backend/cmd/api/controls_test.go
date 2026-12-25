@@ -34,6 +34,9 @@ var contractNarrow = []string{
 	"POST /v1/me/ai-consent", "POST /v1/me/apple-authorization",
 	"GET /v1/me/nutrition-export", "GET /v1/me/hydration-export", "GET /v1/coach/decisions", "GET /v1/coach/notes",
 	"POST /v1/app-attest/challenge", "POST /v1/app-attest/keys", "POST /v1/app-attest/token",
+	// The block screen's account read and the reads the documented data export is built from (review SEC2).
+	"GET /v1/me", "GET /v1/me/status", "GET /v1/sessions", "GET /v1/sessions/{id}", "GET /v1/workouts", "GET /v1/age",
+	"GET /v1/days", "GET /v1/days/{day}", "GET /v1/recovery/checkins",
 }
 
 // contractScopes is every api route a scope pauses (docs/API.md → Launch controls → Maintenance → Scopes).
@@ -173,8 +176,8 @@ func launchCode(e model.APIError) string {
 
 func blockedNow() *time.Time { at := time.Now(); return &at }
 
-// A blocked account: every user route outside the narrow path answers 403 account_blocked, GET /v1/config and
-// GET /v1/me included, the import and the meal photo upload too; every narrow route reaches its handler; a granted
+// A blocked account: every user route outside the narrow path answers 403 account_blocked, GET /v1/config
+// included, the import and the meal photo upload too; every narrow route reaches its handler; a granted
 // AI consent is refused, a declined one is not. Unblocked, the routes answer again.
 func TestBlockedAccountOnEveryAPIRoute(t *testing.T) {
 	m := newLaunchMux(t, config.AppMinBuild{}, config.ModeOff, defaultBeta(), config.AppAttest{})
@@ -242,10 +245,10 @@ func TestLaunchControlsPriorityOnTheAPI(t *testing.T) {
 	old := []string{model.HeaderAppBuild, "20261201"}
 	session := "/v1/sessions/" + uuid.NewString()
 
-	// A block, no app token under on, a build below the hard minimum: GET /v1/me → account_blocked.
+	// A block, no app token under on, a build below the hard minimum: GET /v1/insights → account_blocked.
 	m := newLaunchMux(t, hard, config.ModeOff, defaultBeta(), attestOn)
 	m.user.BlockedAt = blockedNow()
-	if _, e, _ := m.do("GET", "/v1/me", "", old...); launchCode(e) != model.CodeAccountBlocked {
+	if _, e, _ := m.do("GET", "/v1/insights", "", old...); launchCode(e) != model.CodeAccountBlocked {
 		t.Errorf("blocked + attest + hard: %+v", e)
 	}
 	// No app token under on, a build below the hard minimum: the import → app_attest_required.
