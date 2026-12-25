@@ -258,7 +258,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 7 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 3 files |
+| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 4 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |
 | `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 38 files (Postgres) |
 | `internal/energy` | models exercise expenditure, training load and energy balance. | model, wearables | 3 files |
