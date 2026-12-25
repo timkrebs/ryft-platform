@@ -71,7 +71,7 @@ const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, slee
 	birth_year, max_hr_source, goal, goal_detail, sex, weight_manual_kg::double precision, weight_manual_at,
 	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
 	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
-	consent_rev`
+	consent_rev, blocked_at`
 
 func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	var u model.User
@@ -82,7 +82,7 @@ func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
 		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
-		&u.Goal, &u.GoalDetail, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
+		&u.Goal, &u.GoalDetail, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev, &u.BlockedAt}, extra...)...)
 	u.GoalDetail = goals.Served(u.Goal, u.GoalDetail)
 	u.FocusMetrics = goals.Focus(u.GoalDetail)
 	u.Notifications = prefsOf(cats, from, to)

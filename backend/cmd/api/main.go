@@ -18,6 +18,7 @@ import (
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
@@ -55,6 +56,7 @@ func spec() app.Spec {
 		conn       config.Connect
 		plusConfig config.Plus
 		photo      mealPhotoSettings
+		builds     config.AppMinBuild
 		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
@@ -111,10 +113,11 @@ func spec() app.Spec {
 			if photo, err = loadMealPhoto(os.Getenv); err != nil {
 				return app.ConfigError{Msg: "meal photo config", Err: err}
 			}
+			builds = controls.LoadBuilds(log, os.Getenv)
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo, builds)
 		},
 	}
 }
@@ -123,7 +126,7 @@ func spec() app.Spec {
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
 	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus,
-	photo mealPhotoSettings) (app.Parts, error) {
+	photo mealPhotoSettings, builds config.AppMinBuild) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -251,6 +254,8 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		admin:    adminCfg,
 		authMode: authCfg.Mode,
 		clients:  d.Clients,
+		pauses:   st.MaintenancePauses,
+		builds:   builds,
 	})}, nil
 }
 
@@ -270,6 +275,12 @@ type muxOptions struct {
 	// loadUser finds or creates the caller's row for /v1/ and the import; nil is ensureUser(h.st)
 	// (tests load a fixed user without a database).
 	loadUser func(context.Context, auth.Principal) (model.User, error)
+	// pauses reads the maintenance pauses; nil is h.st's (none without a store). builds are the minimum builds
+	// (APP_MIN_BUILD_SOFT, APP_MIN_BUILD_HARD).
+	pauses controls.Pauses
+	builds config.AppMinBuild
+	// routes, when set, gets every pattern of the user chains (tests walk them).
+	routes func([]string)
 }
 
 // newMux is the api's routes: health, the tick, /v1 behind the auth middleware and the
@@ -299,7 +310,9 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	mux.HandleFunc("POST /v1/webhooks/garmin", h.partnerWebhook("garmin"))
 	mux.HandleFunc("POST /v1/webhooks/suunto", h.partnerWebhook("suunto"))
 
-	api := http.NewServeMux()
+	// The user chain's routes, on a mux that remembers them: the launch controls classify each (controls.go), and
+	// TestEveryUserRouteIsClassified walks them.
+	api := controls.NewMux()
 	api.HandleFunc("GET /v1/config", h.remoteConfig)
 	api.HandleFunc("GET /v1/me/connections", h.conn.list)
 	api.HandleFunc("POST /v1/me/connections/{provider}/start", h.conn.start)
@@ -375,6 +388,11 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	h.coachingRoutes(api)
 	h.recoveryRoutes(api)
 	api.HandleFunc("/v1/", httpx.NotFound)
+	userPatterns := append(api.Patterns(), ownChainRoutes...)
+	if o.routes != nil {
+		o.routes(userPatterns)
+	}
+	lc := h.launchControls(o, controls.Lookup(userPatterns...))
 	limits := ratelimit.NewUserLimits()
 	authOpts := auth.Options{
 		Log:      log,
@@ -398,14 +416,16 @@ func newMux(h *handler, o muxOptions) http.Handler {
 		load = ensureUser(h.st)
 	}
 	authOpts.OnAuth = auth.LoadUser(load)
-	// The order (API.md → Conventions → App Attest): the bearer (401) and the per-user limit, the
-	// app token, the beta gate, then the routes. DELETE /v1/me above and /v1/admin/* below are not
-	// wrapped: they never need an app token.
+	// The order (API.md → Conventions → App Attest, → Launch controls → Which answer wins): the bearer
+	// (401) and the per-user limit, the block, the app token, the minimum build and the maintenance
+	// pause, the beta gate, then the routes. DELETE /v1/me above (the narrow path) and /v1/admin/*
+	// below are not wrapped: they never need an app token.
 	attest := appAttestGate(o.attest, log)
-	mux.Handle("/v1/", auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api))))))
+	gates := func(next http.Handler) http.Handler { return lc.Block(attest(lc.Launch(next))) }
+	mux.Handle("/v1/", auth.Middleware(authOpts, gates(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api.ServeMux))))))
 	// The training import gets 50 s instead of readTimeout, like a sync (D129).
-	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, attest, h.trainImport))
-	mux.Handle("POST "+recognitionImagePath, recognitionImageRoute(authOpts, o.gate, attest, h.recognitionImage))
+	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, gates, h.trainImport))
+	mux.Handle("POST "+recognitionImagePath, recognitionImageRoute(authOpts, o.gate, gates, h.recognitionImage))
 	// The operator's routes: ADMIN_API_KEY, or an allow-listed operator's Supabase token (only with
 	// Supabase auth: a local apikey stack admits the key alone); absent without a key.
 	if adminCfg.Key != "" {
@@ -482,6 +502,7 @@ type handler struct {
 	partners      partnerConfig
 	coachingClock func() time.Time
 	st            *store.Store
+	launch        *controls.Controls // the launch controls newMux built (D469); nil: none (handler tests)
 	bus           publisher
 	outbox        *outbox.Outbox // nil in tests: a session's event then goes through bus
 	log           *slog.Logger

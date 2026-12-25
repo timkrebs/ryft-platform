@@ -30,7 +30,7 @@ func (h *handler) coachingNow() time.Time {
 	return time.Now()
 }
 
-func (h *handler) coachingRoutes(api *http.ServeMux) {
+func (h *handler) coachingRoutes(api routeMux) {
 	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		out, err := h.st.CoachingGoal(r.Context(), userOf(r).ID)
 		h.coachingGoalAnswer(w, r, http.StatusOK, out, err)

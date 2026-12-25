@@ -21,6 +21,19 @@ const (
 	ScopeAll         = "all"
 )
 
+// MaintenanceScopes is every scope this build knows, ScopeAll last. A stored pause of another scope is ignored.
+var MaintenanceScopes = []string{ScopeSync, ScopeTraining, ScopeImports, ScopeConnections, ScopeScoring, ScopePush, ScopeAll}
+
+// KnownMaintenanceScope says whether s is one of MaintenanceScopes.
+func KnownMaintenanceScope(s string) bool {
+	for _, k := range MaintenanceScopes {
+		if s == k {
+			return true
+		}
+	}
+	return false
+}
+
 // The values of MaintenanceState.State, a closed enum.
 const (
 	MaintenanceKnown   = "known"
@@ -70,7 +83,7 @@ type AdminReason struct {
 	Reason string `json:"reason"`
 }
 
-// MaintenancePauseInput is PUT /v1/admin/maintenance/{scope}: why (1–200 characters, required) and the
+// MaintenancePauseInput is POST /v1/admin/maintenance/{scope}: why (1–200 characters, required) and the
 // Retry-After the paused routes send (30–3600 seconds; nil = 300).
 type MaintenancePauseInput struct {
 	Reason        string `json:"reason"`

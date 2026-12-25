@@ -51,6 +51,16 @@ func (h *handler) postAIConsent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "granted":
+		// Only a declined choice is on the narrow path (D469): a blocked account or a build below the hard minimum
+		// is refused a grant in the contract's order, before the invite gate.
+		switch {
+		case u.Blocked():
+			h.launch.RefuseBlocked(w, r)
+			return
+		case h.launch.BelowHard(r):
+			h.launch.RefuseUpdate(w, r)
+			return
+		}
 		if !gate.Invite(w, r, h.beta.Gate, u, "api") {
 			return
 		}

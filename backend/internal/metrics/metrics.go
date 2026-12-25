@@ -200,6 +200,14 @@ var (
 		Help: "Requests without a valid app token (X-RYFT-App-Token) under APP_ATTEST warn (served) or on (403 app_attest_required), " +
 			"by reason (missing, invalid, expired, other_account) and service (api, ingest).",
 	}, []string{"reason", "service"})
+	// LaunchRefusals counts the answers of the launch controls (D469): account_blocked, update_required and
+	// maintenance. scope is the 503's scope (a closed set in this build) or "none"; state is paused, unknown or
+	// "none". Never an account, a build or a reason as a label.
+	LaunchRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_launch_refusals_total",
+		Help: "Requests the launch controls refused (D469): code account_blocked or update_required (403), or maintenance (503) " +
+			"with its scope and state (paused, or unknown when the pause state could not be read), by service (api, ingest).",
+	}, []string{"code", "scope", "state", "service"})
 	Consents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_consents_total",
 		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded).",

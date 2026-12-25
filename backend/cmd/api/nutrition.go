@@ -101,7 +101,7 @@ func cleanLogPath(p string) string {
 	return ""
 }
 
-func (h *handler) nutritionRoutes(mux *http.ServeMux) {
+func (h *handler) nutritionRoutes(mux routeMux) {
 	register := func(method, path string, fn http.HandlerFunc) {
 		mux.HandleFunc(method+" "+nutritionPrefix+path, h.nutritionAccess(false, fn))
 	}

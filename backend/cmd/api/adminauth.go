@@ -461,6 +461,11 @@ func (a admin) routes() []adminRoute {
 		{"GET /v1/admin/users/{id}", false, a.userDetail},
 		{"POST /v1/admin/users/{id}/access", true, a.grantAccess},
 		{"DELETE /v1/admin/users/{id}/access", true, a.revokeAccess},
+		{"POST /v1/admin/users/{id}/block", true, a.blockAccount}, // D469: the key or an MFA token, as …/access
+		{"DELETE /v1/admin/users/{id}/block", true, a.unblockAccount},
+		{"GET /v1/admin/maintenance", true, a.maintenance},
+		{"POST /v1/admin/maintenance/{scope}", true, a.pauseScope},
+		{"DELETE /v1/admin/maintenance/{scope}", true, a.resumeScope},
 		{"POST /v1/admin/users/{id}/merge-into/{to}", false, a.merge},
 		{"POST /v1/admin/users/{id}/resync-hint", false, a.resyncHint},
 		{"GET /v1/admin/plus/sandbox-testers", true, a.plusSandboxTesters},

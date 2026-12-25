@@ -520,8 +520,12 @@ func (h *handler) putSession(w http.ResponseWriter, r *http.Request) {
 		res.Session = out
 	}
 	status := http.StatusOK
-	if res.Created {
+	switch {
+	case res.Created:
 		status = http.StatusCreated
+	case res.Unchanged:
+		// A repeat after a lost answer (D469): the session as stored, and the header says nothing new was.
+		w.Header().Set(model.HeaderAlreadyStored, "true")
 	}
 	httpx.WriteJSON(w, status, res.Session)
 }
@@ -578,6 +582,9 @@ func (h *handler) completeSession(w http.ResponseWriter, r *http.Request) {
 				h.log.ErrorContext(ctx, "advance enrolment", "err", err)
 			}
 		}
+	} else {
+		// A repeat (D469): recomputed as before, and the same session as the first answer.
+		w.Header().Set(model.HeaderAlreadyStored, "true")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

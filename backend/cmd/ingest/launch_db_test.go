@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/auth"
+	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/events/outbox"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+// The launch controls on ingest's whole mux with the user row from Postgres (D469): a block or a pause the operator
+// sets reaches the next upload of a signed-in token, a paused upload writes nothing, and a lost answer's repeat
+// says the page is stored. Skips without RYFT_TEST_POSTGRES_URL.
+func TestIngestLaunchControlsOnPostgres(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &handler{st: st, outbox: outbox.New(pool, "ingest", nil, log), log: log,
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: nutritionPilotPolicy}}
+	mux := newMux(h, log, auth.NewAPIKey(ingestControlsKey, uuid.New()), http.NotFoundHandler())
+	id := uuid.New()
+	if _, err := st.EnsureUser(context.Background(), store.Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	audit := func(action string) store.AuditEntry {
+		return store.AuditEntry{KeyFingerprint: "3fa1c2d9", Action: action, TargetUser: &id, Status: 204, RequestID: uuid.NewString()}
+	}
+	count := func(q string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, q, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	at := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	page := part{
+		samples: []map[string]any{
+			recSample("resting_hr", at, 52, "watch", ptr(uuid.New())),
+			recSample("hrv_sdnn", at.Add(time.Minute), 61, "watch", ptr(uuid.New())),
+			recSample("steps", at.Add(2*time.Minute), 120, "watch", ptr(uuid.New())),
+		},
+		workouts: []map[string]any{recWorkout(uuid.New(), at, "watch")},
+	}.body()
+	post := func() (*httptest.ResponseRecorder, delOut) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(page))
+		req.Header.Set("Authorization", "Bearer "+ingestControlsKey+":"+id.String())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var out delOut
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec, out
+	}
+	code := func(rec *httptest.ResponseRecorder) string {
+		var e model.APIError
+		_ = json.Unmarshal(rec.Body.Bytes(), &e)
+		return ingestCode(e)
+	}
+	written := func() int {
+		return count(`SELECT count(*) FROM samples WHERE user_id=$1`) + count(`SELECT count(*) FROM workouts WHERE user_id=$1`) +
+			count(`SELECT count(*) FROM outbox WHERE user_id=$1`)
+	}
+
+	if err := st.BlockAccount(ctx, id, audit("POST /v1/admin/users/{id}/block")); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := post(); rec.Code != 403 || code(rec) != model.CodeAccountBlocked {
+		t.Fatalf("blocked: %d %s", rec.Code, rec.Body)
+	}
+	if err := st.UnblockAccount(ctx, id, audit("DELETE /v1/admin/users/{id}/block")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PauseScope(ctx, model.ScopeSync, 90, "window", audit("POST /v1/admin/maintenance/{scope}")); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := post(); rec.Code != 503 || code(rec) != model.CodeMaintenance || rec.Header().Get("Retry-After") != "90" {
+		t.Fatalf("paused: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	if n := written(); n != 0 {
+		t.Fatalf("a paused or blocked upload wrote %d rows", n)
+	}
+	if err := st.ResumeScope(ctx, model.ScopeSync, audit("DELETE /v1/admin/maintenance/{scope}")); err != nil {
+		t.Fatal(err)
+	}
+
+	first, out := post()
+	if first.Code != 200 || first.Header().Get(model.HeaderAlreadyStored) != "" || out.Accepted.Samples != 3 || out.Accepted.Workouts != 1 {
+		t.Fatalf("resumed: %d %v %s", first.Code, first.Header(), first.Body)
+	}
+	again, rep := post() // the answer was lost: the same page again
+	if again.Code != 200 || again.Header().Get(model.HeaderAlreadyStored) != "true" ||
+		rep.Ignored.Workouts.Duplicate != 1 || rep.Ignored.Samples.Duplicate != 3 || rep.Accepted.Samples+rep.Accepted.Workouts != 0 {
+		t.Fatalf("repeat: %d %v %s", again.Code, again.Header(), again.Body)
+	}
+	if n := count(`SELECT count(*) FROM workouts WHERE user_id=$1`); n != 1 {
+		t.Errorf("workouts: %d", n)
+	}
+	if n := count(`SELECT count(*) FROM samples WHERE user_id=$1`); n != 3 {
+		t.Errorf("samples: %d", n)
+	}
+}
