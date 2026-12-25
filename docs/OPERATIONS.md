@@ -4777,7 +4777,8 @@ cache, so a change reaches the next request. Nothing has to be restarted.
 
 Every call here uses `adm` and `API` from **GCP → The beta gate: warn, then on → 1** (the admin key off
 argv; `unset ADMIN_API_KEY` when done). Every change writes an audit row with you as the actor and your
-reason. A reason is for you: a ticket or a short why, **never an email or a health value**. In zsh, run
+reason. A reason is for you: a ticket or a short why, **no personal data at all** (no name, email or health value): the audit row outlives the
+account's deletion. In zsh, run
 `setopt interactivecomments` first. The SQL below is read-only: run it in Supabase's SQL editor as the
 owner (or `psql` as the owner, GCP 7), inside `BEGIN READ ONLY; … ROLLBACK;`. It prints user ids, so keep
 it off shared screens. Never select `scoring_deferred.event` or `provider_inbox.payload`. The log reads use:

@@ -62,6 +62,17 @@ failed read" holds; the cost is one indexed read per covered request.
 retried today; a `403` with an unknown code may drop a queued edit. So `hard` and blocks are meant for builds from the
 public beta build on.
 
+**Who writes the block.** Only api's admin routes. `ryft_ingest` keeps its table-wide `UPDATE` on `users` (0009),
+which a column-level revoke cannot narrow; ingest's code never writes `blocked_at`. Narrowing that grant is a later
+migration.
+
+**Open for the owner.** A block is a new purpose of processing (restricting an account, Art. 6(1)(f)): the privacy
+text and the terms should say so, with a `PRIVACY_POLICY_VERSION` bump, before the first block in production. Raw
+partner payloads held by a block are kept as long as the block lasts (the owner's "nothing deleted because of a
+block"); a hard upper limit is the owner's call. The 5xx alert fires during a planned pause (a log-based metric to
+subtract is Terraform, prepared later), and a merge during a `sync` or `scoring` pause fails `smoke-prod` and rolls
+back (runbook rule; a `deploy.yml` preflight later).
+
 **Codex.** The brief has Codex write the code. Its CLI needed approval in the headless run, so the fleet wrote it and
 the lead verified.
 
