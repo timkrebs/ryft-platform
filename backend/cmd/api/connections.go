@@ -191,8 +191,8 @@ func (c *connectAPI) connectGate() model.ConnectGate {
 	return model.ConnectGate{Policy: c.beta.PrivacyPolicyVersion, Preview: c.cfg.GarminPreview}
 }
 
-// served is the provider when this server serves it and its flag connect.<provider> is on for the account; the fake
-// has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
+// served is the provider when this server serves it, the policy accepts the account's grant and, during the Garmin
+// preview, its flag connect.<provider> is on for the account; the fake has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
 func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID) (connect.Provider, bool, error) {
 	p, ok := c.reg.Get(provider)
 	if !ok {
@@ -203,6 +203,11 @@ func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID
 		return nil, false, err
 	}
 	if provider == config.FakeName {
+		return p, true, nil
+	}
+	// D466: with the preview off, Garmin is served to every account whose grant the policy's Garmin list
+	// accepts (checked above); connect.garmin is the preview's allow-list and decides nothing then.
+	if provider == "garmin" && !c.connectGate().PreviewOn(provider) {
 		return p, true, nil
 	}
 	all, err := c.st.Flags(ctx)

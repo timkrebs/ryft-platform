@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -51,13 +52,11 @@ func wantConsentRequired(t *testing.T, rg *connRig, u uuid.UUID, path string, bo
 // "none" in both lists); an older grant (2026-12-17, 2026-12-08) is 403 consent_required with nothing stored,
 // whether the account is on the connect.garmin allow-list or not.
 func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
+	// D466: with the preview off, connect.garmin decides nothing; a disabled flag row changes nothing either.
 	t.Run("2026-12-23 grant without the flag", func(t *testing.T) {
-		// BUG (D466): "with the preview off, connect.garmin decides nothing", but connectAPI.served still requires
-		// flags.Enabled(connect.garmin) and the flag is allow-list-only (flags.AllowListOnly), so only listed
-		// accounts can connect. Without the skip, start answers 404 unknown_provider. Remove the skip with the fix.
-		t.Skip("waits on the fix: served() gates Garmin on the connect.garmin allow-list with the preview off (D466)")
 		rg := newGoLiveRig(t)
 		u := rg.account()
+		rg.flag("garmin")
 		conn := rg.connectAccount(u, "garmin")
 		if conn.Status != model.ConnectionConnected || connectRows(t, rg, u) != 3 {
 			t.Fatalf("connection %+v", conn)
@@ -66,7 +65,6 @@ func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
 	t.Run("2026-12-23 grant", func(t *testing.T) {
 		rg := newGoLiveRig(t)
 		u := rg.account()
-		rg.flag("garmin", u) // only because of the bug above
 		list := decode[model.ConnectionsResponse](t, rg.do(u, "GET", "/v1/me/connections", nil), 200)
 		if len(list.Connections) != 0 || len(list.Available) != 1 || list.Available[0].Provider != "garmin" || !list.Available[0].Accepting ||
 			list.Available[0].History != model.ConnectionHistoryNone {
@@ -120,7 +118,6 @@ func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
 	t.Run("older grant before the callback", func(t *testing.T) {
 		rg := newGoLiveRig(t)
 		u := rg.account()
-		rg.flag("garmin", u)
 		st := decode[model.ConnectStart](t, rg.do(u, "POST", goLiveStart, nil), 200)
 		if err := rg.st.GrantConsent(t.Context(), u, "2026-12-17", nil); err != nil {
 			t.Fatal(err)
@@ -143,7 +140,6 @@ func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
 	t.Run("older grant before the confirm", func(t *testing.T) {
 		rg := newGoLiveRig(t)
 		u := rg.account()
-		rg.flag("garmin", u)
 		_, loc := rg.begin(u, "garmin")
 		ticket := model.ConnectConfirmPost{Ticket: loc.Query().Get("ticket")}
 		if err := rg.st.GrantConsent(t.Context(), u, "2026-12-08", nil); err != nil {
@@ -162,6 +158,38 @@ func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
 	})
 }
 
+// Preview off under 2026-12-17 (main before #431): that text does not name Garmin, so Garmin is served to no
+// account, allow-listed or not (D455, D466).
+func TestGarminNotServedUnderAnUnnamedPolicyWithThePreviewOff(t *testing.T) {
+	rg := newConnRig(t, func(b *config.Beta, _ *config.AppAttest) { b.PrivacyPolicyVersion = "2026-12-17" })
+	if g := rg.conn.connectGate(); g.Preview || g.Open("garmin") {
+		t.Fatalf("gate %+v", g)
+	}
+	for _, flag := range []string{"absent", "disabled", "listed"} {
+		listed, unlisted := rg.account(), rg.account() // fresh accounts: the start budget is per account
+		switch flag {
+		case "disabled":
+			rg.flag("garmin")
+		case "listed":
+			rg.flag("garmin", listed)
+		}
+		for _, u := range []uuid.UUID{listed, unlisted} {
+			if l := decode[model.ConnectionsResponse](t, rg.do(u, "GET", "/v1/me/connections", nil), 200); len(l.Available) != 0 {
+				t.Fatalf("flag %s: available %+v", flag, l.Available)
+			}
+			if w := rg.do(u, "POST", goLiveStart, nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+				t.Fatalf("flag %s: start %d %s", flag, w.Code, w.Body)
+			}
+			if w := rg.do(u, "POST", goLiveConfirm, model.ConnectConfirmPost{Ticket: connect.NewTicket()}); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+				t.Fatalf("flag %s: confirm %d %s", flag, w.Code, w.Body)
+			}
+			if n := connectRows(t, rg, u) + rowsOf(t, rg.pool, `SELECT count(*) FROM connection_states WHERE user_id=$1`, u); n != 0 {
+				t.Fatalf("flag %s: %d rows stored", flag, n)
+			}
+		}
+	}
+}
+
 // Case 2: cap 100 counts the live connections and the open starts of the other accounts. With 99 connected and one
 // account's start open, the 101st start is refused 409 connection_limit (accepting false), stores no state, and the
 // holder's own repeat start never meets the cap.
@@ -175,8 +203,6 @@ func TestGarminGoLiveCapOf100(t *testing.T) {
 		}
 	}
 	last, over := rg.account(), rg.account()
-	// The allow-list only because of the bug in TestGarminGoLiveFlowAndOlderGrants.
-	rg.flag("garmin", last, over)
 	// The 100th place: an open start.
 	decode[model.ConnectStart](t, rg.do(last, "POST", goLiveStart, nil), 200)
 	if l := decode[model.ConnectionsResponse](t, rg.do(over, "GET", "/v1/me/connections", nil), 200); len(l.Available) != 1 || l.Available[0].Accepting {

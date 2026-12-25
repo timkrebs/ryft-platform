@@ -301,28 +301,57 @@ func withGarminPolicy(b *config.Beta, _ *config.AppAttest) {
 	b.PrivacyPolicyVersion = "2026-12-23"
 }
 
+// newGarminPreviewRig is the preview (D459): policy 2026-12-17, CONNECT_GARMIN_PREVIEW=on, cap 1. Here the
+// connect.garmin allow-list (its only entry) still decides.
+func newGarminPreviewRig(t *testing.T) *connRig {
+	t.Helper()
+	rg := newConnRig(t, func(b *config.Beta, _ *config.AppAttest) { b.PrivacyPolicyVersion = "2026-12-17" })
+	rg.conn.cfg.GarminPreview = true
+	rg.conn.cfg.Caps["garmin"] = 1
+	return rg
+}
+
+// Under 2026-12-23 with the preview off the flag decides nothing (D466): start works without it, an older grant is
+// refused. Under the preview the flag still decides.
 func TestGarminStartRequiresNamingPolicyAndGrant(t *testing.T) {
-	rg := newConnRig(t, withGarminPolicy)
-	user, older := rg.account(), rg.account(true)
-	if err := rg.st.GrantConsent(t.Context(), older, "2026-12-17", nil); err != nil {
-		t.Fatal(err)
-	}
 	const start = "/v1/me/connections/garmin/start"
-	if w := rg.do(user, "POST", start, nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
-		t.Fatal("Garmin available with the flag off")
-	}
-	rg.flag("garmin", user, older)
-	list := decode[model.ConnectionsResponse](t, rg.do(user, "GET", "/v1/me/connections", nil), 200)
-	if len(list.Available) != 1 || list.Available[0].Provider != "garmin" {
-		t.Fatalf("available: %+v", list.Available)
-	}
-	if w := rg.do(older, "POST", start, nil); w.Code != 403 || codeOf(w) != model.CodeConsentRequired {
-		t.Fatalf("older grant: got %d, want 403 consent_required", w.Code)
-	}
-	if w := rg.do(user, "POST", "/v1/me/connections/fake/start", nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
-		t.Fatal("Garmin policy admitted the fake provider")
-	}
-	decode[model.ConnectStart](t, rg.do(user, "POST", start, nil), 200)
+	t.Run("2026-12-23, preview off", func(t *testing.T) {
+		rg := newConnRig(t, withGarminPolicy)
+		user, older := rg.account(), rg.account(true)
+		if err := rg.st.GrantConsent(t.Context(), older, "2026-12-17", nil); err != nil {
+			t.Fatal(err)
+		}
+		list := decode[model.ConnectionsResponse](t, rg.do(user, "GET", "/v1/me/connections", nil), 200)
+		if len(list.Available) != 1 || list.Available[0].Provider != "garmin" {
+			t.Fatalf("available without the flag: %+v", list.Available)
+		}
+		decode[model.ConnectStart](t, rg.do(user, "POST", start, nil), 200)
+		for _, flagged := range []bool{false, true} {
+			if flagged {
+				rg.flag("garmin", older)
+			}
+			if w := rg.do(older, "POST", start, nil); w.Code != 403 || codeOf(w) != model.CodeConsentRequired {
+				t.Fatalf("older grant (flag %t): got %d, want 403 consent_required", flagged, w.Code)
+			}
+		}
+		if w := rg.do(user, "POST", "/v1/me/connections/fake/start", nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+			t.Fatal("Garmin policy admitted the fake provider")
+		}
+	})
+	t.Run("2026-12-17, preview on", func(t *testing.T) {
+		rg := newGarminPreviewRig(t)
+		owner, other := rg.account(), rg.account()
+		for _, u := range []uuid.UUID{owner, other} {
+			if w := rg.do(u, "POST", start, nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+				t.Fatal("the preview served Garmin with the flag off")
+			}
+		}
+		rg.flag("garmin", owner)
+		if w := rg.do(other, "POST", start, nil); w.Code != 404 || codeOf(w) != model.CodeUnknownProvider {
+			t.Fatal("the preview served an account off the allow-list")
+		}
+		decode[model.ConnectStart](t, rg.do(owner, "POST", start, nil), 200)
+	})
 }
 
 func TestStartRefusalsAndOrder(t *testing.T) {
@@ -441,9 +470,9 @@ func TestConfirmRefusals(t *testing.T) {
 func (rg *connRig) fakePUID(*url.URL, uuid.UUID) string { return "" }
 
 // The flag gates confirm too: with it off, a pending grant is dropped like an expired one (queued; the provider is
-// asked to end it) and the answer is 404 unknown_provider.
+// asked to end it) and the answer is 404 unknown_provider. Only the preview has a flag that gates (D466).
 func TestConfirmWithTheFlagOffDropsTheGrant(t *testing.T) {
-	rg := newConnRig(t, withGarminPolicy)
+	rg := newGarminPreviewRig(t)
 	u := rg.account()
 	rg.flag("garmin", u)
 	_, loc := rg.begin(u, "garmin")
@@ -470,9 +499,9 @@ func TestConfirmWithTheFlagOffDropsTheGrant(t *testing.T) {
 }
 
 // The flag off for a connected account: the connection stays listed, available does not list the provider, and the
-// account can still disconnect.
+// account can still disconnect. Only the preview has a flag that gates (D466).
 func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
-	rg := newConnRig(t, withGarminPolicy)
+	rg := newGarminPreviewRig(t)
 	u := rg.account()
 	rg.flag("garmin", u)
 	rg.connectAccount(u, "garmin")

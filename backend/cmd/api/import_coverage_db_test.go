@@ -127,9 +127,7 @@ func TestSyncStatusImportCoverageMatchesDiagnostic(t *testing.T) {
 	}
 	providerUser := rg.link(u, "garmin", model.ConnectionConnected)
 	rg.deliver("garmin", providerUser, time.Minute)
-	// The provider flag is dark until the account is allow-listed.
-	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "", rg.status(u).ImportCoverage, want)
-	rg.flag("garmin", u)
+	// Under 2026-12-23 with the preview off Garmin is listed for every account, no flag involved (D466).
 	want.Complete = false
 	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "garmin", rg.status(u).ImportCoverage, want)
 }
