@@ -145,7 +145,8 @@ const (
 )
 
 // The outer structure of a sleep and an HRV summary as the owner observed it (D468): key names and JSON types.
-// The inner shapes are assumptions, each marked "Assumption (D468)", until the owner's failed-*.json arrive.
+// The owner's synthetic failed-*.json (24 Dec) confirm A3 (sleepLevelsMap). They keep only structure and order, so
+// meanings and magnitudes (A1, A2, A4 beyond ENHANCED_FINAL, A5, A6) stay marked "Assumption (D468)".
 const (
 	dayKey    = "calendarDate"             // the wake day, YYYY-MM-DD
 	offsetKey = "startTimeOffsetInSeconds" // the night's local offset; never added to an instant
@@ -161,8 +162,8 @@ const (
 	validationKey = "validation"
 )
 
-// Assumption (D468) A3: sleepLevelsMap's keys are level names. Others (unmeasurable, anything new) are no stage:
-// their intervals are skipped and counted.
+// sleepLevelsMap's keys are level names: deep, light, rem and awake, as in the owner's fixture (D468, A3 confirmed).
+// Others (unmeasurable, anything new) are no stage: their intervals are skipped and counted.
 var levels = map[string]string{"deep": model.SleepDeep, "light": model.SleepCore, "rem": model.SleepREM, "awake": model.SleepAwake}
 
 // Assumption (D468) A4: only these validation values finalise a night. Every other one, or none, is provisional.

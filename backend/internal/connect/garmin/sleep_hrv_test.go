@@ -7,7 +7,8 @@ package garmin
 //	A1 hrvValues: keys are canonical decimal second offsets from startTimeInSeconds, values RMSSD in ms of a
 //	   5-minute window; each is an instant sample at start+offset.
 //	A2 lastNightAvg: the night's RMSSD mean in ms, one sample spanning start..start+duration.
-//	A3 sleepLevelsMap: level name -> array of {startTimeInSeconds, endTimeInSeconds} (Unix UTC seconds);
+//	A3 (confirmed by failed-sleep-1.json) sleepLevelsMap: level name -> array of {startTimeInSeconds,
+//	endTimeInSeconds} (Unix UTC seconds);
 //	   deep -> deep, light -> core, rem -> rem, awake -> awake; any other level is skipped and counted.
 //	A4 validation: only ENHANCED_FINAL and AUTO_FINAL finalise; anything else, or none, is provisional.
 //	A5 startTimeOffsetInSeconds: the night's local offset, |offset| <= 14 h, never added to an instant.

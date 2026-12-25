@@ -367,6 +367,53 @@ func TestGarminNewShapesHeld(t *testing.T) {
 	}
 }
 
+// The owner's synthetic shapes of the two 24 Dec parse failures go the whole receiving path: accepted, consumed,
+// held, nothing applied, no parse failure, no value in the log (D468).
+func TestGarminFailedFixturesHeld(t *testing.T) {
+	for _, tc := range [][2]string{{"hrv", "failed-hrv-1.json"}, {"sleeps", "failed-sleep-1.json"}} {
+		route, file := tc[0], tc[1]
+		t.Run(route, func(t *testing.T) {
+			item, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rg := newRig(t)
+			rg.now = time.Unix(1600020000, 0).UTC() // the fixtures' synthetic night is inside the window
+			rg.hook.garmin.MaxBytes = connect.MaxPushBytes
+			srv := garminMux(t, rg, true, true)
+			rg.hook.minPolicy = "2026-12-01"
+			rg.st.user = consented()
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+string(item)+`]}`))
+			if w.Code != 200 || len(rg.events) != 1 || len(rg.st.stored) != 1 {
+				t.Fatal("not accepted")
+			}
+			ev, err := events.DecodeInboxReceived(rg.events[0].Key, rg.events[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := rg.st.stored[0][0]
+			rg.st.row = store.InboxItem{ID: ev.InboxID, UserID: ev.UserID, Revision: ev.Revision, Provider: "garmin", Kind: it.Kind, RecordID: it.RecordID, State: "pending", Payload: it.Payload}
+			if err := rg.hook.consume(t.Context(), ev); err != nil {
+				t.Fatal(err)
+			}
+			if len(rg.st.held) != 1 || len(rg.st.applied) != 0 || len(rg.st.finished) != 0 || rg.flush != 0 {
+				t.Fatalf("not held: finished %v", rg.st.finished)
+			}
+			h := rg.st.held[0]
+			if route == "hrv" && len(h.Samples) != 88 || route == "sleeps" && (len(h.Sleep) != 16 || h.NightState != model.RecordFinal) {
+				t.Fatalf("held as %d samples, %d segments, %q", len(h.Samples), len(h.Sleep), h.NightState)
+			}
+			log := rg.log.String()
+			for _, s := range []string{"connect parse failed", "connect dropped", "connect unknown fields", "userId-", "summaryId-", "2020-09-13", "ENHANCED", "10177", "qualifierKey"} {
+				if strings.Contains(log, s) {
+					t.Errorf("log has %s", s)
+				}
+			}
+		})
+	}
+}
+
 // A parse failure logs a bounded reason; the inbox error stays parse and no value is logged (D468).
 func TestGarminParseFailureReason(t *testing.T) {
 	const window = `"startTimeInSeconds":1700000000,"startTimeOffsetInSeconds":3600,"durationInSeconds":28800`

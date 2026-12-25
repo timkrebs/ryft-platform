@@ -323,7 +323,8 @@ func (f fields) levels(r *connect.Records, start, end time.Time) ([]model.SleepS
 			}
 			continue
 		}
-		// Assumption (D468) A3: each level is an array of objects with startTimeInSeconds and endTimeInSeconds.
+		// Confirmed by the owner's fixture (D468, A3): each level is an array of objects with startTimeInSeconds
+		// and endTimeInSeconds, Unix seconds inside the night.
 		// A level that is no array refuses the night; null is an empty level; an element that is no object is dropped.
 		if json.Unmarshal(byLevel[name], &parts) != nil {
 			return nil, "levels"
