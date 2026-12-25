@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
@@ -191,7 +192,12 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	checkFailed := func(want int, parseFailures bool) {
 		t.Helper()
 		n := 0
-		err := st.GarminShapes(ctx, u, parseFailures, func(k string, payload []byte) error {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		err = GarminShapes(ctx, tx, u, parseFailures, func(k string, payload []byte) error {
 			n++
 			if k != "daily" || !bytes.Contains(payload, []byte("synthetic-one")) {
 				t.Error("wrong row")
@@ -225,6 +231,41 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	}
 	check(0)
 	checkFailed(0, true)
+}
+
+// The shapes read runs only in a READ ONLY transaction (D468): a writable one is refused before any read, and a
+// write in the same transaction fails with read_only_sql_transaction (25006).
+func TestGarminShapesReadOnlyTransaction(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newAccount(t, st)
+	linkGarmin(t, st, u, "synthetic-one")
+	garminDelivery(t, st, "synthetic-one", 1, HookStored)
+	visits := 0
+	visit := func(string, []byte) error { visits++; return nil }
+
+	rw, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := GarminShapes(ctx, rw, u, false, visit); !errors.Is(err, ErrNotReadOnly) || visits != 0 {
+		t.Fatalf("writable transaction: %v, %d visits", err, visits)
+	}
+	_ = rw.Rollback(ctx)
+
+	ro, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ro.Rollback(ctx) }()
+	if err := GarminShapes(ctx, ro, u, false, visit); err != nil || visits != 1 {
+		t.Fatalf("read-only transaction: %v, %d visits", err, visits)
+	}
+	_, err = ro.Exec(ctx, `UPDATE provider_inbox SET error='parse' WHERE user_id=$1`, u)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
+		t.Fatalf("write in the shapes transaction: %v", err)
+	}
 }
 
 func garminInboxItem(t *testing.T, st *Store, kind string) DirectRecord {

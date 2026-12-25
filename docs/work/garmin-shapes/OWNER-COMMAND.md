@@ -13,11 +13,13 @@ The clean worktree on branch `garmin/shapes-failed`:
 Leave it clean (no other edits) until the fixtures are committed.
 
 ## Before (once, in that shell)
-Export `DATABASE_URL` for the role **`ryft_ingest`** with a read-only session, the setting as a connection
-parameter, e.g. `...?sslmode=require&default_transaction_read_only=on` (or
-`options=-c%20default_transaction_read_only%3Don`). The tool checks `current_setting('default_transaction_read_only')`
-and exits without reading anything if it is not `on`. If the pooler refuses the parameter, stop and tell me; never
-drop it.
+Export `DATABASE_URL` for the role **`ryft_ingest`** as you already have it (the pooler, port 6543, with
+`default_query_exec_mode=exec` is fine). The `default_transaction_read_only=on` parameter is optional now: the tool
+runs its check and every read in one `BEGIN READ ONLY` transaction, which the pooler keeps on one server connection,
+checks `transaction_read_only` is `on`, and always rolls back. If it still refuses ("needs a read-only
+transaction"), stop and tell the head architect.
+
+Pull the branch first (`git pull --ff-only`); the fix is in the newest commit.
 
 ## The command (from the worktree root, 92 characters with your UUID)
 
@@ -33,7 +35,7 @@ Only items with `state='failed' AND error='parse'` of your account, each as a sy
 
 It prints the file names and the count (expected: `2`). It prints no payload, no flag, no path, no database error.
 Exit 1 without output (other than the read-only line) means: wrong UUID, missing `DATABASE_URL`, wrong directory,
-or no read-only session.
+or no connection.
 
 ## Check that nothing personal is in it
 

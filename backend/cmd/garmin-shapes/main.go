@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/db"
@@ -68,19 +69,29 @@ func run(args []string) error {
 		return err
 	}
 	defer pool.Close()
-	// The payload role reads health data: refuse any session that could write.
-	var readOnly string
-	if pool.QueryRow(ctx, `SELECT current_setting('default_transaction_read_only')`).Scan(&readOnly) != nil || readOnly != "on" {
-		fmt.Fprintln(os.Stderr, "garmin-shapes: needs a session with default_transaction_read_only=on")
-		return errInvalid
+	// The payload role reads health data: every read runs in one READ ONLY transaction, rolled back, never
+	// committed (D468). It works through a pooler in transaction mode, which drops startup parameters.
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
 	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	err = readShapes(ctx, tx, user, *failed, keep, out)
+	if errors.Is(err, store.ErrNotReadOnly) {
+		fmt.Fprintln(os.Stderr, "garmin-shapes: needs a read-only transaction")
+	}
+	return err
+}
+
+// readShapes writes the synthetic fixtures of user's items, read in tx (which store.GarminShapes checks is read only).
+func readShapes(ctx context.Context, tx pgx.Tx, user uuid.UUID, failed bool, keep map[string]bool, out *os.Root) error {
 	counts := map[string]int{}
 	total := 0
 	prefix := ""
-	if *failed {
+	if failed {
 		prefix = "failed-"
 	}
-	err = store.New(pool).GarminShapes(ctx, user, *failed, func(kind string, raw []byte) error {
+	err := store.GarminShapes(ctx, tx, user, failed, func(kind string, raw []byte) error {
 		if !connect.KnownKind(kind) {
 			return errInvalid
 		}
