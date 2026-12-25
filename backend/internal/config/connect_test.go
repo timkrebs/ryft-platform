@@ -8,7 +8,7 @@ import (
 // env sets the variables of one case and clears the others this package reads.
 func connectEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
+	for _, k := range []string{"CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
@@ -283,6 +283,34 @@ func TestGarminPushTypes(t *testing.T) {
 					t.Error("missing delivery type")
 				}
 			}
+		}
+	}
+}
+
+func TestConnectGarminPreview(t *testing.T) {
+	for _, svc := range []string{"api", "ingest"} {
+		for _, v := range []string{"", "off", "on", "true", " on "} {
+			connectEnv(t, map[string]string{"CONNECT_GARMIN_PREVIEW": v})
+			c, err := LoadConnect(svc)
+			if (err == nil) != (v == "" || v == "off") || c.GarminPreview {
+				t.Errorf("%s without garmin, switch %q: %v", svc, v, err)
+			}
+		}
+		env := map[string]string{"CONNECT_GARMIN_PREVIEW": "on", "CONNECT_PROVIDERS": "garmin", "CONNECT_GARMIN_USER_CAP": "1",
+			"CONNECT_GARMIN_CLIENT_ID": "id", "CONNECT_GARMIN_CLIENT_SECRET": "secret", "CONNECT_CALLBACK_BASE": "https://example.invalid", "DATA_ENCRYPTION_KEY": "k"}
+		for _, key := range garminURLs {
+			env[key] = "https://provider.invalid/path"
+		}
+		connectEnv(t, env)
+		for _, policy := range []string{"2026-12-17", "2026-12-08"} {
+			t.Setenv("PRIVACY_POLICY_VERSION", policy)
+			if c, err := LoadConnect(svc); err != nil || !c.GarminPreview {
+				t.Fatalf("%s refused preview: %v", svc, err)
+			}
+		}
+		t.Setenv("CONNECT_GARMIN_USER_CAP", "2")
+		if _, err := LoadConnect(svc); (err != nil) != (svc == "api") {
+			t.Errorf("%s cap 2: %v", svc, err)
 		}
 	}
 }

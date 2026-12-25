@@ -81,7 +81,8 @@ the metadata card, the "On this page" card) are Direction pages too. A page is i
   platform's model version moves.
 - **No medical claims.** RYFT is a wellness app, not a medical device; say so near scores.
 - **Locales** (web D27, amends D18). English is available everywhere. German is available for
-  privacy and its current version, terms and its current version, Impressum, support and beta.
+  privacy and its current version, terms and its current version, Impressum, support, the website
+  privacy notice (`website-privacy`, the Framer site on www) and beta.
   `messages/de.json` holds only the strings those pages use, with English key and placeholder
   parity. The German legal texts are ports of the corresponding English versions and remain
   drafts until the owner publishes after legal review. Translations use the same policy version.

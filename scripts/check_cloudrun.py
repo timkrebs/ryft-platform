@@ -109,7 +109,8 @@ SMOKE_ENV = {"SMOKE_OIDC_SA_EMAIL": f"ryft-smoke@{PROJECT}.iam.gserviceaccount.c
 SMOKE_SERVICES = ("api", "ingest")
 # Direct connections (D257, design §9): the providers served, one config.env line for both public services
 # (check_connect compares the rendered pair as well), and in api the Garmin cap and the redirect URI's base.
-CONNECT_PUBLIC = {"CONNECT_PROVIDERS": None}
+PREVIEW = "CONNECT_GARMIN_PREVIEW"
+CONNECT_PUBLIC = {"CONNECT_PROVIDERS": None, PREVIEW: None}
 # The consent cutoff (D259): ingest only (the hook and the consumer); api's start and confirm keep requiring
 # consent to the policy in force, so api never reads it (check_cutoff names it there).
 CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
@@ -257,6 +258,8 @@ def fakes(committed):
     # The connection switch and the cap likewise: check_connect reads both, and neither is a secret.
     m = re.search(r"^CONNECT_PROVIDERS=(.*)$", committed, re.M)
     v["CONNECT_PROVIDERS"] = m.group(1) if m else ""
+    m = re.search(rf"^{PREVIEW}=(.*)$", committed, re.M)
+    v[PREVIEW] = m.group(1) if m else ""
     m = re.search(r"^CONNECT_GARMIN_USER_CAP=(.*)$", committed, re.M)
     v["CONNECT_GARMIN_USER_CAP"] = m.group(1) if m else "0"
     m = re.search(rf"^{PUSH_TYPES}=(.*)$", committed, re.M)
@@ -334,6 +337,19 @@ def check_connect(cfg, pins):
         if ids is not None and "fake" in ids:
             fail(f"{s}.yaml", "CONNECT_PROVIDERS names fake: the fake provider is compose only (CONNECT_FAKE=on, which "
                  "the services refuse on Cloud Run, D257)")
+    if cfg.get(PREVIEW) not in ("on", "off"):
+        fail("config.env", f"{PREVIEW} must be on or off")
+    elif cfg[PREVIEW] == "on":
+        if "garmin" not in provider_ids(cfg["CONNECT_PROVIDERS"]):
+            fail("config.env", f"{PREVIEW}=on requires garmin in CONNECT_PROVIDERS")
+        if cfg.get("CONNECT_GARMIN_USER_CAP") != "1":
+            fail("config.env", f"{PREVIEW}=on requires CONNECT_GARMIN_USER_CAP=1")
+        model = (ROOT / "backend/internal/model/account.go").read_text(encoding="utf-8")
+        lists = re.findall(r'(\w+ConnectionPolicyVersions)\s*=\s*"([^"]*)"', model)
+        if not lists:
+            fail("account.go", "cannot verify the direct connection naming lists for the preview")
+        if any(cfg.get("PRIVACY_POLICY_VERSION") in versions.split() for _, versions in lists):
+            fail("config.env", f"policy names direct connections, the publication PR must set {PREVIEW}=off")
     # D453: validate even while dark. check_env requires the same plain value in ingest alone.
     raw_types = cfg.get(PUSH_TYPES, "")
     routes = raw_types.split(",") if raw_types else []
@@ -863,6 +879,12 @@ def main(argv):
             if doc is None:
                 continue
             pins[n] = check_migrate(doc, per, digests[n]) if n == "migrate" else check_service(n, doc, per, digests[n], edge)
+            if n in ("api", "ingest"):
+                # Equal rendered values alone would accept a literal until the switch changes.
+                source = (d / f"{n}.yaml").read_text(encoding="utf-8")
+                row = '- { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }'
+                if not any(line.strip() == row for line in source.splitlines()):
+                    fail(f"{n}.yaml", f"{PREVIEW} must read config.env via {row}")
         check_waitlist(pins, yq, d / "api.yaml", tmp)
     # design §4: a role's pin in migrate equals the service's own, or the next deploy sets the role back.
     for s in SERVICES:

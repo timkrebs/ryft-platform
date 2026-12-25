@@ -13,6 +13,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -26,22 +27,22 @@ type garminRoute struct {
 }
 
 var garminRoutes = map[string]garminRoute{
-	connect.KindSleep:          {"sleeps", "2026-12-23"},
-	connect.KindHRV:            {"hrv", "2026-12-23"},
+	connect.KindSleep:          {"sleeps", "2026-12-08"},
+	connect.KindHRV:            {"hrv", "2026-12-08"},
 	connect.KindDaily:          {"dailies", "2026-12-23"},
 	connect.KindActivity:       {"activities", "2026-12-23"},
 	connect.KindDeregistration: {summary: "deregistrations"},
 	connect.KindPermissions:    {summary: "permissions"},
 }
 
-func (route garminRoute) enabled(kind, current string, names func(provider, version string) bool) bool {
-	return connect.LinkNotice(heldProvider, kind) ||
-		names(heldProvider, route.minPolicy) && names(heldProvider, current) && current >= route.minPolicy
+func (route garminRoute) enabled(kind string, gate model.ConnectGate) bool {
+	return connect.LinkNotice(heldProvider, kind) || route.minPolicy != "" && gate.Policy >= route.minPolicy &&
+		(gate.Versions(heldProvider, false) != nil || gate.PreviewOn(heldProvider) && gate.PreviewKind(kind))
 }
 
 func (c *connectHook) garminEnabled(kind string) bool {
-	route := garminRoutes[kind]
-	return c.garmin.Types[route.summary] && route.enabled(kind, c.beta.PrivacyPolicyVersion, c.names)
+	route := c.routes[kind]
+	return c.garmin.Types[route.summary] && route.enabled(kind, c.gate)
 }
 
 // Compare fixed-size digests, including a dummy when there is no previous version.
@@ -161,7 +162,7 @@ func (c *connectHook) garminReceiver(ps connect.PushSide, kind string) http.Hand
 			hook = append(hook, store.HookItem{Kind: kind, ProviderUserID: it.ProviderUserID, RecordID: it.RecordID, Version: it.Version, Payload: it.Payload, Covers: ps.Covers})
 		}
 		if len(hook) > 0 {
-			outs, err := c.storePush(ctx, heldProvider, max(c.minPolicy, garminRoutes[kind].minPolicy), hook)
+			outs, err := c.storePush(ctx, heldProvider, max(c.minPolicy, c.routes[kind].minPolicy), hook)
 			if err != nil || len(outs) != len(hook) {
 				class := "store"
 				switch {

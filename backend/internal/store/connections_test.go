@@ -80,7 +80,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 	t.Helper()
 	ctx := context.Background()
 	for _, kind := range []string{connect.KindSleep, connect.KindHRV} {
-		outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
+		outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", model.ConnectGate{Policy: policy}, []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
 			Payload: []byte(`{"n":"` + night.String() + kind + `"}`)}}, nil)
 		if err != nil || (outs[0] != HookStored && outs[0] != HookUpdated) {
 			t.Fatalf("store inbox: %v %v", outs, err)
@@ -89,7 +89,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 		if err := pool.QueryRow(ctx, `SELECT id FROM provider_inbox WHERE provider=$1 AND kind=$2 AND record_id=$3`, testProvider, kind, puid+recordID+kind).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		r := DirectRecord{Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
+		r := DirectRecord{Gate: model.ConnectGate{Policy: policy}, Covers: fake.New("").Covers, InboxID: id, Revision: 1, UserID: user, Provider: testProvider, Kind: kind, RecordID: puid + recordID + kind, Loc: time.UTC}
 		if kind == connect.KindSleep {
 			r.NightState = model.RecordFinal
 			r.Sleep = []model.SleepSegment{{Start: night, End: night.Add(4 * time.Hour), Stage: "core"}, {Start: night.Add(4 * time.Hour), End: night.Add(7 * time.Hour), Stage: "deep"}}
@@ -619,23 +619,23 @@ func TestRefreshClaimsAndFailures(t *testing.T) {
 	ctx := context.Background()
 	u := newAccount(t, st)
 	connectAs(t, st, u, "r1")
-	if got, _ := st.ClaimRefreshes(ctx, 10); len(got) != 0 {
+	if got, _ := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(got) != 0 {
 		t.Fatalf("refresh not due yet: %+v", got)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at = now() - interval '1 minute'`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := st.ClaimRefreshes(ctx, 10)
+	got, err := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy})
 	if err != nil || len(got) != 1 || got[0].UserID != u {
 		t.Fatalf("claim: %+v %v", got, err)
 	}
-	if again, _ := st.ClaimRefreshes(ctx, 10); len(again) != 0 {
+	if again, _ := st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(again) != 0 {
 		t.Fatal("claimed twice")
 	}
 	if err := st.RefreshFailed(ctx, got[0], "unreachable", 1, time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = st.ClaimRefreshes(ctx, 10); len(got) != 1 || got[0].Attempts != 1 {
+	if got, _ = st.ClaimRefreshes(ctx, 10, model.ConnectGate{Policy: policy}); len(got) != 1 || got[0].Attempts != 1 {
 		t.Fatalf("after a failure: %+v", got)
 	}
 	if err := st.NeedsReauth(ctx, got[0], "invalid_grant"); err != nil {
@@ -790,7 +790,7 @@ func TestConfirmAfterRevokedClearsTheInbox(t *testing.T) {
 	if got := store1(t, st, notice); got != HookStored {
 		t.Fatal(got)
 	}
-	if res, err := st.ApplyDeregistration(ctx, inboxID(t, pool, "deregistration", "dereg-1"), 1, u, testProvider, policy, nil); err != nil || res.Outcome != DirectApplied {
+	if res, err := st.ApplyDeregistration(ctx, inboxID(t, pool, "deregistration", "dereg-1"), 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, nil); err != nil || res.Outcome != DirectApplied {
 		t.Fatalf("%+v %v", res, err)
 	}
 	connectAs(t, st, u, "dr-1") // reconnects the same provider account
@@ -868,18 +868,21 @@ func TestConfirmLocksRowsInUserIDOrder(t *testing.T) {
 }
 
 func TestProviderConsentForRefreshAndInbox(t *testing.T) {
+	// policy is the text in force, version the account's grant: each provider is named only by its own list (D455).
 	for _, tc := range []struct {
-		provider, version string
-		allowed           bool
+		provider, policy, version string
+		allowed                   bool
 	}{
-		{"garmin", "2026-12-23", true},
-		{"garmin", "2026-12-08", false},
-		{"garmin", "2026-12-17", false},
-		{"fake", "2026-12-23", false},
-		{"fake", "2026-12-08", true},
+		{"garmin", "2026-12-23", "2026-12-23", true},
+		{"garmin", "2026-12-23", "2026-12-08", false},
+		{"garmin", "2026-12-08", "2026-12-08", false},
+		{"garmin", "2026-12-23", "2026-12-17", false},
+		{"fake", "2026-12-23", "2026-12-23", false},
+		{"fake", "2026-12-08", "2026-12-08", true},
 	} {
-		t.Run(tc.provider+"/"+tc.version, func(t *testing.T) {
+		t.Run(tc.provider+"/"+tc.policy+"/"+tc.version, func(t *testing.T) {
 			ctx := t.Context()
+			gate := model.ConnectGate{Policy: tc.policy}
 			st, pool := testStore(t)
 			user := newAccount(t, st)
 			if err := st.GrantConsent(ctx, user, tc.version, nil); err != nil {
@@ -897,11 +900,11 @@ func TestProviderConsentForRefreshAndInbox(t *testing.T) {
 			if err != nil || grant == nil {
 				t.Fatalf("missing grant: %v", err)
 			}
-			due, err := st.ClaimRefreshes(ctx, 10)
+			due, err := st.ClaimRefreshes(ctx, 10, gate)
 			if err != nil || len(due) > 1 || (len(due) == 1) != tc.allowed || (len(due) == 1 && due[0].ConsentID != grant.ID) {
 				t.Fatalf("claimed %d refreshes: %v", len(due), err)
 			}
-			if ok, err := st.RefreshConsentCurrent(ctx, user, tc.provider, grant.ID); err != nil || ok != tc.allowed {
+			if ok, err := st.RefreshConsentCurrent(ctx, user, grant.ID, tc.provider, gate); err != nil || ok != tc.allowed {
 				t.Fatalf("refresh recheck = %v: %v", ok, err)
 			}
 			const cutoff = "2026-12-01"
@@ -909,7 +912,7 @@ func TestProviderConsentForRefreshAndInbox(t *testing.T) {
 			if tc.provider == "garmin" {
 				it.Covers = garmin.New(garmin.Config{}).Covers
 			}
-			got, err := st.StoreInbox(ctx, tc.provider, cutoff, []HookItem{it}, nil)
+			got, err := st.StoreInbox(ctx, tc.provider, cutoff, gate, []HookItem{it}, nil)
 			want, apply := HookStored, DirectApplied
 			if tc.provider == "garmin" {
 				apply = DirectHeld
@@ -929,7 +932,7 @@ func TestProviderConsentForRefreshAndInbox(t *testing.T) {
 			}
 			id := inboxID(t, pool, "sleep", "n1")
 			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
-			r.Provider, r.MinPolicy = tc.provider, cutoff
+			r.Provider, r.MinPolicy, r.Gate = tc.provider, cutoff, gate
 			var outcome DirectOutcome
 			if tc.provider == "garmin" {
 				r.Covers = it.Covers
@@ -993,7 +996,8 @@ func TestGarminInboxAdmittingGrant(t *testing.T) {
 			}
 			id := inboxID(t, pool, "sleep", "n1")
 			r := nightRecord(user, id, time.Now().UTC().Add(-10*time.Hour), model.RecordFinal, "core")
-			r.Provider, r.MinPolicy = "garmin", "2026-12-01"
+			// The text in force names Garmin, so only the grants decide (D455).
+			r.Provider, r.MinPolicy, r.Gate = "garmin", "2026-12-01", model.ConnectGate{Policy: "2026-12-23"}
 			r.Covers = garmin.New(garmin.Config{}).Covers
 			if got, err := st.HoldDirect(ctx, r); err != nil || got != tc.want {
 				t.Fatalf("hold = %s, want %s: %v", got, tc.want, err)
@@ -1035,7 +1039,7 @@ func TestLateRefreshFailureLeavesReplacementAlone(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE connection_tokens SET refresh_due_at=now()`); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.ClaimRefreshes(ctx, 1)
+	claims, err := st.ClaimRefreshes(ctx, 1, model.ConnectGate{Policy: policy})
 	if err != nil || len(claims) != 1 {
 		t.Fatal("missing claim")
 	}

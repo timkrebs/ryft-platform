@@ -22,7 +22,7 @@ func item(kind, rec, puid string, version int64, body string) HookItem {
 
 func store1(t *testing.T, st *Store, it HookItem) HookOutcome {
 	t.Helper()
-	out, err := st.StoreInbox(context.Background(), testProvider, policy, []HookItem{it}, nil)
+	out, err := st.StoreInbox(context.Background(), testProvider, policy, model.ConnectGate{Policy: policy}, []HookItem{it}, nil)
 	if err != nil || len(out) != 1 {
 		t.Fatalf("store inbox: %v %v", out, err)
 	}
@@ -37,7 +37,7 @@ func TestStoreInboxOutcomes(t *testing.T) {
 	var events []model.InboxReceivedEvent
 	emit := func(tx pgx.Tx, ev model.InboxReceivedEvent) error { events = append(events, ev); return nil }
 	run := func(it HookItem) HookOutcome {
-		out, err := st.StoreInbox(ctx, testProvider, policy, []HookItem{it}, emit)
+		out, err := st.StoreInbox(ctx, testProvider, policy, model.ConnectGate{Policy: policy}, []HookItem{it}, emit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +94,7 @@ func TestStoreInboxConcurrentDuplicatesEmitOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			out, err := st.StoreInbox(ctx, testProvider, policy, []HookItem{it}, func(_ pgx.Tx, ev model.InboxReceivedEvent) error {
+			out, err := st.StoreInbox(ctx, testProvider, policy, model.ConnectGate{Policy: policy}, []HookItem{it}, func(_ pgx.Tx, ev model.InboxReceivedEvent) error {
 				emitted <- ev
 				return nil
 			})
@@ -225,7 +225,7 @@ func TestInboxRowAndEventShareATransaction(t *testing.T) {
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	boom := errors.New("outbox down")
-	_, err := st.StoreInbox(context.Background(), testProvider, policy,
+	_, err := st.StoreInbox(context.Background(), testProvider, policy, model.ConnectGate{Policy: policy},
 		[]HookItem{item("sleep", "a", "p1", 1, `{}`), item("sleep", "b", "p1", 1, `{"b":1}`)},
 		func(tx pgx.Tx, ev model.InboxReceivedEvent) error {
 			if ev.Kind == "sleep" && ev.InboxID > 0 {
@@ -433,10 +433,10 @@ func TestApplyDirectRefusesAnOlderRevision(t *testing.T) {
 	store1(t, st, item("permissions", "p", "rv1", 0, `{"x":1}`))
 	pid := inboxID(t, pool, "permissions", "p")
 	store1(t, st, item("permissions", "p", "rv1", 0, `{"x":2}`))
-	if o, err := st.ApplyPermissions(ctx, pid, 1, u, testProvider, policy, []string{}, true, nil); err != nil || o != DirectNotPending {
+	if o, err := st.ApplyPermissions(ctx, pid, 1, u, testProvider, policy, model.ConnectGate{Policy: policy}, []string{}, true, nil); err != nil || o != DirectNotPending {
 		t.Fatalf("permissions at an old revision: %v %v", o, err)
 	}
-	if o, err := st.ApplyPermissions(ctx, pid, 2, u, testProvider, policy, []string{}, true, nil); err != nil || o != DirectApplied {
+	if o, err := st.ApplyPermissions(ctx, pid, 2, u, testProvider, policy, model.ConnectGate{Policy: policy}, []string{}, true, nil); err != nil || o != DirectApplied {
 		t.Fatalf("permissions at the current revision: %v %v", o, err)
 	}
 }
@@ -462,7 +462,7 @@ func TestStoreInboxHoldsTheLinkRow(t *testing.T) {
 	}
 	done := make(chan res, 1)
 	go func() {
-		o, err := st.StoreInbox(ctx, testProvider, policy, []HookItem{item("sleep", "own", "own-1", 1, `{"a":1}`)}, nil)
+		o, err := st.StoreInbox(ctx, testProvider, policy, model.ConnectGate{Policy: policy}, []HookItem{item("sleep", "own", "own-1", 1, `{"a":1}`)}, nil)
 		done <- res{o, err}
 	}()
 	select {
@@ -494,7 +494,7 @@ func TestStoreInboxBadItemDoesNotFailThePush(t *testing.T) {
 	connectAs(t, st, u, "bad-1")
 	items := []HookItem{item("sleep", "ok1", "bad-1", 1, `{"a":1}`), item("sleep", "bad", "bad-1", 1, `{"a":"\ud800"}`), item("hrv", "ok2", "bad-1", 1, `{"a":2}`)}
 	emitted := 0
-	outs, err := st.StoreInbox(context.Background(), testProvider, policy, items, func(pgx.Tx, model.InboxReceivedEvent) error { emitted++; return nil })
+	outs, err := st.StoreInbox(context.Background(), testProvider, policy, model.ConnectGate{Policy: policy}, items, func(pgx.Tx, model.InboxReceivedEvent) error { emitted++; return nil })
 	if err != nil {
 		t.Fatalf("one bad item failed the push: %v", err)
 	}
@@ -542,7 +542,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	for _, p := range puids {
 		items = append(items, item("sleep", "r-"+p, p, 1, `{"a":1}`))
 	}
-	outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", items, nil)
+	outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", model.ConnectGate{Policy: policy}, items, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

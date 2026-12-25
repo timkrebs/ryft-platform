@@ -47,8 +47,6 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
-		// D455/D458: Garmin is named first by the draft 2026-12-23, which no published version precedes.
-		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", false, NamesGarminConnection},
 		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
@@ -158,29 +156,45 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 	}
 }
 
-func TestConnectionPolicyByProvider(t *testing.T) {
-	if !slices.Equal(GarminConnectionPolicyVersions(), []string{"2026-12-23"}) {
-		t.Errorf("unexpected Garmin policies: %v", GarminConnectionPolicyVersions())
-	}
+func TestConnectGate(t *testing.T) {
+	const current = "2026-12-17"
+	const garminText = "2026-12-23"
+	named := DirectConnectionPolicyVersions()
+	garmin := []string{garminText}
+	// Each provider is named only by its own list (D455): Garmin by 2026-12-23, the others by the general list.
 	for _, tc := range []struct {
-		version       string
-		garmin, other bool
+		policy, provider                 string
+		switchOn, account, preview, open bool
+		want                             []string
 	}{
-		{"2026-12-23", true, false},
-		{"2026-12-22", false, false}, // withdrawn before publication (D458)
-		{"2026-12-17", false, false},
-		{"2026-12-08", false, true},
-		{"2026-12-01", false, true},
-		{"", false, false},
-		{"2027-01-01", false, false},
+		{current, "garmin", true, true, true, true, []string{current}},
+		{current, "garmin", true, false, true, true, nil},
+		{current, "garmin", false, true, false, false, nil},
+		{current, "fake", true, true, false, false, nil},
+		// 2026-12-08 no longer names Garmin: closed, and with the switch on a preview for the allow-listed account only.
+		{"2026-12-08", "garmin", true, true, true, true, []string{"2026-12-08"}},
+		{"2026-12-08", "garmin", true, false, true, true, nil},
+		{"2026-12-08", "garmin", false, true, false, false, nil},
+		{"2026-12-08", "garmin", false, false, false, false, nil},
+		{"2026-12-08", "fake", false, false, false, true, named},
+		// 2026-12-23 names Garmin itself: open for every account, no preview, whatever the switch.
+		{garminText, "garmin", true, true, false, true, garmin},
+		{garminText, "garmin", true, false, false, true, garmin},
+		{garminText, "garmin", false, true, false, true, garmin},
+		{garminText, "garmin", false, false, false, true, garmin},
+		// ...and only Garmin: the general list does not hold it.
+		{garminText, "fake", true, true, false, false, nil},
+		{garminText, "fake", false, false, false, false, nil},
 	} {
-		if NamesGarminConnection(tc.version) != tc.garmin || NamesAnyConnection(tc.version) != (tc.garmin || tc.other) {
-			t.Errorf("unexpected connection scope for %q", tc.version)
+		g := ConnectGate{Policy: tc.policy, Preview: tc.switchOn}
+		got := g.Versions(tc.provider, tc.account)
+		if g.PreviewOn(tc.provider) != tc.preview || g.Open(tc.provider) != tc.open || (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: wrong gate, versions %v", tc, got)
 		}
-		for provider, want := range map[string]bool{"garmin": tc.garmin, "suunto": tc.other, "fake": tc.other} {
-			if NamesConnection(provider, tc.version) != want {
-				t.Errorf("NamesConnection(%q, %q) should be %t", provider, tc.version, want)
-			}
+	}
+	for kind, want := range map[string]bool{"sleep": true, "hrv": true, "deregistration": true, "permissions": true, "daily": false, "activity": false, "": false} {
+		if (ConnectGate{}).PreviewKind(kind) != want {
+			t.Errorf("wrong preview eligibility for %q", kind)
 		}
 	}
 }

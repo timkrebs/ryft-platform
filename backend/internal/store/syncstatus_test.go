@@ -241,7 +241,7 @@ func TestSyncConnections(t *testing.T) {
 	push := func(user uuid.UUID, puid string) int64 {
 		t.Helper()
 		rec := "rec-" + uuid.NewString()
-		outs, err := st.StoreInbox(ctx, testProvider, "2026-10-26", []HookItem{{Kind: connect.KindSleep, RecordID: rec, ProviderUserID: puid, Version: 1,
+		outs, err := st.StoreInbox(ctx, testProvider, "2026-10-26", model.ConnectGate{Policy: policy}, []HookItem{{Kind: connect.KindSleep, RecordID: rec, ProviderUserID: puid, Version: 1,
 			Payload: []byte(`{"n":1}`)}}, nil)
 		if err != nil || len(outs) != 1 || outs[0] != HookStored {
 			t.Fatalf("store: %v %v", outs, err)

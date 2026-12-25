@@ -1,0 +1,7 @@
+{
+  "additionalProperties": false,
+  "properties": {},
+  "required": [],
+  "title": "ConnectGate",
+  "type": "object"
+}

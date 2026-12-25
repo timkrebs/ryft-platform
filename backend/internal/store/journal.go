@@ -43,14 +43,28 @@ func (s *Store) Behaviors(ctx context.Context, userID uuid.UUID) ([]model.Behavi
 }
 
 // SetBehaviorsEnabled stores the user's choice. ErrNotFound when an id is not a
-// built-in or the user's own (or is archived); nothing is changed then.
+// built-in or the user's own (or is archived); nothing is changed then. It checks no consent:
+// SetBehaviorsEnabledUnder with a nil grant.
 func (s *Store) SetBehaviorsEnabled(ctx context.Context, userID uuid.UUID, enabled map[uuid.UUID]bool) error {
+	return s.SetBehaviorsEnabledUnder(ctx, userID, nil, enabled)
+}
+
+// SetBehaviorsEnabledUnder is SetBehaviorsEnabled under the consent that admitted the request: with a grant, the
+// transaction takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), so a withdrawal either committed before the write (it is refused) or
+// waits for it (D464). Which behaviors a user tracks (alcohol, illness, caffeine) is health data. The lock is the one
+// RevokeConsent and DeleteUser take, and nothing else is locked before it. A nil grant (consent not enforced) takes
+// no lock.
+func (s *Store) SetBehaviorsEnabledUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, enabled map[uuid.UUID]bool) error {
 	ids := make([]uuid.UUID, 0, len(enabled))
 	on := make([]bool, 0, len(enabled))
 	for id, v := range enabled {
 		ids, on = append(ids, id), append(on, v)
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
 		var visible int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM behaviors WHERE id = ANY($2) AND NOT archived
 			AND (user_id IS NULL OR user_id = $1)`, userID, ids).Scan(&visible); err != nil {
@@ -68,10 +82,42 @@ func (s *Store) SetBehaviorsEnabled(ctx context.Context, userID uuid.UUID, enabl
 
 // SaveCustomBehavior creates the user's behavior (enabled) or, for an id sent
 // again, updates its names, kind and category (created false). ErrTaken when the
-// id is a built-in or another user's; ErrLimit past behavior.MaxCustom.
+// id is a built-in or another user's; ErrLimit past behavior.MaxCustom. It checks no consent:
+// SaveCustomBehaviorUnder with a nil grant.
 func (s *Store) SaveCustomBehavior(ctx context.Context, userID uuid.UUID, b model.Behavior) (model.Behavior, bool, error) {
+	return s.SaveCustomBehaviorUnder(ctx, userID, nil, b)
+}
+
+// SaveCustomBehaviorUnder is SaveCustomBehavior under the consent that admitted the request: with a grant, the
+// transaction takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), as PutJournalDayUnder does (D464). A custom behavior's name is
+// health data (what the user chose to track about themselves), so a save must not land after a withdrawal. A nil
+// grant (consent not enforced) takes no lock.
+func (s *Store) SaveCustomBehaviorUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, b model.Behavior) (model.Behavior, bool, error) {
 	var created bool
+	var out model.Behavior
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
+		var err error
+		if created, err = saveCustomBehaviorTx(ctx, tx, userID, b); err != nil {
+			return err
+		}
+		// Read back in the same transaction: a deletion that commits right after cannot leave the answer without its row.
+		out, err = scanBehavior(tx.QueryRow(ctx, `SELECT `+behaviorColumns+` FROM behaviors b
+			LEFT JOIN user_behaviors ub ON ub.behavior_id = b.id AND ub.user_id = $1 WHERE b.id = $2`, userID, b.ID))
+		return err
+	})
+	if err != nil {
+		return model.Behavior{}, false, err
+	}
+	return out, created, nil
+}
+
+// saveCustomBehaviorTx is SaveCustomBehaviorUnder's write in its transaction: created true for a new behavior.
+func saveCustomBehaviorTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, b model.Behavior) (created bool, err error) {
+	err = func() error {
 		own, exists, err := owner(ctx, tx, "behaviors", b.ID)
 		if err != nil {
 			return err
@@ -103,13 +149,8 @@ func (s *Store) SaveCustomBehavior(ctx context.Context, userID uuid.UUID, b mode
 		_, err = tx.Exec(ctx, `INSERT INTO user_behaviors (user_id, behavior_id, enabled) VALUES ($1,$2,true)
 			ON CONFLICT (user_id, behavior_id) DO UPDATE SET enabled = true, updated_at = now()`, userID, b.ID)
 		return err
-	})
-	if err != nil {
-		return model.Behavior{}, false, err
-	}
-	out, err := scanBehavior(s.pool.QueryRow(ctx, `SELECT `+behaviorColumns+` FROM behaviors b
-		LEFT JOIN user_behaviors ub ON ub.behavior_id = b.id AND ub.user_id = $1 WHERE b.id = $2`, userID, b.ID))
-	return out, created, err
+	}()
+	return created, err
 }
 
 func freeBehaviorSlug(ctx context.Context, tx pgx.Tx, userID uuid.UUID, base string) (string, error) {
@@ -207,9 +248,22 @@ func (s *Store) JournalDay(ctx context.Context, userID uuid.UUID, day string) (*
 }
 
 // PutJournalDay replaces a day's entries (kinds by behavior id, checked by the
-// caller) and marks it answered now.
+// caller) and marks it answered now. It checks no consent: PutJournalDayUnder with a nil grant.
 func (s *Store) PutJournalDay(ctx context.Context, userID uuid.UUID, day string, entries []model.JournalEntry, kinds map[uuid.UUID]string) error {
+	return s.PutJournalDayUnder(ctx, userID, nil, day, entries, kinds)
+}
+
+// PutJournalDayUnder is PutJournalDay under the consent that admitted the request: with a grant, the transaction
+// takes lockApply first and checks that the grant is still the user's current health-data consent
+// (ErrHealthKitConsentChanged, nothing stored), so a withdrawal either committed before the write (it is refused) or
+// waits for it (D464). Journal answers are health data (alcohol, caffeine, illness). The lock is the one RevokeConsent
+// and DeleteUser take, and nothing else is locked before it, so the order is that of every writer (DeleteUser takes
+// lockUser, then lockApply, then the rows). A nil grant (consent not enforced) takes no lock.
+func (s *Store) PutJournalDayUnder(ctx context.Context, userID uuid.UUID, grant *model.Consent, day string, entries []model.JournalEntry, kinds map[uuid.UUID]string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO journal_days (user_id, day, answered_at) VALUES ($1, $2::date, now())
 			ON CONFLICT (user_id, day) DO UPDATE SET answered_at = now()`, userID, day); err != nil {
 			return err
