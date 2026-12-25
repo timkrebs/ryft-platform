@@ -221,9 +221,10 @@ func (c *connectAPI) redirectURI(provider string) string {
 	return c.cfg.CallbackBase + "/v1/connect/" + provider + "/callback"
 }
 
-// A preview always requires current consent, even with general enforcement off.
+// Garmin always requires current consent, even with general enforcement off: during the preview and, since
+// D466, when every account with a grant on the Garmin list may connect.
 func (c *connectAPI) requiresConsent(provider string) bool {
-	return c.beta.Consent != config.ModeOff || c.connectGate().PreviewOn(provider)
+	return c.beta.Consent != config.ModeOff || provider == "garmin"
 }
 
 func (c *connectAPI) consentOK(w http.ResponseWriter, r *http.Request) bool {

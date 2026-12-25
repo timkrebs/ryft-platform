@@ -837,6 +837,9 @@ baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=2026-12-2
 push_types sleeps,hrv,deregistrations,permissions,dailies,activities
 bad "Garmin under a policy that doesn't name it" "garmin served with the preview off needs a PRIVACY_POLICY_VERSION that names Garmin (D466)"
 receiver
+baseline config.env '^PRIVACY_POLICY_VERSION=' "PRIVACY_POLICY_VERSION=2026-12-17"
+bad "Garmin with the preview off before 2026-12-23" "garmin served with the preview off needs a PRIVACY_POLICY_VERSION that names Garmin (D466)"
+receiver
 ok "Garmin receiver, steady state"
 receiver; pushpin SEGMENT_PREVIOUS segment 2
 ok "Garmin receiver during rotation"

@@ -113,6 +113,20 @@ func TestGarminGoLiveFlowAndOlderGrants(t *testing.T) {
 			})
 		}
 	}
+	// Review of D466: Garmin needs the grant even with general consent enforcement off.
+	t.Run("2026-12-08 grant with enforcement off", func(t *testing.T) {
+		rg := newGoLiveRig(t)
+		rg.conn.beta.Consent = config.ModeOff
+		u := rg.account(true)
+		if err := rg.st.GrantConsent(t.Context(), u, "2026-12-08", nil); err != nil {
+			t.Fatal(err)
+		}
+		wantConsentRequired(t, rg, u, goLiveStart, nil)
+		wantConsentRequired(t, rg, u, goLiveConfirm, model.ConnectConfirmPost{Ticket: connect.NewTicket()})
+		if n := connectRows(t, rg, u); n != 0 {
+			t.Fatalf("%d rows stored", n)
+		}
+	})
 	// The grant falls back to an older text between start and callback: the callback exchanges nothing and stores
 	// nothing (status=error, reason no_consent).
 	t.Run("older grant before the callback", func(t *testing.T) {
