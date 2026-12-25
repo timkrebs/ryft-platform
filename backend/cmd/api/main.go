@@ -311,6 +311,8 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("GET /v1/me/plus/token", h.plusToken)
 	api.HandleFunc("POST /v1/me/plus/transactions", h.plusTransactions)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
+	api.HandleFunc("GET /v1/me/companion", h.getCompanion)
+	api.HandleFunc("PUT /v1/me/companion", h.putCompanion)
 	api.HandleFunc("GET /v1/me/status", h.getStatus)
 	api.HandleFunc("PUT /v1/me/status", h.putStatus)
 	api.HandleFunc("DELETE /v1/me/status", h.deleteStatus)

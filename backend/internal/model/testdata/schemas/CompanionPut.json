@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "nullable": true,
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "motion": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "revision": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "mode",
+    "motion",
+    "request_id",
+    "revision"
+  ],
+  "title": "CompanionPut",
+  "type": "object"
+}
