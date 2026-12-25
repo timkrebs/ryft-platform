@@ -6042,7 +6042,12 @@ Rules:
 
 - **Merge while `in_progress`.** Exercises and sets are matched by `id`. Ones in the body
   are inserted or updated; ones the server has but the body leaves out are **kept** (an
-  older queued save never deletes newer sets).
+  older queued save never deletes newer sets). If a retained exercise or set would
+  occupy the same position as an incoming one, the incoming position wins. The
+  retained item gets the lowest free nonnegative position without displacing other
+  unique positions. Use the positions in the returned session.
+  A merge exceeding the exercise or set limits or attaching the same set to two
+  exercises returns the unchanged server session with `409`.
 - **Conflict.** When a set exists on both sides and the server's `updated_at` is later
   than the body's, nothing is written and the answer is **`409` with the server's
   `Session` as the body** (not the error shape). Merge by set id, keep the later
@@ -10222,6 +10227,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-25 | **Session saves.** Colliding positions from concurrent saves are reconciled on the server. An unrepresentable merge returns the existing conflict response. No new fields. |
 | 2026-12-25 | **[Push](#push-notifications).** The sync reminder checks health consent at selection and at each delivery attempt, including retries. Withdrawing consent stops further sends. No payload or category change. |
 | 2026-12-23 | **The journal and behavior writes need a consent; both sync paths share one rate limit (D464). Additive: no field, route or `code` is new, renamed or removed.** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` now answer `403` with the existing `code` `consent_required` when the account has no current consent to the privacy policy in force (never given, withdrawn, or to an older version), like the six Train writes and the check-in: the check comes before the body is read (so before any `400`, `409` or `422` of the routes) and nothing is stored. `CONSENT_ENFORCE=warn` acts as `on`; `off` serves. The store rechecks the admitting grant under the account's lock: a write admitted before a withdrawal that commits after it answers the same `403` and stores nothing; a write after a new grant works. `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Before this entry such a write without a consent was stored; stored entries are untouched. `POST /v1/wearables/healthkit/sync` now draws from the per-user budget of `POST /v1/sync` (bursts of 60, then 2 per second, one bucket for both paths) instead of the default 10 per second. **The app:** none needed: these writes go once, online only, and already treat a `403` as refused; `consent_required` shows the consent step, and the user saves or changes again after it. **Swift:** none (`APIErrorCode.consentRequired` exists; `JournalPut`, `BehaviorsPatch` and `BehaviorInput` are unchanged). |
 | 2026-12-22 | **Account deletion (D451).** Clarified that `DELETE /v1/me` reports `connections_deregistered: false` while a queued grant waits for its next retry. No change to the response or Swift. |

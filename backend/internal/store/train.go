@@ -396,7 +396,7 @@ func fillSessions(ctx context.Context, q querier, userID uuid.UUID, list []model
 	}
 	rows, err = q.Query(ctx, `SELECT st.session_exercise_id, `+setColumns+` FROM session_sets st
 		JOIN session_exercises e ON e.user_id = st.user_id AND e.id = st.session_exercise_id
-		WHERE st.user_id=$1 AND e.session_id = ANY($2) ORDER BY st.session_exercise_id, st.set_index`, userID, ids)
+		WHERE st.user_id=$1 AND e.session_id = ANY($2) ORDER BY st.session_exercise_id, st.set_index, st.id`, userID, ids)
 	if err != nil {
 		return err
 	}
@@ -481,7 +481,7 @@ func (s *Store) CompletedSessionsStartedBetween(ctx context.Context, userID uuid
 type SaveResult struct {
 	Session  model.Session  // stored copy after the write; the server copy on a conflict
 	Created  bool           // the session did not exist
-	Conflict bool           // the server had a newer set: nothing was written (409)
+	Conflict bool           // a newer set or incompatible merge prevented the write (409)
 	Before   *model.Session // the stored session before the write, nil if new
 	NewSets  int            // completed sets that were not stored before
 }

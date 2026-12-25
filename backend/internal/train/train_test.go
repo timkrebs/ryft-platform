@@ -230,3 +230,49 @@ func TestMergeNew(t *testing.T) {
 		t.Fatal("a new session is the body")
 	}
 }
+
+func TestMergeCannotExceedLimitsOrDuplicateSetIDs(t *testing.T) {
+	a := set(0, 5, 100, t0)
+	stored := session(a)
+	moved := session(a)
+	moved.ID = stored.ID
+	if _, conflict := Merge(&stored, moved); !conflict {
+		t.Fatal("same set cannot be attached to two exercises")
+	}
+	body := session()
+	body.ID = stored.ID
+	body.Exercises[0].ID = stored.Exercises[0].ID
+	for i := range MaxSetsPerExercise {
+		body.Exercises[0].Sets = append(body.Exercises[0].Sets, set(i, 5, 100, t0))
+	}
+	if _, conflict := Merge(&stored, body); !conflict {
+		t.Fatal("cannot exceed set limit")
+	}
+	full := session()
+	full.ID = stored.ID
+	for i := 1; i < MaxSessionExercises; i++ {
+		full.Exercises = append(full.Exercises, model.SessionExercise{ID: uuid.New(), ExerciseID: uuid.New(), Position: i})
+	}
+	if _, conflict := Merge(&stored, full); !conflict {
+		t.Fatal("cannot exceed exercise limit")
+	}
+}
+
+func TestMergeReservesUniquePositionsAndKeepsInputs(t *testing.T) {
+	a, b, c := set(0, 5, 100, t0), set(1, 6, 90, t0), set(0, 4, 80, t0)
+	stored := session(a, b)
+	body := stored
+	body.Exercises = []model.SessionExercise{stored.Exercises[0]}
+	body.Exercises[0].Sets = []model.Set{c}
+	merged, conflict := Merge(&stored, body)
+	if conflict {
+		t.Fatal("valid merge rejected")
+	}
+	sets := merged.Exercises[0].Sets
+	if len(sets) != 3 || sets[0].ID != c.ID || sets[1].ID != b.ID || sets[2].ID != a.ID || sets[2].SetIndex != 2 {
+		t.Fatal("collision displaced another set")
+	}
+	if stored.Exercises[0].Sets[0].SetIndex != 0 || len(body.Exercises[0].Sets) != 1 {
+		t.Fatal("inputs mutated")
+	}
+}

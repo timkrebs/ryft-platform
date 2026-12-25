@@ -500,6 +500,7 @@ func Merge(stored *model.Session, body model.Session) (merged model.Session, con
 		return body, false
 	}
 	merged = body
+	merged.Exercises = slices.Clone(body.Exercises)
 	byID := map[uuid.UUID]int{}
 	for i, e := range merged.Exercises {
 		byID[e.ID] = i
@@ -507,9 +508,11 @@ func Merge(stored *model.Session, body model.Session) (merged model.Session, con
 	for _, se := range stored.Exercises {
 		i, ok := byID[se.ID]
 		if !ok {
+			se.Sets = slices.Clone(se.Sets)
 			merged.Exercises = append(merged.Exercises, se) // only on the server: kept
 			continue
 		}
+		merged.Exercises[i].Sets = slices.Clone(merged.Exercises[i].Sets)
 		have := map[uuid.UUID]bool{}
 		for _, st := range merged.Exercises[i].Sets {
 			have[st.ID] = true
@@ -519,8 +522,49 @@ func Merge(stored *model.Session, body model.Session) (merged model.Session, con
 				merged.Exercises[i].Sets = append(merged.Exercises[i].Sets, st)
 			}
 		}
-		slices.SortStableFunc(merged.Exercises[i].Sets, func(a, b model.Set) int { return a.SetIndex - b.SetIndex })
 	}
-	slices.SortStableFunc(merged.Exercises, func(a, b model.SessionExercise) int { return a.Position - b.Position })
+
+	// Both inputs can pass CheckSession individually but exceed limits together.
+	if len(merged.Exercises) > MaxSessionExercises {
+		return *stored, true
+	}
+	seen := make(map[uuid.UUID]bool)
+	for i := range merged.Exercises {
+		sets := merged.Exercises[i].Sets
+		if len(sets) > MaxSetsPerExercise {
+			return *stored, true
+		}
+		for _, set := range sets {
+			if seen[set.ID] {
+				return *stored, true
+			}
+			seen[set.ID] = true
+		}
+		reconcilePositions(sets, func(s *model.Set) *int { return &s.SetIndex })
+	}
+	reconcilePositions(merged.Exercises, func(e *model.SessionExercise) *int { return &e.Position })
 	return merged, false
+}
+
+// Incoming items are first. Reserve all existing positions before assigning
+// collisions so that unrelated items stay put, including on an offline replay.
+func reconcilePositions[T any](items []T, position func(*T) *int) {
+	used := make(map[int]bool, len(items))
+	var collisions []*int
+	for i := range items {
+		p := position(&items[i])
+		if used[*p] {
+			collisions = append(collisions, p)
+		}
+		used[*p] = true
+	}
+	next := 0
+	for _, p := range collisions {
+		for used[next] {
+			next++
+		}
+		*p = next
+		next++
+	}
+	slices.SortFunc(items, func(a, b T) int { return *position(&a) - *position(&b) })
 }

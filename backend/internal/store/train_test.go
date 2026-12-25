@@ -353,3 +353,41 @@ func TestSessionWorkoutsAndAccountDeletion(t *testing.T) {
 		t.Fatalf("train rows left after deletion: %d %v", n, err)
 	}
 }
+
+func TestConcurrentSessionPositionsRoundTrip(t *testing.T) {
+	st, _, user, _ := trainStore(t)
+	ctx := t.Context()
+	a, b := lift(0, 5, 100, t0), lift(0, 6, 90, t0)
+	orig := newSession(squat, a)
+	if _, err := st.SaveSession(ctx, user, orig); err != nil {
+		t.Fatal(err)
+	}
+	incoming := newSession(squat, b)
+	incoming.ID = orig.ID
+	incoming.Exercises[0].ID = orig.Exercises[0].ID
+	for range 2 {
+		res, err := st.SaveSession(ctx, user, incoming)
+		if err != nil || res.Conflict {
+			t.Fatalf("save: %v, conflict %t", err, res.Conflict)
+		}
+		if err := train.CheckSession(&res.Session, t0); err != nil {
+			t.Fatalf("server copy: %v", err)
+		}
+		sets := res.Session.Exercises[0].Sets
+		if len(sets) != 2 || sets[0].ID != b.ID || sets[1].ID != a.ID {
+			t.Fatal("sets lost or reordered on replay")
+		}
+	}
+	other := newSession(bench)
+	other.ID = orig.ID
+	res, err := st.SaveSession(ctx, user, other)
+	if err != nil || res.Conflict || len(res.Session.Exercises) != 2 {
+		t.Fatal("missing exercise")
+	}
+	if err := train.CheckSession(&res.Session, t0); err != nil {
+		t.Fatalf("exercise round trip: %v", err)
+	}
+	if got, err := st.SaveSession(ctx, user, res.Session); err != nil || got.Conflict || got.NewSets != 0 {
+		t.Fatal("replaying server copy should be a no-op")
+	}
+}
