@@ -188,10 +188,10 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	linkGarmin(t, st, other, "synthetic-two")
 	rec := garminDelivery(t, st, "synthetic-one", 1, HookStored)
 	garminDelivery(t, st, "synthetic-two", 1, HookStored)
-	check := func(want int) {
+	checkFailed := func(want int, parseFailures bool) {
 		t.Helper()
 		n := 0
-		err := st.GarminShapes(ctx, u, func(k string, payload []byte) error {
+		err := st.GarminShapes(ctx, u, parseFailures, func(k string, payload []byte) error {
 			n++
 			if k != "daily" || !bytes.Contains(payload, []byte("synthetic-one")) {
 				t.Error("wrong row")
@@ -202,19 +202,29 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 			t.Fatal("selection")
 		}
 	}
+	check := func(want int) { t.Helper(); checkFailed(want, false) }
 	check(1)
+	checkFailed(0, true)
 	if o, err := st.HoldDirect(ctx, rec); err != nil || o != DirectHeld {
 		t.Fatal("hold")
 	}
 	check(1)
-	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET state='failed' WHERE user_id=$1`, u); err != nil {
+	checkFailed(0, true)
+	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET state='failed', error='expired' WHERE user_id=$1`, u); err != nil {
 		t.Fatal(err)
 	}
 	check(1)
+	checkFailed(0, true)
+	if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET error='parse' WHERE user_id=$1`, u); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	checkFailed(1, true)
 	if err := st.DeleteUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
 	check(0)
+	checkFailed(0, true)
 }
 
 func garminInboxItem(t *testing.T, st *Store, kind string) DirectRecord {

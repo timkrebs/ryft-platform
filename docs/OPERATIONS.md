@@ -5888,7 +5888,7 @@ to Garmin in step with Section 6 of the privacy policy.
 6. Wait for a night and allow one tick for processing. Check accepted deliveries and holds below.
    Data stays outside scoring until RFT-110. From `backend/` use a privately supplied
    `DATABASE_URL` for `ryft_ingest` with a read-only session. This role can read inbox payloads.
-   Run `go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState`.
+   Run `go run ./cmd/garmin-shapes -user <owner-uuid>` (`-failed` for the `parse` failures only).
    The tool replaces numbered fixtures in `internal/connect/garmin/testdata/shapes/` from held,
    pending or failed items. Boolean values become false and non-identifier keys are renamed.
    Review the keys, types and selected enumerations before committing any synthetic file.
@@ -6034,9 +6034,14 @@ In this order:
 
    ```bash
    cd backend
-   go run ./cmd/garmin-shapes -user <owner-uuid> -keep stage,nightState
+   go run ./cmd/garmin-shapes -user <owner-uuid>
    git status --short     # only internal/connect/garmin/testdata/shapes/ may change
    ```
+
+   `-keep` defaults to `stage,nightState,validation`. The tool refuses a session without
+   `default_transaction_read_only=on`. With `-failed` it reads only the items that failed with `parse` and
+   writes them as `failed-<kind>-<n>.json` (D468). Integer keys keep their sign and order, dates and
+   date-times their layout and order; all values are replaced.
 
    Review every key, type and enumeration in the written files, then commit **only those fixture
    files** on a branch (`git add internal/connect/garmin/testdata/shapes/`). Never save or paste a raw

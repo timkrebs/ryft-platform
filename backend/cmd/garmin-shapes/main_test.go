@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSyntheticOnly(t *testing.T) {
@@ -71,6 +74,80 @@ func TestOutputGuard(t *testing.T) {
 	if out, err := openShapes(shapesDir); err == nil {
 		out.Close()
 		t.Fatal("followed directory link")
+	}
+}
+
+// The observed outer structure (D468) with invented inner shapes: offsets as keys, dates, the validation enum.
+func TestSyntheticObservedGarminShapes(t *testing.T) {
+	raw := []byte(`{"summaryId":"x-77","userId":"u-88","calendarDate":"2026-12-24","startTimeInSeconds":1766530800,
+		"startTimeOffsetInSeconds":3600,"durationInSeconds":27000,"lastNightAvg":41,"lastNight5MinHigh":63,
+		"validation":"ENHANCED_FINAL","hrvValues":{"1200":40,"300":38,"-60":12,"600":45},
+		"sleepLevelsMap":{"deep":[{"startTimeInSeconds":1766534400,"endTimeInSeconds":1766536200}]},
+		"stamps":["2026-12-23T22:10:00.0","2026-12-23T21:00:00Z","2026-12-24T07:00:00+01:00"],
+		"timeOffsetSleepSpo2":{}}`)
+	data, err := synthetic(raw, map[string]bool{"validation": true})
+	if err != nil {
+		t.Fatal("synthetic")
+	}
+	for _, s := range []string{"x-77", "u-88", "2026-12-2", "1766530800", "1766534400", "27000", `"1200"`, `"300"`, `"600"`, `"-60"`, ": 40,", ": 45", ": 63", ": 3600,"} {
+		if bytes.Contains(data, []byte(s)) {
+			t.Errorf("original %q survived", s)
+		}
+	}
+	var got struct {
+		CalendarDate   string
+		Validation     string
+		HrvValues      map[string]json.Number
+		SleepLevelsMap map[string][]map[string]int64
+		Stamps         []string
+		Spo2           map[string]any `json:"timeOffsetSleepSpo2"`
+	}
+	if json.Unmarshal(data, &got) != nil || got.Validation != "ENHANCED_FINAL" || len(got.HrvValues) != 4 || got.Spo2 == nil || len(got.Spo2) != 0 {
+		t.Fatalf("shape: %s", data)
+	}
+	if _, err := time.Parse(time.DateOnly, got.CalendarDate); err != nil {
+		t.Error("calendarDate layout")
+	}
+	// Integer keys stay integers, in their order, with their sign.
+	var pos, neg []int64
+	for k := range got.HrvValues {
+		n, err := strconv.ParseInt(k, 10, 64)
+		if err != nil {
+			t.Fatal("key not an integer")
+		}
+		if n < 0 {
+			neg = append(neg, n)
+		} else {
+			pos = append(pos, n)
+		}
+	}
+	slices.Sort(pos)
+	if len(neg) != 1 || len(pos) != 3 || neg[0] >= 0 || -neg[0] >= pos[0] {
+		t.Errorf("key order or sign: %v %v", neg, pos)
+	}
+	deep := got.SleepLevelsMap["deep"]
+	if len(deep) != 1 || deep[0]["endTimeInSeconds"] <= deep[0]["startTimeInSeconds"] {
+		t.Error("interval order")
+	}
+	// Layout kept per stamp; instants keep their order (21:00Z < 22:10 local-free < 07:00+01:00).
+	if len(got.Stamps) != 3 || !strings.HasSuffix(got.Stamps[1], "Z") || !strings.HasSuffix(got.Stamps[2], "+01:00") || !strings.Contains(got.Stamps[0], ".") {
+		t.Fatalf("stamp layout: %v", got.Stamps)
+	}
+	a, _ := parseStamp(got.Stamps[1])
+	b, _ := parseStamp(got.Stamps[0])
+	c, _ := parseStamp(got.Stamps[2])
+	if !a.Before(b) || !b.Before(c) {
+		t.Errorf("stamp order: %v", got.Stamps)
+	}
+}
+
+func TestDefaultKeepsValidation(t *testing.T) {
+	if !strings.Contains(defaultKeep, "validation") {
+		t.Fatal("validation not kept by default")
+	}
+	data, _ := synthetic([]byte(`{"validation":"SOMETHING_NEW","validationNote":"free text"}`), map[string]bool{"validation": true})
+	if !bytes.Contains(data, []byte(`"SOMETHING_NEW"`)) || bytes.Contains(data, []byte("free text")) {
+		t.Fatalf("enum: %s", data)
 	}
 }
 

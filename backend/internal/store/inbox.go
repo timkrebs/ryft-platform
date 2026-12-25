@@ -429,10 +429,12 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 
 // GarminShapes streams one account's retained items to the operator's in-memory replacement step.
 // The caller never receives an account identifier or a record key as a filename.
-func (s *Store) GarminShapes(ctx context.Context, user uuid.UUID, visit func(string, []byte) error) error {
+// With parseFailures only the items that failed with error 'parse' are visited.
+func (s *Store) GarminShapes(ctx context.Context, user uuid.UUID, parseFailures bool, visit func(string, []byte) error) error {
 	rows, err := s.pool.Query(ctx, `SELECT kind,payload::text FROM provider_inbox
 		WHERE provider='garmin' AND user_id=$1 AND state IN ('held','pending','failed') AND payload IS NOT NULL
-		ORDER BY kind, id`, user)
+		  AND (NOT $2::bool OR (state='failed' AND error='parse'))
+		ORDER BY kind, id`, user, parseFailures)
 	if err != nil {
 		return err
 	}
