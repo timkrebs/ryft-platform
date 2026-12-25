@@ -29,6 +29,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Strain | day strain, zones, TRIMP, steps, active kcal, activities (a workout two sources recorded is listed once, `also_recorded_by`) | `GET /v1/days/{day}` → `score.strain`, `strain`, `workouts` |
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
 | Today — strain target (M3, D331, D433) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`). The target uses `flags["today.strain_target"]`. The other three fields use `flags["today.recommendation"]` |
+| Profile — optional companion (draft, disabled) | selection, mode, motion and revision | `GET` and `PUT /v1/me/companion` |
 | Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
 | Today — the daily brief (D358–D361, served behind the flag) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
 | Profile — Privacy: the coach's decision log (D361) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
@@ -2873,6 +2874,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
 | `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target moved to `today.strain_target` (D433). This flag gates sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03) |
 | `today.strain_target` | off (enabled, 0 %, an empty allow-list; D433, migration 0110). Gates `DailyScore.strain_target` alone. A server before 0110 omits the key. Treat it as off. |
+| `app.companion` | Draft profile pilot. Missing means off. Explicitly allow-listed accounts only, no percentage rollout. No pre-sign-up access. |
 | `app.design_direction` | off (enabled, 0 %, an empty allow-list; D439, migration 0115). The app's switch for RYFT · Direction. A server before 0115 omits the key. Treat it as off. |
 | `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
 | `hydration.enabled` | off (enabled, 0 %, an empty allow-list; D390, migration 0104; not served yet). Hydration sticker setup, logging, sync and daily totals with the guide value |
@@ -3249,6 +3251,33 @@ and one status for every refusal, so the answer reveals nothing about a code. At
 An account that already has access gets `204` without using the code. Only for a bound code, `503` with
 `Retry-After: 5` (and no `code`) when the account's email cannot be checked right now: send the same request
 again. The request and the app's handling do not change (Admin routes → Invites for a person has the rules).
+
+### `GET` · `PUT /v1/me/companion` — optional preference (draft, disabled)
+
+Owner only, no anonymous writes or automatic import of previews. GET is also available
+for export outside the rollout and beta gate. Without a choice it returns revision 0,
+kind "", mode "unchosen", motion false and creates no row. Both calls return 200 on success.
+
+<!-- type: model.CompanionPreference -->
+```json
+{ "kind": "moa", "mode": "illustrated", "motion": true, "revision": 1 }
+```
+
+PUT replaces the choice only on explicit confirmation, behind `app.companion` (404 if absent
+or excluded), normal beta access and a current grant (403 consent_required, pending review).
+The grant alone never selects a companion. All fields required. No XP, unlocks or health values.
+
+<!-- type: model.CompanionPut -->
+```json
+{ "kind": "moa", "mode": "illustrated", "motion": true, "revision": 0, "request_id": "bd0f64e8-efd6-44ca-9051-0238b8ba2818" }
+```
+
+Use zip, pli, loop, bloc, moa or pip with illustrated or text. Only illustrated permits
+motion. For off send empty kind and false motion. Malformed or unknown fields give 400,
+invalid choices give 422. Send the last read revision and a fresh nonzero UUID. Repeating
+the latest identical request returns the saved result. Stale revision or conflicting reuse
+of the latest UUID gives 409 revision_conflict. Reload before asking for confirmation again.
+Account deletion removes the preference. A merge retains only the destination choice.
 
 ### `GET` · `PUT` · `DELETE /v1/me/status` — the status switch (D332, served behind the flag)
 
@@ -8077,6 +8106,17 @@ struct StatusPeriod: Codable {   // GET /v1/me/status, Trend.statusPeriods
     let updatedAt: Date
 }
 
+struct CompanionPreference: Codable {
+    let kind, mode: String
+    let motion: Bool
+    let revision: Int64
+}
+struct CompanionPut: Codable {
+    let kind, mode: String
+    let motion: Bool
+    let revision: Int64
+    let requestId: UUID
+}
 struct StatusState: Codable {    // GET and PUT /v1/me/status
     let status: String           // today's; "normal" when no period covers today
     let current: StatusPeriod?
@@ -10222,6 +10262,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-25 | Draft optional companion preference, disabled pending review. |
 | 2026-12-23 | **The journal and behavior writes need a consent; both sync paths share one rate limit (D464). Additive: no field, route or `code` is new, renamed or removed.** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` now answer `403` with the existing `code` `consent_required` when the account has no current consent to the privacy policy in force (never given, withdrawn, or to an older version), like the six Train writes and the check-in: the check comes before the body is read (so before any `400`, `409` or `422` of the routes) and nothing is stored. `CONSENT_ENFORCE=warn` acts as `on`; `off` serves. The store rechecks the admitting grant under the account's lock: a write admitted before a withdrawal that commits after it answers the same `403` and stores nothing; a write after a new grant works. `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Before this entry such a write without a consent was stored; stored entries are untouched. `POST /v1/wearables/healthkit/sync` now draws from the per-user budget of `POST /v1/sync` (bursts of 60, then 2 per second, one bucket for both paths) instead of the default 10 per second. **The app:** none needed: these writes go once, online only, and already treat a `403` as refused; `consent_required` shows the consent step, and the user saves or changes again after it. **Swift:** none (`APIErrorCode.consentRequired` exists; `JournalPut`, `BehaviorsPatch` and `BehaviorInput` are unchanged). |
 | 2026-12-22 | **Account deletion (D451).** Clarified that `DELETE /v1/me` reports `connections_deregistered: false` while a queued grant waits for its next retry. No change to the response or Swift. |
 | 2026-12-22 | **Connection permissions (D451).** Provider notices update the existing `Connection.permissions` list after confirm. The fields and statuses stay the same. **Swift:** none. |

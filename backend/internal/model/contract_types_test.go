@@ -66,6 +66,8 @@ var contractTypes = map[string]reflect.Type{
 	"StrainTarget":           reflect.TypeOf(StrainTarget{}),
 	"StatusPeriod":           reflect.TypeOf(StatusPeriod{}),
 	"StatusState":            reflect.TypeOf(StatusState{}),
+	"CompanionPreference":    reflect.TypeOf(CompanionPreference{}),
+	"CompanionPut":           reflect.TypeOf(CompanionPut{}),
 	"StatusPut":              reflect.TypeOf(StatusPut{}),
 	"RyftAge":                reflect.TypeOf(RyftAge{}),
 	"RyftAgeInterval":        reflect.TypeOf(RyftAgeInterval{}),

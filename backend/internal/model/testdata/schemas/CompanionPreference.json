@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "motion": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "mode",
+    "motion",
+    "revision"
+  ],
+  "title": "CompanionPreference",
+  "type": "object"
+}

@@ -20,6 +20,7 @@ var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 
 // nutrition.recognition takes a rollout since D412; the learning cohort stays allow-list-only.
 var allowListOnlyKeys = map[string]struct{}{
+	model.FlagCompanion:                  {}, // No percentage rollout for profile preferences.
 	model.FlagConnectGarmin:              {}, // D459
 	model.FlagNutritionRecognitionMemory: {}, // Meal recognition cohort (D406).
 }

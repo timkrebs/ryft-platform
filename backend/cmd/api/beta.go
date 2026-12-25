@@ -31,6 +31,7 @@ var gateOpen = map[string]bool{
 	"POST /v1/app-attest/challenge":   true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
 	// Reading and erasing the status stay open like the diary export (D332); setting it is a feature.
 	"GET /v1/coach/decisions": true,
+	"GET /v1/me/companion":    true,
 	"GET /v1/me/status":       true, "DELETE /v1/me/status": true,
 }
 
