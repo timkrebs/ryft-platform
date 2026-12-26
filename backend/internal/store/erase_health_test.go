@@ -407,6 +407,8 @@ func seedLeftovers(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 			VALUES ($2, gen_random_uuid(), $1, gen_random_uuid(), now(), current_date, 'x', now(), 0)`, []any{id, admission}},
 		{`INSERT INTO nutrition_recognition_drafts (id, user_id, state, created_at, expires_at) VALUES ($2, $1, 'ready', now(), now() + interval '1 day')`, []any{id, admission}},
 		{`INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit) VALUES ($1,'apple','en',gen_random_uuid(),50,'g')`, []any{id}},
+		// A scoring event a pause held back (D469).
+		{`INSERT INTO scoring_deferred (event_id, user_id, event) VALUES (gen_random_uuid()::text, $1, '{}')`, []any{id}},
 	} {
 		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatalf("%.60s: %v", q.sql, err)
