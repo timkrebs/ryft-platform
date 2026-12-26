@@ -250,7 +250,7 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 func TestGarminShapesReadOnlyTransaction(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
-	u := newAccount(t, st)
+	u := newGarminAccount(t, st)
 	linkGarmin(t, st, u, "synthetic-one")
 	garminDelivery(t, st, "synthetic-one", 1, HookStored)
 	visits := 0
