@@ -101,7 +101,7 @@ func cleanLogPath(p string) string {
 	return ""
 }
 
-func (h *handler) nutritionRoutes(mux *http.ServeMux) {
+func (h *handler) nutritionRoutes(mux routeMux) {
 	register := func(method, path string, fn http.HandlerFunc) {
 		mux.HandleFunc(method+" "+nutritionPrefix+path, h.nutritionAccess(false, fn))
 	}
@@ -414,7 +414,14 @@ func (h *handler) refreshN2R(ctx context.Context) error {
 	if !nutritionRolloutActive(all) {
 		return nil
 	}
-	err = h.st.RefreshN2RNights(ctx, time.Now(), h.beta.PrivacyPolicyVersion, func(user uuid.UUID) bool { return flags.Enabled(all, model.FlagNutrition, user) })
+	// D469: blocked accounts are left out, read once for the pass; a failed read calibrates nobody.
+	blocked, err := h.st.BlockedAccounts(ctx)
+	if err != nil {
+		return errors.New("read blocked accounts")
+	}
+	err = h.st.RefreshN2RNights(ctx, time.Now(), h.beta.PrivacyPolicyVersion, func(user uuid.UUID) bool {
+		return !blocked[user] && flags.Enabled(all, model.FlagNutrition, user)
+	})
 	if err != nil {
 		return errors.New("nutrition calibration pass failed")
 	}

@@ -77,7 +77,13 @@ type User struct {
 	// The stored manual reading is one input to the weight resolved by the API.
 	WeightManualKG *float64   `json:"-"`
 	WeightManualAt *time.Time `json:"-"`
+	// BlockedAt is users.blocked_at (D469): set while the operator has blocked the account. Read with the row on
+	// every request of api and ingest; never served.
+	BlockedAt *time.Time `json:"-"`
 }
+
+// Blocked says whether the operator has blocked the account (D469).
+func (u User) Blocked() bool { return u.BlockedAt != nil }
 
 // Where User.weight_kg comes from; closed in v1.
 const (

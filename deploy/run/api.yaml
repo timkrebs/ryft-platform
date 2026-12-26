@@ -69,6 +69,9 @@ spec:
             - { name: APP_ATTEST, value: "${APP_ATTEST}" }
             - { name: APP_ATTEST_EXEMPT_USERS, value: "${APP_ATTEST_EXEMPT_USERS}" }
             - { name: APP_ATTEST_TOKEN_KEYS, valueFrom: { secretKeyRef: { name: app-attest-token-key, key: "1" } } }
+            # The minimum app build (D469) from config.env, as in ingest.yaml: empty is no minimum.
+            - { name: APP_MIN_BUILD_SOFT, value: "${APP_MIN_BUILD_SOFT}" }
+            - { name: APP_MIN_BUILD_HARD, value: "${APP_MIN_BUILD_HARD}" }
             # Direct connections (D257, design §9): the providers served and Garmin's user cap from config.env
             # (CONNECT_PROVIDERS one line for api and ingest), the redirect URI's base (<base>/v1/connect/
             # <provider>/callback). The activation PR sets CONNECT_GARMIN_USER_CAP to 1..1000.

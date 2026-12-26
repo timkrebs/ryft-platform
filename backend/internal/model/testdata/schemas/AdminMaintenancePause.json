@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "paused_by": {
+      "$ref": "Actor"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "retry_after_sec": {
+      "type": "integer"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "paused_by",
+    "reason",
+    "retry_after_sec",
+    "scope",
+    "since"
+  ],
+  "title": "AdminMaintenancePause",
+  "type": "object"
+}

@@ -27,7 +27,7 @@ const (
 	hydrationExportPath = "/v1/me/hydration-export"
 )
 
-func (h *handler) hydrationRoutes(mux *http.ServeMux) {
+func (h *handler) hydrationRoutes(mux routeMux) {
 	register := func(method, path string, fn http.HandlerFunc) {
 		mux.HandleFunc(method+" "+hydrationPrefix+path, h.hydrationAccess(fn))
 	}
