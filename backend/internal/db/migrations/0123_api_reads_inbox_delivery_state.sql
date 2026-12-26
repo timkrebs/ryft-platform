@@ -1,3 +1,4 @@
+-- Lands after 0124: Migrate applies every file not yet in schema_migrations, so 0123 runs on a database that has 0124.
 -- D468 step 3b: the delivery state per connection and kind (GET /v1/me/connections, Connection.deliveries). The api
 -- reads, per account, the latest non-dropped inbox row per (provider, kind) with its state and attempts (pending
 -- versus processing), its received_at, and the newest processed_at. Column grants add up: with 0042 and 0067 the

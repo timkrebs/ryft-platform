@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +33,12 @@ import (
 
 type deliveriesStore struct {
 	connectStore
-	rows  map[uuid.UUID][]store.ConnectionRow
-	state map[uuid.UUID]map[string]*model.ConnectionDeliveries
-	err   error
-	reads []uuid.UUID
+	rows   map[uuid.UUID][]store.ConnectionRow
+	state  map[uuid.UUID]map[string]*model.ConnectionDeliveries
+	err    error
+	reads  []uuid.UUID
+	hang   bool               // Deliveries waits for its context
+	cancel context.CancelFunc // with hang: called first (the client hangs up)
 }
 
 func (s *deliveriesStore) ConnectPreviewAccount(context.Context, uuid.UUID) (bool, error) {
@@ -47,8 +51,15 @@ func (s *deliveriesStore) Accepting(context.Context, uuid.UUID, string, int) (bo
 func (s *deliveriesStore) Connections(_ context.Context, u uuid.UUID) ([]store.ConnectionRow, error) {
 	return s.rows[u], nil
 }
-func (s *deliveriesStore) Deliveries(_ context.Context, u uuid.UUID) (map[string]*model.ConnectionDeliveries, error) {
+func (s *deliveriesStore) Deliveries(ctx context.Context, u uuid.UUID) (map[string]*model.ConnectionDeliveries, error) {
 	s.reads = append(s.reads, u)
+	if s.hang {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		<-ctx.Done()
+		return nil, fmt.Errorf("read: %w", ctx.Err())
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -112,7 +123,9 @@ func TestConnectionsListDeliveries(t *testing.T) {
 			other: {{Provider: "fake", Status: model.ConnectionConnected, ConnectedAt: connected, Permissions: []string{}}},
 		},
 		state: map[uuid.UUID]map[string]*model.ConnectionDeliveries{
-			u: {"fake": applied, "polar": {State: model.DeliveriesKnown, LastAppliedAt: ptr(connected),
+			// garmin is not served in this rig: its provides is [], so its stored kinds are not listed.
+			u: {"fake": applied, "garmin": {State: model.DeliveriesKnown,
+				Kinds: []model.DeliveryKindState{{Kind: "sleep", State: model.DeliveryHeld, At: connected}}}, "polar": {State: model.DeliveriesKnown, LastAppliedAt: ptr(connected),
 				Kinds: []model.DeliveryKindState{{Kind: "sleep", State: model.DeliveryFailed, At: connected}}}},
 			other: {"fake": {State: model.DeliveriesKnown, Kinds: []model.DeliveryKindState{{Kind: "sleep", State: model.DeliveryHeld, At: connected}}}},
 		},
@@ -220,6 +233,44 @@ func TestConnectionsListDeliveries(t *testing.T) {
 	})
 }
 
+// A read slower than deliveriesTimeout answers unknown (counted, WARN class timeout); a client that hung up is
+// neither counted nor logged.
+func TestDeliveriesReadTimeoutAndHangUp(t *testing.T) {
+	u := uuid.New()
+	st := &deliveriesStore{hang: true, rows: map[uuid.UUID][]store.ConnectionRow{
+		u: {{Provider: "fake", Status: model.ConnectionConnected, ConnectedAt: time.Now(), Permissions: []string{}}}}}
+	rg, _ := newDeliveriesRig(t, st)
+	prev := deliveriesTimeout
+	deliveriesTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { deliveriesTimeout = prev })
+	unknown := func() float64 {
+		return testutil.ToFloat64(metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesUnknown))
+	}
+
+	before := unknown()
+	w := rg.do(u, http.MethodGet, "/v1/me/connections", nil)
+	got := rawConnections(t, w.Body.Bytes())
+	if w.Code != http.StatusOK || len(got) != 1 || string(got[0]["deliveries"]) != `{"state":"unknown","kinds":[],"last_applied_at":null}` {
+		t.Fatalf("timeout: %d %s", w.Code, w.Body)
+	}
+	if unknown() != before+1 || !strings.Contains(rg.logs.String(), `"class":"timeout"`) {
+		t.Fatalf("timeout not counted or logged: %s", rg.logs)
+	}
+
+	before, lines := unknown(), strings.Count(rg.logs.String(), "connect deliveries read failed")
+	ctx, cancel := context.WithCancel(context.Background())
+	r := httptest.NewRequest(http.MethodGet, "/v1/me/connections", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer "+u.String())
+	st.cancel = cancel // the client hangs up during the read
+	rg.srv.ServeHTTP(httptest.NewRecorder(), r)
+	if len(st.reads) != 2 {
+		t.Fatalf("the hang-up request did not reach the read: %v", st.reads)
+	}
+	if unknown() != before || strings.Count(rg.logs.String(), "connect deliveries read failed") != lines {
+		t.Fatalf("a hang-up was counted or logged: %s", rg.logs)
+	}
+}
+
 // The confirm's answer is toModel's: no deliveries key (the app reads the list).
 func TestConfirmAnswerOmitsDeliveries(t *testing.T) {
 	_, c := newDeliveriesRig(t, &deliveriesStore{})
@@ -234,29 +285,39 @@ func TestConfirmAnswerOmitsDeliveries(t *testing.T) {
 }
 
 func TestDeliveriesOf(t *testing.T) {
-	some := &model.ConnectionDeliveries{State: model.DeliveriesKnown, Kinds: []model.DeliveryKindState{{Kind: "sleep", State: model.DeliveryApplied}}}
+	some := &model.ConnectionDeliveries{State: model.DeliveriesKnown, Kinds: []model.DeliveryKindState{
+		{Kind: "hrv", State: model.DeliveryFailed}, {Kind: "sleep", State: model.DeliveryApplied}}}
 	all := map[string]*model.ConnectionDeliveries{"fake": some}
+	both, sleep := []string{"hrv", "sleep"}, []string{"sleep"}
 	for _, tt := range []struct {
-		name   string
-		all    map[string]*model.ConnectionDeliveries
-		row    store.ConnectionRow
-		state  string
-		kinds  int
-		isSame bool
+		name     string
+		all      map[string]*model.ConnectionDeliveries
+		row      store.ConnectionRow
+		provides []string
+		state    string
+		kinds    []string
 	}{
-		{"connected with deliveries", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, model.DeliveriesKnown, 1, true},
-		{"needs_reauth with deliveries", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionNeedsReauth}, model.DeliveriesKnown, 1, true},
-		{"revoked hides any rows", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionRevoked}, model.DeliveriesKnown, 0, false},
-		{"none kept", all, store.ConnectionRow{Provider: "garmin", Status: model.ConnectionConnected}, model.DeliveriesKnown, 0, false},
-		{"failed read", nil, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, model.DeliveriesUnknown, 0, false},
-		{"failed read, revoked stays known", nil, store.ConnectionRow{Provider: "fake", Status: model.ConnectionRevoked}, model.DeliveriesKnown, 0, false},
+		{"connected with deliveries", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, both, model.DeliveriesKnown, both},
+		{"needs_reauth with deliveries", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionNeedsReauth}, both, model.DeliveriesKnown, both},
+		{"only the kinds provided", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, sleep, model.DeliveriesKnown, sleep},
+		{"provides nothing", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, []string{}, model.DeliveriesKnown, nil},
+		{"revoked hides any rows", all, store.ConnectionRow{Provider: "fake", Status: model.ConnectionRevoked}, both, model.DeliveriesKnown, nil},
+		{"none kept", all, store.ConnectionRow{Provider: "garmin", Status: model.ConnectionConnected}, both, model.DeliveriesKnown, nil},
+		{"failed read", nil, store.ConnectionRow{Provider: "fake", Status: model.ConnectionConnected}, both, model.DeliveriesUnknown, nil},
+		{"failed read, revoked stays known", nil, store.ConnectionRow{Provider: "fake", Status: model.ConnectionRevoked}, both, model.DeliveriesKnown, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			d := deliveriesOf(tt.all, tt.row)
-			if d.State != tt.state || len(d.Kinds) != tt.kinds || d.Kinds == nil || (d == some) != tt.isSame ||
-				(tt.kinds == 0 && d.LastAppliedAt != nil) {
+			d := deliveriesOf(tt.all, tt.row, tt.provides)
+			var kinds []string
+			for _, k := range d.Kinds {
+				kinds = append(kinds, k.Kind)
+			}
+			if d.State != tt.state || d.Kinds == nil || !slices.Equal(kinds, tt.kinds) || (len(tt.kinds) == 0 && d.LastAppliedAt != nil && tt.all == nil) {
 				t.Fatalf("%+v", d)
 			}
 		})
+	}
+	if len(some.Kinds) != 2 {
+		t.Fatal("deliveriesOf changed the store's value")
 	}
 }

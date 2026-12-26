@@ -2693,11 +2693,11 @@ values, no counts and no error text.
 | `state` | string | The state of the **latest** kept delivery of this kind (latest by receipt): `pending`, `processing`, `held`, `failed`, `applied` (the table below). **Open:** read a value you do not know as `pending`. |
 | `at` | timestamp | When RYFT received that delivery (UTC, seconds). Not when it was applied, and not the day the data is about. |
 
-| `state` | Means | Kept (from receipt) | App (EN copy; the German is the app's) |
+| `state` | Means | Kept (`held` from receipt; `failed`, `applied` from processing) | App (EN copy; the German is the app's) |
 | --- | --- | --- | --- |
 | `pending` | Received, waiting to be processed (seconds, normally). Also any value this build does not know. | until processed | "Received. Processing…" |
-| `processing` | Being applied right now. | until processed | "Received. Processing…" (the same line as `pending`) |
-| `held` | **Received and kept, not used for scores yet.** RYFT stores the delivery but does not apply it while using this provider's data is switched off on the server. If it is switched on within 14 days of receipt, the delivery is applied (it then reads `applied`); otherwise it is deleted unused after the 14 days. | 14 days | "Received and kept. Not used for your scores yet." No error style, no action. |
+| `processing` | Tried at least once and will be tried again; can stay so for up to 7 days, then reads `failed`. | until processed | "Received. Processing…" (the same line as `pending`) |
+| `held` | **Received and kept, not used for scores yet.** RYFT stores the delivery but does not apply it while using this provider's data is switched off on the server. It is applied later (it then reads `applied`) only once the server's switch for that provider is on (platform PR #488); until then it is deleted unused 14 days after receipt. No promise beyond that. | 14 days from receipt | "Received and kept. Not used for your scores yet." No error style, no action. |
 | `failed` | RYFT could not use this delivery. Nothing for the user to do; a later delivery of the same kind is processed as usual and replaces this entry. | 7 days | One generic line only: "The latest delivery couldn't be used. Nothing to do; the next one is processed as usual." Never a reason, a code or a `request_id`; never an alert or a badge on the connection. |
 | `applied` | Used: stored and scored like a sync (the silent refresh push follows, Push notifications). | 30 days | "Used for your scores", with `at` as a relative time ("received 2 h ago"). |
 

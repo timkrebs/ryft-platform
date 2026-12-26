@@ -312,7 +312,7 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 	deliveries := c.deliveries(ctx, u.ID, live)
 	for _, row := range rows {
 		m := c.toModel(row)
-		m.Deliveries = deliveriesOf(deliveries, row)
+		m.Deliveries = deliveriesOf(deliveries, row, m.Provides)
 		out.Connections = append(out.Connections, m)
 	}
 	for _, name := range c.reg.Names() {
@@ -343,8 +343,13 @@ func (c *connectAPI) deliveries(ctx context.Context, user uuid.UUID, live int) m
 	if live == 0 {
 		return map[string]*model.ConnectionDeliveries{}
 	}
-	d, err := c.st.Deliveries(ctx, user)
+	rctx, cancel := context.WithTimeout(ctx, deliveriesTimeout)
+	defer cancel()
+	d, err := c.st.Deliveries(rctx, user)
 	if err != nil {
+		if ctx.Err() != nil { // the client is gone: nobody reads the answer, nothing to count
+			return nil
+		}
 		metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesUnknown).Inc()
 		c.log.WarnContext(ctx, "connect deliveries read failed", "op", "connect_deliveries_read", coach.ErrorAttribute(err))
 		return nil
@@ -353,10 +358,14 @@ func (c *connectAPI) deliveries(ctx context.Context, user uuid.UUID, live int) m
 	return d
 }
 
+// deliveriesTimeout bounds the deliveries read: a slow read answers unknown instead of holding the list. A var so
+// tests can shorten it.
+var deliveriesTimeout = 2 * time.Second
+
 // deliveriesOf is one connection's deliveries: known and empty for a revoked connection (what it delivered is
 // deleted, whatever rows remain; it needs no read), unknown after a failed read (all nil), known and empty for one
-// without a kept delivery.
-func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.ConnectionRow) *model.ConnectionDeliveries {
+// without a kept delivery. Only the kinds the connection provides are listed; last_applied_at is the store's.
+func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.ConnectionRow, provides []string) *model.ConnectionDeliveries {
 	d := all[row.Provider]
 	switch {
 	case row.Status == model.ConnectionRevoked:
@@ -366,7 +375,13 @@ func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.Connecti
 	case d == nil:
 		return model.NoDeliveries()
 	}
-	return d
+	out := &model.ConnectionDeliveries{State: d.State, LastAppliedAt: d.LastAppliedAt, Kinds: []model.DeliveryKindState{}}
+	for _, k := range d.Kinds {
+		if slices.Contains(provides, k.Kind) {
+			out.Kinds = append(out.Kinds, k)
+		}
+	}
+	return out
 }
 
 func providerCatalog(configured []string, offered []model.AvailableConnection) []model.ConnectionProvider {
