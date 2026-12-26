@@ -46,6 +46,50 @@ type Connection struct {
 	// Permissions are what the user granted at the provider, in its own words (open set, at most 32). Empty on a
 	// revoked connection.
 	Permissions []string `json:"permissions"`
+	// Deliveries is what became of the latest deliveries per kind (D468 step 3b). Set on every entry of
+	// GET /v1/me/connections; nil, and so absent, on the answer of confirm.
+	Deliveries *ConnectionDeliveries `json:"deliveries,omitempty"`
+}
+
+// ConnectionDeliveries.state. Closed: unknown is a read that failed now, never "none".
+const (
+	DeliveriesKnown   = "known"
+	DeliveriesUnknown = "unknown"
+)
+
+// DeliveryKindState.state: the latest kept delivery of a kind. Open for the app (an unknown value reads as pending).
+const (
+	DeliveryPending    = "pending"    // received, not yet tried
+	DeliveryProcessing = "processing" // received, tried at least once, still pending
+	DeliveryHeld       = "held"       // received and kept, not used for scores yet
+	DeliveryFailed     = "failed"     // could not be used
+	DeliveryApplied    = "applied"    // used for scores
+)
+
+// ConnectionDeliveries is Connection.deliveries (D468 step 3b): no ids, values, counts or error text.
+type ConnectionDeliveries struct {
+	State string              `json:"state"`
+	Kinds []DeliveryKindState `json:"kinds"` // sorted by kind; [] with unknown
+	// LastAppliedAt is when RYFT last used a delivery of this connection for scores, within 30 days; null with
+	// unknown, or when none.
+	LastAppliedAt *time.Time `json:"last_applied_at"`
+}
+
+// DeliveryKindState is one entry of ConnectionDeliveries.kinds.
+type DeliveryKindState struct {
+	Kind  string    `json:"kind"`  // the UserSource.kinds vocabulary
+	State string    `json:"state"` // a Delivery* constant
+	At    time.Time `json:"at"`    // when RYFT received the delivery (UTC, seconds)
+}
+
+// NoDeliveries is a known, empty state: nothing kept in the window (and every revoked connection).
+func NoDeliveries() *ConnectionDeliveries {
+	return &ConnectionDeliveries{State: DeliveriesKnown, Kinds: []DeliveryKindState{}}
+}
+
+// UnknownDeliveries is the state of a read that failed now: it says nothing.
+func UnknownDeliveries() *ConnectionDeliveries {
+	return &ConnectionDeliveries{State: DeliveriesUnknown, Kinds: []DeliveryKindState{}}
 }
 
 // AvailableConnection is a provider this account may connect now.

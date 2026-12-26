@@ -37,7 +37,7 @@ const (
 	maxTZOffsetSec      = 14 * 3600
 )
 
-func (h *handler) recoveryRoutes(api *http.ServeMux) {
+func (h *handler) recoveryRoutes(api routeMux) {
 	api.HandleFunc("PUT /v1/recovery/checkins/{date}", recoveryRoute(h.recoveryFlag(h.writeConsent(h.putCheckin))))
 	api.HandleFunc("GET /v1/recovery/checkins/{date}", recoveryRoute(h.getCheckin))
 	api.HandleFunc("DELETE /v1/recovery/checkins/{date}", recoveryRoute(h.deleteCheckin))

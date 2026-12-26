@@ -25,6 +25,29 @@ check["check_connect"]({"CONNECT_PROVIDERS": ""}, {})
 assert any("CONNECT_GARMIN_USER_CAP is missing" in err for err in check["errs"])
 PYTEST
 
+# The renderer refuses a malformed minimum build first (D469). check_min_build must also refuse one in the
+# rendered rows on its own, and judge hard against soft component by component as whole numbers.
+"$py" -I - "$HERE/scripts/check_cloudrun.py" <<'PYTEST'
+import runpy
+import sys
+check = runpy.run_path(sys.argv[1])
+cases = [("", "", None), ("1.4", "", None), ("", "1.4", None), ("1.10", "1.9", None), ("1", "1.0.0", None),
+         ("1" * 24, "1", None), ("1.4", "1.5", "is above"), ("1.9", "1.10", "is above"),
+         ("1" * 25, "", "APP_MIN_BUILD_SOFT='" + "1" * 25 + "': empty, or a build"),
+         ("", "1.2.3.4.5", "APP_MIN_BUILD_HARD='1.2.3.4.5': empty, or a build"),
+         ("x", "1", "APP_MIN_BUILD_SOFT='x': empty, or a build")]
+for soft, hard, want in cases:
+    check["errs"].clear()
+    check["plains"].clear()
+    check["plains"]["api"] = {"APP_MIN_BUILD_SOFT": soft, "APP_MIN_BUILD_HARD": hard}
+    check["check_min_build"]()
+    got = check["errs"]
+    if want is None:
+        assert not got, (soft, hard, got)
+    else:
+        assert len(got) == 1 and want in got[0] and got[0].startswith("api.yaml:"), (soft, hard, got)
+PYTEST
+
 # Without a mikefarah yq the check refuses (exit 2), it never passes: no yq at all, and another yq.
 mkdir "$tmp/bin"
 rc=0; PATH="$tmp/bin" check >/dev/null 2>&1 || rc=$?
@@ -57,6 +80,9 @@ fresh() {
   baseline ingest.yaml '^ *run[.]googleapis[.]com/ingress:' '    run.googleapis.com/ingress: all'
   baseline config.env '^APP_ATTEST=' 'APP_ATTEST=off'
   baseline config.env '^APP_ATTEST_EXEMPT_USERS=' 'APP_ATTEST_EXEMPT_USERS='
+  # The minimum build (D469) starts empty, whatever a later PR commits.
+  baseline config.env '^APP_MIN_BUILD_SOFT=' 'APP_MIN_BUILD_SOFT='
+  baseline config.env '^APP_MIN_BUILD_HARD=' 'APP_MIN_BUILD_HARD='
   baseline config.env '^PLUS_SANDBOX=' 'PLUS_SANDBOX=allowlist'
   baseline config.env '^PLUS_SANDBOX_CUTOVER=' 'PLUS_SANDBOX_CUTOVER='
   for f in api.yaml ingest.yaml; do
@@ -261,6 +287,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
+    APP_MIN_BUILD_SOFT=1.4 APP_MIN_BUILD_HARD=1.2 \
     CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
@@ -416,6 +443,52 @@ edit config.env 'BETA_GATE=' "$gate" 'enforce'
 bad "a gate mode outside off|warn|on" "BETA_GATE='enforce' does not have the shape off, warn or on"
 drop config.env 'BETA_GATE='
 bad "config.env without the gate mode" "BETA_GATE is missing"
+# The minimum app build (D469): config.env's pair in api and ingest, nowhere else, never written into a
+# template; each empty or a build (digits and up to three dots, 24 characters at most); hard never above soft.
+min() { baseline config.env "^APP_MIN_BUILD_$1=" "APP_MIN_BUILD_$1=$2"; }
+# (svc, not f: fresh's own loop sets f)
+for svc in api ingest; do
+  for k in SOFT HARD; do
+    drop "$svc.yaml" "name: APP_MIN_BUILD_$k,"
+    bad "$svc without APP_MIN_BUILD_$k" "$svc.yaml env: APP_MIN_BUILD_$k is missing"
+  done
+done
+edit api.yaml 'name: APP_MIN_BUILD_HARD,' '${APP_MIN_BUILD_HARD}' 9
+bad "a hard minimum written into api's template" "APP_MIN_BUILD_HARD='9', want ''"
+min SOFT 2.0
+edit ingest.yaml 'name: APP_MIN_BUILD_SOFT,' '${APP_MIN_BUILD_SOFT}' 3.0
+bad "a soft minimum written into ingest's template" "APP_MIN_BUILD_SOFT='3.0', want '2.0'"
+for svc in scoring notify migrate; do
+  add "$svc.yaml" 'name: LOG_LEVEL,' '- { name: APP_MIN_BUILD_SOFT, value: "${APP_MIN_BUILD_SOFT}" }'
+  bad "$svc with the soft minimum" "APP_MIN_BUILD_SOFT is not in ticket-b.md's env table for $svc"
+  add "$svc.yaml" 'name: LOG_LEVEL,' '- { name: APP_MIN_BUILD_HARD, value: "${APP_MIN_BUILD_HARD}" }'
+  bad "$svc with the hard minimum" "APP_MIN_BUILD_HARD is not in ticket-b.md's env table for $svc"
+done
+drop config.env 'APP_MIN_BUILD_SOFT='
+bad "config.env without the soft minimum" "APP_MIN_BUILD_SOFT is missing"
+drop config.env 'APP_MIN_BUILD_HARD='
+bad "config.env without the hard minimum" "APP_MIN_BUILD_HARD is missing"
+printf -v b24 '%024d' 1; b25=1$b24
+for v in 1.2.3.4.5 v1 1..2 .1 1. '1 2' -1 "$b25"; do
+  min SOFT "$v"
+  bad "a soft minimum $v" "APP_MIN_BUILD_SOFT='$v' does not have the shape empty, or a build"
+  min HARD "$v"
+  bad "a hard minimum $v" "APP_MIN_BUILD_HARD='$v' does not have the shape empty, or a build"
+done
+min SOFT "$b24"; ok "a soft minimum of 24 characters"
+min HARD 1.2.3.4; ok "a hard minimum of four components"
+min SOFT 12; ok "a soft minimum alone"
+min HARD 12; ok "a hard minimum alone"
+min SOFT 1.2; min HARD 1.2; ok "hard equal to soft"
+min SOFT 1; min HARD 1.0.0; ok "hard equal to soft, written longer"
+min SOFT 1.10; min HARD 1.9; ok "hard below soft by number, above it as text"
+min SOFT 007; min HARD 7; ok "leading zeros compare as numbers"
+min SOFT 1.4; min HARD 1.5
+bad "hard above soft" "api.yaml: APP_MIN_BUILD_HARD=1.5 is above APP_MIN_BUILD_SOFT=1.4"
+min SOFT 1.9; min HARD 1.10
+bad "hard above soft by number, below it as text" "ingest.yaml: APP_MIN_BUILD_HARD=1.10 is above APP_MIN_BUILD_SOFT=1.9"
+min SOFT 1; min HARD 1.0.1
+bad "hard above soft by a further component" "APP_MIN_BUILD_HARD=1.0.1 is above APP_MIN_BUILD_SOFT=1"
 # The edge limit's hop count (D240): config.env's in api and ingest, nowhere else, never written into a
 # template, and above 1 only behind the load balancer (ingress internal-and-cloud-load-balancing).
 hops=1  # every copy's (fresh): the committed count may be 2 once the edge's deploy PR is in (runbook GCP 16.6)
@@ -1081,4 +1154,4 @@ bad "a placeholder outside the list" "placeholder(s) outside the fixed list: HOM
 add migrate.yaml 'name: LOG_LEVEL,' '- { name: PUSH_AUDIENCE, value: "${PUSH_AUDIENCE}" }'
 bad "migrate with an audience" "migrate is no push target"
 
-echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with seven pins (api alone) and a cap from 1 to 1000, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"
+echo "✓ check_cloudrun_test: the committed deploy/run passes; limits, scaling, ingress, accounts, port, probes (startup on /health/live within 30 s), traffic, image, env (BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST and APP_ATTEST_EXEMPT_USERS from config.env in api and ingest only, the minimum build's pair likewise, each empty or a build of up to four components and 24 characters, hard never above soft by number,two hops only behind the load balancer), App Attest's ring pinned in api and ingest under warn and on and readable by them only, CONNECT_PROVIDERS equal in api and ingest (items stripped) and never fake (also spaced), api's template label ryft-meal-patch: d285 (D285, api only), the smoke identity (SMOKE_OIDC_SA_EMAIL, SMOKE_OIDC_SA_ID, SMOKE_OIDC_AUDIENCE, SMOKE_USER_ID: all four, fixed email and audience, ids from config.env, equal in api and ingest, nowhere else, D286), CONNECT_MIN_POLICY_VERSION in ingest only, empty or a date not after the policy version, Garmin's cap and the callback base in api only, CONNECT_FAKE* nowhere, garmin only with seven pins (api alone) and a cap from 1 to 1000, off -> on against a base refused (off -> warn, warn -> on and back pass), the load balancer's ingress only at edge live or locked and with more than one hop, locked only behind it, P5, secret pins and accessors, migrate's pins and no-retry, files and YAML shape (anchors and aliases as parsed; & and * in comments and values pass) each fail"
