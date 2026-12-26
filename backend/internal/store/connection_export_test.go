@@ -62,7 +62,7 @@ func exportKeys(pages []ConnectionExport) []string {
 	return out
 }
 
-func insertDirect(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, vendor, origin string, sleep, samples int, base time.Time) {
+func insertExportRows(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, vendor, origin string, sleep, samples int, base time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	source := connect.SourceName(vendor)
@@ -97,8 +97,8 @@ func TestExportConnectionOwnRowsOnly(t *testing.T) {
 	night := time.Now().Add(-10 * time.Hour).UTC().Truncate(time.Second)
 	pushNight(t, st, pool, u, "p1", "n", night)
 	pushNight(t, st, pool, v, "p2", "n", night)
-	insertDirect(t, pool, u, testProvider, "healthkit", 3, 3, night) // the same vendor through Apple Health
-	insertDirect(t, pool, u, "other", "direct", 2, 2, night)         // another provider's direct rows
+	insertExportRows(t, pool, u, testProvider, "healthkit", 3, 3, night) // the same vendor through Apple Health
+	insertExportRows(t, pool, u, "other", "direct", 2, 2, night)         // another provider's direct rows
 	pages := exportAll(t, st, u, testProvider, model.ConnectionExportDefaultLimit)
 	if len(pages) != 1 {
 		t.Fatalf("%d pages, want 1", len(pages))
@@ -135,8 +135,8 @@ func TestExportConnectionPagesEveryRowOnce(t *testing.T) {
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	base := time.Now().Add(-20 * time.Hour).UTC().Truncate(time.Second)
-	insertDirect(t, pool, u, testProvider, "direct", 9, 11, base)
-	insertDirect(t, pool, newAccount(t, st), testProvider, "direct", 4, 4, base)
+	insertExportRows(t, pool, u, testProvider, "direct", 9, 11, base)
+	insertExportRows(t, pool, newAccount(t, st), testProvider, "direct", 4, 4, base)
 	whole := exportKeys(exportAll(t, st, u, testProvider, model.ConnectionExportMaxLimit))
 	if len(whole) != 20 {
 		t.Fatalf("%d records, want 20", len(whole))
@@ -249,7 +249,7 @@ func TestExportConnectionRefusesForeignCursors(t *testing.T) {
 	ctx := context.Background()
 	u, v := newAccount(t, st), newAccount(t, st)
 	connectAs(t, st, u, "p1")
-	insertDirect(t, pool, u, testProvider, "direct", 2, 2, time.Now().Add(-5*time.Hour).UTC().Truncate(time.Second))
+	insertExportRows(t, pool, u, testProvider, "direct", 2, 2, time.Now().Add(-5*time.Hour).UTC().Truncate(time.Second))
 	p, err := st.ExportConnection(ctx, u, testProvider, "", 1)
 	if err != nil || p.NextAfter == nil {
 		t.Fatalf("first page %+v %v", p, err)
