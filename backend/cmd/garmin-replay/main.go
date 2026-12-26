@@ -17,6 +17,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -105,11 +106,14 @@ func doApply(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stder
 	return 0
 }
 
+// nightRule is scoring's own night: its window and its pick of one source (store cannot import scoring).
+var nightRule = store.NightRule{Window: scoring.NightWindow, Pick: scoring.DedupSleepSources}
+
 func doEffect(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
 	p := garmin.New(garmin.Config{})
 	e, err := st.GarminReplayEffect(ctx, user, func(kind string, raw []byte) (connect.Records, error) {
 		return p.ParseRecord(kind, raw)
-	})
+	}, nightRule)
 	if err != nil {
 		return failed(stderr, err)
 	}
@@ -156,9 +160,13 @@ func rows(counts map[string]int) string {
 }
 
 func effectLine(e store.GarminEffect) string {
-	s := fmt.Sprintf("rows: held %d (sleep %d, hrv %d), failed-parse %d; days that would change: %d; with a HealthKit night: %d; "+
-		"with a HealthKit HRV: %d; nights final %d, provisional %d", e.HeldSleep+e.HeldHRV, e.HeldSleep, e.HeldHRV, e.FailedParse,
-		e.Days, e.WithNight, e.WithHRV, e.Final, e.Provisional)
+	// Days queued for a rescore, not days whose score changes: scoring keeps the night with the most minutes asleep
+	// (never a sum), and Garmin's RMSSD moves no score yet (effect.md, D468 step 3).
+	s := fmt.Sprintf("rows: held %d (sleep %d, hrv %d), failed-parse %d; days queued for a rescore: %d; of them with an Apple Health night: %d; "+
+		"with an Apple Health HRV: %d; nights %d (new %d, would win %d); replaces a stored Garmin record: %d; stale: %d; "+
+		"days whose night changes: %d; hrv stored, not scored before step 4: %d; nights final %d, provisional %d",
+		e.HeldSleep+e.HeldHRV, e.HeldSleep, e.HeldHRV, e.FailedParse, e.Days, e.WithNight, e.WithHRV,
+		e.Nights, e.New, e.Wins, e.Replaces, e.Stale, e.NightChanges, e.HRVStored, e.Final, e.Provisional)
 	if e.Unparsed > 0 {
 		s += fmt.Sprintf("; not parsed %d", e.Unparsed)
 	}

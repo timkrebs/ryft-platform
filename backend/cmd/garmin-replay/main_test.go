@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
@@ -64,8 +67,11 @@ func TestFormats(t *testing.T) {
 			t.Errorf("rows(%v) = %q, want %q", tc.counts, got, tc.want)
 		}
 	}
-	got := effectLine(store.GarminEffect{HeldSleep: 2, HeldHRV: 1, FailedParse: 2, Days: 4, WithNight: 3, WithHRV: 4, Final: 2, Provisional: 1})
-	want := "rows: held 3 (sleep 2, hrv 1), failed-parse 2; days that would change: 4; with a HealthKit night: 3; with a HealthKit HRV: 4; nights final 2, provisional 1"
+	got := effectLine(store.GarminEffect{HeldSleep: 2, HeldHRV: 1, FailedParse: 2, Days: 4, WithNight: 3, WithHRV: 4, Final: 2, Provisional: 1,
+		Nights: 2, New: 1, Wins: 1, Replaces: 1, Stale: 1, NightChanges: 2, HRVStored: 2})
+	want := "rows: held 3 (sleep 2, hrv 1), failed-parse 2; days queued for a rescore: 4; of them with an Apple Health night: 3; with an Apple Health HRV: 4; " +
+		"nights 2 (new 1, would win 1); replaces a stored Garmin record: 1; stale: 1; days whose night changes: 2; " +
+		"hrv stored, not scored before step 4: 2; nights final 2, provisional 1"
 	if got != want {
 		t.Fatalf("effect %q", got)
 	}
@@ -125,11 +131,15 @@ func fixture(t *testing.T, kind string) string {
 // row inserts one synthetic Garmin inbox row received two days ago.
 func (r *rig) row(t *testing.T, user uuid.UUID, provider, kind, record, state, code string) {
 	t.Helper()
+	r.rowWith(t, user, provider, kind, record, state, code, fixture(t, kind))
+}
+
+func (r *rig) rowWith(t *testing.T, user uuid.UUID, provider, kind, record, state, code, payload string) {
+	t.Helper()
 	var errCode *string
 	if code != "" {
 		errCode = &code
 	}
-	payload := fixture(t, kind)
 	sum := sha256.Sum256([]byte(payload))
 	if _, err := r.pool.Exec(context.Background(), `INSERT INTO provider_inbox
 		(provider,kind,record_id,user_id,payload,payload_sha256,state,error,processed_at,received_at,attempts)
@@ -296,12 +306,132 @@ func TestEffectCountsAndChangesNothingOnPostgres(t *testing.T) {
 	}
 	snap := r.snapshot(t)
 	code, out := r.run(t, "-effect")
-	if code != 0 || !strings.HasPrefix(out, "rows: held 1 (sleep 0, hrv 1), failed-parse 2; days that would change: ") ||
-		!strings.Contains(out, "with a HealthKit night: 0; with a HealthKit HRV: 1;") || !strings.HasSuffix(out, "nights final 1, provisional 0") {
+	if code != 0 || !strings.HasPrefix(out, "rows: held 1 (sleep 0, hrv 1), failed-parse 2; days queued for a rescore: ") ||
+		!strings.Contains(out, "of them with an Apple Health night: 0; with an Apple Health HRV: 1;") || !strings.HasSuffix(out, "nights final 1, provisional 0") {
 		t.Fatalf("effect: %d %q", code, out)
 	}
 	if r.snapshot(t) != snap {
 		t.Fatal("-effect changed a row")
+	}
+}
+
+// A synthetic Garmin night: 22:30 to 06:40 in the account's default zone (Europe/Berlin), light, deep and rem
+// back to back, so every second of it is asleep.
+var (
+	nightStart = time.Date(2026, 12, 23, 21, 30, 0, 0, time.UTC)
+	nightEnd   = nightStart.Add(29400 * time.Second)
+)
+
+func nightPayload(validation string) string {
+	at := func(from, to int64) string {
+		return fmt.Sprintf(`[{"startTimeInSeconds":%d,"endTimeInSeconds":%d}]`, nightStart.Unix()+from, nightStart.Unix()+to)
+	}
+	return fmt.Sprintf(`{"userId":"user-1","summaryId":"summary-1","calendarDate":"2026-12-24","startTimeInSeconds":%d,
+		"startTimeOffsetInSeconds":3600,"durationInSeconds":29400,"validation":%q,
+		"sleepLevelsMap":{"light":%s,"deep":%s,"rem":%s}}`,
+		nightStart.Unix(), validation, at(0, 10000), at(10000, 20000), at(20000, 29400))
+}
+
+// garminNight is the parsed night: its segments and its asleep time.
+func garminNight(t *testing.T) ([]model.SleepSegment, time.Duration) {
+	t.Helper()
+	rec, err := garmin.New(garmin.Config{}).ParseRecord(connect.KindSleep, []byte(nightPayload("ENHANCED_FINAL")))
+	if err != nil || len(rec.Sleep) == 0 || rec.NightState != model.RecordFinal {
+		t.Fatalf("synthetic night: %v", err)
+	}
+	var asleep time.Duration
+	for _, s := range rec.Sleep {
+		switch s.Stage {
+		case model.SleepDeep, model.SleepREM, model.SleepCore, model.SleepAsleep:
+			asleep += s.End.Sub(s.Start)
+		}
+	}
+	if asleep < time.Hour {
+		t.Fatalf("synthetic night asleep %v", asleep)
+	}
+	return rec.Sleep, asleep
+}
+
+// The synthetic night parses final and provisional, and ends in scoring's window of 24 Dec in Berlin.
+func TestSyntheticNight(t *testing.T) {
+	garminNight(t)
+	rec, err := garmin.New(garmin.Config{}).ParseRecord(connect.KindSleep, []byte(nightPayload("ENHANCED_TENTATIVE")))
+	if err != nil || rec.NightState != model.RecordProvisional {
+		t.Fatalf("provisional: %v %q", err, rec.NightState)
+	}
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Skip("no zone data")
+	}
+	from, to := nightRule.Window(time.Date(2026, 12, 24, 0, 0, 0, 0, berlin))
+	if nightEnd.Before(from) || !nightEnd.Before(to) {
+		t.Fatal("the night is not in its window")
+	}
+}
+
+func (r *rig) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appleSleep stores a non-direct segment ending at end.
+func (r *rig) appleSleep(t *testing.T, start, end time.Time, stage string) {
+	t.Helper()
+	r.exec(t, `INSERT INTO sleep_segments (user_id,start_at,end_at,stage,source) VALUES ($1,$2,$3,$4,'Apple Watch')`, r.user, start, end, stage)
+}
+
+// The nights under scoring's own rule (effect.md): new, would win, never a sum, the tie to the name that sorts
+// first; a stored Garmin record replaced, a provisional record over a stored final one stale.
+func TestEffectNightsUnderScoringsRuleOnPostgres(t *testing.T) {
+	segs, asleep := garminNight(t)
+	lo, hi := nightStart, nightEnd
+	final, provisional := nightPayload("ENHANCED_FINAL"), nightPayload("ENHANCED_TENTATIVE")
+	stored := func(state string) func(*rig, *testing.T) {
+		return func(r *rig, t *testing.T) {
+			r.exec(t, `INSERT INTO sleep_segments (user_id,start_at,end_at,stage,source,origin,vendor,record_id,record_state)
+				VALUES ($1,$2,$3,'asleep','ryft-direct-garmin','direct','garmin','sleep:stored-a',$4)`, r.user, lo, hi, state)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		payload string
+		setup   func(*rig, *testing.T)
+		want    string
+	}{
+		{"garmin only", final, func(*rig, *testing.T) {},
+			"nights 1 (new 1, would win 0); replaces a stored Garmin record: 0; stale: 0; days whose night changes: 1;"},
+		{"shorter than apple health", final, func(r *rig, t *testing.T) {
+			r.appleSleep(t, hi.Add(-asleep-time.Hour), hi.Add(-time.Minute), model.SleepAsleep)
+		}, "nights 1 (new 0, would win 0); replaces a stored Garmin record: 0; stale: 0; days whose night changes: 0;"},
+		{"longer than apple health", final, func(r *rig, t *testing.T) {
+			r.appleSleep(t, hi.Add(-2*time.Minute), hi.Add(-time.Minute), model.SleepAsleep)
+		}, "nights 1 (new 0, would win 1); replaces a stored Garmin record: 0; stale: 0; days whose night changes: 1;"},
+		{"tie goes to the name that sorts first", final, func(r *rig, t *testing.T) {
+			for _, s := range segs {
+				r.appleSleep(t, s.Start, s.End, s.Stage)
+			}
+		}, "nights 1 (new 0, would win 0); replaces a stored Garmin record: 0; stale: 0; days whose night changes: 0;"},
+		{"replaces a stored provisional record", final, stored(model.RecordProvisional),
+			"nights 1 (new 1, would win 0); replaces a stored Garmin record: 1; stale: 0; days whose night changes: 1;"},
+		{"provisional over a stored final is stale", provisional, stored(model.RecordFinal),
+			"nights 0 (new 0, would win 0); replaces a stored Garmin record: 0; stale: 1; days whose night changes: 0;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.exec(t, `UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, r.user)
+			r.rowWith(t, r.user, "garmin", connect.KindSleep, "rec-sleep-a", "held", "", tc.payload)
+			tc.setup(r, t)
+			snap := r.snapshot(t)
+			code, out := r.run(t, "-effect")
+			if code != 0 || !strings.Contains(out, tc.want) || !strings.Contains(out, "hrv stored, not scored before step 4: 0;") {
+				t.Fatalf("effect: %d %q", code, out)
+			}
+			if r.snapshot(t) != snap {
+				t.Fatal("-effect changed a row")
+			}
+		})
 	}
 }
 

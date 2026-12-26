@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,6 +122,109 @@ type GarminEffect struct {
 	Days                            int // distinct local days (the account's zone) the records would queue
 	WithNight, WithHRV              int // of those, days with a non-direct night ending that day, a non-direct HRV sample that day
 	Final, Provisional              int // the sleep records' night state
+	// The nights (effect.md, "Needed changes"): the distinct scoring nights (NightRule.Window) the sleep records
+	// that would be written fall in; of them New with no non-direct night, Wins where the Garmin night beats the
+	// best non-direct source under scoring's own pick (NightRule.Pick). Replaces counts the sleep records that
+	// would delete a stored Garmin record (replaceOverlap), Stale the provisional ones over a stored final record
+	// (nothing written, in no night). NightChanges is New + Wins: the days whose night changes.
+	Nights, New, Wins, Replaces, Stale, NightChanges int
+	HRVStored                                        int // HRV records that would be stored; no score reads them before step 4
+}
+
+// NightRule is scoring's night, passed in (internal/scoring imports store): Window is the span a segment must end
+// in to count for the local day starting at day (scoring.NightWindow), Pick keeps one source's segments of a night
+// (scoring.DedupSleepSources: most asleep minutes, then most minutes, then the name that sorts first).
+type NightRule struct {
+	Window func(day time.Time) (from, to time.Time)
+	Pick   func([]model.SleepSegment) []model.SleepSegment
+}
+
+// nightDay is the scoring day (a local date in loc) whose night window holds end, or "" for an end in the
+// afternoon (a nap: no night).
+func (r NightRule) nightDay(end time.Time, loc *time.Location) (string, time.Time, bool) {
+	d := end.In(loc).Format(time.DateOnly)
+	for range 2 {
+		start, err := time.ParseInLocation(time.DateOnly, d, loc)
+		if err != nil {
+			return "", time.Time{}, false
+		}
+		if from, to := r.Window(start); !end.Before(from) && end.Before(to) {
+			return d, start, true
+		}
+		d = start.AddDate(0, 0, 1).Format(time.DateOnly)
+	}
+	return "", time.Time{}, false
+}
+
+// garminNights fills e's night counts from the parsed sleep records (id order), read only in tx.
+func garminNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.Location, rule NightRule, sleeps []connect.Records, e *GarminEffect) error {
+	const provider = "garmin"
+	source := connect.SourceName(provider)
+	prefix := connect.RecordKey(connect.KindSleep, "")
+	type night struct {
+		start time.Time
+		segs  []model.SleepSegment
+	}
+	nights := map[string]night{}
+	for _, rec := range sleeps {
+		lo, hi := span(DirectRecord{Sleep: rec.Sleep})
+		args := []any{user, provider, lo, hi, hi.Add(connect.MaxSpan), prefix}
+		var final, overlap bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (`+sleepOverlapSQL+` AND record_state='final'), EXISTS (`+sleepOverlapSQL+`)`,
+			args...).Scan(&final, &overlap); err != nil {
+			return err
+		}
+		if final && rec.NightState != model.RecordFinal {
+			e.Stale++ // replaceOverlap's stale: nothing written
+			continue
+		}
+		if overlap {
+			e.Replaces++
+		}
+		d, start, ok := rule.nightDay(hi, loc)
+		if !ok {
+			continue
+		}
+		segs := make([]model.SleepSegment, 0, len(rec.Sleep))
+		for _, x := range rec.Sleep {
+			x.Source = source // as insertDirect stores it
+			segs = append(segs, x)
+		}
+		nights[d] = night{start: start, segs: segs} // a later record of the night replaces the earlier (replaceOverlap)
+	}
+	for _, d := range slices.Sorted(maps.Keys(nights)) {
+		n := nights[d]
+		from, to := rule.Window(n.start)
+		rows, err := tx.Query(ctx, `SELECT start_at, end_at, stage, source FROM sleep_segments
+			WHERE user_id=$1 AND origin IS DISTINCT FROM 'direct' AND end_at >= $2 AND end_at < $3`, user, from, to)
+		if err != nil {
+			return err
+		}
+		var others []model.SleepSegment
+		var x model.SleepSegment
+		if _, err := pgx.ForEachRow(rows, []any{&x.Start, &x.End, &x.Stage, &x.Source}, func() error {
+			others = append(others, x)
+			return nil
+		}); err != nil {
+			return err
+		}
+		e.Nights++
+		if len(others) == 0 {
+			e.New++
+			continue
+		}
+		mine := others
+		for _, x := range n.segs {
+			if !x.End.Before(from) && x.End.Before(to) { // as SplitDay: the segments ending in the night window
+				mine = append(mine, x)
+			}
+		}
+		if kept := rule.Pick(mine); len(kept) > 0 && kept[0].Source == source {
+			e.Wins++
+		}
+	}
+	e.NightChanges = e.New + e.Wins
+	return nil
 }
 
 // parsed is parse's records and whether it accepted the payload; the reason is not kept (it may name a field).
@@ -129,8 +234,10 @@ func parsed(parse func(kind string, raw []byte) (connect.Records, error), kind, 
 }
 
 // GarminReplayEffect counts, read only, what the account's held sleep/hrv rows and failed/parse rows (with a
-// payload) would change, parsing each payload with parse in memory. Nothing is returned but counts.
-func (s *Store) GarminReplayEffect(ctx context.Context, user uuid.UUID, parse func(kind string, raw []byte) (connect.Records, error)) (GarminEffect, error) {
+// payload) would change, parsing each payload with parse in memory and placing the nights with rule. Nothing is
+// returned but counts. The rows are taken in id order, as the drain applies them; ranking is against what is
+// stored, not against an earlier row of the same run.
+func (s *Store) GarminReplayEffect(ctx context.Context, user uuid.UUID, parse func(kind string, raw []byte) (connect.Records, error), rule NightRule) (GarminEffect, error) {
 	var e GarminEffect
 	err := s.readOnlyTx(ctx, func(tx pgx.Tx) error {
 		loc, err := userLoc(ctx, tx, user)
@@ -144,6 +251,7 @@ func (s *Store) GarminReplayEffect(ctx context.Context, user uuid.UUID, parse fu
 			return err
 		}
 		days := newDaySet(loc, nil)
+		var sleeps []connect.Records
 		var kind, state, raw string
 		if _, err := pgx.ForEachRow(rows, []any{&kind, &state, &raw}, func() error {
 			switch {
@@ -175,9 +283,16 @@ func (s *Store) GarminReplayEffect(ctx context.Context, user uuid.UUID, parse fu
 				} else {
 					e.Provisional++
 				}
+				sleeps = append(sleeps, rec)
+			}
+			if kind == connect.KindHRV && len(rec.Samples) > 0 {
+				e.HRVStored++
 			}
 			return nil
 		}); err != nil {
+			return err
+		}
+		if err := garminNights(ctx, tx, user, loc, rule, sleeps, &e); err != nil {
 			return err
 		}
 		for _, d := range days.sorted() {

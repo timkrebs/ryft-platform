@@ -358,6 +358,11 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 	return nil
 }
 
+// sleepOverlapSQL is a stored direct sleep row of the kind overlapping [lo, hi]: $1 user, $2 provider, $3 lo, $4 hi,
+// $5 hi+MaxSpan, $6 the kind's record key prefix. replaceOverlap ranks with it, GarminReplayEffect counts with it.
+const sleepOverlapSQL = `SELECT 1 FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
+	AND end_at > $3 AND end_at <= $5 AND start_at < $4 AND starts_with(record_id, $6::text)`
+
 // replaceOverlap ranks r against the stored direct records of the same account, provider and kind whose rows overlap
 // [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3). For sleep, a stored final row in the span and r not final is
 // stale: nothing is deleted or written. Otherwise those records go whole (every row with their record key; a record
@@ -370,8 +375,7 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.
 	if len(r.Sleep) > 0 {
 		if r.NightState != model.RecordFinal {
 			var final bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
-				AND end_at > $3 AND end_at <= $5 AND start_at < $4 AND record_state='final' AND starts_with(record_id, $6::text))`,
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (`+sleepOverlapSQL+` AND record_state='final')`,
 				r.UserID, r.Provider, lo, hi, to, prefix).Scan(&final); err != nil {
 				return false, fmt.Errorf("rank sleep: %w", err)
 			}

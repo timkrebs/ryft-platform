@@ -6264,10 +6264,22 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
 
 - `-check` prints `2 rows: hrv 1, sleep 1` and exits 0. Any other count is printed (for example
   `0 rows` or `1 row: sleep 1`) and exits 1.
-- `-effect` counts what the held and failed rows would change. It parses the payloads in memory, and
-  takes the days in the account's zone:
-  `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days that would change: 2; with a HealthKit night: 1;
-  with a HealthKit HRV: 2; nights final 1, provisional 0` (`; not parsed n` if the adapter still refuses a row).
+- `-effect` counts what the held and failed rows would change, in one read-only transaction. It parses the
+  payloads in memory and takes the days in the account's zone:
+  `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days queued for a rescore: 3; of them with an Apple Health
+  night: 1; with an Apple Health HRV: 2; nights 1 (new 0, would win 1); replaces a stored Garmin record: 0;
+  stale: 0; days whose night changes: 1; hrv stored, not scored before step 4: 1; nights final 1, provisional 0`
+  (`; not parsed n` if the adapter still refuses a row).
+  - A queued day is not a changed score. **`days whose night changes`** answers that: `new` plus `would win`.
+  - `nights` are the scoring nights (20:00 to 13:00) the Garmin records fall in.
+  - `new` counts nights with no Apple Health night.
+  - `would win` counts nights where scoring's own pick keeps the Garmin night (`scoring.DedupSleepSources`). That
+    pick keeps the source with the most minutes asleep, whole, never a sum; a tie goes to the name that sorts first,
+    which is the Apple Health source.
+  - `replaces a stored Garmin record` counts records that would delete an overlapping stored Garmin record.
+  - `stale` counts provisional records over a stored final one: nothing is written, and they are in no night.
+  - HRV rows are stored and move no score before step 4; recovery reads SDNN only.
+  - The size of the change per output is in `docs/work/2026-12-26-garmin-step3/effect.md`.
 - `-apply` locks the rows. If they are exactly one hrv and one sleep row, it sets them pending with a
   new revision, attempts 0, and no error or `processed_at`. Payload, `received_at` and `hold_released_at` stay.
   It prints `2 rows pending again: hrv 1, sleep 1; the next tick republishes them`.
