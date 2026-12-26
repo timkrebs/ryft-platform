@@ -20,6 +20,11 @@ type Connect struct {
 	Providers     []string
 	GarminPreview bool       // D459, api and ingest
 	GarminPush    GarminPush // ingest only (D453)
+	// GarminApply is CONNECT_GARMIN_APPLY=on (ingest only, D468 step 3): the consumer applies Garmin sleep and hrv
+	// deliveries instead of holding them, and the tick drains the held ones. Absent, empty and "off" are off; any
+	// other value is off too, with GarminApplyUnknown set so the start logs one warning (the value is not echoed).
+	GarminApply        bool
+	GarminApplyUnknown bool
 	// Fake is CONNECT_FAKE=on: the fake provider may be served. Compose only; refused on Cloud Run.
 	Fake bool
 	// FakePushSecret signs and verifies the fake's pushes (CONNECT_FAKE_PUSH_SECRET, ingest and the smoke).
@@ -120,6 +125,7 @@ func LoadConnect(service string) (Connect, error) {
 		if c.MinPolicyVersion, err = minPolicyVersion(os.Getenv("CONNECT_MIN_POLICY_VERSION"), os.Getenv("PRIVACY_POLICY_VERSION")); err != nil {
 			return c, err
 		}
+		c.GarminApply, c.GarminApplyUnknown = garminApply(os.Getenv("CONNECT_GARMIN_APPLY"))
 	}
 	if service != "api" {
 		return c, nil
@@ -168,6 +174,18 @@ func LoadConnect(service string) (Connect, error) {
 		c.Clients[p] = cl
 	}
 	return c, nil
+}
+
+// garminApply reads CONNECT_GARMIN_APPLY: only "on" applies. A value that is neither on nor off fails safe (off,
+// never a refused start: the hold is the safe state) and is reported as unknown.
+func garminApply(raw string) (on, unknown bool) {
+	switch raw {
+	case "on":
+		return true, false
+	case "", "off":
+		return false, false
+	}
+	return false, true
 }
 
 // minPolicyVersion validates CONNECT_MIN_POLICY_VERSION against PRIVACY_POLICY_VERSION (both as the environment gave
