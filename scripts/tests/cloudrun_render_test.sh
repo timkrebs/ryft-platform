@@ -28,6 +28,8 @@ attest=warn
 uid() { printf '%08x-0000-4000-8000-%012x' "$1" "$1"; }
 smokeuser=$(uid 77)  # the smoke account (D286)
 exempt="$(uid 1),$(uid 2)"
+minsoft=1.4.2  # the minimum build (D469), api and ingest only
+minhard=1.3
 providers=garmin
 gcap=250
 push_types=sleeps,hrv,deregistrations,permissions
@@ -45,7 +47,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -124,6 +126,8 @@ for s in api ingest; do
   has "$s.yaml" "name: XFF_TRUSTED_HOPS, value: \"$hops\" }"
   has "$s.yaml" "name: APP_ATTEST, value: \"$attest\" }"
   has "$s.yaml" "name: APP_ATTEST_EXEMPT_USERS, value: \"$exempt\" }"
+  has "$s.yaml" "name: APP_MIN_BUILD_SOFT, value: \"$minsoft\" }"
+  has "$s.yaml" "name: APP_MIN_BUILD_HARD, value: \"$minhard\" }"
   # Direct connections (D257): one config.env line, so api and ingest serve the same providers.
   has "$s.yaml" 'name: CONNECT_GARMIN_PREVIEW, value: "off" }'
   has "$s.yaml" "name: CONNECT_PROVIDERS, value: \"$providers\" }"
@@ -153,6 +157,8 @@ for f in scoring notify migrate; do
   if grep -q 'XFF_TRUSTED_HOPS' "$out/$f.yaml"; then fail "$f.yaml has XFF_TRUSTED_HOPS: only api and ingest run the edge limit"; fi
   # App Attest likewise (D245): only the app's requests to api and ingest carry a token.
   if grep -q 'APP_ATTEST' "$out/$f.yaml"; then fail "$f.yaml has APP_ATTEST: only api and ingest check App Attest"; fi
+  # The minimum build likewise (D469): only api and ingest read X-RYFT-App-Build.
+  if grep -q 'APP_MIN_BUILD' "$out/$f.yaml"; then fail "$f.yaml has APP_MIN_BUILD_*: only api and ingest hold a minimum build"; fi
   # Direct connections likewise (D257, design §9): scoring, notify and migrate have no connection env.
   if grep -q 'CONNECT_' "$out/$f.yaml"; then fail "$f.yaml has a CONNECT_ variable: only api and ingest serve connections"; fi
   # The smoke identity likewise (D286): only the two services that verify the smoke's token carry it.
@@ -298,6 +304,28 @@ setcfg BETA_GATE -
 bad "no gate mode" "BETA_GATE is missing" "${R[@]}" --out "$out" "${D[@]}"
 setcfg BETA_GATE -
 bad "no gate mode, linted" "BETA_GATE is missing" "${R[@]}" --lint
+# The minimum build (D469): each line required, its value empty or a build (digits and up to three dots,
+# 24 characters at most), as committed; check_cloudrun.py holds hard <= soft.
+printf -v b24 '%024d' 1
+for k in SOFT HARD; do
+  for v in '' 7 1.2.3.4 "$b24"; do
+    setcfg "APP_MIN_BUILD_$k" "$v"
+    o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "APP_MIN_BUILD_$k='$v' does not render: $o"
+    has api.yaml "name: APP_MIN_BUILD_$k, value: \"$v\" }"
+    has ingest.yaml "name: APP_MIN_BUILD_$k, value: \"$v\" }"
+    rm -rf "$out"
+    fresh
+  done
+  for v in 1.2.3.4.5 v1 1..2 .1 1. ' 1' -1 1,2 "1$b24" FILL_ME_IN; do
+    setcfg "APP_MIN_BUILD_$k" "$v"
+    if [ "$v" = FILL_ME_IN ]; then want="APP_MIN_BUILD_$k is FILL_ME_IN"; else want="APP_MIN_BUILD_$k='$v' does not have the shape empty, or a build"; fi
+    bad "a minimum build of '$v'" "$want" "${R[@]}" --out "$out" "${D[@]}"
+  done
+  setcfg "APP_MIN_BUILD_$k" -
+  bad "no APP_MIN_BUILD_$k" "APP_MIN_BUILD_$k is missing" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "APP_MIN_BUILD_$k" -
+  bad "no APP_MIN_BUILD_$k, linted" "APP_MIN_BUILD_$k is missing" "${R[@]}" --lint
+done
 # XFF_TRUSTED_HOPS (D240): 1 to 8 as committed, one digit, never left to the services' default.
 for n in 2 8; do
   setcfg XFF_TRUSTED_HOPS "$n"
@@ -512,4 +540,4 @@ usage "${R[@]}" --lint "${D[@]}"
 usage "${R[@]}" --out "$out" "${D[@]}" --force
 [ ! -e "$out" ] || fail "a usage error wrote $out"
 
-echo "✓ cloudrun_render_test: the derived values render by digest, BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST, APP_ATTEST_EXEMPT_USERS and CONNECT_PROVIDERS only into api and ingest, CONNECT_GARMIN_USER_CAP and the callback base into api only, CONNECT_MIN_POLICY_VERSION into ingest only (empty or a date not after the policy), no fake provider anywhere, SMOKE_USER_ID (a lower-case UUID) and SMOKE_SA_ID (digits) into api and ingest only, the environment changes nothing, FILL_ME_IN passes --lint and fails a render, and every wrong shape, key, digest, placeholder and \$ fails closed"
+echo "✓ cloudrun_render_test: the derived values render by digest, BETA_GATE, XFF_TRUSTED_HOPS, APP_ATTEST, APP_ATTEST_EXEMPT_USERS, APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD (empty or a build) and CONNECT_PROVIDERS only into api and ingest,CONNECT_GARMIN_USER_CAP and the callback base into api only, CONNECT_MIN_POLICY_VERSION into ingest only (empty or a date not after the policy), no fake provider anywhere, SMOKE_USER_ID (a lower-case UUID) and SMOKE_SA_ID (digits) into api and ingest only, the environment changes nothing, FILL_ME_IN passes --lint and fails a render, and every wrong shape, key, digest, placeholder and \$ fails closed"

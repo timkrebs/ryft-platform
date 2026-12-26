@@ -118,6 +118,13 @@ var contractTypes = map[string]reflect.Type{
 	"AdminUserBrief":         reflect.TypeOf(AdminUserBrief{}),
 	"FeedbackBrief":          reflect.TypeOf(FeedbackBrief{}),
 	"AdminSource":            reflect.TypeOf(AdminSource{}),
+	"MaintenanceState":       reflect.TypeFor[MaintenanceState](),
+	"MaintenancePause":       reflect.TypeFor[MaintenancePause](),
+	"AppUpdate":              reflect.TypeFor[AppUpdate](),
+	"AdminReason":            reflect.TypeFor[AdminReason](),
+	"MaintenancePauseInput":  reflect.TypeFor[MaintenancePauseInput](),
+	"AdminMaintenance":       reflect.TypeFor[AdminMaintenance](),
+	"AdminMaintenancePause":  reflect.TypeFor[AdminMaintenancePause](),
 	"UserPatch":              reflect.TypeOf(UserPatch{}),
 	"Behavior":               reflect.TypeOf(Behavior{}),
 	"BehaviorsPatch":         reflect.TypeOf(BehaviorsPatch{}),
@@ -236,6 +243,9 @@ var contractTypes = map[string]reflect.Type{
 	"ConnectConfirmPost":  reflect.TypeOf(ConnectConfirmPost{}),
 	"ConnectionDeleted":   reflect.TypeOf(ConnectionDeleted{}),
 	"InboxReceivedEvent":  reflect.TypeOf(InboxReceivedEvent{}),
+
+	"ConnectionDeliveries": reflect.TypeOf(ConnectionDeliveries{}), // D468 step 3b
+	"DeliveryKindState":    reflect.TypeOf(DeliveryKindState{}),
 
 	"CoachBrief":       reflect.TypeOf(CoachBrief{}),
 	"CoachSetup":       reflect.TypeOf(CoachSetup{}),

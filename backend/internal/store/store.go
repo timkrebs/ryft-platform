@@ -43,6 +43,9 @@ type Store struct {
 // ErrNotFound is returned by single-row reads when the row does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrAccountBlocked is returned by the workers' reads of one account (Recipient) when it is blocked (D469).
+var ErrAccountBlocked = errors.New("account blocked")
+
 // ErrDeleted is returned by EnsureUser for an account deleted with
 // DeleteUser: its tokens stay valid until they expire but must not bring the
 // account back.
@@ -71,7 +74,7 @@ const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, slee
 	birth_year, max_hr_source, goal, goal_detail, sex, weight_manual_kg::double precision, weight_manual_at,
 	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
 	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
-	consent_rev`
+	consent_rev, blocked_at`
 
 func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	var u model.User
@@ -82,7 +85,7 @@ func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
 		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
-		&u.Goal, &u.GoalDetail, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
+		&u.Goal, &u.GoalDetail, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev, &u.BlockedAt}, extra...)...)
 	u.GoalDetail = goals.Served(u.Goal, u.GoalDetail)
 	u.FocusMetrics = goals.Focus(u.GoalDetail)
 	u.Notifications = prefsOf(cats, from, to)
@@ -744,9 +747,11 @@ func (s *Store) SyncAges(ctx context.Context) (map[string]int, error) {
 	return out, err
 }
 
-// ActiveUsers lists users with a device that synced since the given time.
+// ActiveUsers lists users with a device that synced since the given time, blocked accounts left out (D469: the
+// timer pass does not score them; their events wait in scoring_deferred).
 func (s *Store) ActiveUsers(ctx context.Context, since time.Time) ([]uuid.UUID, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT user_id FROM devices WHERE last_sync_at >= $1`, since)
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT d.user_id FROM devices d JOIN users u ON u.id = d.user_id
+		WHERE d.last_sync_at >= $1 AND u.blocked_at IS NULL`, since)
 	if err != nil {
 		return nil, err
 	}

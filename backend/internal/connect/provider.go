@@ -65,6 +65,28 @@ var (
 	ErrGone = errors.New("connect: grant gone")
 )
 
+// ParseError is a bad record with a reason code from a small fixed set (D468), for the consumer's log. It is
+// ErrBadRecord to errors.Is.
+type ParseError struct{ Code string }
+
+func (e ParseError) Error() string { return "connect: bad record: " + e.Code }
+func (e ParseError) Unwrap() error { return ErrBadRecord }
+
+// The reason codes a ParseError may carry. Closed: anything else is logged as "other".
+var parseCodes = map[string]bool{
+	"type": true, "start": true, "duration": true, "offset": true, "day": true, "average": true, "levels": true,
+	"size": true, "daily": true, "activity": true, "permissions": true,
+}
+
+// ParseReason is err's bounded reason code: one of the fixed set, or "other".
+func ParseReason(err error) string {
+	var pe ParseError
+	if errors.As(err, &pe) && parseCodes[pe.Code] {
+		return pe.Code
+	}
+	return "other"
+}
+
 // Grant is what an exchange or a refresh returns. The api seals Access and Refresh; nothing here logs them.
 type Grant struct {
 	ProviderUserID  string
@@ -106,6 +128,12 @@ type Records struct {
 	UnknownNames  []string // up to 20 field names, never values
 	NightState    string   // model.RecordProvisional, model.RecordFinal, or "" (no night)
 	Permissions   []string // KindPermissions: what the user holds now
+	// Offset and Day are the provider's local offset of the night (seconds east of UTC) and its wake day
+	// (YYYY-MM-DD), for D468's later steps. Every instant above stays UTC; the store does not use them yet.
+	Offset int32
+	Day    string
+	// Dropped counts the points and intervals the mapping left out (D468). A count only, never values.
+	Dropped int
 }
 
 // OwnRoutes marks providers whose deliveries bypass the generic signed hook.

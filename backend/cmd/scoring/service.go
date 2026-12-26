@@ -45,10 +45,15 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	enqueue := coachEnqueue(st, d.Outbox)
 	engine.OnScored(onScored(d.Log, enqueue))
 
-	handle := ingestHandler(d.Log, func(ctx context.Context, ev model.IngestedEvent) error {
+	score := func(ctx context.Context, ev model.IngestedEvent) error {
 		return handleEvent(ctx, d.Log, engine, st, ev)
-	}, pub)
-	push, err := d.Bus.Push(events.ConsumerScoring, events.ScoringHandler(handle), nil) // nothing of scoring's is deferred
+	}
+	handle := ingestHandler(d.Log, score, pub)
+	// The scoring pause and the block in front (D469): an event they hold is kept in scoring_deferred and acked
+	// (not the wait box: nothing of scoring's goes there), and the pass drains it through quiet, scoring only; a
+	// deletion's event they would hold is scored at once through quiet.
+	quiet := scoreOnly(score)
+	push, err := d.Bus.Push(events.ConsumerScoring, events.ScoringHandler(deferring(d.Log, st, handle, quiet)), nil)
 	if err != nil {
 		return app.Parts{}, err
 	}
@@ -56,7 +61,9 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 
 	pass := timerPass(&learner{tried: map[uuid.UUID]string{}}, &catchUp{failed: map[uuid.UUID]string{}},
 		func(ctx context.Context, learn *learner, behind *catchUp) {
-			refreshActive(ctx, d.Log, st, engine, learn, behind)
+			passWork(d.Log, st, quiet, func(ctx context.Context) {
+				refreshActive(ctx, d.Log, st, engine, learn, behind)
+			})(ctx)
 		}, housekeeping(d.Log, st))
 	// The scoring pass first: the end-of-day sweep takes the account lock per (user, day) it has to
 	// mark, and must not use up the tick's budget before the pass has run.
@@ -204,11 +211,17 @@ func passStep(pass func(context.Context)) func(context.Context) error {
 	}
 }
 
-// housekeeping prunes the score queue and sets the sync-age gauges.
+// housekeeping prunes the score queue and sets the sync-age gauges and the deferred backlog's age (D469; it runs
+// during a scoring pause too, so the gauge shows the backlog grow).
 func housekeeping(log *slog.Logger, st *store.Store) func(context.Context) {
 	return func(ctx context.Context) {
 		if err := st.PruneScoreQueue(ctx); err != nil {
 			log.Warn("prune score queue", "err", err)
+		}
+		if age, err := st.OldestDeferredScoring(ctx); err == nil {
+			metrics.ScoringDeferredOldest.Set(age.Seconds())
+		} else if ctx.Err() == nil {
+			log.Warn("deferred scoring backlog", "err", err)
 		}
 		if ages, err := st.SyncAges(ctx); err == nil {
 			for age, n := range ages {

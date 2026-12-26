@@ -8,6 +8,10 @@
     "app_attest": {
       "type": "string"
     },
+    "app_update": {
+      "$ref": "AppUpdate",
+      "nullable": true
+    },
     "evaluated_at": {
       "format": "date-time",
       "type": "string"
@@ -18,6 +22,14 @@
       },
       "nullable": true,
       "type": "object"
+    },
+    "invite_required": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "maintenance": {
+      "$ref": "MaintenanceState",
+      "nullable": true
     },
     "plus": {
       "$ref": "PlusConfig"
