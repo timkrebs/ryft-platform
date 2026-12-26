@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -325,6 +326,86 @@ func TestGarminHeldDrainDropsAStaleRow(t *testing.T) {
 	}
 	if n := strings.Count(rg.log.String(), `"outcome":"stale"`); n != 2 {
 		t.Fatalf("%d stale lines", n)
+	}
+}
+
+// SRE R1: a busy apply lock (store.ErrHeldBusy, or a 55P03 anywhere) or the drain's deadline leaves the row held,
+// logs the class only and ends the drain without failing the tick.
+func TestGarminHeldDrainEndsQuietlyWhenBusy(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		class string
+	}{
+		{store.ErrHeldBusy, "lock_timeout"},
+		{fmt.Errorf("lock: %w", &pgconn.PgError{Code: "55P03"}), "lock_timeout"},
+		{fmt.Errorf("apply: %w", context.DeadlineExceeded), "deadline"},
+	} {
+		t.Run(tc.class, func(t *testing.T) {
+			rg := applyRig(t, true)
+			user := uuid.New()
+			rg.st.heldRows = []store.InboxItem{garminRow(t, 1, user, connect.KindSleep, "held"), garminRow(t, 2, user, connect.KindHRV, "held")}
+			rg.st.heldApplyErr = map[int64]error{1: tc.err}
+			if err := rg.hook.tick(context.Background()); err != nil {
+				t.Fatalf("the tick failed: %v", err)
+			}
+			if rg.st.processed[1] || rg.st.processed[2] || len(rg.events) != 0 {
+				t.Fatalf("processed %v events %d", rg.st.processed, len(rg.events))
+			}
+			out := rg.log.String()
+			if !strings.Contains(out, `"msg":"connect held busy"`) || !strings.Contains(out, `"class":"`+tc.class+`"`) || strings.Contains(out, user.String()) {
+				t.Fatalf("log %s", out)
+			}
+		})
+	}
+}
+
+func TestDrainStoppedClasses(t *testing.T) {
+	expired, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer cancel()
+	for _, tc := range []struct {
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{context.Background(), nil, ""},
+		{context.Background(), errors.New("other"), ""},
+		{context.Background(), &pgconn.PgError{Code: "40001"}, ""},
+		{context.Background(), store.ErrHeldBusy, "lock_timeout"},
+		{expired, errors.New("a statement cut short"), "deadline"},
+	} {
+		if got := drainStopped(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+// SRE R2: in the daily notice slot, while the switch is on and held sleep/hrv rows remain, one warning with the
+// count only; never while off or outside the slot.
+func TestGarminHeldRowsInTheDailyNotice(t *testing.T) {
+	slot := time.Date(2023, 11, 15, 6, 5, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		on   bool
+		now  time.Time
+		want bool
+	}{
+		{"on, in the slot", true, slot, true},
+		{"off", false, slot, false},
+		{"outside the slot", true, slot.Add(time.Hour), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := applyRig(t, tc.on)
+			rg.now = tc.now
+			rg.st.ages = store.InboxAges{HeldRows: 3}
+			if err := rg.hook.tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			out := rg.log.String()
+			got := strings.Contains(out, `"msg":"connect inbox held"`)
+			if got != tc.want || (got && !strings.Contains(out, `"rows":3`)) {
+				t.Fatalf("log %s", out)
+			}
+		})
 	}
 }
 

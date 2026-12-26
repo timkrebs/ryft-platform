@@ -6254,7 +6254,8 @@ Preconditions:
   tool refuses under 2 hours before the earliest expiry; the day of margin covers a slow consumer or a retry.
 - Rows held before this deploy carry inbox version 0, so a provisional copy could replace a held final.
   Switch `CONNECT_GARMIN_APPLY` on soon after the deploy: the drain applies the held finals within a tick,
-  and the store's rank then protects them.
+  and the store's rank then protects them. `-check` prints them as `held from before the deploy: n`.
+  When n > 0, merge the on-PR within minutes of the green deploy.
 
 The tool is for the owner's own account only: the D459 preview account, the one Garmin link. Never run it
 for another account. Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pooler,
@@ -6270,11 +6271,12 @@ machine. It parses them there and prints counts only; nothing is written to disk
 
 The tool prints counts and kinds only: no account, record id, payload, value, date or database error.
 
-- `-check` prints `2 rows: hrv 1, sleep 1; expires in 70 h` and exits 0. The hours are whole hours left
-  before the earliest row expires, rounded down. Any other count is printed (for example `0 rows` or
-  `1 row: sleep 1; expires in 70 h`) and exits 1. So does a pair with under 2 hours left, which adds
-  `; too late, under 2 h left`. A blocked account (D469) adds `; account blocked` and exits 1 too.
-  `-apply` refuses in the same cases.
+- `-check` prints `2 rows: hrv 1, sleep 1; expires in 70 h; held from before the deploy: 0` and exits 0.
+  The hours are whole hours left before the earliest row expires, rounded down. The last part counts the
+  account's held sleep rows from before the deploy (inbox version 0; see the preconditions). Any other count
+  is printed (for example `0 rows` or `1 row: sleep 1; expires in 70 h`) and exits 1. So does a pair with
+  under 2 hours left, which adds `; too late, under 2 h left`. A blocked account (D469) adds
+  `; account blocked` and exits 1 too. `-apply` refuses in the same cases.
 - `-effect` counts what the held and failed rows would change, in one read-only transaction. It parses the
   payloads in memory and takes the days in the account's zone:
   `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days queued for a rescore: 3; of them with an Apple Health
@@ -6298,13 +6300,28 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
   It prints `2 rows pending again: hrv 1, sleep 1; the next tick republishes them`.
   Otherwise (other counts, or under 2 hours left) it rolls back and prints the `-check` line with
   `; nothing changed`, exit 1.
-- Exit 1 always means nothing changed (or, after `garmin-replay:`, that the database step failed).
+- Exit codes: **0** done; **1** nothing changed, and the counts say why; **2** usage (flags or
+  `DATABASE_URL`); **3** the database step failed. With 3 the transaction rolled back and nothing changed;
+  run `-check` again.
 - A second `-apply` is a no-op: `0 rows; nothing changed`, exit 1.
 - The replay writes no event. Within 15 minutes the next ingest tick's republish sends
   `inbox.received` for pending rows received over an hour ago. It skips a blocked account and a
   paused `connections` scope. The consumer then holds the rows (switch off) or applies them once
-  (switch on): one night, one HRV record, one ingested event.
-- Check afterwards with `-check` (`0 rows`, exit 1) and the `connect inbox` log lines above.
+  (switch on): one night, one HRV record, one ingested event for both.
+- Check afterwards with `-check` (`0 rows`, exit 1) and the ingest log of the last hour. There is no
+  account filter; the lines carry none:
+
+  ```bash
+  gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="ingest"
+    AND jsonPayload.message="connect inbox" AND jsonPayload.provider="garmin"' \
+    --project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs \
+    --freshness=1h --limit=20 --format='table(timestamp,jsonPayload.kind,jsonPayload.outcome,jsonPayload.days)'
+  ```
+
+  - Switch on: one line `outcome` `processed`, `kind` `sleep` or `hrv` (whichever event came first).
+    The other row went in the same batch; `connect inbox batch` shows `records` 2.
+  - Switch off: one line `outcome` `held` per kind, `sleep` and `hrv`.
+  - The message key on Cloud Run is `message`, not `msg` (logx.NewCloud).
 
 #### The apply switch (`CONNECT_GARMIN_APPLY`)
 
@@ -6316,6 +6333,12 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
 
 Turning it on is a one-line `config.env` PR that `deploy.yml` rolls out. Setting it back to off holds
 new deliveries again and stops the drain. Data that was already applied stays.
+
+**Rollback is the switch, never the image.** To back out step 3, set `CONNECT_GARMIN_APPLY=off`. Never
+re-pin an ingest image from before step 3. An older image ranks a sleep summary at 0, 1 or 2 (or its
+change time), below the `rank<<40` versions this image stores. Every later sleep update for an id stored
+since would then be `stale` at the hook and dropped. A TickMissing on ingest's step `connect inbox` with
+`drain held` is the same: switch off first (`docs/OBSERVABILITY.md`, runbook line).
 
 ### First connection (the owner's account)
 

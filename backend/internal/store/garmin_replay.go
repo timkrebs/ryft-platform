@@ -32,11 +32,15 @@ const replayRows = `SELECT id, kind, extract(epoch FROM COALESCE(hold_released_a
 const ReplayMinLeft = 2 * time.Hour
 
 // ReplayState is the replay's rows: their count by kind, the time left before the earliest would expire (with at
-// least one row), and whether the account is blocked (D469: the replay refuses).
+// least one row), whether the account is blocked (D469: the replay refuses), and Unranked: the account's held
+// Garmin sleep rows at version 0, stored before the hook ranked sleep (SRE R4). Until the drain applies them, a
+// provisional copy of such a night outranks it in the inbox, so the switch goes on soon after the deploy. Held hrv
+// rows are left out: hrv is unranked (version 0 without a change time) before and after, the last arrival wins.
 type ReplayState struct {
-	Counts  map[string]int
-	Left    time.Duration
-	Blocked bool
+	Counts   map[string]int
+	Left     time.Duration
+	Blocked  bool
+	Unranked int
 }
 
 // ReplayReady says whether counts are what the replay moves: exactly one hrv and one sleep row.
@@ -88,7 +92,9 @@ func replayCounts(ctx context.Context, tx pgx.Tx, query string, user uuid.UUID) 
 	if err != nil {
 		return st, nil, err
 	}
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND blocked_at IS NOT NULL)`, user).Scan(&st.Blocked)
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND blocked_at IS NOT NULL),
+		(SELECT count(*) FROM provider_inbox WHERE provider='garmin' AND user_id=$1 AND state='held' AND kind='sleep' AND version=0)`,
+		user).Scan(&st.Blocked, &st.Unranked)
 	return st, ids, err
 }
 

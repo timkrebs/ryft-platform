@@ -765,6 +765,11 @@ func (c *connectHook) tick(ctx context.Context) error {
 			// One of ryft_notices' kinds (Cloud Monitoring policy 6): at most once a day, while rows are failed.
 			c.log.WarnContext(ctx, "connect inbox failed", "rows", ages.FailedRows)
 		}
+		if c.apply && ages.HeldRows > 0 && dailyNoticeSlot(c.now()) {
+			// SRE R2: held rows the drain has not applied while the switch is on (kept, refused or busy), once a day,
+			// a count only; the "connect held kept/refused/busy" lines say why.
+			c.log.WarnContext(ctx, "connect inbox held", "rows", ages.HeldRows)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -785,7 +790,41 @@ const (
 // with the other holds; a row with nothing left inside the window (screen "stale") is dropped stale. A row the
 // database refuses (SQLSTATE class 22 or 23) is logged and stays held, the drain goes on. Any other error ends the
 // drain; the next tick goes on.
+//
+// The drain has its own deadline (heldDrainDeadline) and ApplyHeld waits at most a short lock_timeout for the
+// account's apply lock (SRE R1): a busy lock or the deadline leaves the row held, logs `connect held busy` with the
+// class only and ends the drain without failing the tick; the next tick goes on.
 func (c *connectHook) drainHeld(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, heldDrainDeadline)
+	defer cancel()
+	err := c.drainHeldPages(ctx)
+	if class := drainStopped(ctx, err); class != "" {
+		c.log.WarnContext(ctx, "connect held busy", "provider", heldProvider, "class", class)
+		return nil
+	}
+	return err
+}
+
+// heldDrainDeadline bounds one tick's drain, so it never takes the tick's time from the outbox sweep and the rest.
+const heldDrainDeadline = 15 * time.Second
+
+// drainStopped is "lock_timeout" for a lost wait for a lock (store.ErrHeldBusy, SQLSTATE 55P03), "deadline" when
+// the drain's deadline passed, else "".
+func drainStopped(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	var pg *pgconn.PgError
+	switch {
+	case errors.Is(err, store.ErrHeldBusy), errors.As(err, &pg) && pg.Code == "55P03":
+		return "lock_timeout"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "deadline"
+	}
+	return ""
+}
+
+func (c *connectHook) drainHeldPages(ctx context.Context) error {
 	ps, ok := c.reg.Get(heldProvider)
 	if !ok {
 		return nil

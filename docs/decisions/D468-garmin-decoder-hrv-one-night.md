@@ -55,6 +55,11 @@ drain; what was applied stays.
   row's 7-day purge clock, but a pending row expires at receipt + 7 days. The tool refuses under 2 hours before that
   expiry (republish and expiry share a tick), so a payload is kept no longer than for any delivery. The held rows'
   14 days from receipt are untouched. It also refuses for a blocked account. The tick's republish sends the event.
+- **Rollback.** `CONNECT_GARMIN_APPLY=off`, never a revert of the ingest image: an older image ranks sleep below
+  the stored `rank<<40` versions and would drop every later update of those ids as `stale`.
+- **Drain bounds (SRE).** The drain has its own 15 s deadline and `ApplyHeld` waits at most 2 s for the apply
+  lock (`lock_timeout`); a busy lock or the deadline leaves the row held and ends the drain without failing the
+  tick. The 06:00 UTC tick logs `connect inbox held` with the count while the switch is on and held rows remain.
 - **Block at write time (D469).** `ApplyDirect` and `ApplyHeld` read the account's block under the apply lock: a
   blocked account changes nothing (`DirectBlocked`, the row stays pending or held, no drop), as the consumer's
   block skip. The drain reads the connections pause again before each page.

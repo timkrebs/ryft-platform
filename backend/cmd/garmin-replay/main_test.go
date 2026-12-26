@@ -51,6 +51,21 @@ func TestFlagsRefusedBeforeAnyConnection(t *testing.T) {
 	}
 }
 
+// SRE R5: a database that cannot be reached is exit 3 (the database step failed, nothing changed), never 1; the
+// message names neither the URL nor the account.
+func TestDatabaseFailureExitsThree(t *testing.T) {
+	id := uuid.New().String()
+	url := "postgres://synthetic@127.0.0.1:1/x?connect_timeout=2&sslmode=disable"
+	for _, mode := range []string{"-check", "-apply", "-effect"} {
+		var out, errOut bytes.Buffer
+		code := run([]string{"-user", id, mode}, &out, &errOut, func(string) string { return url })
+		if code != exitDatabase || out.Len() != 0 || !strings.Contains(errOut.String(), "nothing changed") ||
+			strings.Contains(errOut.String(), "synthetic") || strings.Contains(errOut.String(), id) {
+			t.Fatalf("%s: exit %d, %q / %q", mode, code, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestFormats(t *testing.T) {
 	for _, tc := range []struct {
 		counts map[string]int
@@ -219,7 +234,7 @@ func TestReplayMovesExactlyTheTwoRowsOnPostgres(t *testing.T) {
 	}
 	snap := r.snapshot(t)
 	// Received two days ago: 7 days minus 2 left, rounded down.
-	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1; expires in 119 h" {
+	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1; expires in 119 h"+held0 {
 		t.Fatalf("check: %d %q", code, out)
 	}
 	if r.snapshot(t) != snap {
@@ -247,7 +262,7 @@ func TestReplayMovesExactlyTheTwoRowsOnPostgres(t *testing.T) {
 	if code, out := r.run(t, "-apply"); code != 1 || out != "0 rows; nothing changed" {
 		t.Fatalf("second apply: %d %q", code, out)
 	}
-	if code, out := r.run(t, "-check"); code != 1 || out != "0 rows" {
+	if code, out := r.run(t, "-check"); code != 1 || out != "0 rows"+held0 {
 		t.Fatalf("check after: %d %q", code, out)
 	}
 	if r.snapshot(t) != snap {
@@ -283,7 +298,7 @@ func TestReplayRefusesAnyOtherCountOnPostgres(t *testing.T) {
 			if want != "0 rows" {
 				want += "; expires in 119 h"
 			}
-			if code, out := r.run(t, "-check"); code != 1 || out != want {
+			if code, out := r.run(t, "-check"); code != 1 || out != want+held0 {
 				t.Fatalf("check: %d %q", code, out)
 			}
 			if code, out := r.run(t, "-apply"); code != 1 || out != want+"; nothing changed" {
@@ -293,6 +308,24 @@ func TestReplayRefusesAnyOtherCountOnPostgres(t *testing.T) {
 				t.Fatal("a refused replay changed a row")
 			}
 		})
+	}
+}
+
+// held0 is -check's last part when the account holds no sleep row from before the deploy.
+const held0 = "; held from before the deploy: 0"
+
+// SRE R4: -check counts the account's held sleep rows at version 0 (from before the hook ranked sleep): not a
+// ranked one, not hrv, not another account's; the replay still runs.
+func TestCheckCountsHeldRowsFromBeforeTheDeployOnPostgres(t *testing.T) {
+	r := newRig(t)
+	r.twoFailed(t)
+	r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-old", "held", "")
+	r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-ranked", "held", "")
+	r.row(t, r.user, "garmin", connect.KindHRV, "rec-hrv-old", "held", "")
+	r.row(t, r.other, "garmin", connect.KindSleep, "rec-sleep-other-old", "held", "")
+	r.exec(t, `UPDATE provider_inbox SET version=2199023255552 WHERE record_id='rec-sleep-ranked'`)
+	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1; expires in 119 h; held from before the deploy: 1" {
+		t.Fatalf("check: %d %q", code, out)
 	}
 }
 
@@ -319,7 +352,7 @@ func TestReplayRefusesCloseToTheExpiryOnPostgres(t *testing.T) {
 				r.exec(t, `UPDATE provider_inbox SET `+tc.set+` WHERE record_id='rec-sleep-a'`)
 			}
 			snap := r.snapshot(t)
-			if code, out := r.run(t, "-check"); code != tc.code || out != tc.check {
+			if code, out := r.run(t, "-check"); code != tc.code || out != tc.check+held0 {
 				t.Fatalf("check: %d %q", code, out)
 			}
 			if tc.code == 0 {

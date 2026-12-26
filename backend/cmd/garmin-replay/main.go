@@ -58,8 +58,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	defer cancel()
 	pool, err := db.Connect(ctx, url, 1)
 	if err != nil {
-		fmt.Fprintln(stderr, "garmin-replay: no connection")
-		return 1
+		fmt.Fprintln(stderr, "garmin-replay: no connection, nothing changed")
+		return exitDatabase
 	}
 	defer pool.Close()
 	st := store.New(pool)
@@ -72,13 +72,17 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	return doEffect(ctx, st, user, stdout, stderr)
 }
 
+// The exit codes (docs/OPERATIONS.md): 0 done, 1 nothing changed (the counts say why), 2 usage, 3 the database
+// step failed (nothing changed: the transaction rolled back; run -check again).
+const exitDatabase = 3
+
 func failed(stderr io.Writer, err error) int {
 	if errors.Is(err, store.ErrNotReadOnly) {
 		fmt.Fprintln(stderr, "garmin-replay: needs a read-only transaction")
 	} else {
 		fmt.Fprintln(stderr, "garmin-replay: the database step failed, nothing changed")
 	}
-	return 1
+	return exitDatabase
 }
 
 func doCheck(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
@@ -86,7 +90,8 @@ func doCheck(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stder
 	if err != nil {
 		return failed(stderr, err)
 	}
-	fmt.Fprintln(stdout, stateLine(state))
+	// SRE R4: the account's held sleep rows from before the deploy (version 0), a count only.
+	fmt.Fprintf(stdout, "%s; held from before the deploy: %d\n", stateLine(state), state.Unranked)
 	if !state.Ready() {
 		return 1
 	}

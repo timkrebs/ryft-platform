@@ -48,6 +48,22 @@ Privacy text: 2026-12-08 §4 names sleep and overnight HRV used for recovery, sl
 force) does not name Garmin; the apply runs only under the D459 preview (owner's account). Before any other
 account's data is applied, a published text must name direct connections and their scoring use (owner/head architect).
 
+Re-verify: S1, S3–S5 fixed in 3d8fbb89. CI on 01c8bfaa: two DB tests asserted the wrong thing (class `code`,
+test side); fixed in 3d8fbb89.
+
+## PR A, sre, 26 Dec (#488 @ 3d8fbb89)
+
+No blocker. Should-fix
+R1. The drain can wait the whole tick on an apply lock and starve the outbox sweep. → **fix**: own deadline
+    (15 s), `SET LOCAL lock_timeout` in ApplyHeld; a busy row stays held.
+R2. A drain error every tick pages TickMissing (policy 3) with no runbook line; kept/refused held rows invisible
+    (no /metrics on Cloud Run). → **fix**: OBSERVABILITY runbook line (set off); held rows in the 06:00 notice.
+R3. Image rollback drops later sleep updates (old image's version < rank<<40). → **fix (doc)**: rollback = switch
+    off, never revert the image.
+R4. Version-0 held rows between deploy and switch-on. → **fix**: `-check` prints the held rows from before the
+    deploy; the on-PR within minutes of the green deploy.
+R5. Runbook: no log command, exit 2 undocumented. → **fix**; nit: exit 3 for a database failure.
+
 ## code-reviewer nit 8
 8. `-effect` counts days of records that would be stale; a later provisional overwrites an earlier final in
    `nights[d]`. → document as an upper bound.

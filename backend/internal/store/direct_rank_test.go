@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -348,6 +349,42 @@ func TestApplyLeavesABlockedAccountsRowsAlone(t *testing.T) {
 	}
 	if res, err := st.ApplyHeld(ctx, held); err != nil || res.Outcome != DirectApplied || emitted != 2 {
 		t.Fatalf("held after the unblock: %+v %v, %d events", res, err, emitted)
+	}
+}
+
+// SRE R1: while another transaction holds the account's apply lock (a long sync), ApplyHeld gives up after its
+// lock_timeout with ErrHeldBusy and changes nothing; ApplyDirect (the consumer) keeps waiting as before.
+func TestApplyHeldGivesUpOnABusyApplyLock(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	held := heldRow(t, st, pool, u, "h1", time.Now().Add(-30*time.Hour).UTC().Truncate(time.Second))
+	emitted := 0
+	held.Emit = func(pgx.Tx, []string) error { emitted++; return nil }
+	sync, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sync.Exec(ctx, lockApply, u); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = st.ApplyHeld(ctx, held)
+	waited := time.Since(start)
+	_ = sync.Rollback(ctx)
+	if !errors.Is(err, ErrHeldBusy) || waited < heldLockWait/2 || waited > heldLockWait+5*time.Second {
+		t.Fatalf("%v after %v", err, waited)
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='held' AND payload IS NOT NULL`, held.InboxID); n != 1 || emitted != 0 {
+		t.Fatal("a busy apply changed the row")
+	}
+	if s, sl, _ := directRows(t, pool, u); s+sl != 0 {
+		t.Fatal("a busy apply wrote data")
+	}
+	// The lock free again: it applies.
+	if res, err := st.ApplyHeld(ctx, held); err != nil || res.Outcome != DirectApplied || emitted != 1 {
+		t.Fatalf("%+v %v", res, err)
 	}
 }
 

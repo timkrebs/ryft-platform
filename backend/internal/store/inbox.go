@@ -459,6 +459,7 @@ func (s *Store) PurgeInbox(ctx context.Context, limit int) (map[string]int64, er
 type InboxAges struct {
 	Pending, Failed, Held float64
 	FailedRows            int
+	HeldRows              int // held sleep and hrv rows with a payload: what the Garmin drain would apply (D468)
 }
 
 // InboxAges reads the inbox's ages for the tick's gauges.
@@ -469,7 +470,8 @@ func (s *Store) InboxAges(ctx context.Context) (InboxAges, error) {
 		(SELECT extract(epoch FROM now() - min(received_at)) FROM provider_inbox WHERE state='pending'),
 		(SELECT extract(epoch FROM now() - min(processed_at)) FROM provider_inbox WHERE state='failed'),
 		(SELECT extract(epoch FROM now() - min(received_at)) FROM provider_inbox WHERE state='held'),
-		(SELECT count(*) FROM provider_inbox WHERE state='failed')`).Scan(&p, &f, &h, &a.FailedRows)
+		(SELECT count(*) FROM provider_inbox WHERE state='failed'),
+		(SELECT count(*) FROM provider_inbox WHERE state='held' AND kind IN ('sleep','hrv') AND payload IS NOT NULL)`).Scan(&p, &f, &h, &a.FailedRows, &a.HeldRows)
 	if h != nil {
 		a.Held = *h
 	}

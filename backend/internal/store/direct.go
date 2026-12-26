@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/model"
@@ -169,12 +170,28 @@ func (s *Store) ApplyHeld(ctx context.Context, r DirectRecord) (DirectResult, er
 	return s.applyDirect(ctx, r, "held")
 }
 
+// heldLockWait is how long ApplyHeld waits for the account's apply lock (its lock_timeout) before the row stays
+// held for the next tick: the drain runs inside the tick and must not wait behind a long sync (SRE R1).
+const heldLockWait = 2 * time.Second
+
+// ErrHeldBusy is ApplyHeld's lost wait for the apply lock (SQLSTATE 55P03): nothing changed, the row stays held.
+var ErrHeldBusy = errors.New("store: the apply lock is busy")
+
 // applyDirect is ApplyDirect and ApplyHeld: from is the state the inbox rows must be in.
 func (s *Store) applyDirect(ctx context.Context, r DirectRecord, from string) (DirectResult, error) {
 	var out DirectResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		out = DirectResult{}
-		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
+		if from == "held" {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, heldLockWait.Milliseconds())); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, lockApply, r.UserID)
+		if pgErr := (*pgconn.PgError)(nil); from == "held" && errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return ErrHeldBusy
+		}
+		if err != nil {
 			return err
 		}
 		// D469 at write time: an account blocked since the row was read changes nothing, the row keeps its state
