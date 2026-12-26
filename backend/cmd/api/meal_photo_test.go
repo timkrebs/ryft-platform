@@ -1315,3 +1315,15 @@ func TestMealPhotoD2_ConcurrentUploadsReserveSpend(t *testing.T) {
 	readPhotoDraft(t, <-first, 201, "no_food", "")
 	rig.assertSpend(1, 460)
 }
+
+func TestRecognitionDraftAccountIsolation(t *testing.T) {
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	draft := readPhotoDraft(t, rig.photo(), 201, "no_food", "")
+	path := recognitionPathPrefix + draft.ID.String()
+	other := rig.account()
+	expectPhotoStatus(t, rig.do(other, http.MethodGet, path, nil), http.StatusNotFound, "")
+	confirm := model.NutritionRecognitionConfirm{Items: []model.NutritionRecognitionConfirmItem{{FoodID: uuid.New(), Quantity: 100, Unit: "g"}}}
+	expectPhotoStatus(t, rig.do(other, http.MethodPost, path+"/confirm", confirm), http.StatusNotFound, "")
+	expectPhotoStatus(t, rig.do(other, http.MethodDelete, path, nil), http.StatusNoContent, "")
+	expectPhotoStatus(t, rig.do(rig.user, http.MethodGet, path, nil), http.StatusOK, "")
+}

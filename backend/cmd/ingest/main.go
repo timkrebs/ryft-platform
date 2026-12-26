@@ -83,7 +83,7 @@ func spec() app.Spec {
 			if conn, err = config.LoadConnect("ingest"); err != nil {
 				return app.ConfigError{Msg: "connect config", Err: err}
 			}
-			log.Info("connect", "providers", conn.Providers)
+			logConnect(log, conn)
 			builds = controls.LoadBuilds(log, os.Getenv) // a malformed minimum is an error line, never a refused start (D469)
 			return nil
 		},
@@ -130,6 +130,15 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 
 // tickBudget is ingest's POST /internal/tick, both steps together (D219).
 const tickBudget = 45 * time.Second
+
+// logConnect is the start's connect line, and one warning when CONNECT_GARMIN_APPLY is neither on nor off: that fails
+// safe (Garmin deliveries stay held) and the value itself is never logged (D468 step 3).
+func logConnect(log *slog.Logger, conn config.Connect) {
+	log.Info("connect", "providers", conn.Providers, "garmin_apply", conn.GarminApply)
+	if conn.GarminApplyUnknown {
+		log.Warn("connect garmin apply unknown, treated as off", "variable", "CONNECT_GARMIN_APPLY")
+	}
+}
 
 // ingestTicks are ingest's tick steps: the db ping (ryft_db_up), its own steps (the inbox's upkeep,
 // D257) and the outbox sweep last, so the events a step wrote leave in the same tick: the work of the

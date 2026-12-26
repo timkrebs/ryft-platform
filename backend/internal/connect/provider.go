@@ -117,6 +117,9 @@ type PushItem struct {
 	ProviderUserID string
 	Version        int64           // the provider's ordering token for the record; 0 when it has none
 	Payload        json.RawMessage // this item only, at most MaxItemBytes
+	// Unversioned says the provider sent no ordering token; Version is then 0 or the adapter's own rank of the
+	// record's state (Garmin sleep, D468 step 3).
+	Unversioned bool
 }
 
 // Records is what one stored item means for RYFT.
