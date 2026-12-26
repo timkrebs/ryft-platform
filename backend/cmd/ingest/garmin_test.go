@@ -329,11 +329,11 @@ func TestGarminNewShapesHeld(t *testing.T) {
 	for _, tc := range [][2]string{{"hrv", hrv}, {"sleeps", sleep}} {
 		route, item := tc[0], tc[1]
 		t.Run(route, func(t *testing.T) {
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			rg.hook.garmin.MaxBytes = 4096
 			srv := garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
-			rg.st.user = consented()
+			rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+item+`]}`))
 			if w.Code != 200 || !strings.Contains(rg.log.String(), `"outcome":"accepted"`) || len(rg.events) != 1 || len(rg.st.stored) != 1 {
@@ -382,12 +382,12 @@ func TestGarminFailedFixturesHeld(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			rg.now = time.Unix(1600020000, 0).UTC() // the fixtures' synthetic night is inside the window
 			rg.hook.garmin.MaxBytes = connect.MaxPushBytes
 			srv := garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
-			rg.st.user = consented()
+			rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+string(item)+`]}`))
 			if w.Code != 200 || len(rg.events) != 1 || len(rg.st.stored) != 1 {
@@ -428,10 +428,10 @@ func TestGarminParseFailureReason(t *testing.T) {
 		{`[41.37]`, "type"},
 	} {
 		payload, reason := tc[0], tc[1]
-		rg := newRig(t)
+		rg := newGarminHookRig(t)
 		garminMux(t, rg, true, true)
 		rg.hook.minPolicy = "2026-12-01"
-		rg.st.user = consented()
+		rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 		row := store.InboxItem{ID: 1, UserID: uuid.New(), Revision: 1, Provider: "garmin", Kind: connect.KindHRV, State: "pending", Payload: []byte(payload)}
 		if err := rg.consume(row); err != nil {
 			t.Fatal(err)
