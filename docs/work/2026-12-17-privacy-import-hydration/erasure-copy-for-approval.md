@@ -11,7 +11,7 @@ Two places had no exact wording here, so the owner has not read these words yet:
   deine Getränke und NFC-Tags, …“
 - **The site copy (section 3).** It names the statements to change, not their replacements. #431 uses §8's approved
   sentences there. "Before this version" became "before version 2026-12-22 of the privacy policy", because those pages
-  are not the policy.
+  are not the policy. The support pages name Section 8 for what else is erased and what stays.
 
 The tables below are as the owner approved them; "Today" is the text before `3d516ea3`.
 

@@ -368,6 +368,15 @@ def check_connect(cfg, pins):
             fail("account.go", "cannot verify the direct connection naming lists for the preview")
         if any(cfg.get("PRIVACY_POLICY_VERSION") in versions.split() for _, versions in lists):
             fail("config.env", f"policy names direct connections, the publication PR must set {PREVIEW}=off")
+    elif "garmin" in provider_ids(cfg.get("CONNECT_PROVIDERS", "")):
+        # D466: with the preview off, Garmin is served only under a policy that names it, so every account
+        # with that consent may connect and no other.
+        model = (ROOT / "backend/internal/model/account.go").read_text(encoding="utf-8")
+        m = re.search(r'garminConnectionPolicyVersions\s*=\s*"([^"]*)"', model)
+        if not m:
+            fail("account.go", "cannot verify the Garmin naming list")
+        elif cfg.get("PRIVACY_POLICY_VERSION") not in m.group(1).split():
+            fail("config.env", "garmin served with the preview off needs a PRIVACY_POLICY_VERSION that names Garmin (D466)")
     # D468 step 3: on or off only (unknown is off in ingest, but never committed); check_env keeps it in ingest alone.
     if cfg.get(APPLY) not in ("on", "off"):
         fail("config.env", f"{APPLY} must be on or off")

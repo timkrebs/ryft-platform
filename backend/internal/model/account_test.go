@@ -17,6 +17,7 @@ func TestNamesProfileBody(t *testing.T) {
 		"2026-12-01":  true,
 		"2026-12-08":  true,
 		"2026-12-17":  true,
+		"2026-12-23":  true,
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -29,8 +30,8 @@ func TestNamesProfileBody(t *testing.T) {
 	}
 }
 
-// Pin the published grants independently of the narrowed draft. Every listed version
-// must have an English privacy page, including drafts.
+// Pin which categories the two beta texts name: 2026-12-17 (D433) and 2026-12-23, which adds the training
+// import, hydration and the Garmin connection to it (D458). Every listed version must have an English privacy page, including drafts.
 func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
 	if err != nil {
@@ -42,24 +43,29 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}
 	for _, policy := range []struct {
 		category, versions, first string
-		draft                     bool
+		in1217, in1223            bool
 		names                     func(string) bool
 	}{
-		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
-		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
-		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
-		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
-		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
-		{"nutrition pilot", nutritionPilotPolicyVersions, "", false, NamesNutritionPilot},
-		{"sex in coaching", sexInCoachingPolicyVersions, "", false, NamesSexInCoaching},
-		{"hydration", hydrationPolicyVersions, "2026-12-08", false, NamesHydration},
+		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, true, NamesProfileBody},
+		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, true, NamesAthleteStatus},
+		{"coach decision log", coachDecisionPolicyVersions, "", false, false, NamesCoachDecisions},
+		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, true, NamesRyftAge},
+		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, true, NamesSexInStrain},
+		{"nutrition pilot", nutritionPilotPolicyVersions, "", false, false, NamesNutritionPilot},
+		{"sex in coaching", sexInCoachingPolicyVersions, "", false, false, NamesSexInCoaching},
+		{"hydration", hydrationPolicyVersions, "2026-12-08", false, true, NamesHydration},
+		// D455/D458: Garmin is named first by 2026-12-23.
+		{"Garmin connection", garminConnectionPolicyVersions, "2026-12-23", false, true, NamesGarminConnection},
 		// Any route counts here: the route each version names is pinned in meal_photo_policy_test.go.
-		{"meal photo AI", strings.Join(slices.Collect(maps.Keys(mealPhotoAIPolicies)), " "), "2026-12-08", false,
+		{"meal photo AI", strings.Join(slices.Collect(maps.Keys(mealPhotoAIPolicies)), " "), "2026-12-08", false, false,
 			func(v string) bool { _, listed := mealPhotoAIPolicies[v]; return listed }},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
-			if got := policy.names("2026-12-17"); got != policy.draft {
-				t.Errorf("draft naming = %t, want %t", got, policy.draft)
+			pinned := map[string]bool{"2026-12-17": policy.in1217, "2026-12-23": policy.in1223}
+			for v, want := range pinned {
+				if got := policy.names(v); got != want {
+					t.Errorf("%s names it = %t, want %t", v, got, want)
+				}
 			}
 			for _, v := range strings.Fields(policy.versions) {
 				if _, err := os.Stat("../../../web/content/legal/en/privacy/" + v + ".mdx"); err != nil {
@@ -67,8 +73,9 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 				}
 			}
 			for _, v := range published {
-				if policy.first != "" && v >= policy.first && (policy.draft || v != "2026-12-17") && !policy.names(v) {
-					// 2026-12-17 leaves hydration and the meal photo out (D433); any other published version must decide.
+				// The beta texts are pinned above; any other published version must decide.
+				_, isPinned := pinned[v]
+				if policy.first != "" && v >= policy.first && !isPinned && !policy.names(v) {
 					t.Errorf("published privacy policy %s missing from the code list", v)
 				}
 			}
@@ -89,16 +96,17 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 		use, first string
 		listed     []string
 		names      func(string) bool
+		leftOut    []string // published texts that do not describe the use
 	}{
-		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport},
-		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary},
-		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections},
-		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief},
+		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport, []string{"2026-12-17"}},
+		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary, []string{"2026-12-17", "2026-12-23"}},
+		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections, []string{"2026-12-17", "2026-12-23"}},
+		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief, []string{"2026-12-17", "2026-12-23"}},
 	} {
 		t.Run(tc.use, func(t *testing.T) {
 			var want []string
 			for _, version := range published {
-				listed := version >= tc.first && version != "2026-12-17"
+				listed := version >= tc.first && !slices.Contains(tc.leftOut, version)
 				if listed {
 					want = append(want, version)
 				}
@@ -109,7 +117,7 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 			if !slices.Equal(tc.listed, want) {
 				t.Errorf("listed %v, want %v", tc.listed, want)
 			}
-			for _, version := range []string{"2026-12-17", "2027-01-01", ""} {
+			for _, version := range append([]string{"2027-01-01", ""}, tc.leftOut...) {
 				if tc.names(version) {
 					t.Errorf("unlisted version %q admitted", version)
 				}
@@ -156,45 +164,29 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 	}
 }
 
-func TestConnectGate(t *testing.T) {
-	const current = "2026-12-17"
-	const garminText = "2026-12-23"
-	named := DirectConnectionPolicyVersions()
-	garmin := []string{garminText}
-	// Each provider is named only by its own list (D455): Garmin by 2026-12-23, the others by the general list.
-	for _, tc := range []struct {
-		policy, provider                 string
-		switchOn, account, preview, open bool
-		want                             []string
-	}{
-		{current, "garmin", true, true, true, true, []string{current}},
-		{current, "garmin", true, false, true, true, nil},
-		{current, "garmin", false, true, false, false, nil},
-		{current, "fake", true, true, false, false, nil},
-		// 2026-12-08 no longer names Garmin: closed, and with the switch on a preview for the allow-listed account only.
-		{"2026-12-08", "garmin", true, true, true, true, []string{"2026-12-08"}},
-		{"2026-12-08", "garmin", true, false, true, true, nil},
-		{"2026-12-08", "garmin", false, true, false, false, nil},
-		{"2026-12-08", "garmin", false, false, false, false, nil},
-		{"2026-12-08", "fake", false, false, false, true, named},
-		// 2026-12-23 names Garmin itself: open for every account, no preview, whatever the switch.
-		{garminText, "garmin", true, true, false, true, garmin},
-		{garminText, "garmin", true, false, false, true, garmin},
-		{garminText, "garmin", false, true, false, true, garmin},
-		{garminText, "garmin", false, false, false, true, garmin},
-		// ...and only Garmin: the general list does not hold it.
-		{garminText, "fake", true, true, false, false, nil},
-		{garminText, "fake", false, false, false, false, nil},
-	} {
-		g := ConnectGate{Policy: tc.policy, Preview: tc.switchOn}
-		got := g.Versions(tc.provider, tc.account)
-		if g.PreviewOn(tc.provider) != tc.preview || g.Open(tc.provider) != tc.open || (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
-			t.Errorf("%+v: wrong gate, versions %v", tc, got)
-		}
+func TestConnectionPolicyByProvider(t *testing.T) {
+	if !slices.Equal(GarminConnectionPolicyVersions(), []string{"2026-12-23"}) {
+		t.Errorf("unexpected Garmin policies: %v", GarminConnectionPolicyVersions())
 	}
-	for kind, want := range map[string]bool{"sleep": true, "hrv": true, "deregistration": true, "permissions": true, "daily": false, "activity": false, "": false} {
-		if (ConnectGate{}).PreviewKind(kind) != want {
-			t.Errorf("wrong preview eligibility for %q", kind)
+	for _, tc := range []struct {
+		version       string
+		garmin, other bool
+	}{
+		{"2026-12-23", true, false},
+		{"2026-12-22", false, false}, // withdrawn before publication (D458)
+		{"2026-12-17", false, false},
+		{"2026-12-08", false, true},
+		{"2026-12-01", false, true},
+		{"", false, false},
+		{"2027-01-01", false, false},
+	} {
+		if NamesGarminConnection(tc.version) != tc.garmin || NamesAnyConnection(tc.version) != (tc.garmin || tc.other) {
+			t.Errorf("unexpected connection scope for %q", tc.version)
+		}
+		for provider, want := range map[string]bool{"garmin": tc.garmin, "suunto": tc.other, "fake": tc.other} {
+			if NamesConnection(provider, tc.version) != want {
+				t.Errorf("NamesConnection(%q, %q) should be %t", provider, tc.version, want)
+			}
 		}
 	}
 }
