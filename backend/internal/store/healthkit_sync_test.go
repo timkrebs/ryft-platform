@@ -175,3 +175,17 @@ func TestHealthKitWorkoutApplyRollsBack(t *testing.T) {
 		t.Fatal("the successful retry should commit the deletion marker and outbox event")
 	}
 }
+
+// Both the initial sign-in and the conflict branch of EnsureUser run as ingest.
+func TestIngestIdentityColumns(t *testing.T) {
+	_, root := testStore(t)
+	ingest := New(dupRolePool(t, root, "ryft_ingest"))
+	id := Identity{ID: uuid.New(), Name: "First", Provider: "apple", Email: "first@example.test"}
+	for _, name := range []string{"First", "Second"} {
+		id.Name = name
+		user, err := ingest.EnsureUser(t.Context(), id)
+		if err != nil || user.ID != id.ID || user.Name != name {
+			t.Fatalf("identity upsert: %v", err)
+		}
+	}
+}

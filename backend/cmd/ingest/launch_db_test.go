@@ -136,3 +136,47 @@ func TestIngestLaunchControlsOnPostgres(t *testing.T) {
 		t.Errorf("samples after the deletion: %d", n)
 	}
 }
+
+// Both upload paths must attribute the same synthetic sample to the bearer, even
+// when another account has already uploaded the same device-local identifier.
+func TestEveryIngestRouteIsolatesAccounts(t *testing.T) {
+	pool := testPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &handler{st: store.New(pool), outbox: outbox.New(pool, "ingest", nil, log), log: log,
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: nutritionPilotPolicy}}
+	mux := newMux(h, log, auth.NewAPIKey(ingestControlsKey, uuid.New()), http.NotFoundHandler())
+	for _, pattern := range h.userRoutes().Patterns() {
+		if pattern == "/v1/" {
+			continue
+		}
+		t.Run(pattern, func(t *testing.T) {
+			method, path, _ := strings.Cut(pattern, " ")
+			a, b, hk := uuid.New(), uuid.New(), uuid.New()
+			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			for i, actor := range []uuid.UUID{uuid.Nil, a, b} {
+				body := part{samples: []map[string]any{recSample("steps", at, float64(100+i), "watch", &hk)}}.body()
+				req := httptest.NewRequest(method, path+"?user_id="+a.String(), strings.NewReader(body))
+				req.Header.Set("X-User-ID", a.String())
+				if actor != uuid.Nil {
+					req.Header.Set("Authorization", "Bearer "+ingestControlsKey+":"+actor.String())
+				}
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				want := http.StatusOK
+				if actor == uuid.Nil {
+					want = http.StatusUnauthorized
+				}
+				if rec.Code != want {
+					t.Fatalf("request %d: status %d, want %d", i, rec.Code, want)
+				}
+			}
+			var ok bool
+			err := pool.QueryRow(t.Context(), `SELECT count(*)=2 AND
+				count(*) FILTER (WHERE user_id=$1 AND value=101)=1 AND
+				count(*) FILTER (WHERE user_id=$2 AND value=102)=1 FROM samples WHERE hk_id=$3`, a, b, hk).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("expected one independent sample per account: %v", err)
+			}
+		})
+	}
+}
