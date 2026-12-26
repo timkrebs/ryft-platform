@@ -242,7 +242,12 @@ var contractTypes = map[string]reflect.Type{
 	"ConnectStart":        reflect.TypeOf(ConnectStart{}),
 	"ConnectConfirmPost":  reflect.TypeOf(ConnectConfirmPost{}),
 	"ConnectionDeleted":   reflect.TypeOf(ConnectionDeleted{}),
-	"InboxReceivedEvent":  reflect.TypeOf(InboxReceivedEvent{}),
+
+	"ConnectionExportPage":         reflect.TypeFor[ConnectionExportPage](),
+	"ConnectionExportSleepSegment": reflect.TypeFor[ConnectionExportSleepSegment](),
+	"ConnectionExportSample":       reflect.TypeFor[ConnectionExportSample](),
+	"ConnectionExportWorkout":      reflect.TypeFor[ConnectionExportWorkout](),
+	"InboxReceivedEvent":           reflect.TypeOf(InboxReceivedEvent{}),
 
 	"ConnectionDeliveries": reflect.TypeOf(ConnectionDeliveries{}), // D468 step 3b
 	"DeliveryKindState":    reflect.TypeOf(DeliveryKindState{}),

@@ -34,7 +34,8 @@ var gateOpen = map[string]bool{
 	"GET /v1/me/status":       true, "DELETE /v1/me/status": true,
 }
 
-// DELETE /v1/me/connections/{provider} is open too (isDisconnect): ending a connection is never gated.
+// DELETE /v1/me/connections/{provider} is open too (isDisconnect): ending a connection is never gated. So is
+// GET /v1/me/connections/{provider}/export (isConnectionExport, D466), like the two account exports.
 //
 // betaGate acts on accounts without beta access outside the open routes: on
 // refuses them (403 invite_required), warn serves them with X-RYFT-Gate (D87).
@@ -44,7 +45,7 @@ func betaGate(mode config.Mode, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if gateOpen[r.Method+" "+r.URL.Path] || isDisconnect(r) || isRecognitionDelete(r) || gate.Invite(w, r, mode, userOf(r), "api") {
+		if gateOpen[r.Method+" "+r.URL.Path] || isDisconnect(r) || isConnectionExport(r) || isRecognitionDelete(r) || gate.Invite(w, r, mode, userOf(r), "api") {
 			next.ServeHTTP(w, r)
 		}
 	})

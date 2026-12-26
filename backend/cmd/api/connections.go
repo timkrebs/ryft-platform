@@ -51,6 +51,7 @@ type connectStore interface {
 	ConfirmConnection(ctx context.Context, in store.ConfirmIn) (store.ConfirmOut, error)
 	DropPending(ctx context.Context, user uuid.UUID, provider, reason string) ([]int64, error)
 	Disconnect(ctx context.Context, user uuid.UUID, provider string, emit func(tx pgx.Tx, user uuid.UUID, days []string) error) (store.DisconnectOut, error)
+	ExportConnection(ctx context.Context, user uuid.UUID, provider, after string, limit int) (store.ConnectionExport, error)
 	GetUser(ctx context.Context, id uuid.UUID) (model.User, *time.Location, error)
 
 	ClaimDeregistration(ctx context.Context, id int64) (store.Dereg, error)
@@ -336,6 +337,9 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
+// catalogProviders are the providers GET /v1/me/connections → providers names, whatever is configured.
+var catalogProviders = []string{"garmin", "suunto"}
+
 // deliveries reads the delivery state of the account's connections in one query (D468 step 3b); nil when the read
 // failed, which makes every entry unknown and never fails the list. The line adds the failure's class only (no error
 // text, no account id beyond logx's request fields). An account without a connection that is not revoked reads nothing.
@@ -385,8 +389,8 @@ func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.Connecti
 }
 
 func providerCatalog(configured []string, offered []model.AvailableConnection) []model.ConnectionProvider {
-	out := make([]model.ConnectionProvider, 0, 2)
-	for _, provider := range []string{"garmin", "suunto"} {
+	out := make([]model.ConnectionProvider, 0, len(catalogProviders))
+	for _, provider := range catalogProviders {
 		state := "partner_onboarding"
 		if slices.Contains(configured, provider) {
 			state = "unavailable"

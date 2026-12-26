@@ -456,6 +456,35 @@ try:
     check(listed and listed[0]["last_data_at"], f"last_data_at is set after the push: {listed}")
     print("  ok: User.sources lists Fake with origin direct; last_data_at set")
 
+    # 9b. the connection export (D466): paged at limit 2, every pushed row once with its record, no-store
+    def export_pages():
+        pages, after = [], None
+        while len(pages) < 20:
+            path = "/v1/me/connections/fake/export?limit=2" + (f"&after={urllib.parse.quote(after)}" if after else "")
+            status, hdrs, page = send("GET", API + path)
+            check(status == 200 and hdrs.get("Cache-Control") == "no-store", f"GET {path}: {status} {hdrs.get('Cache-Control')}")
+            check(set(page) == {"provider", "connection", "sleep_segments", "samples", "workouts", "next_after"}
+                  and page["provider"] == "fake" and page["workouts"] == []
+                  and len(page["sleep_segments"]) + len(page["samples"]) <= 2, f"export page shape: {json.dumps(page)[:300]}")
+            pages.append(page)
+            if page["next_after"] is None:
+                return pages
+            after = page["next_after"]
+        fail("the export does not end within 20 pages")
+    pages = export_pages()
+    sleep_rows = [s for p in pages for s in p["sleep_segments"]]
+    sample_rows = [s for p in pages for s in p["samples"]]
+    check(len(sleep_rows) == len(segments) and len(sample_rows) == 1
+          and all(s["record_kind"] == "sleep" and s["record_id"] == f"smoke-night-{puid}" and s["record_state"] == "final" for s in sleep_rows)
+          and sample_rows[0]["type"] == "hrv_rmssd" and sample_rows[0]["record_kind"] == "hrv"
+          and all(p["connection"] and p["connection"]["status"] == "connected" for p in pages),
+          f"the export holds the pushed night ({len(segments)} segments) and the RMSSD once: "
+          f"{len(sleep_rows)} segments, {len(sample_rows)} samples")
+    out = call("GET", "/v1/me/connections/fake/export?limit=0", want=400)
+    out = call("GET", "/v1/me/connections/nosuchprovider/export", want=404)
+    check(isinstance(out, dict) and out.get("code") == "unknown_provider", f"an unknown provider's export: {out}")
+    print(f"  ok: export in {len(pages)} pages of 2: {len(sleep_rows)} segments and 1 sample, once; limit=0 400; unknown 404")
+
     if os.environ.get("CONNECT_COVERAGE") == "on":
         check_coverage(day.isoformat())
     else:
@@ -476,6 +505,10 @@ try:
     check(poll("rescored", emptied), f"day {day} still has the direct night after the disconnect: "
                                      f"{json.dumps(call('GET', f'/v1/days/{day}')['sleep'])[:300]}")
     print(f"  ok: disconnect → deregistered, the connection and Fake gone, {day} rescored without the night")
+    gone = call("GET", "/v1/me/connections/fake/export")
+    check(gone == {"provider": "fake", "connection": None, "sleep_segments": [], "samples": [], "workouts": [], "next_after": None},
+          f"the export after the disconnect is empty with connection null: {json.dumps(gone)[:300]}")
+    print("  ok: export after the disconnect: connection null, every list []")
 finally:
     # Leave the stack clean (the fake's user cap counts other accounts): end a connection a failure left, then
     # delete the throwaway account.

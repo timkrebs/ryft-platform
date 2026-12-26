@@ -134,6 +134,59 @@ type ConnectionDeleted struct {
 	DataDeleted  bool  `json:"data_deleted"` // always true
 }
 
+// The connection export (D466; docs/API.md → GET /v1/me/connections/{provider}/export): every row the account's
+// connection to a provider delivered, paged as one stream across the three lists.
+const (
+	ConnectionExportDefaultLimit = 1000
+	ConnectionExportMaxLimit     = 5000
+)
+
+// ConnectionExportPage is one page of GET /v1/me/connections/{provider}/export.
+type ConnectionExportPage struct {
+	Provider string `json:"provider"`
+	// Connection is the account's entry for the provider as in GET /v1/me/connections; null when there is none.
+	Connection    *Connection                    `json:"connection"`
+	SleepSegments []ConnectionExportSleepSegment `json:"sleep_segments"`
+	Samples       []ConnectionExportSample       `json:"samples"`
+	Workouts      []ConnectionExportWorkout      `json:"workouts"` // always [] today: no provider delivers workouts
+	NextAfter     *string                        `json:"next_after"`
+}
+
+// ConnectionExportSleepSegment is a stored direct sleep segment, its stage in the sync vocabulary (closed).
+type ConnectionExportSleepSegment struct {
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
+	Stage       string    `json:"stage"`
+	RecordState *string   `json:"record_state"` // provisional or final; null when the provider gave none
+	RecordKind  *string   `json:"record_kind"`
+	RecordID    *string   `json:"record_id"` // the provider's record id: exported as it is, never logged
+}
+
+// ConnectionExportSample is a stored direct sample; type is open here.
+type ConnectionExportSample struct {
+	Type       string    `json:"type"`
+	Start      time.Time `json:"start"`
+	End        time.Time `json:"end"`
+	Value      float64   `json:"value"`
+	Unit       string    `json:"unit"`
+	RecordKind *string   `json:"record_kind"`
+	RecordID   *string   `json:"record_id"`
+}
+
+// ConnectionExportWorkout is a direct workout. None is stored today; the shape is fixed so the app's export needs no
+// change later. The optional values are null, never omitted.
+type ConnectionExportWorkout struct {
+	Activity   string    `json:"activity"`
+	Start      time.Time `json:"start"`
+	End        time.Time `json:"end"`
+	AvgHR      *float64  `json:"avg_hr"`
+	MaxHR      *float64  `json:"max_hr"`
+	EnergyKcal *float64  `json:"energy_kcal"`
+	DistanceM  *float64  `json:"distance_m"`
+	RecordKind *string   `json:"record_kind"`
+	RecordID   *string   `json:"record_id"`
+}
+
 // The callback's redirect: ryft://connect/{provider}?status=<s>[&ticket=<t>]. Closed.
 const (
 	CallbackOK      = "ok"

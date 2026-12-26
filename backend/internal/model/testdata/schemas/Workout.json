@@ -11,6 +11,13 @@
       "nullable": true,
       "type": "array"
     },
+    "attribution": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "avg_hr": {
       "nullable": true,
       "type": "number"

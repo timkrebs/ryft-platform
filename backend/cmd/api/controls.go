@@ -71,6 +71,7 @@ var apiControls = controls.Table{
 	"POST /v1/me/connections/{provider}/start":   controls.In(model.ScopeConnections),
 	"POST /v1/me/connections/{provider}/confirm": controls.In(model.ScopeConnections),
 	"DELETE /v1/me/connections/{provider}":       narrow,
+	"GET /v1/me/connections/{provider}/export":   narrow, // an export, readable while blocked (D466)
 	// Reads of the scores and the coach; the day routes and the workouts feed the data export (narrow, SEC2).
 	"GET /v1/days":              narrow,
 	"GET /v1/days/{day}":        narrow,

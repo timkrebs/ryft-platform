@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "end": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "record_id": {
+      "nullable": true,
+      "type": "string"
+    },
+    "record_kind": {
+      "nullable": true,
+      "type": "string"
+    },
+    "record_state": {
+      "nullable": true,
+      "type": "string"
+    },
+    "stage": {
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "end",
+    "record_id",
+    "record_kind",
+    "record_state",
+    "stage",
+    "start"
+  ],
+  "title": "ConnectionExportSleepSegment",
+  "type": "object"
+}

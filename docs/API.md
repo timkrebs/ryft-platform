@@ -50,13 +50,15 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Onboarding — about you | birth year, max HR | `PATCH /v1/me` (`birth_year`, `max_hr`, `max_hr_manual`) |
 | Onboarding — goal step; Profile sheet; My Focus (D304, D306, D436) | goal choice (or "decide later"), focus based on that choice, sex (or "prefer not to say"), weight and its source | `GET`/`PATCH /v1/me` → `goal`, `goal_detail`, `focus_metrics`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (**Goal, sex and weight** under `GET /v1/me`). Send `goal_detail` only when the last `GET /v1/me` had the key `goal_detail`. Send `goal`, `sex` and `weight_kg` only when it had the key `goal`. Setting `sex` or `weight_kg` to a value requires consent to a policy version that names them (`403 consent_required`). Clearing them needs no consent (D316). |
 | Profile — Data sources; tracker setup | which apps and devices send what, and how much of it in the last 7 days (a source without HRV shows `hrv_sdnn: 0`), and whether it arrives through Apple Health or a direct connection | `User.sources` (`kinds`, `samples_7d`, `origin`) |
+| Profile — Privacy: the data export, what a direct connection delivered (D466) | every sleep segment, sample and workout a provider delivered for the account, with the provider's record id, and the connection's entry | `GET /v1/me/connections/{provider}/export?after&limit`, paged to `next_after: null`, for each provider in `GET /v1/me/connections` → `connections` (a provider without an entry has nothing stored) (**Connections** below); whatever the flag, outside the beta gate, no consent |
+| Today, Sleep, Strain, a workout — the provider's name on its values (D466; the day and sleep fields not served yet, D468) | mark each value built from a direct connection's data with the provider's name (Garmin's terms require it) | `DailyScore.attribution` (per data kind), `SleepDetail.attribution` and `SleepDay.attribution`, `Workout.attribution` (**Attribution: values a direct connection delivered** under `GET /v1/days`) |
 | Devices & sync — Connect (a direct connection; D257, not served yet) | which providers can be connected and whether there is room, the data card, the provider's sign-in sheet, connected / reconnect / removed at the provider, when data last arrived, per kind whether the latest delivery is waiting, kept but not used for scores yet, could not be used or used, and when RYFT last used one (D468 step 3b), Disconnect (and what it deletes) | `GET /v1/me/connections` (→ `connections[].deliveries`), `POST /v1/me/connections/{provider}/start`, the redirect `ryft://connect/{provider}?status=…` from `GET /v1/connect/{provider}/callback`, `POST /v1/me/connections/{provider}/confirm`, `DELETE /v1/me/connections/{provider}` (**Connections** below) |
 | Onboarding — tracker setup: the first setup card for a tracker with a direct connection | offer the connection first when the provider is in `available`, else the Apple Health setup as today | `GET /v1/me/connections` → `available`, then the Connect flow above; `GET /v1/config` → `flags["connect.<provider>"]` |
 | Profile — Report a problem | message, diagnostics, request IDs | `POST /v1/feedback` |
 | (any score) | which model computed it, and what changed | `model_version`, `GET /v1/model` |
 | Profile — Notifications | per-category toggles, quiet hours | `User.notifications`, `PATCH /v1/me/notifications` |
 | (launch, then every 6 h) | feature flags | `GET /v1/config` |
-| Launch controls (D469): the quiet "uploads paused" line, the block screen, the update screen and hint, the invite-code field | whether a scope is paused, whether the account is blocked, whether this build is below a minimum, whether an invite code is needed | `GET /v1/config` → `maintenance`, `app_update`, `invite_required`; any upload's `503 maintenance`; any route's `403 account_blocked` or `403 update_required`; on the block and update screens the narrow path: the exports (`GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`), every `DELETE` (`DELETE /v1/me/consent`, `DELETE /v1/me` included), a `declined` AI choice, `POST /v1/me/apple-authorization`, the App Attest routes (Conventions → **Launch controls**) |
+| Launch controls (D469): the quiet "uploads paused" line, the block screen, the update screen and hint, the invite-code field | whether a scope is paused, whether the account is blocked, whether this build is below a minimum, whether an invite code is needed | `GET /v1/config` → `maintenance`, `app_update`, `invite_required`; any upload's `503 maintenance`; any route's `403 account_blocked` or `403 update_required`; on the block and update screens the narrow path: the exports (`GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`, `GET /v1/me/connections/{provider}/export`), every `DELETE` (`DELETE /v1/me/consent`, `DELETE /v1/me` included), a `declined` AI choice, `POST /v1/me/apple-authorization`, the App Attest routes (Conventions → **Launch controls**) |
 | (after the first sync, on every token change; sign-out) | push registration | `POST` / `DELETE /v1/devices/{id}/push` |
 | Notifications | morning score (with the brief's stance and range while the brief is served), scored session, record, no new data, a guardrail change (not served yet); silent refresh | **Push notifications** below |
 | (after Sign in with Apple) | let deletion revoke the Apple grant | `POST /v1/me/apple-authorization` |
@@ -112,7 +114,7 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `GET /v1/coach/notes` (C2), a `declined` choice for `meal_photo` of `POST /v1/me/ai-consent`, and `DELETE /v1/nutrition/recognition/{id}`, `DELETE /v1/nutrition/recognition/memory`, `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. The two account exports, `GET /v1/me/nutrition-export` and `GET /v1/me/hydration-export`, are also exempt from the beta gate. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `GET /v1/coach/notes` (C2), a `declined` choice for `meal_photo` of `POST /v1/me/ai-consent`, and `DELETE /v1/nutrition/recognition/{id}`, `DELETE /v1/nutrition/recognition/memory`, `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. The two account exports, `GET /v1/me/nutrition-export` and `GET /v1/me/hydration-export`, are also exempt from the beta gate, and so is the connection export `GET /v1/me/connections/{provider}/export` (D466). |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, **D338:** the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` (`warn` acts as `on`; the Train `DELETE`s and every Train read are never refused for consent: deleting one's own data needs no consent), **D464 (2026-12-23):** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` (like the Train writes: checked before the body is read, `warn` acts as `on`, `off` serves; `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` are never refused for consent), and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). **D336 (not served yet):** also `GET /v1/age` (RYFT Age) while the account's current consent is not to a policy version that names RYFT Age, whatever the enforcement mode (`warn` and `off` act as `on`); 2026-12-01 is the first version that names it (D337), so every account gets it until it consents to that version or a later naming one. If `User.consent.policy_version` already equals `GET /v1/config` → `privacy_policy_version`, that version does not name RYFT Age: show nothing, do not show the consent screen again. (For an account the route answers `unavailable` to, there is no consent step: the check on the year comes first.) |
 | `ai_consent_required` | `403` | Read the account’s `meal_photo` choice before asking again. |
 | `recognition_quota` | `429` | Offer catalog search and honor `Retry-After`. |
@@ -126,7 +128,7 @@ not on the message. Closed enum:
 | `app_attest_challenge_invalid` | `422` | `POST /v1/app-attest/keys` and `POST /v1/app-attest/token` only: the challenge is unknown, used up, expired or another account's. Get a new challenge (`POST /v1/app-attest/challenge`), then the same step again, once. |
 | `app_attest_invalid` | `422` | `POST /v1/app-attest/keys` (the attestation fails a check; a development attestation included) and `POST /v1/app-attest/token` (the assertion fails a check, its counter included): drop the `key_id` and attest a new key, once; refused again: stop until the next launch. |
 | `app_attest_key_unknown` | `404` | `POST /v1/app-attest/token` only: `key_id` is not one of the account's keys (never attested here, replaced, unused for 90 days, or deleted with the account's data). Drop the `key_id`, attest a new key (step 1), then get a token. |
-| `unknown_provider` | `404` | `POST /v1/me/connections/{provider}/start` and `/confirm` only (Connections): the provider is not served here, or its flag `connect.<provider>` is off for the account (it does not say which). Hide that provider's Connect entry and refresh `GET /v1/me/connections`; don't retry. On `/confirm` the grant waiting for it is dropped. |
+| `unknown_provider` | `404` | `POST /v1/me/connections/{provider}/start` and `/confirm` only (Connections): the provider is not served here, or its flag `connect.<provider>` is off for the account (it does not say which). Hide that provider's Connect entry and refresh `GET /v1/me/connections`; don't retry. On `/confirm` the grant waiting for it is dropped. On `GET /v1/me/connections/{provider}/export` (D466) it means only that the server does not know the provider at all (never a flag): leave it out of the export. |
 | `connection_limit` | `409` | `POST /v1/me/connections/{provider}/start` and `/confirm` only (Connections): the provider's user cap is full (other accounts only; the caller's own open states, grant and connection never count). Say the provider is full for now; no automatic retry; `available[].accepting` is `false` until there is room. A state, not an error: no error alert, no `request_id`; Apple Health keeps working (D469; Connections → The flow, step 1). |
 | `connect_ticket_invalid` | `409` | `POST /v1/me/connections/{provider}/confirm` only (Connections): the ticket is unknown, another account's or another provider's (also an expired ticket already cleaned up), or a repeat of a confirm that worked once that connection has ended (moved to another RYFT account, replaced, removed at the provider or disconnected). Nothing changed. Don't resend it; read `GET /v1/me/connections`; not connected: start again. |
 | `connect_expired` | `410` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback, a repeat of a confirm that worked included; the grant waiting for it is dropped. Read `GET /v1/me/connections`; not connected: start again. |
@@ -275,8 +277,8 @@ A build that does not know them reads them as no `code`: `403` as a built-in ref
 | --- | --- | --- | --- |
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
+| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm`: `unknown_provider` (the provider is not served or not enabled for the account); `GET /v1/me/connections/{provider}/export` (D466): `unknown_provider` when the server does not know the provider at all | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. **Hydration (D390, not served yet).** If the feature is unavailable, hide it and keep all local data and queued writes. A tag lookup during a scan with Hydration available offers setup on `404`. A resource `404` never erases a local copy. |
 | `403` | `account_blocked`, `update_required`, `ai_consent_required`, `plus_required`, `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `account_blocked` (D469: the operator blocked the account; every user route but the narrow path), `update_required` (D469: the build is below the hard minimum; every user route but `GET /v1/config` and the narrow path), `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), since D464 `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` (their `GET`s and the behavior `DELETE` are not refused), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `account_blocked` shows the block screen and `update_required` the update screen, and **both keep every queued write and all local data** (never "drop the edit"); `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. Meal recognition may answer `ai_consent_required`. Hydration writes also answer `consent_required` if the admitting grant changed while the request was in progress. |
-| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. **Hydration (D390, not served yet).** If the feature is unavailable, hide it and keep all local data and queued writes. A tag lookup during a scan with Hydration available offers setup on `404`. A resource `404` never erases a local copy. |
 | `409` | `hydration_tag_limit`, `hydration_conflict`, `revision_conflict`, `hydration_tag_deleted`, `hydration_sync_reset`, `recognition_not_open`, `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. Meal recognition may answer `recognition_not_open`. For Hydration, follow the code table. The admin merge also refuses a source with hydration records with a plain `409`. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `412` | `precondition_failed` | The condition on `PUT` or `DELETE /v1/users/goal-profile` failed. `current` is present when the account can read the goal profile. | If `current` is present, show what changed and ask before retrying. If absent, do not resend. Offer unconditional opt-out if the user still wants to erase the profile. |
@@ -460,7 +462,8 @@ reaches:
 - `POST /v1/me/apple-authorization` (so that the account deletion can revoke the Apple grant);
 - `GET /v1/me`, so that the block screen can show the consent state;
 - the exports: `GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions` (the
-  decision log, documented as part of the data export) and `GET /v1/coach/notes` (the coach notes export);
+  decision log, documented as part of the data export), `GET /v1/coach/notes` (the coach notes export) and
+  `GET /v1/me/connections/{provider}/export` (what a direct connection delivered, D466);
 - the reads this document names as what the app's data export is built from: `GET /v1/sessions` and
   `GET /v1/sessions/{id}` (the training export), `GET /v1/workouts` (with `include_hidden=true`), `GET /v1/days` and
   `GET /v1/days/{day}` (the day routes), `GET /v1/age` (`history`), `GET /v1/me/status` and
@@ -2603,7 +2606,8 @@ per-address and per-user limits, the App Attest check (`403 app_attest_required`
 (`403 invite_required`), 64 KiB bodies with unknown fields `400`, `X-Request-ID`, `401`, `503` with
 `Retry-After`. **Except** `DELETE /v1/me/connections/{provider}`, which is exempt from the App Attest check
 and the beta gate, like `DELETE /v1/me/consent`: ending a connection and deleting its data works from any
-signed-in client, with or without beta access. Their `error` texts never contain a ticket, a state, a URL or a provider value.
+signed-in client, with or without beta access. And except `GET /v1/me/connections/{provider}/export` (D466, below),
+which is outside the beta gate like the two account exports (it keeps the App Attest check). Their `error` texts never contain a ticket, a state, a URL or a provider value.
 
 #### `GET /v1/me/connections` — connections and what can be connected
 
@@ -2981,6 +2985,206 @@ days (`GET /v1/me/sync` → `pending_days`); the night and HRV from the connecti
 | `404` | — | the provider id is not well-formed, or a server before `connect/foundation` | drop the local entry |
 | `503` | — | nothing was deleted (`Retry-After`) | send it again |
 | others | | the common answers above | as on every route |
+
+#### `GET /v1/me/connections/{provider}/export` — what the connection delivered (D466)
+
+Every record RYFT stores for the signed-in account that arrived through its connection to `{provider}`, with
+the connection's entry: the part of the app's data export that holds what the provider delivered (GDPR Art. 15
+and 20; the privacy text of 2026-12-23 promises it). The app builds the export file on the device, as for the
+other data; this read gives it the direct rows, which no other read returns one by one. The name: it sits with the other
+Connections routes, which all take the provider as a path segment (so an unknown one is `404 unknown_provider`, as
+for `start`), and it pages like the two account exports (`GET /v1/me/nutrition-export`,
+`GET /v1/me/hydration-export`: `after`, `limit`, `next_after`).
+
+**Who may call it.** The bearer, and the App Attest token under its mode (not exempt, like the two account
+exports). **No consent** (a read of one's own data, like every read). **Whatever the flag** `connect.<provider>`
+and whether the provider is served, configured or `accepting` now, and **outside the beta gate** (never
+`invite_required`), so the export keeps working after a provider is turned off or the account's access ends.
+The common per-user limits; no budget of its own.
+
+**Whose data.** Only the caller's account, and only rows that arrived through a direct connection to this
+provider (`origin` `direct`, the provider as vendor). The same vendor's data that came through Apple Health is
+not in it (it is HealthKit data: the app exports it with the rest). Never another account's rows: a provider
+account that moved to another RYFT account took nothing with it (its rows here were deleted, Connections → **What
+happens to stored data when a connection ends**), and what it delivers there is that account's.
+
+**What remains.** The export returns what is stored at the time of the read. After a disconnect, a removal at the
+provider (`revoked`), a move to another RYFT account, a reconnect with a different provider account, an erasure
+after a withdrawal of consent where one applies, or the deletion of the account, the deleted rows are gone:
+the lists are `[]` (or hold only what arrived since), never an error. The answer is bounded by the connection itself: a
+connection has no history (`history: "none"`), so nothing older than its first `connected_at` exists.
+
+**Query.**
+
+| Parameter | Type | Rule |
+| --- | --- | --- |
+| `after` | string? | The previous page's `next_after`, unchanged (opaque; never parse or build it). Omit it for the first page. Valid for the same account and provider only (else `400`); it does not expire. |
+| `limit` | int? | Records per page, counted across `sleep_segments`, `samples` and `workouts` together: 1–5000, default 1000. Anything else is `400`. |
+
+**Paging.** The records form one stream, ordered by `start` (oldest first), then sleep segments before samples before
+workouts, then a server tie-break; a page holds the next `limit` records of it, each in its own list. Pass
+`next_after` as `after` until it is `null` (the last page; a page with fewer than `limit` records is not a sign
+of it). Every page carries `provider` and `connection`. Each page is a consistent read, and later pages reflect
+deliveries and deletions since: a record the provider revised during the export (a revision replaces its rows)
+may appear in its old form on one page and its new form on a later one, or not at all. When
+`connection.last_data_at` on the last page differs from the first page's, run the export again. A year of a
+direct connection is a few tens of thousands of records (overnight HRV comes every 5 minutes): about a dozen
+pages at `limit=5000`.
+
+The exchange (the body follows):
+
+```http
+GET /v1/me/connections/garmin/export?limit=5000 HTTP/2
+Host: api.ryftlab.de
+Authorization: Bearer eyJhbGciOiJFUzI1NiIsImtpZCI6…
+X-RYFT-App-Token: <the token>
+
+HTTP/2 200
+content-type: application/json
+cache-control: no-store
+x-request-id: 01a15030-5ca5-7e38-9a96-7d8e9fa0b1c2
+
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "connected", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-24T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": "a1b2c3d4e5f6", "permissions": ["read_sleep", "read_hrv"] },
+  "sleep_segments": [
+    { "start": "2026-12-01T22:41:00Z", "end": "2026-12-01T23:12:00Z", "stage": "core", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" },
+    { "start": "2026-12-01T23:12:00Z", "end": "2026-12-01T23:58:00Z", "stage": "deep", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" } ],
+  "samples": [
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:45:00Z", "end": "2026-12-01T22:45:00Z", "value": 41, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" },
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:50:00Z", "end": "2026-12-01T22:50:00Z", "value": 38, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" } ],
+  "workouts": [],
+  "next_after": "9c3e1f7a0b2d4e6f8a1c3e5f7b9d0a2c" }
+```
+
+The last page of an account that disconnected (everything received through the connection was deleted, and
+the entry is gone):
+
+```http
+HTTP/2 200
+content-type: application/json
+cache-control: no-store
+
+{ "provider": "garmin", "connection": null, "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+```
+
+Removed at the provider (`revoked`, its entry listed for 90 days, its data deleted):
+
+```http
+HTTP/2 200
+content-type: application/json
+cache-control: no-store
+
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "revoked", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-20T05:01:40Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": null, "permissions": [] },
+  "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+```
+
+A workout, for a provider that delivers them (none does today: `workouts` is `[]`; the shape is fixed now so the
+app's export needs no change later):
+
+```http
+{ "activity": "running", "start": "2026-12-03T16:02:00Z", "end": "2026-12-03T16:58:30Z",
+  "avg_hr": 156, "max_hr": 181, "energy_kcal": 702, "distance_m": 10240,
+  "record_kind": "activity", "record_id": "a-91be2c07" }
+```
+
+The three bodies and the workout above, checked against the server's types:
+
+<!-- type: model.ConnectionExportPage*3, model.ConnectionExportWorkout -->
+```json
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "connected", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-24T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": "a1b2c3d4e5f6", "permissions": ["read_sleep", "read_hrv"] },
+  "sleep_segments": [
+    { "start": "2026-12-01T22:41:00Z", "end": "2026-12-01T23:12:00Z", "stage": "core", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" },
+    { "start": "2026-12-01T23:12:00Z", "end": "2026-12-01T23:58:00Z", "stage": "deep", "record_state": "final",
+      "record_kind": "sleep", "record_id": "n-0c4e81f2" } ],
+  "samples": [
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:45:00Z", "end": "2026-12-01T22:45:00Z", "value": 41, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" },
+    { "type": "hrv_rmssd", "start": "2026-12-01T22:50:00Z", "end": "2026-12-01T22:50:00Z", "value": 38, "unit": "ms",
+      "record_kind": "hrv", "record_id": "h-5d7a0b93" } ],
+  "workouts": [],
+  "next_after": "9c3e1f7a0b2d4e6f8a1c3e5f7b9d0a2c" }
+{ "provider": "garmin", "connection": null, "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+{ "provider": "garmin",
+  "connection": { "provider": "garmin", "status": "revoked", "connected_at": "2026-12-01T07:10:00Z",
+    "last_data_at": "2026-12-20T05:01:40Z", "provides": ["hrv", "sleep"], "history": "none",
+    "provider_user_id": null, "permissions": [] },
+  "sleep_segments": [], "samples": [], "workouts": [], "next_after": null }
+{ "activity": "running", "start": "2026-12-03T16:02:00Z", "end": "2026-12-03T16:58:30Z",
+  "avg_hr": 156, "max_hr": 181, "energy_kcal": 702, "distance_m": 10240,
+  "record_kind": "activity", "record_id": "a-91be2c07" }
+```
+
+`ConnectionExportPage`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `provider` | string | The path's provider id. |
+| `connection` | `Connection?` | The account's entry for the provider, exactly as in `GET /v1/me/connections` → `connections` (`connected`, `needs_reauth`, or `revoked` for 90 days). `null` when there is none (never connected, disconnected, replaced, or `revoked` more than 90 days ago). On every page. |
+| `sleep_segments` | `[ConnectionExportSleepSegment]` | `[]` when this page has none. |
+| `samples` | `[ConnectionExportSample]` | `[]` when this page has none. |
+| `workouts` | `[ConnectionExportWorkout]` | `[]` when this page has none; always `[]` today (no provider delivers workouts yet). |
+| `next_after` | string? | The cursor of the next page; `null` on the last. |
+
+`ConnectionExportSleepSegment`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `start`, `end` | timestamp | As stored. |
+| `stage` | string | As stored, in the `POST /v1/sync` `SleepSegment.stage` vocabulary: `inbed`, `asleep`, `core`, `deep`, `rem`, `awake` (**closed**). Not the hypnogram's: `core` stays `core` here. |
+| `record_state` | string? | The provider's validation of the night when it was stored: `provisional` or `final` (**closed**). `null` when the provider gave none. |
+| `record_kind`, `record_id` | | Below. |
+
+`ConnectionExportSample`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `type` | string | The `POST /v1/sync` `Sample.type` vocabulary (`hrv_rmssd`, `resting_hr`, `steps`, …), **open** here: a type the app does not know is exported as it is. |
+| `start`, `end` | timestamp | As stored (equal for a point reading). |
+| `value` | number | In `unit`. |
+| `unit` | string | As stored, the unit of the type (`ms`, `bpm`, `count`, …). |
+| `record_kind`, `record_id` | | Below. |
+
+`ConnectionExportWorkout`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `activity` | string | Open, as `Workout.activity`. |
+| `start`, `end` | timestamp | |
+| `avg_hr`, `max_hr` | number? | bpm. `null` when the provider gave none (never omitted here). |
+| `energy_kcal`, `distance_m` | number? | `null` when the provider gave none. |
+| `record_kind`, `record_id` | | Below. |
+
+On all three:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `record_kind` | string? | Which kind of provider record wrote the row (an **open** set: `sleep`, `hrv`, `daily`, `activity` for `garmin`). `null` when not stored. |
+| `record_id` | string? | The provider's id of that record, as the provider gave it (1–128 characters). Several rows share one record. `null` when not stored. Export it as it is; don't interpret it, never log it. |
+
+There is no arrival time per record: the server does not keep one for stored rows. `connection.last_data_at`
+says when the last record arrived.
+
+| Status | `code` | When | App should |
+| --- | --- | --- | --- |
+| `200` | — | as above, also with every list `[]` | write the pages into the export file |
+| `400` | — | `after` is malformed or another account's or provider's, `limit` is not 1–5000 | a client bug: log `request_id`, start the export again from the first page |
+| `404` | `unknown_provider` | `{provider}` is not a provider this server knows (not in `GET /v1/me/connections` → `providers`), a malformed id included. Never for a known provider whose flag is off, or one not served or not configured now | leave that provider out of the export |
+| `404` | — | a server before this route (D466) | if `GET /v1/me/connections` lists a connection for the provider, say in the export that the provider's data could not be included; never leave it out silently |
+| `429` | — | the common per-user limits | wait `Retry-After`, then the same `after` again |
+| others | | the common answers above (no `invite_required`) | as on every route |
 
 ### RYFT Plus — the entitlement, purchases and Apple's notifications (D362–D365; not served yet)
 
@@ -4213,6 +4417,7 @@ names the reason in `recovery_missing`; its strain, steps, energy and `rhr` are 
 | `heart_zone_minutes` | int? | D334, D336, D339. Whole minutes, 0 to twice the day's length (2,880; 3,000 on a 25-hour day): a minute with the heart rate at 40–59 % of the heart-rate reserve counts once, at 60 % or more twice (the same resting and maximum heart rate as strain); a recorded workout that has only an average heart rate counts at that average for its whole length, clipped to the day, and **a minute inside such a workout is not counted again from the samples** (D339). RYFT Age's per-day basis, and for a consenting adult a day measure of its own (**not tied to `flags["age.enabled"]`**). **`null`, never `0`, when the rule under the table does not hold**, which includes **a day without any heart rate** (no sample with a reading above 0 followed by a later sample, and no such workout with an average above 0; a 0 or omitted reading is missing, not measured, D339) and a row of a model before 2026.12.1 (a `0` is a real day with heart rate and none in the zones). Also in `details.heart_zone_minutes`. The export carries it. Not `zone_minutes`, `strain.zone_min` or `active_min`. |
 | `hr_minutes_awake` | int? | D334, D336, D339. Whole minutes, 0 to the day's length (1,440; 1,500 on a 25-hour day): the minutes with a heart rate outside the day's main night; it tells a watch worn only in bed from a quiet day. Same `null` rule (a day without any heart rate included) and same `details` twin as `heart_zone_minutes`. Not `strain.hr_min`, which counts the whole day's wear. |
 | `computed_at` | timestamp | When the row was last scored. |
+| `attribution` | `{string: [string]}` | D466; **not served yet (D468): absent until the scoring change ships; the app treats absent as no provider data.** Per data kind (keys: the closed `User.sources[].kinds` vocabulary), the providers whose directly delivered records are an input of this row as scored. **Omitted** when no value of the row used direct data, never `null`. Which fields each kind marks: **Attribution: values a direct connection delivered** below. |
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
 | `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
 | `drivers` | `[Driver]?` | D437. Personal usual ranges, on `GET /v1/days/{day}` only. Absent on the list route and when the optional driver read fails. Treat an absent key like an older server and fall back to the baseline differences. `[]` when no driver applies, including on the never-scored placeholder. |
@@ -4629,6 +4834,75 @@ The status (**`GET /v1/me/status`**) that covered `day`: `sick`, `injured`, `tra
 normal. **Open** in responses: show a value you don't know like `on_break` (hide the target, mark the day). A day
 with a status has no `strain_target`. Trends mark the same days from `Trend.status_periods`.
 
+#### Attribution: values a direct connection delivered (D466; the day and sleep fields not served yet, D468)
+
+**What is served.** `Workout.attribution` is served with D466 and is absent on every workout today, because no
+direct workout is stored. **`DailyScore.attribution` and the sleep `attribution` (`SleepDetail`, `SleepDay`) are
+not served yet (D468): absent until the scoring change ships; the app treats absent as no provider data.**
+Scoring computes and stores them (D468, `internal/scoring`); until then a day or night built from a direct
+connection's data carries no key.
+
+A provider whose data reaches RYFT through a direct connection (Connections) may require that a value built
+from its data names it wherever it is shown; Garmin's terms do. Three additive fields say which values those
+are. Each names providers by their id (the `Connection.provider` vocabulary, **open**: `garmin`), distinct and
+sorted. They mean "this value used data delivered directly by that provider", nothing else: the same vendor's
+data that came through Apple Health is never attributed here (`User.sources` names that source as before).
+
+| Object (reads) | Field | Type | Means |
+| --- | --- | --- | --- |
+| `DailyScore` (`GET /v1/days`, `GET /v1/days/{day}` → `score`) | `attribution` | `{string: [string]}`, omitted when empty | **Not served yet (D468): absent until the scoring change ships.** Per data kind, the providers whose directly delivered records of that kind are an input of this row as it was scored. The keys are the **closed** `User.sources[].kinds` vocabulary (`energy`, `hr`, `hrv`, `resp`, `sleep`, `spo2`, `steps`, `workout`); a kind without direct data has no key. |
+| `SleepDetail` (`GET /v1/days/{day}` → `sleep`) and `SleepDay` (`GET /v1/sleep` → `days[]`) | `attribution` | `[string]`, omitted when empty | **Not served yet (D468): absent until the scoring change ships.** The providers whose directly delivered sleep records make up this night: always the same day's `score.attribution.sleep`. Covers every field of the night, the hypnogram (`segments`) included. |
+| `Workout` (`GET /v1/workouts`, `GET /v1/days/{day}` → `workouts`, `GET /v1/workouts/{id}`) | `attribution` | `[string]`, omitted when empty | The providers whose directly delivered records are an input of this workout's values: the workout record itself, and the heart-rate samples behind `strain` (and on `GET /v1/workouts/{id}` behind `hr`, `zone_min`, `trimp`, `avg_hr`, `max_hr`). Not the sources in `also_recorded_by`, whose values are not shown. Absent today: no provider delivers workouts or heart-rate curves yet. |
+
+**Omitted, never `null`**, like the omitted `Workout` fields (Conventions → Nullability): read an absent key,
+`[]` and `{}` alike, as "nothing to attribute". A server before D466 (for `Workout`) or D468 (for the day and
+the night) omits them too, and so does a row scored before D468; no provider is turned on for a user before
+D468 is served, so there is nothing to backfill.
+
+**Which fields a kind marks** on `DailyScore` (and where else it shows). A derived value (`recovery`,
+`readiness`, `state`) is marked when one of its inputs is:
+
+| Kind | Marks |
+| --- | --- |
+| `sleep` | `sleep_performance`, `sleep_actual_min`, `sleep_estimated`, `sleep_need_min` and the four `sleep_need_*_min`, `sleep_debt_min`, `nap_min`, `sleep_quality`, `sleep_consistency`, `sleep_regularity`, `social_jetlag_min`; `recovery`, `readiness`, `state`; the night (`SleepDetail`, `SleepDay`) |
+| `hrv` | `hrv_ms`; `recovery`, `readiness`, `state` |
+| `hr` | `rhr`; `recovery`, `readiness`, `state`; `strain`, `active_min`, `heart_zone_minutes`, `hr_minutes_awake`, `training_load`, and `DayStrain` (`trimp`, `hr_min`, `zone_min`) |
+| `steps` | `steps`, `DayStrain.steps` |
+| `energy`, `resp`, `spo2`, `workout` | The fields of that kind (`active_kcal`, `energy`; `resp_rate`; `spo2`; the day's workouts carry their own). No provider delivers them directly today. |
+
+**What counts as an input.** The records of the row's own windows as scored: the night that ends on `day` and the
+local day itself. The 30-day baselines (`hrv_baseline_ms`, `rhr_baseline`, the `baseline_*_days`) are not
+followed back to the days they came from, so they are never marked on their own.
+
+**When it changes.** It is computed when the day is scored and stored with the row, so it always matches the
+numbers beside it. A rescore recomputes it: after a disconnect, or any other end of a connection (Connections →
+**What happens to stored data when a connection ends**), the touched days are rescored without the provider's
+data and lose its attribution; until then (`GET /v1/me/sync` → `pending_days`) they still show values built
+from it, and so keep the mark.
+
+**What the app shows.** A mark with the provider's display name ("Garmin") on each value it marks, wherever the
+value is shown; the exact form follows the provider's own attribution rules, which are the app's and legal's to
+apply. Name the provider factually. A key or provider id this build does not know: show it as "a connected
+service" rather than drop it.
+
+`GET /v1/days/{day}`, a night and its HRV delivered directly (excerpt; every other field as usual):
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "score": { "day": "2026-12-24", "readiness": 71, "state": "balanced", "recovery": 68, "sleep_actual_min": 431,
+             "hrv_ms": 44.2, "rhr": 52, "steps": 8211, …,
+             "attribution": { "hrv": ["garmin"], "sleep": ["garmin"] } },
+  "sleep": { "start": "2026-12-23T22:38:00Z", "end": "2026-12-24T06:01:00Z", "total_min": 431, …,
+             "attribution": ["garmin"] },
+  "strain": { … },
+  "workouts": [ { "id": "3f6a2d1e-8b4c-4e7a-9c1d-2b5e8f0a6c33", "activity": "running", "source": "Apple Watch", … } ] }
+```
+
+The same day from Apple Health only: no `attribution` key anywhere. `GET /v1/sleep` → `days[]` carries the
+night's `"attribution": ["garmin"]` the same way.
+
 ### `GET /v1/days/{day}` — one day
 
 <!-- type: model.DayDetail shape -->
@@ -4671,6 +4945,7 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 | `need` | `SleepNeed` | Why the night's need is what it is: `{base, strain, debt, nap_credit, total}` in minutes, the `sleep_need_*` fields of the score (`total = base + strain + debt − nap_credit` = `score.sleep_need_min`). Days scored before 2026-10-19 report the whole need as `base` until they are rescored. Only on this endpoint. |
 | `has_stages` | bool | `false` when the source recorded no stages (older firmware): `deep`/`light`/`rem` are then 0 min and 0 %. |
 | `segments` | `[SleepInterval]` | The hypnogram, oldest first: `{stage, start, end}` with `stage` one of `deep`, `light`, `rem`, `awake`, `asleep` (stage unknown). Touching segments of one stage are merged; `inbed` is not a stage and is left out. Only on this endpoint. |
+| `attribution` | `[string]` | D466; **not served yet (D468): absent until the scoring change ships; the app treats absent as no provider data.** The providers whose directly delivered sleep records make up the night (= `score.attribution.sleep`); **omitted** when none. Also on `SleepDay`. **Attribution** under `GET /v1/days`. |
 
 `DayStrain` — the load behind `score.strain` (Strain screen); `null` exactly when
 `score.strain` is `null` (no heart-rate data and no completed strength session that day):
@@ -4796,7 +5071,7 @@ default today. `422` on another `range`, `400` on a malformed `to`.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `range`, `from`, `to` | string | The window actually served, inclusive. |
-| `days` | `[SleepDay]` | Only nights with data, oldest first. A `SleepDay` is `day` plus every `SleepDetail` field except `segments` and `need`, plus `consistency` (int?, = that day's `score.sleep_consistency`) and `nap_min` (int?, = `score.nap_min`). Missing nights are absent — fill the gaps from `from`/`to`. |
+| `days` | `[SleepDay]` | Only nights with data, oldest first. A `SleepDay` is `day` plus every `SleepDetail` field except `segments` and `need`, plus `consistency` (int?, = that day's `score.sleep_consistency`) and `nap_min` (int?, = `score.nap_min`). Missing nights are absent — fill the gaps from `from`/`to`. `attribution` (D466) as on `SleepDetail`: a mean or a bedtime over nights of which one has it uses that provider's data. |
 | `nights` | int | `len(days)`. |
 | `avg_total_min`, `avg_in_bed_min`, `avg_quality` | int? | Means over `days`; `null` when there are none. |
 | `avg_efficiency` | int? | `avg_total_min / avg_in_bed_min`. |
@@ -4858,6 +5133,7 @@ were folded are deleted, not hidden, and are not returned.
 | `duplicate_of` | uuid? | Only with `include_hidden=true`, on a hidden duplicate: the `id` of the primary it is hidden behind. Absent on visible workouts, and always absent without `include_hidden`. |
 | `also_recorded_by` | `[string]?` | The `source` names of other recordings of this same workout that the server hid (a Watch and a Garmin that both recorded one run): "also recorded by Garmin Connect". Distinct, sorted. Omitted when there are none (a client treats missing and `[]` alike). Ignored on input. |
 | `session_rpe`, `session_rpe_load` | number?, int? | Served from 2026-11-27 (D293): the user's session RPE (1–10) and Foster's load (minutes × RPE). Omitted without a rating; shown while `recovery.checkin` is off too (the owner's own data). Read-only; set with `PUT /v1/workouts/{id}/rpe`, which is behind the flag ([Recovery without a watch](#recovery-without-a-watch--check-ins-and-session-rpe-d291d295-d298-d299)). |
+| `attribution` | `[string]` | D466, served: the providers whose directly delivered records are an input of this workout's values (the record itself, the heart-rate samples behind `strain`, and on `GET /v1/workouts/{id}` behind the curve and zones). Omitted when none, which is every workout today. **Attribution** under `GET /v1/days`. Ignored on input. |
 
 **Duplicate workouts.** One activity must appear once. Two rules, both server-side:
 
@@ -8589,7 +8865,7 @@ Codable types for the iOS app, matching the shapes above with the app's decoder
 extend `Models.swift`: `DailyScore`, `DayDetail`, `DayStrain`, `Workout`, `User`,
 `UserPatch` and the sleep types replace the existing structs (new fields only), the rest
 are new. The sync request types are not mirrored here; on the app's `Sample` and `SleepSegment` add `id: UUID?`
-(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). New with the coach's note and the AI consent (D366–D369, not served yet): `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `AIConsent`, `AIConsentPost`, `CoachNotePost`, the closed request enum `AIConsentChoice` (`granted`, `declined`), the open sets as `CoachOpenCode` structs (`CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, and `AIConsentState` for the response's `choice`), and the optional `CoachBrief.plus`, `CoachReason.source`, `User.aiConsent`, `User.aiConsentRevision` and `AIConsentPost.revision` (Codex r1 on #330). New with meal recognition from a photo (D370–D374, not served yet): `NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`, `NutritionRecognitionImagePost`, `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`, `FoodPortionSelection` (the catalog's selection; the app may use its own equivalent), the closed request enums `NutritionRecognitionInputMethod` and `AIConsentPurpose`, the open sets as `CoachOpenCode` structs (`NutritionRecognitionState`, `NutritionRecognitionFailureReason`, `NutritionRecognitionGeneratedBy`, `NutritionItemKind`, `NutritionRecognitionUnit`, `NutritionRecognitionConfidence`, `NutritionMatchBasis`), `AIConsentPurposeState` (the wire type `model.AIConsentPurposeState`; not `AIConsentState`, which is the mirror's open `choice`), and the optional `User.aiConsents` and `AIConsentPost.purpose` (omitted when `nil`, which means `coach`). A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
+(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). New with the coach's note and the AI consent (D366–D369, not served yet): `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `AIConsent`, `AIConsentPost`, `CoachNotePost`, the closed request enum `AIConsentChoice` (`granted`, `declined`), the open sets as `CoachOpenCode` structs (`CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, and `AIConsentState` for the response's `choice`), and the optional `CoachBrief.plus`, `CoachReason.source`, `User.aiConsent`, `User.aiConsentRevision` and `AIConsentPost.revision` (Codex r1 on #330). New with meal recognition from a photo (D370–D374, not served yet): `NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`, `NutritionRecognitionImagePost`, `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`, `FoodPortionSelection` (the catalog's selection; the app may use its own equivalent), the closed request enums `NutritionRecognitionInputMethod` and `AIConsentPurpose`, the open sets as `CoachOpenCode` structs (`NutritionRecognitionState`, `NutritionRecognitionFailureReason`, `NutritionRecognitionGeneratedBy`, `NutritionItemKind`, `NutritionRecognitionUnit`, `NutritionRecognitionConfidence`, `NutritionMatchBasis`), `AIConsentPurposeState` (the wire type `model.AIConsentPurposeState`; not `AIConsentState`, which is the mirror's open `choice`), and the optional `User.aiConsents` and `AIConsentPost.purpose` (omitted when `nil`, which means `coach`). New with the connection export and attribution (D466; `DailyScore`'s and the sleep types' `attribution` not served yet, D468): `ConnectionExportPage`, `ConnectionExportSleepSegment`, `ConnectionExportSample`, `ConnectionExportWorkout`, the closed `ExportSleepStage` and `ExportRecordState`, and the optional `attribution` on `DailyScore` (`[String: [String]]`), `SleepDetail`, `SleepDay` and `Workout` (`[String]`). A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
 endpoint of a running stack with it.
 
 ```swift
@@ -8686,6 +8962,9 @@ struct DailyScore: Codable, Identifiable {
     // before 2026.12.1. Never 0 for "unknown". The details keys rhr_carried, sleep_in_bed_only and sleep_in_bed_union_min need no Swift fields.
     var heartZoneMinutes: Int? = nil        // wire key heart_zone_minutes; 0-2,880 (3,000 on a 25-hour day); also details.heart_zone_minutes
     var hrMinutesAwake: Int? = nil          // wire key hr_minutes_awake; 0-1,440 (1,500 on a 25-hour day); also details.hr_minutes_awake
+    // D466; not served yet (D468): absent until the scoring change ships, absent = no provider data. Kind (SourceKind's raw values, closed; no underscores, so .convertFromSnakeCase leaves the keys as they are)
+    // → provider ids (open). Omitted when none: nil = [:]. Keyed by String, not SourceKind, so a dictionary decodes as an object.
+    var attribution: [String: [String]]? = nil
     var id: String { day }
 }
 
@@ -9692,6 +9971,7 @@ struct SleepDetail: Codable {
     let hasStages: Bool
     let need: SleepNeed
     let segments: [SleepInterval]
+    var attribution: [String]? = nil   // D466; not served yet (D468): = score.attribution["sleep"]; omitted when none, nil = []
 }
 
 struct DayStrain: Codable {
@@ -9722,6 +10002,7 @@ struct Workout: Codable, Identifiable {
     let duplicateOf: UUID?            // only with GET /v1/workouts?include_hidden=true, on a hidden duplicate
     var sessionRpe: Double? = nil     // D293, served from 2026-11-27: omitted without a rating
     var sessionRpeLoad: Int? = nil    // minutes × sessionRpe (Foster); omitted without a rating
+    var attribution: [String]? = nil  // D466, served: provider ids (open); omitted when none (every workout today)
 }
 
 struct DayDetail: Codable {
@@ -9747,6 +10028,7 @@ struct SleepDay: Codable, Identifiable {
     let hasStages: Bool
     let consistency: Int?
     let napMin: Int?
+    var attribution: [String]? = nil   // D466; not served yet (D468): provider ids (open); omitted when none, nil = []
     var id: String { day }
 }
 
@@ -10368,6 +10650,51 @@ struct ConnectionDeleted: Codable {   // DELETE /v1/me/connections/{provider}
     let dataDeleted: Bool         // always true
 }
 
+// GET /v1/me/connections/{provider}/export?after=&limit= (D466): page until nextAfter == nil.
+// Whatever the flag, outside the beta gate, no consent; 404 unknown_provider: the server does not know the provider.
+enum ExportSleepStage: String, Codable { case inbed, asleep, core, deep, rem, awake }   // the sync vocabulary, closed
+enum ExportRecordState: String, Codable { case provisional, final }                      // closed
+
+struct ConnectionExportSleepSegment: Codable {
+    let start: Date
+    let end: Date
+    let stage: ExportSleepStage   // as stored: core stays core
+    let recordState: ExportRecordState?
+    let recordKind: String?       // open: sleep, hrv, daily, activity
+    let recordId: String?         // the provider's record id; export as is, never log it
+}
+
+struct ConnectionExportSample: Codable {
+    let type: String              // the sync Sample.type vocabulary, open here: export unknown types as they are
+    let start: Date
+    let end: Date
+    let value: Double
+    let unit: String
+    let recordKind: String?
+    let recordId: String?
+}
+
+struct ConnectionExportWorkout: Codable {   // none today; the shape is fixed now
+    let activity: String
+    let start: Date
+    let end: Date
+    let avgHr: Double?
+    let maxHr: Double?
+    let energyKcal: Double?
+    let distanceM: Double?
+    let recordKind: String?
+    let recordId: String?
+}
+
+struct ConnectionExportPage: Codable {
+    let provider: String
+    let connection: Connection?   // nil: no entry (never connected, disconnected, replaced, revoked > 90 days ago)
+    let sleepSegments: [ConnectionExportSleepSegment]
+    let samples: [ConnectionExportSample]
+    let workouts: [ConnectionExportWorkout]
+    let nextAfter: String?        // opaque; send it unchanged as after; nil on the last page
+}
+
 enum ConnectCallbackStatus: String { case ok, denied, expired, error }   // closed
 
 struct ConnectCallback {   // the redirect ryft://connect/{provider}?status=…[&ticket=…] from GET /v1/connect/{provider}/callback
@@ -10907,6 +11234,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-25 | **The connection export and the provider attribution (D466; platform ticket of 2026-12-25 for the privacy text of 2026-12-23, "the data export in the app also contains what Garmin delivered", and Garmin's attribution terms; no `API_REQUESTS.md` entry). Additive: no v1 field renamed, removed or retyped, no new `code`. Served now: the export route, and `Workout.attribution` (absent on every workout, because no direct workout is stored). Announced, not served yet (D468, scoring): `DailyScore.attribution` and the sleep `attribution`, absent until the scoring change ships; the app treats absent as no provider data.** **New route (served):** [`GET /v1/me/connections/{provider}/export`](#get-v1meconnectionsproviderexport--what-the-connection-delivered-d466) → `ConnectionExportPage` `{provider, connection: Connection?, sleep_segments, samples, workouts, next_after?}`: every row the account's connection to the provider delivered (`origin` `direct`, that vendor; not the vendor's Apple Health data), each with `record_kind?` and `record_id?` (the provider's record id); no per-record arrival time in this route (`connection.last_data_at` gives the last one); `stage` in the sync vocabulary (closed, `core` stays `core`), `record_state?` `provisional`/`final` (closed), sample `type` open; `workouts` always `[]` today. Paged as the account exports: `after` (opaque, the previous `next_after`, for the same account and provider) and `limit` (records across the three lists, 1–5000, default 1000), one stream ordered by `start`; each page a consistent read. Account-scoped; after a disconnect, a removal at the provider, a move to another RYFT account, a replacement, an erasure or the account's deletion it returns what remains (`[]`, `connection: null` when there is no entry), never an error and never another account's rows. No consent; whatever the flag and whether the provider is served; outside the beta gate (Errors → `invite_required` lists it); App Attest applies; the common limits. **Answers:** `400` (bad `after` or `limit`), `404 unknown_provider` only for a provider the server does not know at all (the Errors `code` and `404` rows say so), `404` without a `code` on an older server. **New fields:** `DailyScore.attribution` (`{kind: [provider]}`, kinds the closed `User.sources[].kinds` vocabulary; not served yet, D468), `SleepDetail.attribution` and `SleepDay.attribution` (`[provider]`, = the day's `attribution.sleep`; not served yet, D468), `Workout.attribution` (`[provider]`, on all three workout reads; served, absent today): the providers whose directly delivered data the value used; **omitted** when none, never `null`; computed when the day is scored and stored with the row, so a rescore after a connection ends removes it; the 30-day baselines are not followed back. [Attribution](#attribution-values-a-direct-connection-delivered-d466-the-day-and-sleep-fields-not-served-yet-d468) under `GET /v1/days` maps each kind to the fields it marks. **Behaviour:** the export route answers as above; nothing else changes until D468. Garmin opens with privacy 2026-12-23 (D466) before D468 serves the day and sleep attribution. **Old builds:** they ignore the fields and never call the route; they show direct values without the mark, which is why the provider waits for a build that has it. **The app:** export every provider in `GET /v1/me/connections` → `connections` page by page into the file; on a `404` without a `code` while a connection is listed, say the provider's data could not be included; mark every value a kind marks with the provider's display name; an unknown provider id or kind: "a connected service". **Swift:** `ConnectionExportPage`, `ConnectionExportSleepSegment`, `ConnectionExportSample`, `ConnectionExportWorkout`, `ExportSleepStage`, `ExportRecordState`; `DailyScore.attribution: [String: [String]]?`, `SleepDetail.attribution`, `SleepDay.attribution`, `Workout.attribution: [String]?`. The export example is a `json` block tied to `model.ConnectionExportPage`. |
 | 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |
 | 2026-12-25 | **Launch controls, review round 1 (D469). Additive; before any server served them.** The narrow path gains `GET /v1/me` and the reads the data export is built from (`GET /v1/sessions`, `GET /v1/sessions/{id}`, `GET /v1/workouts`, `GET /v1/days`, `GET /v1/days/{day}`, `GET /v1/age`, `GET /v1/me/status`, `GET /v1/recovery/checkins`). A blocked account's sync page of deletions only is applied; any other is `403 account_blocked`, decided from the page after App Attest, the hard minimum and the sync pause. A blocked install without a valid app token gets `403 app_attest_required` on a `granted` AI choice. A repeated completion sends `X-RYFT-Already-Stored` only with the stored `ended_at` and `bodyweight_kg`. The provider callback answers `status=error` for an account blocked after the start. A covered request reads the pauses within its own time limit. No new field, code or route. |
 | 2026-12-25 | **Launch controls: maintenance pauses, the account block, the minimum build (D469; head architect's brief of 2026-12-25, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: Conventions → [Launch controls](#launch-controls-maintenance-account-block-minimum-build-d469). **Fields:** `GET /v1/config` → `invite_required` (bool), `maintenance` (`MaintenanceState`: `state` `known` / `unknown`, closed; `paused` `[MaintenancePause]` with `scope` (open), `retry_after_sec`, `since`) and `app_update` (`AppUpdate`: `state` `none` / `soft` / `hard` / `unknown`, closed; `soft_min_build`, `hard_min_build` string or `null`), each always present from this server on; the error body gains `scope` and `state` with `maintenance`. **Codes:** `account_blocked` (`403`), `update_required` (`403`), `maintenance` (`503`, with `Retry-After`), in both Errors tables. **Header:** `X-RYFT-Already-Stored: true` on a repeat that stored nothing new (`POST /v1/sync`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`). **Routes (operator only):** `POST` / `DELETE /v1/admin/users/{id}/block`, `GET /v1/admin/maintenance`, `POST` / `DELETE /v1/admin/maintenance/{scope}`, all audited with actor and reason. **Behaviour:** nothing changes until the operator acts: no pause, no block and empty `APP_MIN_BUILD_SOFT` / `APP_MIN_BUILD_HARD` refuse nothing. A pause answers `503 maintenance` on its scope's routes before the body is read; a failed read of the pause state answers `503` with `state` `unknown` and `Retry-After: 30` for that scope only; `scoring` and `push` pauses have no answer (scores arrive late; a push due in a push pause is skipped). A block answers `403 account_blocked` on every user route of api and ingest outside the narrow path (every `DELETE` on api, a `declined` AI choice, `POST /v1/me/apple-authorization`, the four exports, the three App Attest routes), from the next request; nothing is deleted. A build below the hard minimum gets `403 update_required` except on `GET /v1/config` and the narrow path; a missing or malformed `X-RYFT-App-Build` is admitted; `app_version` is not compared. The priority is fixed: `401` → `account_blocked` → `app_attest_required` → `update_required` → `maintenance` → `invite_required` → `consent_required` → `connection_limit`. Repeats after a lost answer store one copy: sync `200` with `ignored.*.duplicate`, a session `PUT` `200` (not `201`), a completion `200` with the same body. A full provider cap stays `available[].accepting: false` and `409 connection_limit` (unchanged), now documented as a state, not an error. **Old builds:** they ignore the new fields and header; they retry the `503` after `Retry-After` as before; they read the two `403`s as no `code` (today's app holds a Train write on any `403`; a build that drops the edit on a code-less `403` would lose a queued Train write, so a hard minimum goes only to a build the affected testers can install and at or above the first build that handles `update_required`, and before that build a block may make an old build drop its queued edits). **The app:** keep the outbox in order and all local data on every one of these answers; wait at least `Retry-After` plus jitter; show the quiet paused line, the block screen (export, withdrawal, deletion) and the update screen; after an unblock send `GET /v1/config`, `GET /v1/me`, then the outbox in order; show the invite field only when `invite_required` is `true`; treat "unknown" as never "off". **Swift:** `RemoteConfig.inviteRequired`, `.maintenance`, `.appUpdate`; `MaintenanceState`, `MaintenancePause`, `AppUpdate`; `APIErrorBody.scope`, `.state`; `APIErrorCode` gains `accountBlocked`, `updateRequired`, `maintenance`. Go: `model.MaintenanceState`, `MaintenancePause`, `AppUpdate`, `AdminReason`, `MaintenancePauseInput`, `AdminMaintenance`, `AdminMaintenancePause`, `RemoteConfig`'s three fields, `APIError.Scope` / `.State`, the three `Code*` constants and `HeaderAlreadyStored` (types first; the handlers serve them in the same PR). |

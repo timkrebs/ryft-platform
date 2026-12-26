@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activity": {
+      "type": "string"
+    },
+    "avg_hr": {
+      "nullable": true,
+      "type": "number"
+    },
+    "distance_m": {
+      "nullable": true,
+      "type": "number"
+    },
+    "end": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "energy_kcal": {
+      "nullable": true,
+      "type": "number"
+    },
+    "max_hr": {
+      "nullable": true,
+      "type": "number"
+    },
+    "record_id": {
+      "nullable": true,
+      "type": "string"
+    },
+    "record_kind": {
+      "nullable": true,
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "activity",
+    "avg_hr",
+    "distance_m",
+    "end",
+    "energy_kcal",
+    "max_hr",
+    "record_id",
+    "record_kind",
+    "start"
+  ],
+  "title": "ConnectionExportWorkout",
+  "type": "object"
+}
