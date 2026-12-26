@@ -36,7 +36,8 @@ func newGarminDB(t *testing.T) *garminDB {
 	if _, err := g.st.EnsureUser(ctx, store.Identity{ID: g.user, Email: "u@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.st.GrantConsent(ctx, g.user, "2026-12-08", nil); err != nil {
+	// The grant names Garmin (D455, D466), as applyRig's policy does.
+	if err := g.st.GrantConsent(ctx, g.user, garminConsented().Consent.PolicyVersion, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
