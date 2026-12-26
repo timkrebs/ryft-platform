@@ -159,6 +159,8 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 				path, body = checkins+yesterday, night(yesterday, 4, 4)
 			case "GET /v1/recovery/checkins/{date}", "DELETE /v1/recovery/checkins/{date}":
 				path = checkins + yesterday
+			case "GET /v1/me/connections/{provider}/export":
+				path = "/v1/me/connections/garmin/export" // the caller's own (empty) export, never the owner's (D466)
 			case "POST /v1/exercises":
 				body = trainExercise(id, "Caller")
 			case "PATCH /v1/exercises/{id}":
