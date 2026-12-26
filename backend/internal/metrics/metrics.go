@@ -437,6 +437,10 @@ var (
 		Name: "ryft_connect_starts_total",
 		Help: "POST /v1/me/connections/{provider}/start, by provider and outcome: ok, consent_required, connection_limit, unknown_provider.",
 	}, []string{"provider", "outcome"})
+	ConnectDeliveriesReads = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_connect_deliveries_reads_total",
+		Help: "GET /v1/me/connections' read of the delivery state (D468 step 3b), for an account with a connection, by outcome: known, unknown (the read failed; the list still answered 200).",
+	}, []string{"outcome"})
 	ConnectCallbacks = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_callbacks_total",
 		Help: "GET /v1/connect/{provider}/callback, by provider (a served one, else unknown) and the redirect's status (ok, denied, expired, error).",

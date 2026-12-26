@@ -244,6 +244,9 @@ var contractTypes = map[string]reflect.Type{
 	"ConnectionDeleted":   reflect.TypeOf(ConnectionDeleted{}),
 	"InboxReceivedEvent":  reflect.TypeOf(InboxReceivedEvent{}),
 
+	"ConnectionDeliveries": reflect.TypeOf(ConnectionDeliveries{}), // D468 step 3b
+	"DeliveryKindState":    reflect.TypeOf(DeliveryKindState{}),
+
 	"CoachBrief":       reflect.TypeOf(CoachBrief{}),
 	"CoachSetup":       reflect.TypeOf(CoachSetup{}),
 	"CoachTrain":       reflect.TypeOf(CoachTrain{}),

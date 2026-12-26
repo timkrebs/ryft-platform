@@ -2702,7 +2702,9 @@ values, no counts and no error text.
 | `applied` | Used: stored and scored like a sync (the silent refresh push follows, Push notifications). | 30 days | "Used for your scores", with `at` as a relative time ("received 2 h ago"). |
 
 - **Which delivery is the latest.** Per kind, the most recently received delivery the server still keeps. When it
-  ages out (the "Kept" column), an older kept delivery of that kind may take its place, or the kind's entry goes.
+  ages out (the "Kept" column: `held` from receipt, `applied` and `failed` from when RYFT processed it), an older
+  kept delivery of that kind may take its place, or the kind's entry goes. Only the kinds the connection
+  `provides` are listed.
 - **Dropped deliveries are never shown and never decide a kind's state.** A dropped delivery is one RYFT received
   and deliberately did not store: an older copy of a record the provider sent again (a newer copy of the same
   record wins), or a delivery for data the user did not share or without consent to the policy in force
@@ -2723,12 +2725,11 @@ values, no counts and no error text.
 | `state` `known`, `kinds` `[]` | Explicitly nothing in the window: with `last_data_at` `null` "Nothing received yet."; else no per-kind line. |
 | `state` `known`, entries | One line per known kind with the copy above; under them, with `last_applied_at` set, "Last used for your scores: <relative time>"; with `null` and at least one `held` entry, "Not used for your scores yet." |
 
-A connection whose latest sleep and HRV deliveries were used (the other fields as in the first example above):
+A connection whose latest sleep and HRV deliveries were used (the other fields as in the first example above; the
+`200` body):
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.ConnectionsResponse -->
+```json
 { "connections": [
     { "provider": "garmin", "status": "connected", "connected_at": "2026-12-20T07:10:00Z",
       "last_data_at": "2026-12-26T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
@@ -2742,12 +2743,10 @@ content-type: application/json
 ```
 
 Using the provider's data is switched off on the server: the deliveries are received and kept, none was ever used
-(`last_data_at` still moves):
+(`last_data_at` still moves; the `200` body):
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.ConnectionsResponse -->
+```json
 { "connections": [
     { "provider": "garmin", "status": "connected", "connected_at": "2026-12-20T07:10:00Z",
       "last_data_at": "2026-12-26T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
@@ -2760,12 +2759,10 @@ content-type: application/json
     { "provider": "garmin", "provides": ["hrv", "sleep"], "history": "none", "accepting": true } ] }
 ```
 
-The deliveries could not be read right now (the rest of the connection is as stored):
+The deliveries could not be read right now (the rest of the connection is as stored; still the `200` body):
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.ConnectionsResponse -->
+```json
 { "connections": [
     { "provider": "garmin", "status": "connected", "connected_at": "2026-12-20T07:10:00Z",
       "last_data_at": "2026-12-26T05:02:11Z", "provides": ["hrv", "sleep"], "history": "none",
@@ -10910,7 +10907,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`applied` 30 days, `held` 14, `failed` 7 from receipt; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: none yet (the examples are `http` exchanges, so the doc checker does not tie them to `model.Connection` until the type has the field). |
+| 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |
 | 2026-12-25 | **Launch controls, review round 1 (D469). Additive; before any server served them.** The narrow path gains `GET /v1/me` and the reads the data export is built from (`GET /v1/sessions`, `GET /v1/sessions/{id}`, `GET /v1/workouts`, `GET /v1/days`, `GET /v1/days/{day}`, `GET /v1/age`, `GET /v1/me/status`, `GET /v1/recovery/checkins`). A blocked account's sync page of deletions only is applied; any other is `403 account_blocked`, decided from the page after App Attest, the hard minimum and the sync pause. A blocked install without a valid app token gets `403 app_attest_required` on a `granted` AI choice. A repeated completion sends `X-RYFT-Already-Stored` only with the stored `ended_at` and `bodyweight_kg`. The provider callback answers `status=error` for an account blocked after the start. A covered request reads the pauses within its own time limit. No new field, code or route. |
 | 2026-12-25 | **Launch controls: maintenance pauses, the account block, the minimum build (D469; head architect's brief of 2026-12-25, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: Conventions → [Launch controls](#launch-controls-maintenance-account-block-minimum-build-d469). **Fields:** `GET /v1/config` → `invite_required` (bool), `maintenance` (`MaintenanceState`: `state` `known` / `unknown`, closed; `paused` `[MaintenancePause]` with `scope` (open), `retry_after_sec`, `since`) and `app_update` (`AppUpdate`: `state` `none` / `soft` / `hard` / `unknown`, closed; `soft_min_build`, `hard_min_build` string or `null`), each always present from this server on; the error body gains `scope` and `state` with `maintenance`. **Codes:** `account_blocked` (`403`), `update_required` (`403`), `maintenance` (`503`, with `Retry-After`), in both Errors tables. **Header:** `X-RYFT-Already-Stored: true` on a repeat that stored nothing new (`POST /v1/sync`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`). **Routes (operator only):** `POST` / `DELETE /v1/admin/users/{id}/block`, `GET /v1/admin/maintenance`, `POST` / `DELETE /v1/admin/maintenance/{scope}`, all audited with actor and reason. **Behaviour:** nothing changes until the operator acts: no pause, no block and empty `APP_MIN_BUILD_SOFT` / `APP_MIN_BUILD_HARD` refuse nothing. A pause answers `503 maintenance` on its scope's routes before the body is read; a failed read of the pause state answers `503` with `state` `unknown` and `Retry-After: 30` for that scope only; `scoring` and `push` pauses have no answer (scores arrive late; a push due in a push pause is skipped). A block answers `403 account_blocked` on every user route of api and ingest outside the narrow path (every `DELETE` on api, a `declined` AI choice, `POST /v1/me/apple-authorization`, the four exports, the three App Attest routes), from the next request; nothing is deleted. A build below the hard minimum gets `403 update_required` except on `GET /v1/config` and the narrow path; a missing or malformed `X-RYFT-App-Build` is admitted; `app_version` is not compared. The priority is fixed: `401` → `account_blocked` → `app_attest_required` → `update_required` → `maintenance` → `invite_required` → `consent_required` → `connection_limit`. Repeats after a lost answer store one copy: sync `200` with `ignored.*.duplicate`, a session `PUT` `200` (not `201`), a completion `200` with the same body. A full provider cap stays `available[].accepting: false` and `409 connection_limit` (unchanged), now documented as a state, not an error. **Old builds:** they ignore the new fields and header; they retry the `503` after `Retry-After` as before; they read the two `403`s as no `code` (today's app holds a Train write on any `403`; a build that drops the edit on a code-less `403` would lose a queued Train write, so a hard minimum goes only to a build the affected testers can install and at or above the first build that handles `update_required`, and before that build a block may make an old build drop its queued edits). **The app:** keep the outbox in order and all local data on every one of these answers; wait at least `Retry-After` plus jitter; show the quiet paused line, the block screen (export, withdrawal, deletion) and the update screen; after an unblock send `GET /v1/config`, `GET /v1/me`, then the outbox in order; show the invite field only when `invite_required` is `true`; treat "unknown" as never "off". **Swift:** `RemoteConfig.inviteRequired`, `.maintenance`, `.appUpdate`; `MaintenanceState`, `MaintenancePause`, `AppUpdate`; `APIErrorBody.scope`, `.state`; `APIErrorCode` gains `accountBlocked`, `updateRequired`, `maintenance`. Go: `model.MaintenanceState`, `MaintenancePause`, `AppUpdate`, `AdminReason`, `MaintenancePauseInput`, `AdminMaintenance`, `AdminMaintenancePause`, `RemoteConfig`'s three fields, `APIError.Scope` / `.State`, the three `Code*` constants and `HeaderAlreadyStored` (types first; the handlers serve them in the same PR). |
 | 2026-12-23 | **The journal and behavior writes need a consent; both sync paths share one rate limit (D464). Additive: no field, route or `code` is new, renamed or removed.** `PUT /v1/journal/{day}`, `PATCH /v1/behaviors` and `POST /v1/behaviors` now answer `403` with the existing `code` `consent_required` when the account has no current consent to the privacy policy in force (never given, withdrawn, or to an older version), like the six Train writes and the check-in: the check comes before the body is read (so before any `400`, `409` or `422` of the routes) and nothing is stored. `CONSENT_ENFORCE=warn` acts as `on`; `off` serves. The store rechecks the admitting grant under the account's lock: a write admitted before a withdrawal that commits after it answers the same `403` and stores nothing; a write after a new grant works. `GET /v1/journal/{day}`, `GET /v1/behaviors`, `GET /v1/behaviors/impact` and `DELETE /v1/behaviors/{id}` stay open. Before this entry such a write without a consent was stored; stored entries are untouched. `POST /v1/wearables/healthkit/sync` now draws from the per-user budget of `POST /v1/sync` (bursts of 60, then 2 per second, one bucket for both paths) instead of the default 10 per second. **The app:** none needed: these writes go once, online only, and already treat a `403` as refused; `consent_required` shows the consent step, and the user saves or changes again after it. **Swift:** none (`APIErrorCode.consentRequired` exists; `JournalPut`, `BehaviorsPatch` and `BehaviorInput` are unchanged). |

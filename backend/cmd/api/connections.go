@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
@@ -41,6 +42,7 @@ type connectStore interface {
 	ConnectPreviewAccount(context.Context, uuid.UUID) (bool, error)
 	Flags(ctx context.Context) ([]model.FeatureFlag, error)
 	Connections(ctx context.Context, user uuid.UUID) ([]store.ConnectionRow, error)
+	Deliveries(ctx context.Context, user uuid.UUID) (map[string]*model.ConnectionDeliveries, error)
 	Accepting(ctx context.Context, user uuid.UUID, provider string, cap int) (bool, error)
 	StartConnect(ctx context.Context, user uuid.UUID, provider string, cap int, st store.NewState) error
 	ConsumeState(ctx context.Context, hash [32]byte, provider string) (store.FlowState, error)
@@ -301,8 +303,17 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := model.ConnectionsResponse{Connections: []model.Connection{}, Available: []model.AvailableConnection{}}
+	live := 0
 	for _, row := range rows {
-		out.Connections = append(out.Connections, c.toModel(row))
+		if row.Status != model.ConnectionRevoked {
+			live++
+		}
+	}
+	deliveries := c.deliveries(ctx, u.ID, live)
+	for _, row := range rows {
+		m := c.toModel(row)
+		m.Deliveries = deliveriesOf(deliveries, row)
+		out.Connections = append(out.Connections, m)
 	}
 	for _, name := range c.reg.Names() {
 		p, ok, err := c.served(ctx, name, u.ID)
@@ -323,6 +334,39 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Providers = providerCatalog(c.reg.Names(), out.Available)
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// deliveries reads the delivery state of the account's connections in one query (D468 step 3b); nil when the read
+// failed, which makes every entry unknown and never fails the list. The line adds the failure's class only (no error
+// text, no account id beyond logx's request fields). An account without a connection that is not revoked reads nothing.
+func (c *connectAPI) deliveries(ctx context.Context, user uuid.UUID, live int) map[string]*model.ConnectionDeliveries {
+	if live == 0 {
+		return map[string]*model.ConnectionDeliveries{}
+	}
+	d, err := c.st.Deliveries(ctx, user)
+	if err != nil {
+		metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesUnknown).Inc()
+		c.log.WarnContext(ctx, "connect deliveries read failed", "op", "connect_deliveries_read", coach.ErrorAttribute(err))
+		return nil
+	}
+	metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesKnown).Inc()
+	return d
+}
+
+// deliveriesOf is one connection's deliveries: known and empty for a revoked connection (what it delivered is
+// deleted, whatever rows remain; it needs no read), unknown after a failed read (all nil), known and empty for one
+// without a kept delivery.
+func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.ConnectionRow) *model.ConnectionDeliveries {
+	d := all[row.Provider]
+	switch {
+	case row.Status == model.ConnectionRevoked:
+		return model.NoDeliveries()
+	case all == nil:
+		return model.UnknownDeliveries()
+	case d == nil:
+		return model.NoDeliveries()
+	}
+	return d
 }
 
 func providerCatalog(configured []string, offered []model.AvailableConnection) []model.ConnectionProvider {
