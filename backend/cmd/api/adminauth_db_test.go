@@ -237,11 +237,17 @@ func TestAdminRouteMatrix(t *testing.T) {
 	if len(calls) != len((admin{}).routes()) {
 		t.Fatalf("the matrix has %d calls for %d routes", len(calls), len((admin{}).routes()))
 	}
+	covered := make(map[string]bool)
 	for _, c := range calls { // every route of the table is called
 		found := false
 		for _, r := range (admin{}).routes() {
 			p := r.pattern
-			found = found || (strings.HasPrefix(p, c.method+" ") && sameShape(strings.TrimPrefix(p, c.method+" "), c.path) && !r.tokenOK == c.keyOnly)
+			if strings.HasPrefix(p, c.method+" ") && sameShape(strings.TrimPrefix(p, c.method+" "), c.path) && !r.tokenOK == c.keyOnly {
+				if covered[p] {
+					t.Fatalf("duplicate admin matrix case: %s", p)
+				}
+				covered[p], found = true, true
+			}
 		}
 		if !found {
 			t.Errorf("%s %s does not match a route of the table with its class", c.method, c.path)

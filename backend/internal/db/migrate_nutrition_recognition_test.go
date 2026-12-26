@@ -67,7 +67,7 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 		health, revision bool
 	}{
 		{"ryft_api", true, true},
-		{"ryft_ingest", false, true},
+		{"ryft_ingest", false, false},
 		{"ryft_scoring", false, false},
 		{"ryft_notify", false, false},
 		{"ryft_nutrition_etl", false, false},
