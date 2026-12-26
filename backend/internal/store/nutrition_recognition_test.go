@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/flags"
@@ -1148,16 +1149,22 @@ func TestRecognitionLegacyHealthConsentTransactions(t *testing.T) {
 	granted := r.state(t, r.user)
 	assertRotated(withdrawn, granted)
 
-	// Ingest can update every users column but cannot write ai_consents.
-	recognitionOK(t, pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
+	// 0125: ingest cannot advance the health revision or rotate the AI grant.
+	err = pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "SET LOCAL ROLE ryft_ingest"); err != nil {
 			return err
 		}
 		_, err := tx.Exec(t.Context(), legacyBump, r.user)
 		return err
-	}))
+	})
+	var denied *pgconn.PgError
+	if !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatalf("ingest health revision: expected insufficient privilege, got %v", err)
+	}
 	ingest := r.state(t, r.user)
-	assertRotated(granted, ingest)
+	if !reflect.DeepEqual(granted, ingest) {
+		t.Fatal("refused ingest write changed the AI grant")
+	}
 	// The schema owner's consent smoke script uses the same revision bump.
 	r.exec(t, legacyBump, r.user)
 	assertRotated(ingest, r.state(t, r.user))
