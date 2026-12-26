@@ -6238,6 +6238,59 @@ WHERE provider = 'garmin' AND state = 'held'
 Verify readiness and the delivery checks above, then release the hold. If the previous image
 lacks the receiver, keep delivery types disabled until a compatible image passes the checks.
 
+#### Garmin: replay the two failed rows (D468 step 3)
+
+The owner's account has one sleep and one HRV row that the older adapter failed with `parse`. The
+replay moves exactly those two rows back to pending. It never touches held rows, other errors,
+other accounts or other providers.
+
+Preconditions:
+
+- PR A (step 3) is merged and `deploy.yml` has rolled out ingest.
+- `CONNECT_GARMIN_APPLY` may be on or off. Off holds the replayed rows, on applies them.
+- Run before **31 Dec 06:29 UTC**. The replay keeps `received_at`, so the tick's expiry still
+  fails a pending row 7 days after its receipt.
+
+Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pooler,
+`docs/work/garmin-shapes/OWNER-COMMAND.md`). From the repo root:
+
+```bash
+./scripts/garmin_replay.sh -user <uuid> -check    # read only
+./scripts/garmin_replay.sh -user <uuid> -effect   # read only
+./scripts/garmin_replay.sh -user <uuid> -apply    # one transaction
+```
+
+The tool prints counts and kinds only: no account, record id, payload, value, date or database error.
+
+- `-check` prints `2 rows: hrv 1, sleep 1` and exits 0. Any other count is printed (for example
+  `0 rows` or `1 row: sleep 1`) and exits 1.
+- `-effect` counts what the held and failed rows would change. It parses the payloads in memory, and
+  takes the days in the account's zone:
+  `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days that would change: 2; with a HealthKit night: 1;
+  with a HealthKit HRV: 2; nights final 1, provisional 0` (`; not parsed n` if the adapter still refuses a row).
+- `-apply` locks the rows. If they are exactly one hrv and one sleep row, it sets them pending with a
+  new revision, attempts 0, and no error or `processed_at`. Payload, `received_at` and `hold_released_at` stay.
+  It prints `2 rows pending again: hrv 1, sleep 1; the next tick republishes them`.
+  Otherwise it rolls back and prints the counts with `; nothing changed`, exit 1.
+- Exit 1 always means nothing changed (or, after `garmin-replay:`, that the database step failed).
+- A second `-apply` is a no-op: `0 rows; nothing changed`, exit 1.
+- The replay writes no event. Within 15 minutes the next ingest tick's republish sends
+  `inbox.received` for pending rows received over an hour ago. It skips a blocked account and a
+  paused `connections` scope. The consumer then holds the rows (switch off) or applies them once
+  (switch on): one night, one HRV record, one ingested event.
+- Check afterwards with `-check` (`0 rows`, exit 1) and the `connect inbox` log lines above.
+
+#### The apply switch (`CONNECT_GARMIN_APPLY`)
+
+`CONNECT_GARMIN_APPLY` in `deploy/run/config.env` is `off` (D468):
+
+- Off: ingest holds Garmin sleep and HRV.
+- On: ingest applies them, ranked, and each tick drains the held rows into the data.
+- A value other than `on`/`off` reads as off with one warning.
+
+Turning it on is a one-line `config.env` PR that `deploy.yml` rolls out. Setting it back to off holds
+new deliveries again and stops the drain. Data that was already applied stays.
+
 ### First connection (the owner's account)
 
 D457: Garmin is served for one account, the owner's, with a cap of 1. D459: until privacy 2026-12-23 is

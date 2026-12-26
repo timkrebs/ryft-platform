@@ -1,0 +1,166 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+// The owner runs it once against production with DATABASE_URL for ryft_ingest (docs/OPERATIONS.md → Garmin: replay
+// the two failed rows). It prints counts and kinds only: never the account, a record id, a payload, a value, a date,
+// a flag or a database error.
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+}
+
+const usage = "garmin-replay: -user <uuid> and exactly one of -check, -apply, -effect; DATABASE_URL set"
+
+func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	flags := flag.NewFlagSet("garmin-replay", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	account := flags.String("user", "", "one account UUID")
+	check := flags.Bool("check", false, "count the failed/parse rows, read only")
+	apply := flags.Bool("apply", false, "move exactly those two rows back to pending")
+	effect := flags.Bool("effect", false, "count what the rows would change, read only")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	modes := 0
+	for _, on := range []bool{*check, *apply, *effect} {
+		if on {
+			modes++
+		}
+	}
+	user, err := uuid.Parse(*account)
+	url := getenv("DATABASE_URL")
+	if err != nil || user == uuid.Nil || url == "" || modes != 1 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pool, err := db.Connect(ctx, url, 1)
+	if err != nil {
+		fmt.Fprintln(stderr, "garmin-replay: no connection")
+		return 1
+	}
+	defer pool.Close()
+	st := store.New(pool)
+	switch {
+	case *check:
+		return doCheck(ctx, st, user, stdout, stderr)
+	case *apply:
+		return doApply(ctx, st, user, stdout, stderr)
+	}
+	return doEffect(ctx, st, user, stdout, stderr)
+}
+
+func failed(stderr io.Writer, err error) int {
+	if errors.Is(err, store.ErrNotReadOnly) {
+		fmt.Fprintln(stderr, "garmin-replay: needs a read-only transaction")
+	} else {
+		fmt.Fprintln(stderr, "garmin-replay: the database step failed, nothing changed")
+	}
+	return 1
+}
+
+func doCheck(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
+	counts, err := st.GarminReplayCheck(ctx, user)
+	if err != nil {
+		return failed(stderr, err)
+	}
+	fmt.Fprintln(stdout, rows(counts))
+	if !store.ReplayReady(counts) {
+		return 1
+	}
+	return 0
+}
+
+func doApply(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
+	counts, moved, err := st.GarminReplayApply(ctx, user)
+	if err != nil {
+		return failed(stderr, err)
+	}
+	if !moved {
+		fmt.Fprintln(stdout, rows(counts)+"; nothing changed")
+		return 1
+	}
+	fmt.Fprintf(stdout, "%d rows pending again: %s; the next tick republishes them\n", total(counts), kinds(counts))
+	return 0
+}
+
+func doEffect(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
+	p := garmin.New(garmin.Config{})
+	e, err := st.GarminReplayEffect(ctx, user, func(kind string, raw []byte) (connect.Records, error) {
+		return p.ParseRecord(kind, raw)
+	})
+	if err != nil {
+		return failed(stderr, err)
+	}
+	fmt.Fprintln(stdout, effectLine(e))
+	return 0
+}
+
+func total(counts map[string]int) int {
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	return n
+}
+
+// kinds is "hrv 1, sleep 1": the kinds sorted, each with its count.
+func kinds(counts map[string]int) string {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		parts = append(parts, fmt.Sprintf("%s %d", label(k), counts[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// label keeps the output to known kinds: anything else prints as "other".
+func label(kind string) string {
+	if connect.KnownKind(kind) {
+		return kind
+	}
+	return "other"
+}
+
+// rows is "2 rows: hrv 1, sleep 1", or "0 rows".
+func rows(counts map[string]int) string {
+	n := total(counts)
+	unit := "rows"
+	if n == 1 {
+		unit = "row"
+	}
+	if n == 0 {
+		return "0 rows"
+	}
+	return fmt.Sprintf("%d %s: %s", n, unit, kinds(counts))
+}
+
+func effectLine(e store.GarminEffect) string {
+	s := fmt.Sprintf("rows: held %d (sleep %d, hrv %d), failed-parse %d; days that would change: %d; with a HealthKit night: %d; "+
+		"with a HealthKit HRV: %d; nights final %d, provisional %d", e.HeldSleep+e.HeldHRV, e.HeldSleep, e.HeldHRV, e.FailedParse,
+		e.Days, e.WithNight, e.WithHRV, e.Final, e.Provisional)
+	if e.Unparsed > 0 {
+		s += fmt.Sprintf("; not parsed %d", e.Unparsed)
+	}
+	return s
+}

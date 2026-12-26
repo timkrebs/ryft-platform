@@ -1,0 +1,315 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
+)
+
+func TestFlagsRefusedBeforeAnyConnection(t *testing.T) {
+	id := uuid.New().String()
+	env := func(v string) func(string) string { return func(string) string { return v } }
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"no mode", []string{"-user", id}, "postgres://x"},
+		{"two modes", []string{"-user", id, "-check", "-apply"}, "postgres://x"},
+		{"three modes", []string{"-user", id, "-check", "-apply", "-effect"}, "postgres://x"},
+		{"no user", []string{"-check"}, "postgres://x"},
+		{"bad user", []string{"-user", "not-a-uuid", "-check"}, "postgres://x"},
+		{"nil user", []string{"-user", uuid.Nil.String(), "-check"}, "postgres://x"},
+		{"extra arg", []string{"-user", id, "-check", "more"}, "postgres://x"},
+		{"unknown flag", []string{"-user", id, "-check", "-all"}, "postgres://x"},
+		{"no database", []string{"-user", id, "-check"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if code := run(tc.args, &out, &errOut, env(tc.env)); code != 2 {
+				t.Fatalf("exit %d, want 2", code)
+			}
+			if out.Len() != 0 || strings.TrimSpace(errOut.String()) != usage {
+				t.Fatalf("printed %q / %q", out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+func TestFormats(t *testing.T) {
+	for _, tc := range []struct {
+		counts map[string]int
+		want   string
+	}{
+		{map[string]int{}, "0 rows"},
+		{nil, "0 rows"},
+		{map[string]int{"sleep": 1}, "1 row: sleep 1"},
+		{map[string]int{"sleep": 1, "hrv": 1}, "2 rows: hrv 1, sleep 1"},
+		{map[string]int{"sleep": 2, "hrv": 1}, "3 rows: hrv 1, sleep 2"},
+		{map[string]int{"hrv": 1, "x-unknown": 1}, "2 rows: hrv 1, other 1"},
+	} {
+		if got := rows(tc.counts); got != tc.want {
+			t.Errorf("rows(%v) = %q, want %q", tc.counts, got, tc.want)
+		}
+	}
+	got := effectLine(store.GarminEffect{HeldSleep: 2, HeldHRV: 1, FailedParse: 2, Days: 4, WithNight: 3, WithHRV: 4, Final: 2, Provisional: 1})
+	want := "rows: held 3 (sleep 2, hrv 1), failed-parse 2; days that would change: 4; with a HealthKit night: 3; with a HealthKit HRV: 4; nights final 2, provisional 1"
+	if got != want {
+		t.Fatalf("effect %q", got)
+	}
+	if got := effectLine(store.GarminEffect{Unparsed: 1}); !strings.HasSuffix(got, "; not parsed 1") {
+		t.Fatalf("effect %q", got)
+	}
+}
+
+// --- On Postgres (skips without RYFT_TEST_POSTGRES_URL), synthetic rows only. ---
+
+type rig struct {
+	pool        *pgxpool.Pool
+	dsn         string
+	user, other uuid.UUID
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	admin := os.Getenv("RYFT_TEST_POSTGRES_URL")
+	if admin == "" {
+		t.Skip("set RYFT_TEST_POSTGRES_URL to a throwaway Postgres server")
+	}
+	ctx := context.Background()
+	root, err := pgxpool.New(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(root.Close)
+	if err := db.EnsureServiceRoles(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	_, dsn := testdb.Fresh(t, admin, "ryft_replaytest")
+	pool, err := db.Connect(ctx, dsn, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	r := &rig{pool: pool, dsn: dsn, user: uuid.New(), other: uuid.New()}
+	st := store.New(pool)
+	for _, u := range []uuid.UUID{r.user, r.other} {
+		if _, err := st.EnsureUser(ctx, store.Identity{ID: u, Email: "u@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+func fixture(t *testing.T, kind string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/failed-" + kind + "-1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// row inserts one synthetic Garmin inbox row received two days ago.
+func (r *rig) row(t *testing.T, user uuid.UUID, provider, kind, record, state, code string) {
+	t.Helper()
+	var errCode *string
+	if code != "" {
+		errCode = &code
+	}
+	payload := fixture(t, kind)
+	sum := sha256.Sum256([]byte(payload))
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO provider_inbox
+		(provider,kind,record_id,user_id,payload,payload_sha256,state,error,processed_at,received_at,attempts)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7::text,$8::text,
+		        CASE WHEN $7::text='failed' THEN now()-interval '2 days' END, now()-interval '2 days', 1)`,
+		provider, kind, record, user, payload, sum[:], state, errCode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// twoFailed is production's case: the account's one sleep and one hrv row failed with parse.
+func (r *rig) twoFailed(t *testing.T) {
+	r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-a", "failed", "parse")
+	r.row(t, r.user, "garmin", connect.KindHRV, "rec-hrv-a", "failed", "parse")
+}
+
+// bystanders are rows the replay must never touch.
+func (r *rig) bystanders(t *testing.T) {
+	r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-expired", "failed", "expired")
+	r.row(t, r.user, "garmin", connect.KindHRV, "rec-hrv-held", "held", "")
+	r.row(t, r.other, "garmin", connect.KindSleep, "rec-sleep-other", "failed", "parse")
+	r.row(t, r.user, "fake", connect.KindSleep, "rec-sleep-fake", "failed", "parse")
+}
+
+// snapshot is every inbox row's state, error, revision, attempts and xmin: a write of any row changes it.
+func (r *rig) snapshot(t *testing.T) string {
+	t.Helper()
+	var s string
+	if err := r.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(concat_ws(':', record_id, state, error, revision, attempts,
+		processed_at IS NULL, received_at, hold_released_at, md5(payload::text), xmin::text), ',' ORDER BY id), '') FROM provider_inbox`).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) state(t *testing.T, record string) string {
+	t.Helper()
+	var s string
+	if err := r.pool.QueryRow(context.Background(), `SELECT concat_ws(':', state, error, revision, attempts, processed_at IS NULL,
+		received_at < now()-interval '1 day', payload IS NOT NULL) FROM provider_inbox WHERE record_id=$1`, record).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) run(t *testing.T, mode string) (int, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := run([]string{"-user", r.user.String(), mode}, &out, &errOut, func(k string) string {
+		if k == "DATABASE_URL" {
+			return r.dsn
+		}
+		return ""
+	})
+	all := out.String() + errOut.String()
+	r.private(t, all)
+	return code, strings.TrimSpace(out.String())
+}
+
+// private fails when the output names an account, a record id or any fragment of a payload.
+func (r *rig) private(t *testing.T, s string) {
+	t.Helper()
+	for _, bad := range []string{r.user.String(), r.other.String(), "rec-", "summary", "calendarDate", "2020-", "1600000", "qualifierKey", "{", "\""} {
+		if strings.Contains(s, bad) {
+			t.Fatalf("output %q contains %q", s, bad)
+		}
+	}
+}
+
+func TestReplayMovesExactlyTheTwoRowsOnPostgres(t *testing.T) {
+	r := newRig(t)
+	r.twoFailed(t)
+	r.bystanders(t)
+	before := map[string]string{}
+	for _, rec := range []string{"rec-sleep-expired", "rec-hrv-held", "rec-sleep-other", "rec-sleep-fake"} {
+		before[rec] = r.state(t, rec)
+	}
+	snap := r.snapshot(t)
+	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1" {
+		t.Fatalf("check: %d %q", code, out)
+	}
+	if r.snapshot(t) != snap {
+		t.Fatal("-check changed a row")
+	}
+	if code, out := r.run(t, "-apply"); code != 0 || out != "2 rows pending again: hrv 1, sleep 1; the next tick republishes them" {
+		t.Fatalf("apply: %d %q", code, out)
+	}
+	// pending, error cleared, revision 2, attempts 0, processed_at cleared, received_at and payload kept.
+	for _, rec := range []string{"rec-sleep-a", "rec-hrv-a"} {
+		if got := r.state(t, rec); got != "pending:2:0:true:true:true" {
+			t.Fatalf("%s: %s", rec, got)
+		}
+	}
+	for rec, s := range before {
+		if r.state(t, rec) != s {
+			t.Fatalf("%s changed", rec)
+		}
+	}
+	if n := r.count(t, `SELECT count(*) FROM outbox`); n != 0 {
+		t.Fatalf("%d outbox rows: the replay writes no event", n)
+	}
+	// Once only: a second run finds nothing, changes nothing.
+	snap = r.snapshot(t)
+	if code, out := r.run(t, "-apply"); code != 1 || out != "0 rows; nothing changed" {
+		t.Fatalf("second apply: %d %q", code, out)
+	}
+	if code, out := r.run(t, "-check"); code != 1 || out != "0 rows" {
+		t.Fatalf("check after: %d %q", code, out)
+	}
+	if r.snapshot(t) != snap {
+		t.Fatal("a second run changed a row")
+	}
+}
+
+func TestReplayRefusesAnyOtherCountOnPostgres(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rows func(*rig, *testing.T)
+		want string
+	}{
+		{"none", func(*rig, *testing.T) {}, "0 rows"},
+		{"one", func(r *rig, t *testing.T) {
+			r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-a", "failed", "parse")
+		}, "1 row: sleep 1"},
+		{"two sleep", func(r *rig, t *testing.T) {
+			r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-a", "failed", "parse")
+			r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-b", "failed", "parse")
+		}, "2 rows: sleep 2"},
+		{"three", func(r *rig, t *testing.T) {
+			r.twoFailed(t)
+			r.row(t, r.user, "garmin", connect.KindSleep, "rec-sleep-b", "failed", "parse")
+		}, "3 rows: hrv 1, sleep 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			tc.rows(r, t)
+			r.bystanders(t)
+			snap := r.snapshot(t)
+			if code, out := r.run(t, "-check"); code != 1 || out != tc.want {
+				t.Fatalf("check: %d %q", code, out)
+			}
+			if code, out := r.run(t, "-apply"); code != 1 || out != tc.want+"; nothing changed" {
+				t.Fatalf("apply: %d %q", code, out)
+			}
+			if r.snapshot(t) != snap {
+				t.Fatal("a refused replay changed a row")
+			}
+		})
+	}
+}
+
+func TestEffectCountsAndChangesNothingOnPostgres(t *testing.T) {
+	r := newRig(t)
+	r.twoFailed(t)
+	r.bystanders(t)
+	// A HealthKit HRV sample at the start of the failed HRV record's night.
+	rec, err := garmin.New(garmin.Config{}).ParseRecord(connect.KindHRV, []byte(fixture(t, connect.KindHRV)))
+	if err != nil || len(rec.Samples) == 0 {
+		t.Fatal("hrv fixture")
+	}
+	if _, err := r.pool.Exec(context.Background(), `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source)
+		VALUES ($1,'hrv_sdnn',$2,$2,40,'ms','Apple Watch')`, r.user, rec.Samples[0].Start); err != nil {
+		t.Fatal(err)
+	}
+	snap := r.snapshot(t)
+	code, out := r.run(t, "-effect")
+	if code != 0 || !strings.HasPrefix(out, "rows: held 1 (sleep 0, hrv 1), failed-parse 2; days that would change: ") ||
+		!strings.Contains(out, "with a HealthKit night: 0; with a HealthKit HRV: 1;") || !strings.HasSuffix(out, "nights final 1, provisional 0") {
+		t.Fatalf("effect: %d %q", code, out)
+	}
+	if r.snapshot(t) != snap {
+		t.Fatal("-effect changed a row")
+	}
+}
+
+func (r *rig) count(t *testing.T, q string) int {
+	t.Helper()
+	var n int
+	if err := r.pool.QueryRow(context.Background(), q).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
