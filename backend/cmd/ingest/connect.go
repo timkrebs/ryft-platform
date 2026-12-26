@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
@@ -45,6 +46,9 @@ type connectStore interface {
 	GetUser(ctx context.Context, id uuid.UUID) (model.User, *time.Location, error)
 	HoldDirect(ctx context.Context, r store.DirectRecord) (store.DirectOutcome, error)
 	ApplyDirect(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
+	HeldDirect(ctx context.Context, provider string, kinds []string, after store.InboxItem, limit int) ([]store.InboxItem, error)
+	ApplyHeld(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
+	DropHeldStale(ctx context.Context, id int64, revision int) (bool, error)
 	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
 	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, permissions []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error)
 	RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error)
@@ -80,6 +84,8 @@ type connectHook struct {
 	// pauses reads the maintenance pauses (D469): while connections or all is paused the hook still stores every
 	// push, but the consumer and the tick's republish leave the rows pending. nil pauses nothing (tests).
 	pauses controls.Pauses
+	// apply is CONNECT_GARMIN_APPLY=on (D468 step 3): Garmin sleep and hrv are applied, not held (garminApplies).
+	apply bool
 }
 
 // minPolicy is CONNECT_MIN_POLICY_VERSION (config.Connect.MinPolicyVersion); empty is the policy in force.
@@ -88,7 +94,7 @@ func newConnectHook(st connectStore, reg *connect.PushRegistry, beta config.Beta
 	if minPolicy == "" {
 		minPolicy = beta.PrivacyPolicyVersion
 	}
-	return &connectHook{st: st, reg: reg, log: log, now: time.Now, minPolicy: minPolicy,
+	return &connectHook{st: st, reg: reg, log: log, now: time.Now, minPolicy: minPolicy, apply: cfg.GarminApply,
 		gate: model.ConnectGate{Policy: beta.PrivacyPolicyVersion, Preview: cfg.GarminPreview}, garmin: cfg.GarminPush, routes: garminRoutes,
 		slots: make(chan struct{}, maxHookInflight), readTimeout: hookReadTimeout,
 		insert: func(ctx context.Context, tx pgx.Tx, m events.Message) error {
@@ -412,15 +418,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		c.log.InfoContext(ctx, "connect parse failed", "provider", row.Provider, "kind", labelKind(row.Kind), "reason", connect.ParseReason(err))
 		return c.finish(ctx, row, "failed", "parse")
 	}
-	emit := func(reason string) func(tx pgx.Tx, days []string) error {
-		return func(tx pgx.Tx, days []string) error {
-			m, err := events.Ingested(model.IngestedEvent{UserID: row.UserID, Days: days, Reason: reason}, fmt.Sprintf("inbox:%d:%d", row.ID, row.Revision))
-			if err != nil {
-				return err
-			}
-			return c.insert(ctx, tx, m)
-		}
-	}
+	emit := func(reason string) func(tx pgx.Tx, days []string) error { return c.ingested(ctx, row, reason) }
 	switch row.Kind {
 	case connect.KindSleep, connect.KindHRV, connect.KindDaily, connect.KindActivity:
 		r, code := c.screenRecord(row, rec, loc)
@@ -434,14 +432,18 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		r.Covers = ps.Covers
 		if row.Provider == heldProvider {
 			r.MinPolicy = minPolicy
-			o, err := c.st.HoldDirect(ctx, r)
-			if err != nil {
-				return c.retry(ctx, row.Provider, row.Kind, err)
+			if !c.garminApplies(row.Kind) {
+				o, err := c.st.HoldDirect(ctx, r)
+				if err != nil {
+					return c.retry(ctx, row.Provider, row.Kind, err)
+				}
+				return c.done(ctx, row, o, nil)
 			}
-			return c.done(ctx, row, o, nil)
+			// D468 step 3: one night per real night, whatever the summary id (store.DirectRecord.ReplaceOverlap).
+			r.ReplaceOverlap = true
 		}
 		r.Emit = emit(model.ReasonConnect)
-		r.Also = c.alsoPending(ctx, row, ps, loc)
+		r.Also = c.alsoPending(ctx, row, ps, loc, r)
 		if afterDirectParse != nil {
 			afterDirectParse()
 		}
@@ -455,6 +457,11 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}
+		if res.Outcome == store.DirectBlocked {
+			// Blocked between the read and the write (D469): the row stays pending, untouched, as above.
+			controls.Skipped("ingest", "connect_inbox", controls.CauseBlocked)
+			return nil
+		}
 		kinds := map[int64]string{}
 		for _, x := range r.Also {
 			kinds[x.InboxID] = x.Kind
@@ -464,6 +471,9 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		}
 		for _, id := range res.NotShared {
 			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), string(store.DirectNotShared)).Inc()
+		}
+		for _, id := range res.Stale {
+			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), string(store.DirectStale)).Inc()
 		}
 		if len(res.Also) > 0 {
 			c.log.InfoContext(ctx, "connect inbox batch", "provider", row.Provider, "records", 1+len(res.Also))
@@ -489,8 +499,11 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 // alsoPending are the account's other pending sleep and hrv rows, parsed and screened, to store in the same
 // transaction as row's (P2-3): one ingested event for the lot, not one per row in front of the account's next
 // sync in scoring's per-user order. A row that does not parse or screen is left to its own delivery (it fails or
-// drops there); a failed read of the list is no batch.
-func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps connect.PushSide, loc *time.Location) []store.DirectRecord {
+// drops there); a failed read of the list is no batch. A Garmin row joins only when it would be applied on its own
+// (garminApplies, its route enabled, main's consent cutoff) and is ranked like main (ReplaceOverlap); a Garmin row
+// of a kind already in the batch whose span overlaps it is left to its own delivery, so the batch's order never
+// decides which copy of a night stays (the copies are ranked one delivery after the other).
+func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps connect.PushSide, loc *time.Location, main store.DirectRecord) []store.DirectRecord {
 	others, err := c.st.PendingDirect(ctx, row.UserID, row.Provider, row.ID, store.MaxBatchRecords-1)
 	if err != nil {
 		return nil
@@ -498,6 +511,10 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 	var out []store.DirectRecord
 	rows := 0
 	for _, o := range others {
+		held := o.Provider == heldProvider
+		if held && (!c.garminApplies(o.Kind) || !c.garminEnabled(o.Kind) || max(c.minPolicy, c.routes[o.Kind].minPolicy) != main.MinPolicy) {
+			continue
+		}
 		rec, err := ps.ParseRecord(o.Kind, o.Payload)
 		if err != nil {
 			continue
@@ -506,10 +523,55 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 		if code != "" || rows+len(r.Sleep)+len(r.Samples) > store.MaxBatchRows {
 			continue
 		}
+		if held && slices.ContainsFunc(append([]store.DirectRecord{main}, out...), func(x store.DirectRecord) bool { return overlaps(x, r) }) {
+			continue
+		}
+		r.MinPolicy, r.ReplaceOverlap = main.MinPolicy, held
 		rows += len(r.Sleep) + len(r.Samples)
 		out = append(out, r)
 	}
 	return out
+}
+
+// overlaps says whether two records of one kind share any instant of their spans (closed, so an instant sample counts).
+func overlaps(a, b store.DirectRecord) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	alo, ahi := recordSpan(a)
+	blo, bhi := recordSpan(b)
+	return !alo.After(bhi) && !blo.After(ahi)
+}
+
+// recordSpan is the first start and the last end of a record's rows.
+func recordSpan(r store.DirectRecord) (lo, hi time.Time) {
+	widen := func(start, end time.Time) {
+		if lo.IsZero() || start.Before(lo) {
+			lo = start
+		}
+		if end.After(hi) {
+			hi = end
+		}
+	}
+	for _, s := range r.Sleep {
+		widen(s.Start, s.End)
+	}
+	for _, s := range r.Samples {
+		widen(s.Start, s.End)
+	}
+	return lo, hi
+}
+
+// ingested is the Emit of an inbox row's apply: the ingested event (reason) with the final days, keyed
+// inbox:<id>:<revision> so a repeat of the same revision is one event (D100).
+func (c *connectHook) ingested(ctx context.Context, row store.InboxItem, reason string) func(tx pgx.Tx, days []string) error {
+	return func(tx pgx.Tx, days []string) error {
+		m, err := events.Ingested(model.IngestedEvent{UserID: row.UserID, Days: days, Reason: reason}, fmt.Sprintf("inbox:%d:%d", row.ID, row.Revision))
+		if err != nil {
+			return err
+		}
+		return c.insert(ctx, tx, m)
+	}
 }
 
 // Check the latest unrevoked grant against the serving policy and preview account.
@@ -676,6 +738,11 @@ func (c *connectHook) tick(ctx context.Context) error {
 			} else if n > 0 {
 				c.log.InfoContext(ctx, "connect inbox expired", "rows", n)
 			}
+			if c.apply {
+				if err := c.drainHeld(ctx); err != nil {
+					errs = append(errs, fmt.Errorf("drain held: %w", err))
+				}
+			}
 		}
 		purged, err := c.st.PurgeInbox(ctx, inboxBatch)
 		for state, n := range purged {
@@ -698,8 +765,166 @@ func (c *connectHook) tick(ctx context.Context) error {
 			// One of ryft_notices' kinds (Cloud Monitoring policy 6): at most once a day, while rows are failed.
 			c.log.WarnContext(ctx, "connect inbox failed", "rows", ages.FailedRows)
 		}
+		if c.apply && ages.HeldRows > 0 && dailyNoticeSlot(c.now()) {
+			// SRE R2: held rows the drain has not applied while the switch is on (kept, refused or busy), once a day,
+			// a count only; the "connect held kept/refused/busy" lines say why.
+			c.log.WarnContext(ctx, "connect inbox held", "rows", ages.HeldRows)
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// A tick applies at most heldBatch held rows, reading at most heldPages pages of heldBatch (so rows that stay held
+// at the head of the list cannot stop the ones behind them).
+const (
+	heldBatch = 25
+	heldPages = 4
+)
+
+// drainHeld applies up to heldBatch held Garmin sleep and hrv rows (D468 step 3), oldest received first, each through
+// the consumer's parse, screen and store (ApplyHeld: the consent, link and permission checks under the apply lock)
+// with its own ingested event (inbox:<id>:<revision>). The caller runs it only while CONNECT_GARMIN_APPLY is on and
+// connections is not paused, and the pause is read again before each page; a blocked account's rows are not listed,
+// and an account blocked since the list leaves its row held (DirectBlocked). Only kinds that apply with their route enabled
+// are listed. A row that does not parse or screen stays held, never pending and never failed: the purge removes it
+// with the other holds; a row with nothing left inside the window (screen "stale") is dropped stale. A row the
+// database refuses (SQLSTATE class 22 or 23) is logged and stays held, the drain goes on. Any other error ends the
+// drain; the next tick goes on.
+//
+// The drain has its own deadline (heldDrainDeadline) and ApplyHeld waits at most a short lock_timeout for the
+// account's apply lock (SRE R1): a busy lock or the deadline leaves the row held, logs `connect held busy` with the
+// class only and ends the drain without failing the tick; the next tick goes on.
+func (c *connectHook) drainHeld(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, heldDrainDeadline)
+	defer cancel()
+	err := c.drainHeldPages(ctx)
+	if class := drainStopped(ctx, err); class != "" {
+		c.log.WarnContext(ctx, "connect held busy", "provider", heldProvider, "class", class)
+		return nil
+	}
+	return err
+}
+
+// heldDrainDeadline bounds one tick's drain, so it never takes the tick's time from the outbox sweep and the rest.
+const heldDrainDeadline = 15 * time.Second
+
+// drainStopped is "lock_timeout" for a lost wait for a lock (store.ErrHeldBusy, SQLSTATE 55P03), "deadline" when
+// the drain's deadline passed, else "".
+func drainStopped(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	var pg *pgconn.PgError
+	switch {
+	case errors.Is(err, store.ErrHeldBusy), errors.As(err, &pg) && pg.Code == "55P03":
+		return "lock_timeout"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "deadline"
+	}
+	return ""
+}
+
+func (c *connectHook) drainHeldPages(ctx context.Context) error {
+	ps, ok := c.reg.Get(heldProvider)
+	if !ok {
+		return nil
+	}
+	var kinds []string
+	for _, kind := range []string{connect.KindHRV, connect.KindSleep} {
+		if c.garminApplies(kind) && c.garminEnabled(kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	var after store.InboxItem
+	applied := 0
+	for page := 0; page < heldPages && applied < heldBatch; page++ {
+		// D469: a pause set while the drain runs stops it before the next page (the caller checked before the first).
+		if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+			controls.Skipped("ingest", "connect_held", controls.Cause(err))
+			return nil
+		}
+		rows, err := c.st.HeldDirect(ctx, heldProvider, kinds, after, heldBatch)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			after = row
+			if applied >= heldBatch {
+				break
+			}
+			if !slices.Contains(kinds, row.Kind) {
+				continue
+			}
+			_, loc, err := c.st.GetUser(ctx, row.UserID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue // a deleted account takes its inbox with it
+			}
+			if err != nil {
+				return err
+			}
+			rec, err := ps.ParseRecord(row.Kind, row.Payload)
+			if err != nil {
+				c.keepHeld(ctx, row, "parse")
+				continue
+			}
+			r, code := c.screenRecord(row, rec, loc)
+			if code == string(store.DirectStale) {
+				// Nothing left inside the window: dropped stale, as the consumer drops a pending one.
+				if moved, err := c.st.DropHeldStale(ctx, row.ID, row.Revision); err != nil {
+					return err
+				} else if moved {
+					_ = c.done(ctx, row, store.DirectStale, nil)
+				}
+				continue
+			}
+			if code != "" {
+				c.keepHeld(ctx, row, code)
+				continue
+			}
+			r.Covers, r.ReplaceOverlap = ps.Covers, true
+			r.MinPolicy = max(c.minPolicy, c.routes[row.Kind].minPolicy)
+			r.Emit = c.ingested(ctx, row, model.ReasonConnect)
+			res, err := c.st.ApplyHeld(ctx, r)
+			if class := refusedClass(err); class != "" {
+				// The database refuses this row's data (22 data exception, 23 integrity): it stays held for the purge,
+				// the rows behind it still apply.
+				c.log.WarnContext(ctx, "connect held refused", "provider", row.Provider, "kind", labelKind(row.Kind), "class", class)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if res.Outcome == store.DirectBlocked {
+				// Blocked between the list and the apply (D469): the row stays held, untouched.
+				controls.Skipped("ingest", "connect_held", controls.CauseBlocked)
+				continue
+			}
+			applied++
+			_ = c.done(ctx, row, res.Outcome, res.Days)
+		}
+		if len(rows) < heldBatch {
+			break
+		}
+	}
+	return nil
+}
+
+// refusedClass is the SQLSTATE class ("22" or "23") when err is the database refusing one row's data, else "".
+func refusedClass(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && len(pg.Code) == 5 && (pg.Code[:2] == "22" || pg.Code[:2] == "23") {
+		return pg.Code[:2]
+	}
+	return ""
+}
+
+// keepHeld logs a held row the drain left held: provider, kind and why (parse, or a screen code), nothing else. No
+// metric: the row is listed again next tick, and ryft_connect_inbox_processed_total counts each row once.
+func (c *connectHook) keepHeld(ctx context.Context, row store.InboxItem, outcome string) {
+	c.log.InfoContext(ctx, "connect held kept", "provider", row.Provider, "kind", labelKind(row.Kind), "outcome", outcome)
 }
 
 // dailyNoticeSlot is true for the tick that starts 06:00 to 06:14 UTC: the one tick of the day that writes the
