@@ -31,10 +31,12 @@ const replayRows = `SELECT id, kind, extract(epoch FROM COALESCE(hold_released_a
 // after its republish, with retries, before its expiry.
 const ReplayMinLeft = 2 * time.Hour
 
-// ReplayState is the replay's rows: their count by kind and the time left before the earliest would expire.
+// ReplayState is the replay's rows: their count by kind, the time left before the earliest would expire (with at
+// least one row), and whether the account is blocked (D469: the replay refuses).
 type ReplayState struct {
-	Counts map[string]int
-	Left   time.Duration // meaningful with at least one row
+	Counts  map[string]int
+	Left    time.Duration
+	Blocked bool
 }
 
 // ReplayReady says whether counts are what the replay moves: exactly one hrv and one sleep row.
@@ -42,8 +44,10 @@ func ReplayReady(counts map[string]int) bool {
 	return len(counts) == 2 && counts[connect.KindHRV] == 1 && counts[connect.KindSleep] == 1
 }
 
-// Ready is ReplayReady with at least ReplayMinLeft before the earliest expiry.
-func (r ReplayState) Ready() bool { return ReplayReady(r.Counts) && r.Left >= ReplayMinLeft }
+// Ready is ReplayReady with at least ReplayMinLeft before the earliest expiry, for an account that is not blocked.
+func (r ReplayState) Ready() bool {
+	return ReplayReady(r.Counts) && r.Left >= ReplayMinLeft && !r.Blocked
+}
 
 // readOnlyTx runs fn in one READ ONLY transaction it checks (transaction_read_only) and always rolls back (D468:
 // a pooler in transaction mode drops startup parameters, a transaction pins one server connection).
@@ -81,6 +85,10 @@ func replayCounts(ctx context.Context, tx pgx.Tx, query string, user uuid.UUID) 
 		ids = append(ids, id)
 		return nil
 	})
+	if err != nil {
+		return st, nil, err
+	}
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND blocked_at IS NOT NULL)`, user).Scan(&st.Blocked)
 	return st, ids, err
 }
 
@@ -98,11 +106,14 @@ func (s *Store) GarminReplayCheck(ctx context.Context, user uuid.UUID) (ReplaySt
 
 // GarminReplayApply moves the account's failed/parse Garmin rows back to pending in one transaction, only when
 // they are exactly one hrv and one sleep row (ReplayReady): revision+1 (a new revision, its own event), attempts 0,
-// error and processed_at cleared; payload, received_at and hold_released_at untouched, so no window is extended
-// (the expiry and the purge keep their dates). It writes no event: the tick's RepublishInbox sends inbox.received
-// for pending rows received over InboxRepublishAfter ago, which these are. Under ReplayMinLeft before the earliest
-// expiry, or with other rows, it rolls back, nothing changes (moved false).
-// A second run finds no such row: nothing changes.
+// error and processed_at cleared; payload, received_at and hold_released_at untouched. Clearing processed_at drops
+// the failed row's 7-day purge clock, but the row is pending again, and a pending row expires at its receipt plus
+// InboxExpireAfter (ExpireInbox). The replay refuses under ReplayMinLeft before that, so the payload is kept no
+// longer than that expiry and the failed row's 7-day purge after it, as for any delivery. The held rows' 14 days
+// from receipt are not touched. It writes no event: the tick's RepublishInbox sends inbox.received for pending rows
+// received over InboxRepublishAfter ago, which these are. For a blocked account, under ReplayMinLeft before the
+// earliest expiry, or with other rows, it rolls back, nothing changes (moved false). A second run finds no such
+// row: nothing changes.
 func (s *Store) GarminReplayApply(ctx context.Context, user uuid.UUID) (st ReplayState, moved bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var ids []int64

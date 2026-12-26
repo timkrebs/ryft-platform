@@ -21,7 +21,33 @@ Should-fix
    documented**: switch on soon after the deploy (the drain applies held finals within a tick); the store rank then
    protects the applied final.
 
-Nits
+Re-verify: fixed in 01c8bfaa (tests named in the commit); DB tests' first run is CI on #488.
+
+Nits (code-reviewer)
 7. `replaceOverlap` deletes only the new record's sample types; comment says whole records. → fix the comment.
+8. (see below)
+
+## PR A, security-privacy-reviewer, 26 Dec (#488 @ 01c8bfaa)
+
+No blocker. Consent, link, permission at write time, replay scope, output, logs, retention, confidential content:
+verified sound.
+
+Should-fix
+S1. `lockInboxIn` does not check the account block at write time; the drain lists, then applies row by row. →
+    **fix**: blocked → row unchanged in either state, no data, no event.
+S2. `-effect` pulls one account's held payloads and sleep onto the operator's machine with no record. →
+    **accepted, documented**: owner's own account only (D459 preview), `sslmode=verify-full`, counts only printed
+    (precedent: `cmd/garmin-shapes`).
+
+Nits
+S3. `-apply` clears `processed_at`: doc must say precisely why no window grows (refuses under 2 h of receipt + 7 d). → fix.
+S4. A blocked account's replayed rows wait pending. → **fix**: `-check`/`-apply` refuse a blocked account.
+S5. Pause read once per tick. → **fix**: re-read per page.
+
+Privacy text: 2026-12-08 §4 names sleep and overnight HRV used for recovery, sleep and readiness; 2026-12-17 (in
+force) does not name Garmin; the apply runs only under the D459 preview (owner's account). Before any other
+account's data is applied, a published text must name direct connections and their scoring use (owner/head architect).
+
+## code-reviewer nit 8
 8. `-effect` counts days of records that would be stale; a later provisional overwrites an earlier final in
    `nights[d]`. → document as an upper bound.

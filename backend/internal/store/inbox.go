@@ -323,10 +323,11 @@ func (s *Store) PendingDirect(ctx context.Context, user uuid.UUID, provider stri
 
 // DropHeldStale drops one held row whose record has nothing left inside the window (the screen's "stale", D468 step
 // 3 review): held to dropped/stale at its revision, payload gone. It says whether the row moved; a row no longer
-// held, or at another revision (a re-push since), is left alone.
+// held, at another revision (a re-push since), or of a blocked account (D469: a block loses nothing), is left alone.
 func (s *Store) DropHeldStale(ctx context.Context, id int64, revision int) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE provider_inbox SET state='dropped', error='stale', payload=NULL, processed_at=now()
-		WHERE id=$1 AND revision=$2 AND state='held'`, id, revision)
+		WHERE id=$1 AND revision=$2 AND state='held'
+		  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = provider_inbox.user_id AND u.blocked_at IS NOT NULL)`, id, revision)
 	if err != nil {
 		return false, fmt.Errorf("drop held: %w", err)
 	}

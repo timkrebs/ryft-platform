@@ -308,11 +308,16 @@ func TestReplayRefusesCloseToTheExpiryOnPostgres(t *testing.T) {
 		{"released, one hour left", `received_at=now()-interval '20 days', hold_released_at=now()-interval '7 days'+interval '1 hour 30 minutes'`, 1,
 			"2 rows: hrv 1, sleep 1; expires in 1 h; too late, under 2 h left"},
 		{"three hours left", `received_at=now()-interval '7 days'+interval '3 hours 30 minutes'`, 0, "2 rows: hrv 1, sleep 1; expires in 3 h"},
+		{"account blocked", ``, 1, "2 rows: hrv 1, sleep 1; expires in 119 h; account blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			r.twoFailed(t)
-			r.exec(t, `UPDATE provider_inbox SET `+tc.set+` WHERE record_id='rec-sleep-a'`)
+			if tc.set == "" {
+				r.exec(t, `UPDATE users SET blocked_at=now() WHERE id=$1`, r.user)
+			} else {
+				r.exec(t, `UPDATE provider_inbox SET `+tc.set+` WHERE record_id='rec-sleep-a'`)
+			}
 			snap := r.snapshot(t)
 			if code, out := r.run(t, "-check"); code != tc.code || out != tc.check {
 				t.Fatalf("check: %d %q", code, out)
@@ -341,6 +346,8 @@ func TestStateLine(t *testing.T) {
 		{store.ReplayState{Counts: two, Left: 2 * time.Hour}, "2 rows: hrv 1, sleep 1; expires in 2 h"},
 		{store.ReplayState{Counts: two, Left: 119 * time.Minute}, "2 rows: hrv 1, sleep 1; expires in 1 h; too late, under 2 h left"},
 		{store.ReplayState{Counts: two, Left: -time.Hour}, "2 rows: hrv 1, sleep 1; expires in 0 h; too late, under 2 h left"},
+		{store.ReplayState{Counts: two, Left: 70 * time.Hour, Blocked: true}, "2 rows: hrv 1, sleep 1; expires in 70 h; account blocked"},
+		{store.ReplayState{Counts: map[string]int{}, Blocked: true}, "0 rows; account blocked"},
 	} {
 		if got := stateLine(tc.st); got != tc.want {
 			t.Errorf("%v: %q, want %q", tc.st.Left, got, tc.want)
@@ -348,6 +355,9 @@ func TestStateLine(t *testing.T) {
 	}
 	if !(store.ReplayState{Counts: two, Left: 2 * time.Hour}).Ready() || (store.ReplayState{Counts: two, Left: 119 * time.Minute}).Ready() {
 		t.Fatal("Ready at the 2 h edge")
+	}
+	if (store.ReplayState{Counts: two, Left: 70 * time.Hour, Blocked: true}).Ready() {
+		t.Fatal("Ready for a blocked account")
 	}
 }
 

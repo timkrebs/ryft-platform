@@ -6256,8 +6256,11 @@ Preconditions:
   Switch `CONNECT_GARMIN_APPLY` on soon after the deploy: the drain applies the held finals within a tick,
   and the store's rank then protects them.
 
-Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pooler,
-`docs/work/garmin-shapes/OWNER-COMMAND.md`). From the repo root:
+The tool is for the owner's own account only: the D459 preview account, the one Garmin link. Never run it
+for another account. Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pooler,
+`docs/work/garmin-shapes/OWNER-COMMAND.md`), with `sslmode=verify-full`. `-effect` reads that account's
+held and failed Garmin payloads and its sleep segments in the window into memory on the operator's
+machine. It parses them there and prints counts only; nothing is written to disk. From the repo root:
 
 ```bash
 ./scripts/garmin_replay.sh -user <uuid> -check    # read only
@@ -6270,7 +6273,8 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
 - `-check` prints `2 rows: hrv 1, sleep 1; expires in 70 h` and exits 0. The hours are whole hours left
   before the earliest row expires, rounded down. Any other count is printed (for example `0 rows` or
   `1 row: sleep 1; expires in 70 h`) and exits 1. So does a pair with under 2 hours left, which adds
-  `; too late, under 2 h left`. `-apply` refuses in the same cases.
+  `; too late, under 2 h left`. A blocked account (D469) adds `; account blocked` and exits 1 too.
+  `-apply` refuses in the same cases.
 - `-effect` counts what the held and failed rows would change, in one read-only transaction. It parses the
   payloads in memory and takes the days in the account's zone:
   `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days queued for a rescore: 3; of them with an Apple Health

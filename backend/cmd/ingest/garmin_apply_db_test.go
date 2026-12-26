@@ -187,8 +187,8 @@ func TestGarminOlderHeldCopyDrainedLateIsStaleOnPostgres(t *testing.T) {
 }
 
 // The owner's replay (cmd/garmin-replay): two rows an older adapter failed with parse move back to pending, the
-// tick's RepublishInbox sends their events, and with the switch on the consumer applies each once: one night, one
-// HRV record, one ingested event per row. Redelivered events and a second replay change nothing.
+// tick's RepublishInbox sends their events, and with the switch on the consumer applies them once: one night, one
+// HRV record, one ingested event for the batch. Redelivered events and a second replay change nothing.
 func TestGarminReplayRepublishesAndAppliesOnceOnPostgres(t *testing.T) {
 	g := newGarminDB(t)
 	g.deliver(t, connect.KindSleep, shape(t, "sleep"))
@@ -223,15 +223,23 @@ func TestGarminReplayRepublishesAndAppliesOnceOnPostgres(t *testing.T) {
 			g.consume(t, ev)
 		}
 	}
-	if g.count(t, nightRows) != 5 || g.count(t, hrvRows) != 3 || g.ingested() != 2 || g.count(t, pending) != 0 ||
-		g.count(t, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND state='processed' AND payload IS NULL`) != 2 {
+	// The first event's consume applies both rows in one transaction (alsoPending: the other pending Garmin row of the
+	// account, another kind), so one ingested event (P2-3). One night: its 5 stage segments under one record; one HRV
+	// record: one average over the night (33.5) and its 2 points.
+	applied := func() bool {
+		return g.count(t, `SELECT count(DISTINCT record_id) FROM sleep_segments WHERE user_id=$1 AND origin='direct'`) == 1 && g.count(t, nightRows) == 5 &&
+			g.count(t, `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct' AND type='hrv_rmssd' AND end_at > start_at AND value=33.5`) == 1 &&
+			g.count(t, `SELECT count(DISTINCT record_id) FROM samples WHERE user_id=$1 AND origin='direct'`) == 1 && g.count(t, hrvRows) == 3 &&
+			g.ingested() == 1 && g.count(t, pending) == 0
+	}
+	if !applied() || g.count(t, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND state='processed' AND payload IS NULL`) != 2 {
 		t.Fatalf("night %d hrv %d events %d", g.count(t, nightRows), g.count(t, hrvRows), g.ingested())
 	}
 	if _, moved, err := g.st.GarminReplayApply(t.Context(), g.user); err != nil || moved {
 		t.Fatalf("a second replay moved rows: %v", err)
 	}
 	g.tick(t)
-	if g.ingested() != 2 || g.count(t, nightRows) != 5 || g.count(t, pending) != 0 {
+	if !applied() {
 		t.Fatal("a second replay changed something")
 	}
 }

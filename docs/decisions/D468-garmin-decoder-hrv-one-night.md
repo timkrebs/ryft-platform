@@ -51,9 +51,13 @@ drain; what was applied stays.
   and the drain goes on; a row with nothing left inside the window is dropped `stale`.
 - **The two failed rows.** `scripts/garmin_replay.sh` (`cmd/garmin-replay`), run by the owner: a read-only check, then
   one transaction that moves exactly the account's two `failed / parse` rows (one `hrv`, one `sleep`) back to
-  `pending` at a new revision, or rolls back. Receipt time untouched, so no window is extended; the tick's
-  republish sends their event. It refuses under 2 hours before the earliest row's expiry, since republish and
-  expiry share a tick.
+  `pending` at a new revision, or rolls back. Receipt time is untouched. Clearing `processed_at` drops the failed
+  row's 7-day purge clock, but a pending row expires at receipt + 7 days. The tool refuses under 2 hours before that
+  expiry (republish and expiry share a tick), so a payload is kept no longer than for any delivery. The held rows'
+  14 days from receipt are untouched. It also refuses for a blocked account. The tick's republish sends the event.
+- **Block at write time (D469).** `ApplyDirect` and `ApplyHeld` read the account's block under the apply lock: a
+  blocked account changes nothing (`DirectBlocked`, the row stays pending or held, no drop), as the consumer's
+  block skip. The drain reads the connections pause again before each page.
 - **Not yet.** The night HRV path reads SDNN only (`internal/scoring/compute_steps.go`): Garmin's RMSSD is stored and
   does not move recovery until step 4.
 

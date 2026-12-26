@@ -328,6 +328,53 @@ func TestGarminHeldDrainDropsAStaleRow(t *testing.T) {
 	}
 }
 
+// Security 1: an account blocked between the list and the apply (the store's DirectBlocked) leaves the held row held:
+// not counted as processed, no event, no drop; and a pending row's consume leaves it pending, no finish, no event.
+func TestGarminBlockedAtWriteTimeLeavesTheRow(t *testing.T) {
+	rg := applyRig(t, true)
+	user := uuid.New()
+	rg.st.heldRows = []store.InboxItem{garminRow(t, 1, user, connect.KindSleep, "held")}
+	rg.st.heldOut = store.DirectBlocked
+	if err := rg.hook.drainHeld(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.st.droppedHeld) != 0 || len(rg.events) != 0 || strings.Contains(rg.log.String(), `"msg":"connect inbox"`) {
+		t.Fatalf("drain: dropped %v events %d log %s", rg.st.droppedHeld, len(rg.events), rg.log.String())
+	}
+	rg.st.applyOut = store.DirectBlocked
+	if err := rg.consume(garminRow(t, 2, user, connect.KindSleep, "pending")); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.st.applied) != 1 || len(rg.st.finished) != 0 || len(rg.events) != 0 || strings.Contains(rg.log.String(), `"msg":"connect inbox"`) {
+		t.Fatalf("consume: applied %d finished %v events %d", len(rg.st.applied), rg.st.finished, len(rg.events))
+	}
+}
+
+// Security 2: a pause set while the drain runs stops it before the next page.
+func TestGarminHeldDrainStopsWhenPausedBetweenPages(t *testing.T) {
+	rg := applyRig(t, true)
+	user := uuid.New()
+	for i := range heldBatch + 1 {
+		bad := garminRow(t, int64(i+1), user, connect.KindHRV, "held")
+		bad.Payload = []byte(`[]`)
+		rg.st.heldRows = append(rg.st.heldRows, bad)
+	}
+	reads := 0
+	rg.hook.pauses = func(ctx context.Context) ([]model.AdminMaintenancePause, error) {
+		reads++
+		if reads == 1 {
+			return nil, nil
+		}
+		return connectPauses(model.ScopeConnections)(ctx)
+	}
+	if err := rg.hook.drainHeld(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 || len(rg.st.heldKinds) != 1 {
+		t.Fatalf("%d pause reads, %d pages", reads, len(rg.st.heldKinds))
+	}
+}
+
 // Rows that stay held at the head do not stop the drain: it pages past them, at most heldBatch applies a tick.
 func TestGarminHeldDrainPagesPastKeptRows(t *testing.T) {
 	rg := applyRig(t, true)

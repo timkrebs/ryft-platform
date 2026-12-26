@@ -110,13 +110,15 @@ func doApply(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stder
 // "too late" under store.ReplayMinLeft: "2 rows: hrv 1, sleep 1; expires in 70 h".
 func stateLine(st store.ReplayState) string {
 	s := rows(st.Counts)
-	if total(st.Counts) == 0 {
-		return s
+	if total(st.Counts) > 0 {
+		hours := max(int64(st.Left/time.Hour), 0)
+		s += fmt.Sprintf("; expires in %d h", hours)
+		if st.Left < store.ReplayMinLeft {
+			s += fmt.Sprintf("; too late, under %d h left", int(store.ReplayMinLeft/time.Hour))
+		}
 	}
-	hours := max(int64(st.Left/time.Hour), 0)
-	s += fmt.Sprintf("; expires in %d h", hours)
-	if st.Left < store.ReplayMinLeft {
-		s += fmt.Sprintf("; too late, under %d h left", int(store.ReplayMinLeft/time.Hour))
+	if st.Blocked {
+		s += "; account blocked"
 	}
 	return s
 }

@@ -86,6 +86,7 @@ type stubStore struct {
 	heldErr      error
 	heldApplyErr map[int64]error // ApplyHeld's error per inbox id
 	droppedHeld  []int64         // DropHeldStale's rows
+	heldOut      store.DirectOutcome
 }
 
 func (s *stubStore) ConnectPreviewAccount(_ context.Context, u uuid.UUID) (bool, error) {
@@ -186,6 +187,9 @@ func (s *stubStore) ApplyHeld(_ context.Context, r store.DirectRecord) (store.Di
 	}
 	if err := s.heldApplyErr[r.InboxID]; err != nil {
 		return store.DirectResult{}, err
+	}
+	if s.heldOut != "" {
+		return store.DirectResult{Outcome: s.heldOut}, nil
 	}
 	s.processed[r.InboxID] = true
 	if r.Emit != nil {

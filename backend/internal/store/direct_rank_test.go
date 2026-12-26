@@ -148,8 +148,10 @@ func TestReplaceOverlapIsOptIn(t *testing.T) {
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	night := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
-	for _, rec := range []string{"a", "b"} {
-		r := rankedNight(t, st, pool, u, rec, night, model.RecordFinal, "core")
+	// b starts half an hour later: overlapping, not the same rows (identical rows are one row by the table's unique
+	// key, whatever the flag).
+	for i, rec := range []string{"a", "b"} {
+		r := rankedNight(t, st, pool, u, rec, night.Add(time.Duration(i)*30*time.Minute), model.RecordFinal, "core")
 		r.ReplaceOverlap = false
 		if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != DirectApplied {
 			t.Fatalf("%s: %+v %v", rec, res, err)
@@ -294,6 +296,58 @@ func TestReplaceOverlapOrdersByArrival(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Security 1: an account blocked between the read and the write changes nothing under the apply lock: ApplyDirect
+// leaves the pending row pending, ApplyHeld the held row held (no attempt, no drop, no data, no day, no event), and
+// DropHeldStale leaves a blocked account's held row alone. After the unblock both apply.
+func TestApplyLeavesABlockedAccountsRowsAlone(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	night := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
+	held := heldRow(t, st, pool, u, "h1", night)
+	pending := rankedNight(t, st, pool, u, "p", night.Add(-72*time.Hour), model.RecordFinal, "core")
+	emitted := 0
+	emit := func(pgx.Tx, []string) error { emitted++; return nil }
+	held.Emit, pending.Emit = emit, emit
+	state := func() string {
+		var s string
+		if err := pool.QueryRow(ctx, `SELECT string_agg(concat_ws(':', state, coalesce(error,''), attempts, (payload IS NOT NULL)::text), ',' ORDER BY id)
+			FROM provider_inbox WHERE user_id=$1`, u).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	queued := queuedDays(t, pool, u)
+	if _, err := pool.Exec(ctx, `UPDATE users SET blocked_at=now() WHERE id=$1`, u); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := st.ApplyDirect(ctx, pending); err != nil || res.Outcome != DirectBlocked {
+		t.Fatalf("ApplyDirect: %+v %v", res, err)
+	}
+	if res, err := st.ApplyHeld(ctx, held); err != nil || res.Outcome != DirectBlocked {
+		t.Fatalf("ApplyHeld: %+v %v", res, err)
+	}
+	if moved, err := st.DropHeldStale(ctx, held.InboxID, held.Revision); err != nil || moved {
+		t.Fatalf("DropHeldStale: %v %v", moved, err)
+	}
+	if s, sl, _ := directRows(t, pool, u); s+sl != 0 || emitted != 0 || state() != before || len(queuedDays(t, pool, u)) != len(queued) {
+		t.Fatalf("a blocked account changed: rows %d events %d %s -> %s", s+sl, emitted, before, state())
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET blocked_at=NULL WHERE id=$1`, u); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []DirectRecord{pending} {
+		if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != DirectApplied {
+			t.Fatalf("after the unblock: %+v %v", res, err)
+		}
+	}
+	if res, err := st.ApplyHeld(ctx, held); err != nil || res.Outcome != DirectApplied || emitted != 2 {
+		t.Fatalf("held after the unblock: %+v %v, %d events", res, err, emitted)
 	}
 }
 

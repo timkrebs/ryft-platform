@@ -72,6 +72,7 @@ const (
 	DirectNoConsent    DirectOutcome = "no_consent"
 	DirectNotShared    DirectOutcome = "not_shared"
 	DirectStale        DirectOutcome = "stale"
+	DirectBlocked      DirectOutcome = "blocked" // the account is blocked (D469): nothing changed, the row keeps its state
 )
 
 // DirectRecord is one parsed inbox record to store. The consumer has screened its rows (window, stages, types,
@@ -175,6 +176,19 @@ func (s *Store) applyDirect(ctx context.Context, r DirectRecord, from string) (D
 		out = DirectResult{}
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
+		}
+		// D469 at write time: an account blocked since the row was read changes nothing, the row keeps its state
+		// (pending or held), no attempt, no drop, until the unblock. A deregistration is never held by a block (it
+		// does not come here: ApplyDeregistration).
+		if r.Kind != connect.KindDeregistration {
+			var blocked bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND blocked_at IS NOT NULL)`, r.UserID).Scan(&blocked); err != nil {
+				return fmt.Errorf("blocked: %w", err)
+			}
+			if blocked {
+				out.Outcome = DirectBlocked
+				return nil
+			}
 		}
 		o, err := lockInboxIn(ctx, tx, from, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Gate, r.Covers)
 		if err != nil || o != "" {

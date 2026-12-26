@@ -457,6 +457,11 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		if err != nil {
 			return c.retry(ctx, row.Provider, row.Kind, err)
 		}
+		if res.Outcome == store.DirectBlocked {
+			// Blocked between the read and the write (D469): the row stays pending, untouched, as above.
+			controls.Skipped("ingest", "connect_inbox", controls.CauseBlocked)
+			return nil
+		}
 		kinds := map[int64]string{}
 		for _, x := range r.Also {
 			kinds[x.InboxID] = x.Kind
@@ -774,7 +779,8 @@ const (
 // drainHeld applies up to heldBatch held Garmin sleep and hrv rows (D468 step 3), oldest received first, each through
 // the consumer's parse, screen and store (ApplyHeld: the consent, link and permission checks under the apply lock)
 // with its own ingested event (inbox:<id>:<revision>). The caller runs it only while CONNECT_GARMIN_APPLY is on and
-// connections is not paused; a blocked account's rows are not listed. Only kinds that apply with their route enabled
+// connections is not paused, and the pause is read again before each page; a blocked account's rows are not listed,
+// and an account blocked since the list leaves its row held (DirectBlocked). Only kinds that apply with their route enabled
 // are listed. A row that does not parse or screen stays held, never pending and never failed: the purge removes it
 // with the other holds; a row with nothing left inside the window (screen "stale") is dropped stale. A row the
 // database refuses (SQLSTATE class 22 or 23) is logged and stays held, the drain goes on. Any other error ends the
@@ -796,6 +802,11 @@ func (c *connectHook) drainHeld(ctx context.Context) error {
 	var after store.InboxItem
 	applied := 0
 	for page := 0; page < heldPages && applied < heldBatch; page++ {
+		// D469: a pause set while the drain runs stops it before the next page (the caller checked before the first).
+		if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+			controls.Skipped("ingest", "connect_held", controls.Cause(err))
+			return nil
+		}
 		rows, err := c.st.HeldDirect(ctx, heldProvider, kinds, after, heldBatch)
 		if err != nil {
 			return err
@@ -846,6 +857,11 @@ func (c *connectHook) drainHeld(ctx context.Context) error {
 			}
 			if err != nil {
 				return err
+			}
+			if res.Outcome == store.DirectBlocked {
+				// Blocked between the list and the apply (D469): the row stays held, untouched.
+				controls.Skipped("ingest", "connect_held", controls.CauseBlocked)
+				continue
 			}
 			applied++
 			_ = c.done(ctx, row, res.Outcome, res.Days)
