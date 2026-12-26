@@ -34,6 +34,7 @@ var controlsKey = "controls-" + strings.Repeat("c", 24)
 var contractNarrow = []string{
 	"POST /v1/me/ai-consent", "POST /v1/me/apple-authorization",
 	"GET /v1/me/nutrition-export", "GET /v1/me/hydration-export", "GET /v1/coach/decisions", "GET /v1/coach/notes",
+	"GET /v1/me/connections/{provider}/export", // D466
 	"POST /v1/app-attest/challenge", "POST /v1/app-attest/keys", "POST /v1/app-attest/token",
 	// The block screen's account read and the reads the documented data export is built from (review SEC2).
 	"GET /v1/me", "GET /v1/me/status", "GET /v1/sessions", "GET /v1/sessions/{id}", "GET /v1/workouts", "GET /v1/age",

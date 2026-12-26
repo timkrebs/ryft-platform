@@ -58,7 +58,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | (any score) | which model computed it, and what changed | `model_version`, `GET /v1/model` |
 | Profile — Notifications | per-category toggles, quiet hours | `User.notifications`, `PATCH /v1/me/notifications` |
 | (launch, then every 6 h) | feature flags | `GET /v1/config` |
-| Launch controls (D469): the quiet "uploads paused" line, the block screen, the update screen and hint, the invite-code field | whether a scope is paused, whether the account is blocked, whether this build is below a minimum, whether an invite code is needed | `GET /v1/config` → `maintenance`, `app_update`, `invite_required`; any upload's `503 maintenance`; any route's `403 account_blocked` or `403 update_required`; on the block and update screens the narrow path: the exports (`GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`), every `DELETE` (`DELETE /v1/me/consent`, `DELETE /v1/me` included), a `declined` AI choice, `POST /v1/me/apple-authorization`, the App Attest routes (Conventions → **Launch controls**) |
+| Launch controls (D469): the quiet "uploads paused" line, the block screen, the update screen and hint, the invite-code field | whether a scope is paused, whether the account is blocked, whether this build is below a minimum, whether an invite code is needed | `GET /v1/config` → `maintenance`, `app_update`, `invite_required`; any upload's `503 maintenance`; any route's `403 account_blocked` or `403 update_required`; on the block and update screens the narrow path: the exports (`GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`, `GET /v1/me/connections/{provider}/export`), every `DELETE` (`DELETE /v1/me/consent`, `DELETE /v1/me` included), a `declined` AI choice, `POST /v1/me/apple-authorization`, the App Attest routes (Conventions → **Launch controls**) |
 | (after the first sync, on every token change; sign-out) | push registration | `POST` / `DELETE /v1/devices/{id}/push` |
 | Notifications | morning score (with the brief's stance and range while the brief is served), scored session, record, no new data, a guardrail change (not served yet); silent refresh | **Push notifications** below |
 | (after Sign in with Apple) | let deletion revoke the Apple grant | `POST /v1/me/apple-authorization` |
@@ -462,7 +462,8 @@ reaches:
 - `POST /v1/me/apple-authorization` (so that the account deletion can revoke the Apple grant);
 - `GET /v1/me`, so that the block screen can show the consent state;
 - the exports: `GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions` (the
-  decision log, documented as part of the data export) and `GET /v1/coach/notes` (the coach notes export);
+  decision log, documented as part of the data export), `GET /v1/coach/notes` (the coach notes export) and
+  `GET /v1/me/connections/{provider}/export` (what a direct connection delivered, D466);
 - the reads this document names as what the app's data export is built from: `GET /v1/sessions` and
   `GET /v1/sessions/{id}` (the training export), `GET /v1/workouts` (with `include_hidden=true`), `GET /v1/days` and
   `GET /v1/days/{day}` (the day routes), `GET /v1/age` (`history`), `GET /v1/me/status` and
