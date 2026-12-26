@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
@@ -268,6 +270,61 @@ func TestGarminHeldDrainListsEnabledRoutesOnly(t *testing.T) {
 	}
 	if len(rg.st.heldKinds) != 1 || !slices.Equal(rg.st.heldKinds[0], []string{"hrv"}) {
 		t.Fatalf("kinds %v", rg.st.heldKinds)
+	}
+}
+
+// Review 3: a row the database refuses (SQLSTATE class 22 or 23) is logged by provider, kind and class, stays held,
+// and the rows behind it still apply; any other error ends the drain.
+func TestGarminHeldDrainSkipsARefusedRow(t *testing.T) {
+	for _, tc := range []struct {
+		code      string
+		wantErr   bool
+		wantClass string
+	}{{"23505", false, "23"}, {"22003", false, "22"}, {"40001", true, ""}} {
+		t.Run(tc.code, func(t *testing.T) {
+			rg := applyRig(t, true)
+			user := uuid.New()
+			rg.st.heldRows = []store.InboxItem{garminRow(t, 1, user, connect.KindSleep, "held"), garminRow(t, 2, user, connect.KindHRV, "held")}
+			rg.st.heldApplyErr = map[int64]error{1: fmt.Errorf("insert direct sleep: %w", &pgconn.PgError{Code: tc.code, Message: "secret-value-61.7"})}
+			err := rg.hook.drainHeld(context.Background())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err %v", err)
+			}
+			if tc.wantErr {
+				if rg.st.processed[2] {
+					t.Fatal("drained past a transient error")
+				}
+				return
+			}
+			if rg.st.processed[1] || !rg.st.processed[2] || len(rg.events) != 1 {
+				t.Fatalf("processed %v events %d", rg.st.processed, len(rg.events))
+			}
+			out := rg.log.String()
+			if !strings.Contains(out, `"msg":"connect held refused"`) || !strings.Contains(out, `"class":"`+tc.wantClass+`"`) ||
+				!strings.Contains(out, `"kind":"sleep"`) || strings.Contains(out, "secret-value") || strings.Contains(out, user.String()) {
+				t.Fatalf("log %s", out)
+			}
+		})
+	}
+}
+
+// Review 3: a held row with nothing left inside the window (screen "stale") is dropped stale through the store,
+// never applied, counted once.
+func TestGarminHeldDrainDropsAStaleRow(t *testing.T) {
+	rg := applyRig(t, true)
+	rg.now = rg.now.AddDate(3, 0, 0) // the fixtures' night is long outside the window
+	user := uuid.New()
+	rg.st.heldRows = []store.InboxItem{garminRow(t, 1, user, connect.KindSleep, "held"), garminRow(t, 2, user, connect.KindHRV, "held")}
+	for range 2 {
+		if err := rg.hook.drainHeld(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(rg.st.droppedHeld, []int64{1, 2}) || len(rg.st.appliedHeld) != 0 || len(rg.events) != 0 {
+		t.Fatalf("dropped %v applied %d", rg.st.droppedHeld, len(rg.st.appliedHeld))
+	}
+	if n := strings.Count(rg.log.String(), `"outcome":"stale"`); n != 2 {
+		t.Fatalf("%d stale lines", n)
 	}
 }
 

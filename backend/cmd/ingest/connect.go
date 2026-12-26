@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
@@ -47,6 +48,7 @@ type connectStore interface {
 	ApplyDirect(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
 	HeldDirect(ctx context.Context, provider string, kinds []string, after store.InboxItem, limit int) ([]store.InboxItem, error)
 	ApplyHeld(ctx context.Context, r store.DirectRecord) (store.DirectResult, error)
+	DropHeldStale(ctx context.Context, id int64, revision int) (bool, error)
 	ApplyDeregistration(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, emit func(tx pgx.Tx, days []string) error) (store.DirectResult, error)
 	ApplyPermissions(ctx context.Context, inboxID int64, revision int, user uuid.UUID, provider, minPolicy string, gate model.ConnectGate, permissions []string, missing bool, covers func(string, []string) bool) (store.DirectOutcome, error)
 	RepublishInbox(ctx context.Context, limit int, emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (int, error)
@@ -774,7 +776,9 @@ const (
 // with its own ingested event (inbox:<id>:<revision>). The caller runs it only while CONNECT_GARMIN_APPLY is on and
 // connections is not paused; a blocked account's rows are not listed. Only kinds that apply with their route enabled
 // are listed. A row that does not parse or screen stays held, never pending and never failed: the purge removes it
-// with the other holds. A transient error ends the drain; the next tick goes on.
+// with the other holds; a row with nothing left inside the window (screen "stale") is dropped stale. A row the
+// database refuses (SQLSTATE class 22 or 23) is logged and stays held, the drain goes on. Any other error ends the
+// drain; the next tick goes on.
 func (c *connectHook) drainHeld(ctx context.Context) error {
 	ps, ok := c.reg.Get(heldProvider)
 	if !ok {
@@ -817,6 +821,15 @@ func (c *connectHook) drainHeld(ctx context.Context) error {
 				continue
 			}
 			r, code := c.screenRecord(row, rec, loc)
+			if code == string(store.DirectStale) {
+				// Nothing left inside the window: dropped stale, as the consumer drops a pending one.
+				if moved, err := c.st.DropHeldStale(ctx, row.ID, row.Revision); err != nil {
+					return err
+				} else if moved {
+					_ = c.done(ctx, row, store.DirectStale, nil)
+				}
+				continue
+			}
 			if code != "" {
 				c.keepHeld(ctx, row, code)
 				continue
@@ -825,6 +838,12 @@ func (c *connectHook) drainHeld(ctx context.Context) error {
 			r.MinPolicy = max(c.minPolicy, c.routes[row.Kind].minPolicy)
 			r.Emit = c.ingested(ctx, row, model.ReasonConnect)
 			res, err := c.st.ApplyHeld(ctx, r)
+			if class := refusedClass(err); class != "" {
+				// The database refuses this row's data (22 data exception, 23 integrity): it stays held for the purge,
+				// the rows behind it still apply.
+				c.log.WarnContext(ctx, "connect held refused", "provider", row.Provider, "kind", labelKind(row.Kind), "class", class)
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -836,6 +855,15 @@ func (c *connectHook) drainHeld(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// refusedClass is the SQLSTATE class ("22" or "23") when err is the database refusing one row's data, else "".
+func refusedClass(err error) string {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && len(pg.Code) == 5 && (pg.Code[:2] == "22" || pg.Code[:2] == "23") {
+		return pg.Code[:2]
+	}
+	return ""
 }
 
 // keepHeld logs a held row the drain left held: provider, kind and why (parse, or a screen code), nothing else. No

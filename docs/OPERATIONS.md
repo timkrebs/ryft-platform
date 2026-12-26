@@ -6248,8 +6248,13 @@ Preconditions:
 
 - PR A (step 3) is merged and `deploy.yml` has rolled out ingest.
 - `CONNECT_GARMIN_APPLY` may be on or off. Off holds the replayed rows, on applies them.
-- Run before **31 Dec 06:29 UTC**. The replay keeps `received_at`, so the tick's expiry still
-  fails a pending row 7 days after its receipt.
+- Run before **30 Dec 06:00 UTC**. The replay keeps `received_at`, so the tick's expiry still
+  fails a pending row 7 days after its receipt (31 Dec 06:29 UTC for the earlier row). The tick that
+  republishes the rows also runs the expiry right after, so the consumer needs time between the two. The
+  tool refuses under 2 hours before the earliest expiry; the day of margin covers a slow consumer or a retry.
+- Rows held before this deploy carry inbox version 0, so a provisional copy could replace a held final.
+  Switch `CONNECT_GARMIN_APPLY` on soon after the deploy: the drain applies the held finals within a tick,
+  and the store's rank then protects them.
 
 Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pooler,
 `docs/work/garmin-shapes/OWNER-COMMAND.md`). From the repo root:
@@ -6262,8 +6267,10 @@ Set `DATABASE_URL` for `ryft_ingest` privately, as for `garmin-shapes` (the pool
 
 The tool prints counts and kinds only: no account, record id, payload, value, date or database error.
 
-- `-check` prints `2 rows: hrv 1, sleep 1` and exits 0. Any other count is printed (for example
-  `0 rows` or `1 row: sleep 1`) and exits 1.
+- `-check` prints `2 rows: hrv 1, sleep 1; expires in 70 h` and exits 0. The hours are whole hours left
+  before the earliest row expires, rounded down. Any other count is printed (for example `0 rows` or
+  `1 row: sleep 1; expires in 70 h`) and exits 1. So does a pair with under 2 hours left, which adds
+  `; too late, under 2 h left`. `-apply` refuses in the same cases.
 - `-effect` counts what the held and failed rows would change, in one read-only transaction. It parses the
   payloads in memory and takes the days in the account's zone:
   `rows: held 0 (sleep 0, hrv 0), failed-parse 2; days queued for a rescore: 3; of them with an Apple Health
@@ -6279,11 +6286,14 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
   - `replaces a stored Garmin record` counts records that would delete an overlapping stored Garmin record.
   - `stale` counts provisional records over a stored final one: nothing is written, and they are in no night.
   - HRV rows are stored and move no score before step 4; recovery reads SDNN only.
+  - The counts are an upper bound. A copy that the apply would find stale by arrival still counts, and so does an
+    earlier record of a night that a later one replaces.
   - The size of the change per output is in `docs/work/2026-12-26-garmin-step3/effect.md`.
 - `-apply` locks the rows. If they are exactly one hrv and one sleep row, it sets them pending with a
   new revision, attempts 0, and no error or `processed_at`. Payload, `received_at` and `hold_released_at` stay.
   It prints `2 rows pending again: hrv 1, sleep 1; the next tick republishes them`.
-  Otherwise it rolls back and prints the counts with `; nothing changed`, exit 1.
+  Otherwise (other counts, or under 2 hours left) it rolls back and prints the `-check` line with
+  `; nothing changed`, exit 1.
 - Exit 1 always means nothing changed (or, after `garmin-replay:`, that the database step failed).
 - A second `-apply` is a no-op: `0 rows; nothing changed`, exit 1.
 - The replay writes no event. Within 15 minutes the next ingest tick's republish sends

@@ -178,8 +178,8 @@ func (r *rig) snapshot(t *testing.T) string {
 func (r *rig) state(t *testing.T, record string) string {
 	t.Helper()
 	var s string
-	if err := r.pool.QueryRow(context.Background(), `SELECT concat_ws(':', state, error, revision, attempts, processed_at IS NULL,
-		received_at < now()-interval '1 day', payload IS NOT NULL) FROM provider_inbox WHERE record_id=$1`, record).Scan(&s); err != nil {
+	if err := r.pool.QueryRow(context.Background(), `SELECT concat_ws(':', state, error, revision, attempts, (processed_at IS NULL)::text,
+		(received_at < now()-interval '1 day')::text, (payload IS NOT NULL)::text) FROM provider_inbox WHERE record_id=$1`, record).Scan(&s); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -218,7 +218,8 @@ func TestReplayMovesExactlyTheTwoRowsOnPostgres(t *testing.T) {
 		before[rec] = r.state(t, rec)
 	}
 	snap := r.snapshot(t)
-	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1" {
+	// Received two days ago: 7 days minus 2 left, rounded down.
+	if code, out := r.run(t, "-check"); code != 0 || out != "2 rows: hrv 1, sleep 1; expires in 119 h" {
 		t.Fatalf("check: %d %q", code, out)
 	}
 	if r.snapshot(t) != snap {
@@ -278,16 +279,75 @@ func TestReplayRefusesAnyOtherCountOnPostgres(t *testing.T) {
 			tc.rows(r, t)
 			r.bystanders(t)
 			snap := r.snapshot(t)
-			if code, out := r.run(t, "-check"); code != 1 || out != tc.want {
+			want := tc.want
+			if want != "0 rows" {
+				want += "; expires in 119 h"
+			}
+			if code, out := r.run(t, "-check"); code != 1 || out != want {
 				t.Fatalf("check: %d %q", code, out)
 			}
-			if code, out := r.run(t, "-apply"); code != 1 || out != tc.want+"; nothing changed" {
+			if code, out := r.run(t, "-apply"); code != 1 || out != want+"; nothing changed" {
 				t.Fatalf("apply: %d %q", code, out)
 			}
 			if r.snapshot(t) != snap {
 				t.Fatal("a refused replay changed a row")
 			}
 		})
+	}
+}
+
+// Review 5: under 2 h before the earliest row's expiry (from hold_released_at when set) -check and -apply refuse,
+// nothing changes; at 3 h they run.
+func TestReplayRefusesCloseToTheExpiryOnPostgres(t *testing.T) {
+	for _, tc := range []struct {
+		name, set string
+		code      int
+		check     string
+	}{
+		{"one hour left", `received_at=now()-interval '7 days'+interval '1 hour 30 minutes'`, 1, "2 rows: hrv 1, sleep 1; expires in 1 h; too late, under 2 h left"},
+		{"released, one hour left", `received_at=now()-interval '20 days', hold_released_at=now()-interval '7 days'+interval '1 hour 30 minutes'`, 1,
+			"2 rows: hrv 1, sleep 1; expires in 1 h; too late, under 2 h left"},
+		{"three hours left", `received_at=now()-interval '7 days'+interval '3 hours 30 minutes'`, 0, "2 rows: hrv 1, sleep 1; expires in 3 h"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.twoFailed(t)
+			r.exec(t, `UPDATE provider_inbox SET `+tc.set+` WHERE record_id='rec-sleep-a'`)
+			snap := r.snapshot(t)
+			if code, out := r.run(t, "-check"); code != tc.code || out != tc.check {
+				t.Fatalf("check: %d %q", code, out)
+			}
+			if tc.code == 0 {
+				return
+			}
+			if code, out := r.run(t, "-apply"); code != 1 || out != tc.check+"; nothing changed" {
+				t.Fatalf("apply: %d %q", code, out)
+			}
+			if r.snapshot(t) != snap {
+				t.Fatal("a refused replay changed a row")
+			}
+		})
+	}
+}
+
+func TestStateLine(t *testing.T) {
+	two := map[string]int{"hrv": 1, "sleep": 1}
+	for _, tc := range []struct {
+		st   store.ReplayState
+		want string
+	}{
+		{store.ReplayState{Counts: map[string]int{}}, "0 rows"},
+		{store.ReplayState{Counts: two, Left: 70*time.Hour + 59*time.Minute}, "2 rows: hrv 1, sleep 1; expires in 70 h"},
+		{store.ReplayState{Counts: two, Left: 2 * time.Hour}, "2 rows: hrv 1, sleep 1; expires in 2 h"},
+		{store.ReplayState{Counts: two, Left: 119 * time.Minute}, "2 rows: hrv 1, sleep 1; expires in 1 h; too late, under 2 h left"},
+		{store.ReplayState{Counts: two, Left: -time.Hour}, "2 rows: hrv 1, sleep 1; expires in 0 h; too late, under 2 h left"},
+	} {
+		if got := stateLine(tc.st); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.st.Left, got, tc.want)
+		}
+	}
+	if !(store.ReplayState{Counts: two, Left: 2 * time.Hour}).Ready() || (store.ReplayState{Counts: two, Left: 119 * time.Minute}).Ready() {
+		t.Fatal("Ready at the 2 h edge")
 	}
 }
 

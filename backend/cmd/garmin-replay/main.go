@@ -82,28 +82,43 @@ func failed(stderr io.Writer, err error) int {
 }
 
 func doCheck(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
-	counts, err := st.GarminReplayCheck(ctx, user)
+	state, err := st.GarminReplayCheck(ctx, user)
 	if err != nil {
 		return failed(stderr, err)
 	}
-	fmt.Fprintln(stdout, rows(counts))
-	if !store.ReplayReady(counts) {
+	fmt.Fprintln(stdout, stateLine(state))
+	if !state.Ready() {
 		return 1
 	}
 	return 0
 }
 
 func doApply(ctx context.Context, st *store.Store, user uuid.UUID, stdout, stderr io.Writer) int {
-	counts, moved, err := st.GarminReplayApply(ctx, user)
+	state, moved, err := st.GarminReplayApply(ctx, user)
 	if err != nil {
 		return failed(stderr, err)
 	}
 	if !moved {
-		fmt.Fprintln(stdout, rows(counts)+"; nothing changed")
+		fmt.Fprintln(stdout, stateLine(state)+"; nothing changed")
 		return 1
 	}
-	fmt.Fprintf(stdout, "%d rows pending again: %s; the next tick republishes them\n", total(counts), kinds(counts))
+	fmt.Fprintf(stdout, "%d rows pending again: %s; the next tick republishes them\n", total(state.Counts), kinds(state.Counts))
 	return 0
+}
+
+// stateLine is rows' line with the whole hours left before the earliest row expires (rounded down, no date), and
+// "too late" under store.ReplayMinLeft: "2 rows: hrv 1, sleep 1; expires in 70 h".
+func stateLine(st store.ReplayState) string {
+	s := rows(st.Counts)
+	if total(st.Counts) == 0 {
+		return s
+	}
+	hours := max(int64(st.Left/time.Hour), 0)
+	s += fmt.Sprintf("; expires in %d h", hours)
+	if st.Left < store.ReplayMinLeft {
+		s += fmt.Sprintf("; too late, under %d h left", int(store.ReplayMinLeft/time.Hour))
+	}
+	return s
 }
 
 // nightRule is scoring's own night: its window and its pick of one source (store cannot import scoring).

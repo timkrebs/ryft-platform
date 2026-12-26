@@ -321,6 +321,18 @@ func (s *Store) PendingDirect(ctx context.Context, user uuid.UUID, provider stri
 	})
 }
 
+// DropHeldStale drops one held row whose record has nothing left inside the window (the screen's "stale", D468 step
+// 3 review): held to dropped/stale at its revision, payload gone. It says whether the row moved; a row no longer
+// held, or at another revision (a re-push since), is left alone.
+func (s *Store) DropHeldStale(ctx context.Context, id int64, revision int) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE provider_inbox SET state='dropped', error='stale', payload=NULL, processed_at=now()
+		WHERE id=$1 AND revision=$2 AND state='held'`, id, revision)
+	if err != nil {
+		return false, fmt.Errorf("drop held: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // HeldDirect lists up to limit held sleep and hrv rows of provider with their payloads, of kinds (a subset of sleep
 // and hrv), of accounts that are not blocked (D469), oldest received first, after the cursor (after.ReceivedAt,
 // after.ID; the zero InboxItem starts at the beginning): the rows the tick drains through ApplyHeld (D468 step 3).

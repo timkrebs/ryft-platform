@@ -162,6 +162,30 @@ func TestGarminSwitchDrainAndRankOnPostgres(t *testing.T) {
 	}
 }
 
+// Review 2: a copy held while off and drained after a newer copy was applied by the consumer is stale; the newer
+// stays (sleep: two finals; hrv: the newer average).
+func TestGarminOlderHeldCopyDrainedLateIsStaleOnPostgres(t *testing.T) {
+	g := newGarminDB(t)
+	g.consume(t, g.deliver(t, connect.KindSleep, shape(t, "sleep")))
+	g.consume(t, g.deliver(t, connect.KindHRV, shape(t, "hrv")))
+	if g.count(t, heldRows) != 2 {
+		t.Fatal("not held")
+	}
+	g.rg.hook.apply = true
+	newerNight := strings.NewReplacer(`"summary-2"`, `"summary-6"`).Replace(string(shape(t, "sleep")))
+	newerHRV := strings.NewReplacer(`"summary-1"`, `"summary-5"`, `"lastNightAvg":33.5`, `"lastNightAvg":44.5`).Replace(string(shape(t, "hrv")))
+	g.consume(t, g.deliver(t, connect.KindSleep, []byte(newerNight)))
+	g.consume(t, g.deliver(t, connect.KindHRV, []byte(newerHRV)))
+	g.tick(t) // drains the two older held copies
+	if g.count(t, heldRows) != 0 || g.count(t, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND state='dropped' AND error='stale'`) != 2 {
+		t.Fatal("the older copies are not dropped stale")
+	}
+	if g.count(t, nightRows) != 5 || g.count(t, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id LIKE '%summary-6'`) != 5 ||
+		g.count(t, hrvRows) != 3 || g.count(t, `SELECT count(*) FROM samples WHERE user_id=$1 AND value=44.5 AND end_at > start_at`) != 1 || g.ingested() != 2 {
+		t.Fatalf("night %d hrv %d events %d", g.count(t, nightRows), g.count(t, hrvRows), g.ingested())
+	}
+}
+
 // The owner's replay (cmd/garmin-replay): two rows an older adapter failed with parse move back to pending, the
 // tick's RepublishInbox sends their events, and with the switch on the consumer applies each once: one night, one
 // HRV record, one ingested event per row. Redelivered events and a second replay change nothing.
@@ -174,8 +198,8 @@ func TestGarminReplayRepublishesAndAppliesOnceOnPostgres(t *testing.T) {
 		processed_at=now()-interval '2 days', attempts=1 WHERE user_id=$1`, g.user); err != nil {
 		t.Fatal(err)
 	}
-	if counts, moved, err := g.st.GarminReplayApply(t.Context(), g.user); err != nil || !moved || !store.ReplayReady(counts) {
-		t.Fatalf("replay: %v %v %v", counts, moved, err)
+	if st, moved, err := g.st.GarminReplayApply(t.Context(), g.user); err != nil || !moved || !st.Ready() {
+		t.Fatalf("replay: %v %v %v", st.Counts, moved, err)
 	}
 	g.rg.hook.apply = true
 	g.rg.events = nil
@@ -217,7 +241,7 @@ func TestGarminReplayRepublishesAndAppliesOnceOnPostgres(t *testing.T) {
 func TestGarminDrainDropsWithoutConsentOrLinkOnPostgres(t *testing.T) {
 	for _, tc := range []struct{ change, code string }{
 		{`UPDATE consents SET revoked_at=now() WHERE user_id=$1`, "no_consent"},
-		{`UPDATE connections SET status='revoked' WHERE user_id=$1`, "no_connection"},
+		{`UPDATE connections SET status='revoked', status_reason='provider_revoked', provider_user_id=NULL, permissions='{}' WHERE user_id=$1`, "no_connection"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			g := newGarminDB(t)

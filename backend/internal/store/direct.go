@@ -363,26 +363,58 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 const sleepOverlapSQL = `SELECT 1 FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
 	AND end_at > $3 AND end_at <= $5 AND start_at < $4 AND starts_with(record_id, $6::text)`
 
+// newerSleepSQL: an overlapping stored sleep row (sleepOverlapSQL's $1–$6) whose record's inbox row is still there
+// and arrived after r's ($7 kind, $8 r's inbox id); with r final ($9 false) only a stored final one counts, so a
+// later provisional never outranks a final. A record whose inbox row is purged does not count.
+const newerSleepSQL = `SELECT 1 FROM sleep_segments s JOIN provider_inbox i
+	  ON i.provider=$2 AND i.kind=$7 AND i.record_id=substr(s.record_id, length($6::text)+1) AND i.user_id=$1
+	WHERE s.user_id=$1 AND s.origin='direct' AND s.vendor=$2 AND s.end_at > $3 AND s.end_at <= $5 AND s.start_at < $4
+	  AND starts_with(s.record_id, $6::text) AND i.id <> $8
+	  AND i.received_at > (SELECT received_at FROM provider_inbox WHERE id=$8) AND ($9::bool OR s.record_state='final')`
+
+// newerSamplesSQL is newerSleepSQL for samples of r's types: $1 user, $2 types, $3 provider, $4 lo, $5 hi, $6
+// lo-MaxSpan, $7 the key prefix, $8 kind, $9 r's inbox id.
+const newerSamplesSQL = `SELECT 1 FROM samples s JOIN provider_inbox i
+	  ON i.provider=$3 AND i.kind=$8 AND i.record_id=substr(s.record_id, length($7::text)+1) AND i.user_id=$1
+	WHERE s.user_id=$1 AND s.type = ANY($2) AND s.origin='direct' AND s.vendor=$3 AND s.start_at >= $6 AND s.start_at <= $5
+	  AND s.end_at >= $4 AND starts_with(s.record_id, $7::text) AND i.id <> $9
+	  AND i.received_at > (SELECT received_at FROM provider_inbox WHERE id=$9)`
+
 // replaceOverlap ranks r against the stored direct records of the same account, provider and kind whose rows overlap
-// [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3). For sleep, a stored final row in the span and r not final is
-// stale: nothing is deleted or written. Otherwise those records go whole (every row with their record key; a record
-// spans at most connect.MaxSpan, so the rows lie within [lo-MaxSpan, hi+MaxSpan], which keeps the indexes in use),
-// sleep segments for sleep and the samples of r's sample types otherwise, and their days are added.
+// [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3). r is stale (nothing is deleted or written) when, for sleep, a
+// stored final row is in the span and r is not final; or when an overlapping stored record's inbox row arrived
+// after r's (newerSleepSQL, newerSamplesSQL: the order is arrival, not apply time, so an older held copy drained
+// late never replaces a newer one). Otherwise the overlapping records' rows go (every row with their record key; a
+// record spans at most connect.MaxSpan, so the rows lie within [lo-MaxSpan, hi+MaxSpan], which keeps the indexes in
+// use): for sleep their sleep segments, for samples only their samples of r's sample types. Their days are added.
 func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.Time, days *daySet) (bool, error) {
 	from, to := lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan)
 	prefix := connect.RecordKey(r.Kind, "") // the kind's records only
+	var types []string
+	for _, x := range r.Samples {
+		if !slices.Contains(types, x.Type) {
+			types = append(types, x.Type)
+		}
+	}
+	notFinal := r.NightState != model.RecordFinal
+	var stale bool
+	if len(r.Sleep) > 0 {
+		if err := tx.QueryRow(ctx, `SELECT ($9::bool AND EXISTS (`+sleepOverlapSQL+` AND record_state='final')) OR EXISTS (`+newerSleepSQL+`)`,
+			r.UserID, r.Provider, lo, hi, to, prefix, r.Kind, r.InboxID, notFinal).Scan(&stale); err != nil {
+			return false, fmt.Errorf("rank sleep: %w", err)
+		}
+	}
+	if !stale && len(types) > 0 {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (`+newerSamplesSQL+`)`,
+			r.UserID, types, r.Provider, lo, hi, from, prefix, r.Kind, r.InboxID).Scan(&stale); err != nil {
+			return false, fmt.Errorf("rank samples: %w", err)
+		}
+	}
+	if stale {
+		return true, nil
+	}
 	var at time.Time
 	if len(r.Sleep) > 0 {
-		if r.NightState != model.RecordFinal {
-			var final bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (`+sleepOverlapSQL+` AND record_state='final')`,
-				r.UserID, r.Provider, lo, hi, to, prefix).Scan(&final); err != nil {
-				return false, fmt.Errorf("rank sleep: %w", err)
-			}
-			if final {
-				return true, nil
-			}
-		}
 		if _, err := deleteRows(ctx, tx, "overlapping sleep",
 			`DELETE FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2 AND end_at >= $5 AND end_at <= $6
 			   AND record_id IN (SELECT record_id FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
@@ -392,13 +424,7 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.
 			return false, err
 		}
 	}
-	if len(r.Samples) > 0 {
-		var types []string
-		for _, x := range r.Samples {
-			if !slices.Contains(types, x.Type) {
-				types = append(types, x.Type)
-			}
-		}
+	if len(types) > 0 {
 		var typ string
 		if _, err := deleteRows(ctx, tx, "overlapping samples",
 			`DELETE FROM samples WHERE user_id=$1 AND type = ANY($2) AND origin='direct' AND vendor=$3 AND start_at >= $6 AND start_at <= $7

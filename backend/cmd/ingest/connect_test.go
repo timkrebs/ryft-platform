@@ -79,11 +79,13 @@ type stubStore struct {
 
 	// the held drain (D468 step 3): heldRows is what HeldDirect lists; ApplyHeld processes a row once, as the store's
 	// lock does (a second apply of the same revision is DirectNotPending)
-	heldRows    []store.InboxItem
-	heldKinds   [][]string
-	appliedHeld []store.DirectRecord
-	processed   map[int64]bool
-	heldErr     error
+	heldRows     []store.InboxItem
+	heldKinds    [][]string
+	appliedHeld  []store.DirectRecord
+	processed    map[int64]bool
+	heldErr      error
+	heldApplyErr map[int64]error // ApplyHeld's error per inbox id
+	droppedHeld  []int64         // DropHeldStale's rows
 }
 
 func (s *stubStore) ConnectPreviewAccount(_ context.Context, u uuid.UUID) (bool, error) {
@@ -166,6 +168,14 @@ func (s *stubStore) HeldDirect(_ context.Context, provider string, kinds []strin
 	}
 	return out, s.heldErr
 }
+func (s *stubStore) DropHeldStale(_ context.Context, id int64, _ int) (bool, error) {
+	if s.processed == nil {
+		s.processed = map[int64]bool{}
+	}
+	s.droppedHeld = append(s.droppedHeld, id)
+	s.processed[id] = true
+	return true, nil
+}
 func (s *stubStore) ApplyHeld(_ context.Context, r store.DirectRecord) (store.DirectResult, error) {
 	s.appliedHeld = append(s.appliedHeld, r)
 	if s.processed == nil {
@@ -173,6 +183,9 @@ func (s *stubStore) ApplyHeld(_ context.Context, r store.DirectRecord) (store.Di
 	}
 	if s.processed[r.InboxID] {
 		return store.DirectResult{Outcome: store.DirectNotPending}, nil
+	}
+	if err := s.heldApplyErr[r.InboxID]; err != nil {
+		return store.DirectResult{}, err
 	}
 	s.processed[r.InboxID] = true
 	if r.Emit != nil {

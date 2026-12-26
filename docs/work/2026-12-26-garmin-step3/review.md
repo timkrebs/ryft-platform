@@ -1,0 +1,27 @@
+# D468 step 3 reviews
+
+## PR A, code-reviewer, 26 Dec (garmin/apply-step3 @ 5e6b0988)
+
+Blocker
+1. Three DB tests fail as written: `UPDATE connections SET status='revoked'` alone breaks
+   `connections_revoked_cleared` (direct_rank_test.go, garmin_apply_db_test.go); `concat_ws` renders booleans as
+   `t`/`f` (garmin-replay main_test.go). → **fix.**
+
+Should-fix
+2. Two finals (or two HRV copies) of one night are ordered by apply time, not arrival: an old held copy drained
+   after a newer applied one replaces it. → **fix**: stale when the overlapping stored record's inbox row arrived later.
+3. A row the database refuses (SQLSTATE 22/23) ends every drain: no row behind it applies for 14 days; kept rows
+   restart at the head each tick. → **fix** 22/23 (skip, log, go on); screen `stale` → held row dropped stale.
+   Kept-row starvation past 100 rows: accepted (owner-only preview, few rows), logged.
+4. Sleep rank and change time share `version`: an id first stored with a change time and resent without one is
+   stale for good. → **fix**: sleep version = rank<<40 | changeTime (0 when absent), mixed test.
+5. Replay deadline has no margin (republish then expire in one tick). → **fix**: doc deadline 30 Dec 06:00 UTC,
+   `-check` prints the hours left and refuses under 2 h.
+6. Rows held before the deploy carry version 0: a provisional copy (version 1) replaces a held final. → **accepted,
+   documented**: switch on soon after the deploy (the drain applies held finals within a tick); the store rank then
+   protects the applied final.
+
+Nits
+7. `replaceOverlap` deletes only the new record's sample types; comment says whole records. → fix the comment.
+8. `-effect` counts days of records that would be stale; a later provisional overwrites an earlier final in
+   `nights[d]`. → document as an upper bound.

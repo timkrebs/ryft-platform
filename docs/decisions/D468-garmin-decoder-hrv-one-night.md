@@ -31,20 +31,29 @@ unknown value logs one warning) sends Garmin `sleep` and `hrv` through the norma
 the apply lock, consent, link and permission checks in the transaction, an `ingested` event keyed
 `inbox:<id>:<revision>`). `daily` and `activity` stay held. Turning it off again holds new deliveries and stops the
 drain; what was applied stays.
-- **Rank at the hook.** A sleep summary without `changeTimeInSeconds` takes version 1 (provisional) or 2 (final,
-  `validation` in the allowlist). The inbox keeps a revision at least as high as the stored one, so a late
-  provisional copy of a final night is `stale`, a final after a provisional or a second final (a revision) replaces.
-- **Rank in the store.** A Garmin record replaces every earlier direct record of its kind whose rows overlap its span,
-  whole records, so two copies of one night never sum even under another summary id. A provisional night over a
-  stored final one writes nothing (`dropped / stale`, no day, no event).
+- **Rank at the hook.** A sleep summary's version is its rank shifted above its change time: `rank<<40 |
+  changeTimeInSeconds` (0 when absent), rank 1 provisional or 2 final (`validation` in the allowlist). The inbox
+  keeps a revision at least as high as the stored one, so a late provisional copy of a final night is `stale` with
+  or without change times; of two finals the later change time wins, an equal one goes to the last arrival.
+  Rows held before this deploy carry version 0, so a provisional copy could still replace a held final in the inbox:
+  the owner switches `CONNECT_GARMIN_APPLY` on soon after the deploy, the drain applies the held finals within a
+  tick, and the store's rank then protects them.
+- **Rank in the store.** A Garmin record replaces the earlier direct records of its kind whose rows overlap its span
+  (for samples, their samples of its types), so two copies of one night never sum even under another summary id.
+  It writes nothing (`dropped / stale`, no day, no event) when it is a provisional night over a stored final one, or
+  when an overlapping stored record's inbox row arrived after its own (arrival orders copies, not apply time: an
+  older held copy drained late never replaces a newer one; a stored record whose inbox row is purged does not
+  count).
 - **Held rows.** While the switch is on, the tick drains held `sleep`/`hrv` rows (oldest first, a small batch per
   tick, unblocked accounts, not while connections is paused) through the same parse, screen and checks
   (`ApplyHeld`): `held → processed` or `dropped`, never back to `pending` (0120), no manual SQL. A held row that
-  does not parse stays held until its 14-day purge.
+  does not parse, or that the database refuses (SQLSTATE class 22 or 23, logged), stays held until its 14-day purge
+  and the drain goes on; a row with nothing left inside the window is dropped `stale`.
 - **The two failed rows.** `scripts/garmin_replay.sh` (`cmd/garmin-replay`), run by the owner: a read-only check, then
   one transaction that moves exactly the account's two `failed / parse` rows (one `hrv`, one `sleep`) back to
   `pending` at a new revision, or rolls back. Receipt time untouched, so no window is extended; the tick's
-  republish sends their event.
+  republish sends their event. It refuses under 2 hours before the earliest row's expiry, since republish and
+  expiry share a tick.
 - **Not yet.** The night HRV path reads SDNN only (`internal/scoring/compute_steps.go`): Garmin's RMSSD is stored and
   does not move recovery until step 4.
 

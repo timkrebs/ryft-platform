@@ -237,6 +237,99 @@ func heldRow(t *testing.T, st *Store, pool *pgxpool.Pool, u uuid.UUID, rec strin
 	return r
 }
 
+// Review 2: arrival orders two copies, not apply time. An older held copy drained after a newer one was applied is
+// stale (dropped stale, nothing written) and the newer stays; once the newer's inbox row is purged, the older wins
+// as before. Sleep (two finals) and HRV.
+func TestReplaceOverlapOrdersByArrival(t *testing.T) {
+	for _, kind := range []string{"sleep", "hrv"} {
+		for _, purged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s purged=%v", kind, purged), func(t *testing.T) {
+				st, pool := testStore(t)
+				ctx := context.Background()
+				u := newAccount(t, st)
+				connectAs(t, st, u, "p1")
+				night := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
+				var older, newer DirectRecord
+				if kind == "sleep" {
+					older = heldRow(t, st, pool, u, "older", night)
+					newer = rankedNight(t, st, pool, u, "newer", night.Add(10*time.Minute), model.RecordFinal, "core")
+				} else {
+					older = hrvRecord(t, st, pool, u, "older", night, 40)
+					if o, err := st.HoldDirect(ctx, older); err != nil || o != DirectHeld {
+						t.Fatalf("hold: %s %v", o, err)
+					}
+					newer = hrvRecord(t, st, pool, u, "newer", night.Add(5*time.Minute), 50)
+				}
+				if _, err := pool.Exec(ctx, `UPDATE provider_inbox SET received_at=received_at+interval '1 minute' WHERE id=$1`, newer.InboxID); err != nil {
+					t.Fatal(err)
+				}
+				if res, err := st.ApplyDirect(ctx, newer); err != nil || res.Outcome != DirectApplied {
+					t.Fatalf("newer: %+v %v", res, err)
+				}
+				if purged {
+					if _, err := pool.Exec(ctx, `DELETE FROM provider_inbox WHERE id=$1`, newer.InboxID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				res, err := st.ApplyHeld(ctx, older)
+				if err != nil {
+					t.Fatal(err)
+				}
+				keyOlder, keyNewer := kind+":older", kind+":newer"
+				rowsOf := func(key string) int {
+					return countRows(t, pool, `SELECT (SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id=$2)
+						+ (SELECT count(*) FROM samples WHERE user_id=$1 AND record_id=$2)`, u, key)
+				}
+				if purged {
+					if res.Outcome != DirectApplied || rowsOf(keyOlder) == 0 || rowsOf(keyNewer) != 0 {
+						t.Fatalf("purged: %+v older %d newer %d", res, rowsOf(keyOlder), rowsOf(keyNewer))
+					}
+					return
+				}
+				if res.Outcome != DirectStale || rowsOf(keyOlder) != 0 || rowsOf(keyNewer) == 0 {
+					t.Fatalf("%+v older %d newer %d", res, rowsOf(keyOlder), rowsOf(keyNewer))
+				}
+				if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='dropped' AND error='stale' AND payload IS NULL`, older.InboxID); n != 1 {
+					t.Fatal("the older copy is not dropped stale")
+				}
+			})
+		}
+	}
+}
+
+// DropHeldStale moves a held row at its revision to dropped/stale, payload gone, once; never a pending row or
+// another revision.
+func TestDropHeldStaleOnlyHeldAtTheRevision(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	night := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
+	held := heldRow(t, st, pool, u, "h1", night)
+	pending := rankedNight(t, st, pool, u, "p1", night.Add(-72*time.Hour), model.RecordFinal, "core")
+	for _, tc := range []struct {
+		name     string
+		id       int64
+		revision int
+		want     bool
+	}{
+		{"another revision", held.InboxID, held.Revision + 1, false},
+		{"a pending row", pending.InboxID, pending.Revision, false},
+		{"held at its revision", held.InboxID, held.Revision, true},
+		{"again", held.InboxID, held.Revision, false},
+	} {
+		if moved, err := st.DropHeldStale(ctx, tc.id, tc.revision); err != nil || moved != tc.want {
+			t.Fatalf("%s: %v %v", tc.name, moved, err)
+		}
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='dropped' AND error='stale' AND payload IS NULL AND processed_at IS NOT NULL`, held.InboxID); n != 1 {
+		t.Fatal("not dropped stale")
+	}
+	if n := countRows(t, pool, `SELECT count(*) FROM provider_inbox WHERE id=$1 AND state='pending' AND payload IS NOT NULL`, pending.InboxID); n != 1 {
+		t.Fatal("the pending row changed")
+	}
+}
+
 // The drain's list: held sleep and hrv rows with a payload, of the kinds asked, oldest first, after the cursor,
 // never a blocked account's.
 func TestHeldDirectListsHeldRowsOfUnblockedAccounts(t *testing.T) {
@@ -317,7 +410,7 @@ func TestApplyHeldDropsWithoutConsentOrLink(t *testing.T) {
 		code         string
 	}{
 		{"consent withdrawn", `UPDATE consents SET revoked_at=now() WHERE user_id=$1`, DirectNoConsent, "no_consent"},
-		{"link revoked", `UPDATE connections SET status='revoked' WHERE user_id=$1`, DirectNoConnection, "no_connection"},
+		{"link revoked", `UPDATE connections SET status='revoked', status_reason='provider_revoked', provider_user_id=NULL, permissions='{}' WHERE user_id=$1`, DirectNoConnection, "no_connection"},
 		{"permission gone", `UPDATE connections SET permissions='{read_hrv}' WHERE user_id=$1`, DirectNotShared, "not_shared"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
