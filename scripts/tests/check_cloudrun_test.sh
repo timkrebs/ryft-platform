@@ -93,6 +93,7 @@ fresh() {
   baseline config.env '^CONNECT_GARMIN_PREVIEW=' 'CONNECT_GARMIN_PREVIEW=off'
   baseline config.env '^CONNECT_GARMIN_USER_CAP=' 'CONNECT_GARMIN_USER_CAP=0'
   baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
+  baseline config.env '^CONNECT_GARMIN_APPLY=' 'CONNECT_GARMIN_APPLY=off'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
   # The smoke identity (D286) starts at the bootstrap's placeholders, whether the real ids are committed or
   # not: the lint passes FILL_ME_IN (a render refuses it, cloudrun_render_test pins that).
@@ -288,7 +289,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
     APP_MIN_BUILD_SOFT=1.4 APP_MIN_BUILD_HARD=1.2 \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_GARMIN_APPLY=off CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -822,6 +823,18 @@ edit ingest.yaml 'name: CONNECT_GARMIN_PREVIEW,' '${CONNECT_GARMIN_PREVIEW}' on
 bad "different preview switches" "CONNECT_GARMIN_PREVIEW='on', want 'off'"
 add scoring.yaml 'name: LOG_LEVEL,' '- { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }'
 bad "preview in scoring" "CONNECT_GARMIN_PREVIEW is not in ticket-b.md's env table for scoring"
+# D468 step 3: CONNECT_GARMIN_APPLY, ingest only, on or off, read from config.env.
+apply() { baseline config.env '^CONNECT_GARMIN_APPLY=' "CONNECT_GARMIN_APPLY=$1"; }
+apply on
+ok "apply switch on"
+apply yes
+bad "invalid apply switch" "CONNECT_GARMIN_APPLY='yes' does not have the shape on or off"
+drop ingest.yaml 'name: CONNECT_GARMIN_APPLY,'
+bad "apply switch missing from ingest" "ingest.yaml env: CONNECT_GARMIN_APPLY is missing"
+edit ingest.yaml 'name: CONNECT_GARMIN_APPLY,' '${CONNECT_GARMIN_APPLY}' off
+bad "literal apply switch matching config" "CONNECT_GARMIN_APPLY must read config.env"
+add api.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_APPLY, value: "${CONNECT_GARMIN_APPLY}" }'
+bad "apply switch in api" "CONNECT_GARMIN_APPLY is not in ticket-b.md's env table for api"
 gauth basic
 bad "token authentication while dark" "CONNECT_GARMIN_TOKEN_AUTH must be absent"
 gid

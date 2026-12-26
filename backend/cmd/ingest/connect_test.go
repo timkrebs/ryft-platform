@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,17 @@ type stubStore struct {
 	// the tick
 	republished int
 	ages        store.InboxAges
+
+	// the held drain (D468 step 3): heldRows is what HeldDirect lists; ApplyHeld processes a row once, as the store's
+	// lock does (a second apply of the same revision is DirectNotPending)
+	heldRows     []store.InboxItem
+	heldKinds    [][]string
+	appliedHeld  []store.DirectRecord
+	processed    map[int64]bool
+	heldErr      error
+	heldApplyErr map[int64]error // ApplyHeld's error per inbox id
+	droppedHeld  []int64         // DropHeldStale's rows
+	heldOut      store.DirectOutcome
 }
 
 func (s *stubStore) ConnectPreviewAccount(_ context.Context, u uuid.UUID) (bool, error) {
@@ -145,6 +157,45 @@ func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.
 		also = append(also, x.InboxID)
 	}
 	return store.DirectResult{Outcome: o, Days: []string{"2026-11-24"}, Also: also}, nil
+}
+func (s *stubStore) HeldDirect(_ context.Context, provider string, kinds []string, after store.InboxItem, limit int) ([]store.InboxItem, error) {
+	s.heldKinds = append(s.heldKinds, kinds)
+	var out []store.InboxItem
+	for _, r := range s.heldRows {
+		past := after.ID == 0 || r.ReceivedAt.After(after.ReceivedAt) || r.ReceivedAt.Equal(after.ReceivedAt) && r.ID > after.ID
+		if r.Provider == provider && slices.Contains(kinds, r.Kind) && !s.processed[r.ID] && past && len(out) < limit {
+			out = append(out, r)
+		}
+	}
+	return out, s.heldErr
+}
+func (s *stubStore) DropHeldStale(_ context.Context, id int64, _ int) (bool, error) {
+	if s.processed == nil {
+		s.processed = map[int64]bool{}
+	}
+	s.droppedHeld = append(s.droppedHeld, id)
+	s.processed[id] = true
+	return true, nil
+}
+func (s *stubStore) ApplyHeld(_ context.Context, r store.DirectRecord) (store.DirectResult, error) {
+	s.appliedHeld = append(s.appliedHeld, r)
+	if s.processed == nil {
+		s.processed = map[int64]bool{}
+	}
+	if s.processed[r.InboxID] {
+		return store.DirectResult{Outcome: store.DirectNotPending}, nil
+	}
+	if err := s.heldApplyErr[r.InboxID]; err != nil {
+		return store.DirectResult{}, err
+	}
+	if s.heldOut != "" {
+		return store.DirectResult{Outcome: s.heldOut}, nil
+	}
+	s.processed[r.InboxID] = true
+	if r.Emit != nil {
+		_ = r.Emit(nil, []string{"2026-11-24"})
+	}
+	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
 func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
 	s.gate = gate
