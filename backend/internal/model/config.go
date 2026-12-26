@@ -72,6 +72,16 @@ type RemoteConfig struct {
 	// of AppAttestOff, AppAttestWarn, AppAttestOn. A 501 or 404 from POST
 	// /v1/app-attest/challenge stays authoritative over it.
 	AppAttest string `json:"app_attest"`
+	// The launch controls (D469). The contract says each is present on every answer of a server with D469; they
+	// are pointers with omitempty until the handler sets them, so a build of this type alone never serves a false
+	// "open" (absent reads as an older server).
+	//
+	// InviteRequired is true only while BETA_GATE is on.
+	InviteRequired *bool `json:"invite_required,omitempty"`
+	// Maintenance is the pause state; a failed read is State "unknown", never a failed config.
+	Maintenance *MaintenanceState `json:"maintenance,omitempty"`
+	// AppUpdate compares the request's X-RYFT-App-Build with the minimum builds.
+	AppUpdate *AppUpdate `json:"app_update,omitempty"`
 }
 
 // The values of RemoteConfig.AppAttest, a closed enum.

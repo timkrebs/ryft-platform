@@ -696,6 +696,10 @@ func TestConsumerLogCarriesNoPayload(t *testing.T) {
 	lines := logcheck.Lines{
 		"connect inbox": {"provider": logcheck.Enum("fake"), "kind": logcheck.Enum("sleep", "hrv", "deregistration", "permissions"),
 			"outcome": logcheck.Enum("processed", "no_consent", "no_connection", "not_shared", "stale", "failed"), "days": logcheck.Count, "code": logcheck.Pattern(codeRe)},
+		// D468: a bounded reason from connect's fixed set, and a count of dropped points.
+		"connect parse failed": {"provider": logcheck.Enum("fake"), "kind": logcheck.Enum("sleep", "hrv"),
+			"reason": logcheck.Enum("type", "start", "duration", "offset", "day", "average", "levels", "size", "daily", "activity", "permissions", "other")},
+		"connect dropped": {"provider": logcheck.Enum("fake"), "kind": logcheck.Enum("sleep", "hrv"), "count": logcheck.Count},
 	}
 	_, problems := logcheck.Check(rg.log.String(), logcheck.Standard("ingest"), lines,
 		logcheck.Forbidden{Texts: []string{"secret-state", "n-1", "deep", rg.st.row.UserID.String()}})

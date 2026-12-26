@@ -221,7 +221,7 @@ records to ingest (`docs/work/2026-11-23-connections/design.md` §5). Six tables
 | `connection_pending` | a grant between the callback and its confirm (sealed tokens, the ticket's SHA-256) | `ryft_api` |
 | `connection_states` | open OAuth flows, 10 minutes: the state's SHA-256 and the sealed PKCE verifier | `ryft_api` (never updated) |
 | `connection_deregistrations` | the retry queue for deregistrations at the provider, sealed tokens; **no FK to `users`**, it outlives the account for up to 30 days | `ryft_api` |
-| `provider_inbox` | one row per pushed record; the payload only while `pending` or `failed` | `ryft_ingest` all; `ryft_api` reads `id`, `user_id`, `provider`, `state` and deletes |
+| `provider_inbox` | one row per pushed record; the payload only while `pending` or `failed` | `ryft_ingest` all; `ryft_api` reads `id`, `user_id`, `provider`, `state`, `received_at` (0067) and `kind`, `attempts`, `processed_at` (0123, D468), never the payload, record id, hash or error, and deletes |
 
 What the database itself enforces:
 - one live link per provider account: a partial unique index on `(provider, provider_user_id)` over
