@@ -102,6 +102,12 @@ type DirectRecord struct {
 	// not used. A row that is no longer pending by the time the lock is held (another delivery got there first) is
 	// skipped; its own event finds it handled. At most MaxBatchRecords records and MaxBatchRows rows in all.
 	Also []DirectRecord
+	// ReplaceOverlap ranks the record against what is stored (D468 step 3, Garmin sleep and hrv only; the consumer
+	// sets it): it replaces every earlier direct record of the same account, provider and kind whose rows overlap its
+	// span, whole records, so two copies of one night never sum even under another record id. A provisional night
+	// that overlaps a stored final one is not written at all (DirectStale): a final replaces a provisional or a final,
+	// a provisional replaces a provisional, never the other way.
+	ReplaceOverlap bool
 }
 
 // The bounds of one ApplyDirect transaction, which holds the account's apply lock (a sync's apply waits for it).
@@ -118,10 +124,12 @@ type DirectResult struct {
 	Also []int64
 	// NotShared are the other inbox rows dropped for lack of permission.
 	NotShared []int64
+	// Stale are the other inbox rows dropped stale: a provisional night over a stored final one (ReplaceOverlap).
+	Stale []int64
 }
 
 // HoldDirect uses the apply lock and grant checks but never writes data, queues days or emits ingested.
-// RFT-110 replaces the hold with application. The locked revision keeps its original receipt time.
+// The locked revision keeps its original receipt time. ApplyHeld applies a held row later (D468 step 3).
 func (s *Store) HoldDirect(ctx context.Context, r DirectRecord) (DirectOutcome, error) {
 	var out DirectOutcome
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -147,22 +155,41 @@ func (s *Store) HoldDirect(ctx context.Context, r DirectRecord) (DirectOutcome, 
 // same record id, within the new rows' span plus 36 h each way), the new ones are inserted, the direct source is
 // noted, last_data_at moves, the touched days (deleted and new) are queued, Emit runs and the inbox row becomes
 // processed with its payload gone. A repeat of the event finds the row no longer pending and does nothing. A link
-// that ended since the hook stored the row or a consent that no longer meets the cutoff drops the row instead.
+// that ended since the hook stored the row or a consent that no longer meets the cutoff drops the row instead. A
+// record ranked stale (ReplaceOverlap) writes nothing: the row is dropped stale, no day is queued, Emit does not run.
 func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, error) {
+	return s.applyDirect(ctx, r, "pending")
+}
+
+// ApplyHeld is ApplyDirect for a held row (D468 step 3, the tick's drain): the row, and every record of r.Also, must
+// be held at the revision read, under the same consent, link and permission checks. A held row becomes processed
+// with its payload gone, or dropped; never pending again (0120). A repeat finds it no longer held (DirectNotPending).
+func (s *Store) ApplyHeld(ctx context.Context, r DirectRecord) (DirectResult, error) {
+	return s.applyDirect(ctx, r, "held")
+}
+
+// applyDirect is ApplyDirect and ApplyHeld: from is the state the inbox rows must be in.
+func (s *Store) applyDirect(ctx context.Context, r DirectRecord, from string) (DirectResult, error) {
 	var out DirectResult
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		out = DirectResult{}
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Gate, r.Covers)
+		o, err := lockInboxIn(ctx, tx, from, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy, r.Gate, r.Covers)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
 		}
 		days := newDaySet(r.Loc, nil)
-		if err := storeDirect(ctx, tx, r, days); err != nil {
+		stale, err := storeDirect(ctx, tx, r, days)
+		if err != nil {
 			return err
+		}
+		if stale {
+			// Nothing was written: no day, no event, and the others wait for their own delivery.
+			out.Outcome = DirectStale
+			return markInbox(ctx, tx, r.InboxID, "dropped", string(DirectStale))
 		}
 		rows := len(r.Sleep) + len(r.Samples)
 		for _, x := range r.Also {
@@ -172,7 +199,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 			if x.UserID != r.UserID || x.Provider != r.Provider || x.InboxID == r.InboxID {
 				continue // not this account's: the caller's bug, never stored
 			}
-			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy, r.Gate, r.Covers); err != nil {
+			if o, err := lockInboxIn(ctx, tx, from, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy, r.Gate, r.Covers); err != nil {
 				return err
 			} else if o != "" {
 				if o == DirectNotShared {
@@ -180,8 +207,16 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 				}
 				continue
 			}
-			if err := storeDirect(ctx, tx, x, days); err != nil {
+			stale, err := storeDirect(ctx, tx, x, days)
+			if err != nil {
 				return err
+			}
+			if stale {
+				out.Stale = append(out.Stale, x.InboxID)
+				if err := markInbox(ctx, tx, x.InboxID, "dropped", string(DirectStale)); err != nil {
+					return err
+				}
+				continue
 			}
 			rows += len(x.Sleep) + len(x.Samples)
 			out.Also = append(out.Also, x.InboxID)
@@ -206,10 +241,21 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 
 // storeDirect writes one record's rows in tx (the caller holds the apply lock and has locked the inbox row): the
 // record's earlier rows go, the new ones are inserted, the direct source is noted and last_data_at moves. The days
-// they touch are added to days.
-func storeDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, days *daySet) error {
+// they touch are added to days. stale (ReplaceOverlap only) means the record ranks below what is stored and nothing
+// was written.
+func storeDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, days *daySet) (stale bool, err error) {
 	key := connect.RecordKey(r.Kind, r.RecordID)
 	lo, hi := span(r)
+	if r.ReplaceOverlap {
+		if stale, err := replaceOverlap(ctx, tx, r, lo, hi, days); err != nil || stale {
+			return stale, err
+		}
+	}
+	return false, insertDirect(ctx, tx, r, key, lo, hi, days)
+}
+
+// insertDirect is storeDirect's write: the record's own earlier rows go, the new ones are inserted.
+func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, lo, hi time.Time, days *daySet) error {
 	if err := replaceRecord(ctx, tx, r, key, lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan), days); err != nil {
 		return err
 	}
@@ -312,8 +358,69 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 	return nil
 }
 
-// lockInbox reads the inbox row under lock and the link behind it. "" means go on; DirectNotPending, the row is
-// not pending, or is no longer the revision the caller read (a repeat of the event, or a re-push since: the new
+// replaceOverlap ranks r against the stored direct records of the same account, provider and kind whose rows overlap
+// [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3). For sleep, a stored final row in the span and r not final is
+// stale: nothing is deleted or written. Otherwise those records go whole (every row with their record key; a record
+// spans at most connect.MaxSpan, so the rows lie within [lo-MaxSpan, hi+MaxSpan], which keeps the indexes in use),
+// sleep segments for sleep and the samples of r's sample types otherwise, and their days are added.
+func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.Time, days *daySet) (bool, error) {
+	from, to := lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan)
+	prefix := connect.RecordKey(r.Kind, "") // the kind's records only
+	var at time.Time
+	if len(r.Sleep) > 0 {
+		if r.NightState != model.RecordFinal {
+			var final bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
+				AND end_at > $3 AND end_at <= $5 AND start_at < $4 AND record_state='final' AND starts_with(record_id, $6::text))`,
+				r.UserID, r.Provider, lo, hi, to, prefix).Scan(&final); err != nil {
+				return false, fmt.Errorf("rank sleep: %w", err)
+			}
+			if final {
+				return true, nil
+			}
+		}
+		if _, err := deleteRows(ctx, tx, "overlapping sleep",
+			`DELETE FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2 AND end_at >= $5 AND end_at <= $6
+			   AND record_id IN (SELECT record_id FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
+			     AND end_at > $3 AND end_at <= $6 AND start_at < $4 AND starts_with(record_id, $7::text))
+			 RETURNING end_at`,
+			[]any{r.UserID, r.Provider, lo, hi, from, to, prefix}, []any{&at}, func() { days.addTime(at) }); err != nil {
+			return false, err
+		}
+	}
+	if len(r.Samples) > 0 {
+		var types []string
+		for _, x := range r.Samples {
+			if !slices.Contains(types, x.Type) {
+				types = append(types, x.Type)
+			}
+		}
+		var typ string
+		if _, err := deleteRows(ctx, tx, "overlapping samples",
+			`DELETE FROM samples WHERE user_id=$1 AND type = ANY($2) AND origin='direct' AND vendor=$3 AND start_at >= $6 AND start_at <= $7
+			   AND record_id IN (SELECT record_id FROM samples WHERE user_id=$1 AND type = ANY($2) AND origin='direct' AND vendor=$3
+			     AND start_at >= $6 AND start_at <= $5 AND end_at >= $4 AND starts_with(record_id, $8::text))
+			 RETURNING type, start_at`,
+			[]any{r.UserID, types, r.Provider, lo, hi, from, to, prefix}, []any{&typ, &at}, func() {
+				days.addTime(at)
+				if model.SampleSpillsToNextDay(typ) {
+					days.addTime(at.Add(24 * time.Hour))
+				}
+			}); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// lockInbox is lockInboxIn for a pending row: the consumer's lock.
+func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, gate model.ConnectGate, covers func(string, []string) bool) (DirectOutcome, error) {
+	return lockInboxIn(ctx, tx, "pending", id, revision, user, provider, kind, minPolicy, gate, covers)
+}
+
+// lockInboxIn reads the inbox row under lock and the link behind it; the row must be in state from ("pending", or
+// "held" for ApplyHeld). "" means go on; DirectNotPending, the row is
+// not in that state, or is no longer the revision the caller read (a repeat of the event, or a re-push since: the new
 // revision has its own event); DirectNoConnection, the link is gone, revoked or has no provider user id any more and
 // the row is now dropped. A row holds no provider user id (the hook resolved it to the account), so a link that was
 // replaced by another provider account is told by the confirm's swap deleting the account's inbox rows, and by the
@@ -328,7 +435,7 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
 // A row without a grant id (stored before migration 0074 or by an ingest revision rolled back since) keeps the
 // time check on an eligible grant that predates arrival. Verified deregistrations only erase the bound link.
-func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, gate model.ConnectGate, covers func(string, []string) bool) (DirectOutcome, error) {
+func lockInboxIn(ctx context.Context, tx pgx.Tx, from string, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string, gate model.ConnectGate, covers func(string, []string) bool) (DirectOutcome, error) {
 	var state string
 	var rev int
 	var consented bool
@@ -353,7 +460,7 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 			END))
 		FROM provider_inbox p
 		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, gate.Versions(provider, false), kind, bypassConsent, preview).Scan(&state, &rev, &consented)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != from || rev != revision)) {
 		return DirectNotPending, nil
 	}
 	if err != nil {

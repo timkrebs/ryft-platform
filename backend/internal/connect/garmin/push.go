@@ -92,11 +92,34 @@ func splitItem(kind string, raw json.RawMessage) connect.PushItem {
 			id = fmt.Sprintf("%s:%x", hash[:16], connect.Hash(h.Summary))
 		}
 	}
-	item := connect.PushItem{Kind: kind, ProviderUserID: h.UserID, RecordID: id, Payload: raw}
-	if h.Changed != nil {
+	item := connect.PushItem{Kind: kind, ProviderUserID: h.UserID, RecordID: id, Payload: raw, Unversioned: h.Changed == nil}
+	switch {
+	case h.Changed != nil:
 		item.Version = *h.Changed
+	case kind == connect.KindSleep:
+		item.Version = sleepRank(raw)
 	}
 	return item
+}
+
+// The inbox keeps a revision whose version is at least the stored one (store.StoreInbox). A sleep summary without
+// changeTimeInSeconds is ranked by its state (D468 step 3, review item 2): a provisional copy after a final one is
+// stale, a final one after a provisional one or after another final one (a revision) replaces it.
+const (
+	rankProvisional = 1
+	rankFinal       = 2
+)
+
+// sleepRank reads only validation: final (the allowlist of A4) or provisional (any other value, absent or broken),
+// as the mapping decides the night's state.
+func sleepRank(raw json.RawMessage) int64 {
+	var v struct {
+		Validation *string `json:"validation"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Validation == nil || !finalValidation[*v.Validation] {
+		return rankProvisional
+	}
+	return rankFinal
 }
 
 // SplitPush implements PushSide for a single envelope. The receiver always supplies the route's kind.

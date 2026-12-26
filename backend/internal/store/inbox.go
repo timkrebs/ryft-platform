@@ -276,6 +276,8 @@ type InboxItem struct {
 	// Blocked is the account's block (D469), read with the row (InboxRow only): the consumer holds a blocked
 	// account's rows pending, untouched, until the unblock.
 	Blocked bool
+	// ReceivedAt is the revision's receipt (HeldDirect only): with ID the drain's cursor.
+	ReceivedAt time.Time
 }
 
 // InboxRow loads a row with its account's block; ErrNotFound when it is gone (deleted by a disconnect).
@@ -310,6 +312,32 @@ func (s *Store) PendingDirect(ctx context.Context, user uuid.UUID, provider stri
 		var it InboxItem
 		var raw *string
 		if err := r.Scan(&it.ID, &it.UserID, &it.Provider, &it.Kind, &it.RecordID, &it.Version, &it.Revision, &raw, &it.State, &it.Attempts); err != nil {
+			return InboxItem{}, err
+		}
+		if raw != nil {
+			it.Payload = []byte(*raw)
+		}
+		return it, nil
+	})
+}
+
+// HeldDirect lists up to limit held sleep and hrv rows of provider with their payloads, of kinds (a subset of sleep
+// and hrv), of accounts that are not blocked (D469), oldest received first, after the cursor (after.ReceivedAt,
+// after.ID; the zero InboxItem starts at the beginning): the rows the tick drains through ApplyHeld (D468 step 3).
+func (s *Store) HeldDirect(ctx context.Context, provider string, kinds []string, after InboxItem, limit int) ([]InboxItem, error) {
+	rows, err := s.pool.Query(ctx, `SELECT i.id, i.user_id, i.provider, i.kind, i.record_id, i.version, i.revision, i.payload::text, i.state,
+			i.attempts, i.received_at
+		FROM provider_inbox i WHERE i.provider=$1 AND i.state='held' AND i.kind = ANY($2::text[]) AND i.kind IN ('sleep','hrv')
+		  AND i.payload IS NOT NULL AND (i.received_at, i.id) > ($3::timestamptz, $4::bigint)
+		  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = i.user_id AND u.blocked_at IS NOT NULL)
+		ORDER BY i.received_at, i.id LIMIT $5`, provider, kinds, after.ReceivedAt, after.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (InboxItem, error) {
+		var it InboxItem
+		var raw *string
+		if err := r.Scan(&it.ID, &it.UserID, &it.Provider, &it.Kind, &it.RecordID, &it.Version, &it.Revision, &raw, &it.State, &it.Attempts, &it.ReceivedAt); err != nil {
 			return InboxItem{}, err
 		}
 		if raw != nil {

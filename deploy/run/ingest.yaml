@@ -62,6 +62,8 @@ spec:
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             - { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }
             - { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }
+            # D468 step 3: on applies Garmin sleep and hrv instead of holding them (config.env).
+            - { name: CONNECT_GARMIN_APPLY, value: "${CONNECT_GARMIN_APPLY}" }
             # D457 activation (RFT-111): the receiver's segment and Garmin's networks, by version number.
             - { name: CONNECT_GARMIN_PUSH_SEGMENT, valueFrom: { secretKeyRef: { name: connect-garmin-push-segment, key: "1" } } }
             - { name: CONNECT_GARMIN_PUSH_CIDRS, valueFrom: { secretKeyRef: { name: connect-garmin-push-cidrs, key: "2" } } }

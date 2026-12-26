@@ -26,11 +26,15 @@ func TestSyntheticShapes(t *testing.T) {
 			switch kind {
 			case connect.KindDeregistration:
 				wantVersion = 0
-			case connect.KindSleep, connect.KindHRV:
+			case connect.KindHRV:
 				// The observed structure (D468) carries no change time.
 				wantVersion, wantUser = 0, "user-1"
+			case connect.KindSleep:
+				// No change time either: the final night is ranked final (D468 step 3).
+				wantVersion, wantUser = rankFinal, "user-1"
 			}
-			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != wantUser {
+			unversioned := kind != connect.KindPermissions && kind != connect.KindDaily && kind != connect.KindActivity
+			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != wantUser || items[0].Unversioned != unversioned {
 				t.Fatal("header")
 			}
 			rec, err := p.ParseRecord(kind, items[0].Payload)
@@ -75,6 +79,37 @@ func TestSyntheticShapes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// D468 step 3, review item 2: a sleep summary without changeTimeInSeconds is ranked by its validation (final 2,
+// anything else 1) so the inbox keeps a final copy against a later provisional one; a change time wins as before,
+// and hrv stays unranked (0, the last arrival).
+func TestSleepRankWithoutChangeTime(t *testing.T) {
+	const head = `"userId":"synthetic","summaryId":"one"`
+	for _, tc := range []struct {
+		kind, extra string
+		version     int64
+		unversioned bool
+	}{
+		{"sleep", `,"validation":"ENHANCED_FINAL"`, rankFinal, true},
+		{"sleep", `,"validation":"AUTO_FINAL"`, rankFinal, true},
+		{"sleep", `,"validation":"ENHANCED_TENTATIVE"`, rankProvisional, true},
+		{"sleep", `,"validation":"enhanced_final"`, rankProvisional, true},
+		{"sleep", ``, rankProvisional, true},
+		{"sleep", `,"validation":null`, rankProvisional, true},
+		{"sleep", `,"validation":7`, rankProvisional, true},
+		{"sleep", `,"validation":{"state":"ENHANCED_FINAL"}`, rankProvisional, true},
+		{"sleep", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000000`, 1700000000, false},
+		{"sleep", `,"validation":"ENHANCED_TENTATIVE","changeTimeInSeconds":0`, 0, false},
+		{"hrv", `,"validation":"ENHANCED_FINAL"`, 0, true},
+		{"hrv", `,"changeTimeInSeconds":9`, 9, false},
+	} {
+		key := map[string]string{"sleep": "sleeps", "hrv": "hrv"}[tc.kind]
+		items, err := SplitPush(tc.kind, []byte(`{"`+key+`":[{`+head+tc.extra+`}]}`))
+		if err != nil || len(items) != 1 || items[0].Kind != tc.kind || items[0].Version != tc.version || items[0].Unversioned != tc.unversioned {
+			t.Errorf("%s %s: %+v %v", tc.kind, tc.extra, items, err)
+		}
 	}
 }
 
