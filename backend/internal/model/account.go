@@ -123,13 +123,13 @@ func NamesFoodDiary(version string) bool {
 	return false
 }
 
-// For direct connections, add a version in the same PR as its privacy text.
+// The earlier texts cover direct connections generally. Garmin requires its own list below.
 const directConnectionPolicyVersions = "2026-12-01 2026-12-08"
 
 // DirectConnectionPolicyVersions provides the naming list for transactional checks.
 func DirectConnectionPolicyVersions() []string { return strings.Fields(directConnectionPolicyVersions) }
 
-// NamesDirectConnections reports whether the policy version covers direct connections.
+// NamesDirectConnections reports whether the policy covers providers on the general list.
 func NamesDirectConnections(version string) bool {
 	for named := range strings.FieldsSeq(directConnectionPolicyVersions) {
 		if version == named {
@@ -137,6 +137,45 @@ func NamesDirectConnections(version string) bool {
 		}
 	}
 	return false
+}
+
+// The first text written to the five requirements of the Garmin program covers (D455)
+// Garmin only. Add each later naming version with its privacy text. 2026-12-23 also holds the
+// training import and drinks (D458); 2026-12-22 was withdrawn before publication and names nothing.
+const garminConnectionPolicyVersions = "2026-12-23"
+
+// GarminConnectionPolicyVersions provides the Garmin list for transactional checks.
+func GarminConnectionPolicyVersions() []string { return strings.Fields(garminConnectionPolicyVersions) }
+
+// NamesGarminConnection reports whether the policy covers the direct connection to Garmin.
+func NamesGarminConnection(version string) bool {
+	for named := range strings.FieldsSeq(garminConnectionPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// NamesConnection checks only the list for this provider.
+func NamesConnection(provider, version string) bool {
+	if provider == "garmin" {
+		return NamesGarminConnection(version)
+	}
+	return NamesDirectConnections(version)
+}
+
+// ConnectionPolicyVersions is the naming list for this provider (D455).
+func ConnectionPolicyVersions(provider string) []string {
+	if provider == "garmin" {
+		return GarminConnectionPolicyVersions()
+	}
+	return DirectConnectionPolicyVersions()
+}
+
+// NamesAnyConnection is for checks before a provider is known.
+func NamesAnyConnection(version string) bool {
+	return NamesGarminConnection(version) || NamesDirectConnections(version)
 }
 
 // FlagConnectGarmin is the allow-list for the direct provider (D459).
@@ -150,18 +189,19 @@ type ConnectGate struct {
 
 // PreviewOn reports whether this provider may use the temporary exception.
 func (g ConnectGate) PreviewOn(provider string) bool {
-	return g.Preview && provider == "garmin" && !NamesDirectConnections(g.Policy)
+	return g.Preview && provider == "garmin" && !NamesConnection(provider, g.Policy)
 }
 
 // Open reports whether some account may be served.
 func (g ConnectGate) Open(provider string) bool {
-	return NamesDirectConnections(g.Policy) || g.PreviewOn(provider)
+	return NamesConnection(provider, g.Policy) || g.PreviewOn(provider)
 }
 
 // Versions returns the health consent versions accepted now for this account, or nil for none.
+// Each provider is named only by its own list (D455): Garmin by 2026-12-23 on, the others by the general list.
 func (g ConnectGate) Versions(provider string, previewAccount bool) []string {
-	if NamesDirectConnections(g.Policy) {
-		return DirectConnectionPolicyVersions()
+	if NamesConnection(provider, g.Policy) {
+		return ConnectionPolicyVersions(provider)
 	}
 	if previewAccount && g.PreviewOn(provider) {
 		return []string{g.Policy}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/connect"
@@ -18,8 +17,17 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-// RFT-110 replaces the hold. There is deliberately no runtime switch.
+// heldProvider's deliveries are held (stored 'held', no score) unless CONNECT_GARMIN_APPLY=on (D468 step 3): then its
+// sleep and hrv deliveries are applied like any direct record, ranked against the nights already stored
+// (DirectRecord.ReplaceOverlap), and the tick drains the held ones. daily and activity are always held. Off again
+// holds new deliveries and stops the drain; what was applied stays.
 const heldProvider = "garmin"
+
+// garminApplies says whether a Garmin delivery of kind is applied rather than held: the switch is on and kind is
+// sleep or hrv. The route must still be enabled (garminEnabled), which the consumer and the drain check apart.
+func (c *connectHook) garminApplies(kind string) bool {
+	return c.apply && (kind == connect.KindSleep || kind == connect.KindHRV)
+}
 
 // A data route needs an explicit floor named in the policy list. Add one only
 // with the privacy text covering that kind. Link maintenance needs no grant.
@@ -37,8 +45,8 @@ var garminRoutes = map[string]garminRoute{
 }
 
 func (route garminRoute) enabled(kind string, gate model.ConnectGate) bool {
-	return connect.LinkNotice(heldProvider, kind) || gate.Policy >= route.minPolicy &&
-		(slices.Contains(gate.Versions(heldProvider, false), route.minPolicy) || gate.PreviewOn(heldProvider) && gate.PreviewKind(kind))
+	return connect.LinkNotice(heldProvider, kind) || route.minPolicy != "" && gate.Policy >= route.minPolicy &&
+		(gate.Versions(heldProvider, false) != nil || gate.PreviewOn(heldProvider) && gate.PreviewKind(kind))
 }
 
 func (c *connectHook) garminEnabled(kind string) bool {
@@ -154,8 +162,8 @@ func (c *connectHook) garminReceiver(ps connect.PushSide, kind string) http.Hand
 				count(store.HookBadItem)
 				continue
 			}
-			if it.Version == 0 {
-				count("unversioned") // Additional signal, independent of the store outcome.
+			if it.Version == 0 || it.Unversioned {
+				count("unversioned") // Additional signal, independent of the store outcome. A ranked sleep counts too.
 			}
 			if kind == connect.KindDeregistration {
 				it.Payload = []byte("{}")

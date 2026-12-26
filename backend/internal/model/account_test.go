@@ -158,7 +158,10 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 
 func TestConnectGate(t *testing.T) {
 	const current = "2026-12-17"
+	const garminText = "2026-12-23"
 	named := DirectConnectionPolicyVersions()
+	garmin := []string{garminText}
+	// Each provider is named only by its own list (D455): Garmin by 2026-12-23, the others by the general list.
 	for _, tc := range []struct {
 		policy, provider                 string
 		switchOn, account, preview, open bool
@@ -168,9 +171,20 @@ func TestConnectGate(t *testing.T) {
 		{current, "garmin", true, false, true, true, nil},
 		{current, "garmin", false, true, false, false, nil},
 		{current, "fake", true, true, false, false, nil},
-		{"2026-12-08", "garmin", true, true, false, true, named},
-		{"2026-12-08", "garmin", true, false, false, true, named},
+		// 2026-12-08 no longer names Garmin: closed, and with the switch on a preview for the allow-listed account only.
+		{"2026-12-08", "garmin", true, true, true, true, []string{"2026-12-08"}},
+		{"2026-12-08", "garmin", true, false, true, true, nil},
+		{"2026-12-08", "garmin", false, true, false, false, nil},
+		{"2026-12-08", "garmin", false, false, false, false, nil},
 		{"2026-12-08", "fake", false, false, false, true, named},
+		// 2026-12-23 names Garmin itself: open for every account, no preview, whatever the switch.
+		{garminText, "garmin", true, true, false, true, garmin},
+		{garminText, "garmin", true, false, false, true, garmin},
+		{garminText, "garmin", false, true, false, true, garmin},
+		{garminText, "garmin", false, false, false, true, garmin},
+		// ...and only Garmin: the general list does not hold it.
+		{garminText, "fake", true, true, false, false, nil},
+		{garminText, "fake", false, false, false, false, nil},
 	} {
 		g := ConnectGate{Policy: tc.policy, Preview: tc.switchOn}
 		got := g.Versions(tc.provider, tc.account)

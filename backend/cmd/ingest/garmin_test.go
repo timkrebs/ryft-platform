@@ -70,7 +70,7 @@ func delivery(route, body string) *http.Request {
 
 func TestGarminDarkAndRotation(t *testing.T) {
 	for _, on := range [][2]bool{{false, false}, {false, true}, {true, false}, {true, true}} {
-		rg := newRig(t)
+		rg := newGarminHookRig(t)
 		srv := garminMux(t, rg, on[0], on[1])
 		for _, seg := range []string{testSegment, oldSegment} {
 			r := delivery("hrv", testDelivery)
@@ -101,7 +101,7 @@ func TestGarminDarkAndRotation(t *testing.T) {
 func TestGarminRefusals(t *testing.T) {
 	for _, reason := range []string{"method", "scheme", "segment", "timeout", "address", "too_large", "chunked", "bad_body", "unknown_user", "not_shared", "no_consent", "busy", "error", "accepted", "mixed"} {
 		t.Run(reason, func(t *testing.T) {
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			srv := garminMux(t, rg, true, true)
 			r := delivery("hrv", testDelivery)
 			switch reason {
@@ -183,7 +183,7 @@ func TestGarminRefusals(t *testing.T) {
 func TestGarminNoticesAndHold(t *testing.T) {
 	pool := testPool(t)
 	ctx := t.Context()
-	rg := newRig(t)
+	rg := newGarminHookRig(t)
 	st := store.New(pool)
 	rg.hook.st = st
 	srv := garminMux(t, rg, true, true)
@@ -191,11 +191,12 @@ func TestGarminNoticesAndHold(t *testing.T) {
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
 		t.Fatal(err)
 	}
+	// A grant to the general text: it no longer covers Garmin (D455), so data is refused until a 2026-12-23 grant.
 	if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id,provider,provider_user_id,status,permissions,policy_version)
- VALUES ($1,'garmin','synthetic-user','needs_reauth','{}','2026-12-08')`, user); err != nil {
+ VALUES ($1,'garmin','synthetic-user','needs_reauth','{}','2026-12-23')`, user); err != nil {
 		t.Fatal(err)
 	}
 	send := func(route, item string, want int) model.InboxReceivedEvent {
@@ -235,8 +236,8 @@ func TestGarminNoticesAndHold(t *testing.T) {
 		start.Add(80*time.Minute).Format(time.DateOnly), start.Unix())
 	send("hrv", data, 404)
 	send("permissions", `{"userId":"synthetic-user","summaryId":"item","changeTimeInSeconds":7,"permissions":["HEALTH_EXPORT","ACTIVITY_EXPORT"]}`, 200)
-	// Exercise StoreInbox's locked grant check with an otherwise eligible link.
-	daily, dailySrv := dailyRig(t, "2026-12-08")
+	// Exercise StoreInbox's locked grant check with an otherwise eligible link: the 2026-12-08 grant is refused.
+	daily, dailySrv := dailyRig(t, "2026-12-23")
 	daily.hook.st = st
 	daily.hook.minPolicy = "2026-12-23"
 	w := httptest.NewRecorder()
@@ -247,6 +248,10 @@ func TestGarminNoticesAndHold(t *testing.T) {
 	}
 	if w.Code != 404 || count != 0 || len(daily.events) != 0 || !strings.Contains(daily.log.String(), `"reason":"no_consent"`) {
 		t.Fatal("daily stored under an older grant or incorrect refusal")
+	}
+	send("hrv", data, 404)
+	if err := st.GrantConsent(ctx, user, "2026-12-23", nil); err != nil {
+		t.Fatal(err)
 	}
 	e := send("hrv", data, 200)
 	if row, err := st.InboxRow(ctx, e.InboxID); err != nil || row.State != "held" || len(row.Payload) == 0 || strings.Count(rg.log.String(), "unexpected") != 1 || strings.Contains(rg.log.String(), "private-value") {
@@ -279,12 +284,12 @@ func TestGarminNoticesAndHold(t *testing.T) {
 func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 	for _, kind := range []string{"sleep", "daily", "activity", "hrv"} {
 		t.Run(kind, func(t *testing.T) {
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			useNamedDailyFloor(rg.hook)
 			rg.hook.garmin.Types = map[string]bool{"sleeps": true, "hrv": true, "dailies": true, "activities": true, "deregistrations": true, "permissions": true}
 			garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
-			rg.st.user = consented()
+			rg.st.user = garminConsented()
 			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/" + kind + "-1.json")
 			if err != nil {
 				t.Fatal(err)
@@ -302,7 +307,7 @@ func TestGarminConsumerHoldsWithoutScoring(t *testing.T) {
 				t.Fatal("data escaped hold or delivery repeated")
 			}
 			rec := rg.st.held[0]
-			if rec.MinPolicy != "2026-12-08" || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
+			if rec.MinPolicy != rg.hook.routes[kind].minPolicy || rec.Emit != nil || len(rec.Also) != 0 || rec.Covers == nil || rec.Covers(kind, nil) || !rec.Covers(kind, []string{"HEALTH_EXPORT", "ACTIVITY_EXPORT"}) {
 				t.Error("wrong hold checks")
 			}
 			row.State = "pending"
@@ -324,11 +329,11 @@ func TestGarminNewShapesHeld(t *testing.T) {
 	for _, tc := range [][2]string{{"hrv", hrv}, {"sleeps", sleep}} {
 		route, item := tc[0], tc[1]
 		t.Run(route, func(t *testing.T) {
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			rg.hook.garmin.MaxBytes = 4096
 			srv := garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
-			rg.st.user = consented()
+			rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+item+`]}`))
 			if w.Code != 200 || !strings.Contains(rg.log.String(), `"outcome":"accepted"`) || len(rg.events) != 1 || len(rg.st.stored) != 1 {
@@ -377,12 +382,12 @@ func TestGarminFailedFixturesHeld(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rg := newRig(t)
+			rg := newGarminHookRig(t)
 			rg.now = time.Unix(1600020000, 0).UTC() // the fixtures' synthetic night is inside the window
 			rg.hook.garmin.MaxBytes = connect.MaxPushBytes
 			srv := garminMux(t, rg, true, true)
 			rg.hook.minPolicy = "2026-12-01"
-			rg.st.user = consented()
+			rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, delivery(route, `{"`+route+`":[`+string(item)+`]}`))
 			if w.Code != 200 || len(rg.events) != 1 || len(rg.st.stored) != 1 {
@@ -423,10 +428,10 @@ func TestGarminParseFailureReason(t *testing.T) {
 		{`[41.37]`, "type"},
 	} {
 		payload, reason := tc[0], tc[1]
-		rg := newRig(t)
+		rg := newGarminHookRig(t)
 		garminMux(t, rg, true, true)
 		rg.hook.minPolicy = "2026-12-01"
-		rg.st.user = consented()
+		rg.st.user = garminConsented() // only a 2026-12-23 grant names Garmin (D455)
 		row := store.InboxItem{ID: 1, UserID: uuid.New(), Revision: 1, Provider: "garmin", Kind: connect.KindHRV, State: "pending", Payload: []byte(payload)}
 		if err := rg.consume(row); err != nil {
 			t.Fatal(err)
@@ -544,7 +549,7 @@ type timeoutReader struct{}
 func (timeoutReader) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
 
 func TestGarminPolicyRoutes(t *testing.T) {
-	rg := newRig(t)
+	rg := newGarminHookRig(t)
 	rg.hook.minPolicy = "2026-12-01"
 	srv := garminMux(t, rg, true, true)
 	for _, route := range []string{"dailies", "activities", "not-a-route"} {
@@ -563,15 +568,17 @@ func TestGarminPolicyRoutes(t *testing.T) {
 		t.Fatal("mixed delivery bypassed the kind cutoff or lost counts")
 	}
 	rg.st.user = consented()
-	rg.st.user.Consent.PolicyVersion = "2026-12-01"
-	if err := rg.consume(store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: "hrv"}); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
-		t.Fatal("older consent passed kind cutoff")
+	for i, older := range []string{"2026-12-01", "2026-12-08"} { // the general list no longer covers Garmin (D455)
+		rg.st.user.Consent.PolicyVersion = older
+		if err := rg.consume(store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: "hrv"}); err != nil || len(rg.st.finished) != i+1 || rg.st.finished[i] != "dropped/no_consent" {
+			t.Fatalf("older consent %s passed kind cutoff", older)
+		}
 	}
 }
 
 func TestGarminMixedRetry(t *testing.T) {
 	for _, o := range []store.HookOutcome{store.HookOverCap, store.HookCollision} {
-		rg := newRig(t)
+		rg := newGarminHookRig(t)
 		srv := garminMux(t, rg, true, true)
 		body := strings.Replace(testDelivery, "[", `[{"userId":"synthetic","summaryId":"two","changeTimeInSeconds":3},`, 1)
 		for i, outcomes := range [][]store.HookOutcome{{store.HookStored, o}, {store.HookDuplicate, store.HookStored}} {
@@ -591,26 +598,38 @@ func TestGarminDataNeedsNamedVersion(t *testing.T) {
 		if !ok || route.summary == "" {
 			t.Fatalf("missing route metadata for %s", kind)
 		}
-		if (kind == "daily" || kind == "activity") && route.minPolicy != "2026-12-23" {
+		floor := "2026-12-08"
+		if kind == "daily" || kind == "activity" {
+			floor = "2026-12-23"
+		}
+		if route.minPolicy != floor {
 			t.Fatal("wrong policy floor")
 		}
 		if route.enabled(kind, model.ConnectGate{Policy: "2099-01-01"}) {
 			t.Fatal("unrecognized current policy enabled data")
 		}
-		if route.enabled(kind, model.ConnectGate{Policy: "2026-12-08"}) != (kind == "sleep" || kind == "hrv") {
-			t.Fatal("effective date did not gate a named floor")
-		}
-		for _, v := range []string{"", "2026-01-01", "2099-01-01"} {
-			route.minPolicy = v
-			if route.enabled(kind, model.ConnectGate{Policy: "2026-12-08"}) {
-				t.Fatal("route enabled without a named, effective version")
+		// Only a text naming Garmin itself opens a data route (D455), whatever the floor.
+		for _, older := range []string{"2026-12-01", "2026-12-08", "2026-12-17"} {
+			if route.enabled(kind, model.ConnectGate{Policy: older}) {
+				t.Fatalf("a text that does not name Garmin (%s) enabled data", older)
 			}
+		}
+		if !route.enabled(kind, model.ConnectGate{Policy: "2026-12-23"}) {
+			t.Fatal("the text naming Garmin did not open a met floor")
+		}
+		route.minPolicy = "2099-01-01"
+		if route.enabled(kind, model.ConnectGate{Policy: "2026-12-23"}) {
+			t.Fatal("route enabled before its floor is in force")
+		}
+		route.minPolicy = "" // a data route without a floor stays closed (absent = off)
+		if route.enabled(kind, model.ConnectGate{Policy: "2026-12-23"}) {
+			t.Fatal("route without a floor enabled data")
 		}
 	}
 }
 
 func TestGarminDisabledItemsWithoutMatchingArray(t *testing.T) {
-	rg := newRig(t)
+	rg := newGarminHookRig(t)
 	srv := garminMux(t, rg, true, true)
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, delivery("hrv", `{"activities":[{"userId":"synthetic","summaryId":"one"}],"dailies":[{"userId":"synthetic","summaryId":"two"}]}`))
@@ -621,13 +640,20 @@ func TestGarminDisabledItemsWithoutMatchingArray(t *testing.T) {
 
 const testDaily = `{"dailies":[{"userId":"synthetic-user","summaryId":"synthetic-record"}]}`
 
-// Exercise post-publication routing using an already named floor. The real
-// extended floors are pinned separately in TestGarminDataNeedsNamedVersion.
+// Exercise post-publication routing using an already named floor: 2026-12-23 is the only
+// text naming Garmin (D455). The real floors are pinned separately in TestGarminDataNeedsNamedVersion.
 func useNamedDailyFloor(h *connectHook) {
 	h.routes = maps.Clone(garminRoutes)
 	for _, kind := range []string{connect.KindDaily, connect.KindActivity} {
-		h.routes[kind] = garminRoute{garminRoutes[kind].summary, "2026-12-08"}
+		h.routes[kind] = garminRoute{garminRoutes[kind].summary, "2026-12-23"}
 	}
+}
+
+// garminConsented is an account whose current grant names Garmin.
+func garminConsented() model.User {
+	u := consented()
+	u.Consent.PolicyVersion = "2026-12-23"
+	return u
 }
 
 func dailyRig(t *testing.T, policy string) (*hookRig, http.Handler) {
@@ -649,7 +675,7 @@ func dailyRig(t *testing.T, policy string) (*hookRig, http.Handler) {
 }
 
 func TestGarminListedPolicyRoutes(t *testing.T) {
-	for _, policy := range []string{"2026-12-17", "2026-12-08"} {
+	for _, policy := range []string{"2026-12-17", "2026-12-08", "2026-12-23"} {
 		for _, route := range []string{"dailies", "activities", "hrv"} {
 			t.Run(policy+"/"+route, func(t *testing.T) {
 				rg, srv := dailyRig(t, policy)
@@ -659,9 +685,9 @@ func TestGarminListedPolicyRoutes(t *testing.T) {
 				if strings.Contains(rg.log.String(), testSegment) || strings.Contains(rg.log.String(), "synthetic-") {
 					t.Fatal("delivery details leaked")
 				}
-				if policy == "2026-12-08" && route == "dailies" {
+				if policy == "2026-12-23" && route == "dailies" {
 					if w.Code != 200 || len(rg.st.stored) != 1 || len(rg.st.stored[0]) != 1 || rg.st.stored[0][0].Kind != connect.KindDaily ||
-						rg.st.gotMin != "2026-12-08" || len(rg.events) != 1 {
+						rg.st.gotMin != "2026-12-23" || len(rg.events) != 1 {
 						t.Fatal("listed daily did not store with its policy floor")
 					}
 					return
@@ -685,19 +711,19 @@ func TestGarminListedPolicyRoutes(t *testing.T) {
 }
 
 func TestGarminDailyConsentFloor(t *testing.T) {
-	rg, srv := dailyRig(t, "2026-12-08")
+	rg, srv := dailyRig(t, "2026-12-23")
 	rg.st.user = consented()
-	rg.st.user.Consent.PolicyVersion = "2026-12-01" // At the configured cutoff, below the daily floor.
+	rg.st.user.Consent.PolicyVersion = "2026-12-08" // Above the configured cutoff, but a general text below Garmin's floor.
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, delivery("dailies", testDaily))
-	if w.Code != 404 || rg.st.gotMin != "2026-12-08" || len(rg.events) != 0 || !strings.Contains(rg.log.String(), `"reason":"no_consent"`) {
+	if w.Code != 404 || rg.st.gotMin != "2026-12-23" || len(rg.events) != 0 || !strings.Contains(rg.log.String(), `"reason":"no_consent"`) {
 		t.Fatal("older consent passed daily admission or refusal was not counted")
 	}
 	row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindDaily}
 	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent"}) {
 		t.Fatal("older consent passed daily consumption")
 	}
-	rg.st.user.Consent.PolicyVersion = "2026-12-08"
+	rg.st.user.Consent.PolicyVersion = "2026-12-23"
 	row.Kind = connect.KindActivity
 	if err := rg.consume(row); err != nil || !reflect.DeepEqual(rg.st.finished, []string{"dropped/no_consent", "dropped/no_consent"}) || rg.st.bumps != 1 {
 		t.Fatal("unlisted activity reached processing")

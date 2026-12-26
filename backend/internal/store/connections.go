@@ -810,7 +810,9 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int, gate model.Connec
 			JOIN connections c USING (user_id, provider)
 			JOIN LATERAL (SELECT id, policy_version FROM consents
 				WHERE user_id=t.user_id AND kind='health_processing' AND revoked_at IS NULL
-				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON `+connectConsentSQL("g.policy_version", "t.provider", "t.user_id", "$2", "$3")+`
+				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON CASE WHEN t.provider='garmin'
+					THEN `+connectConsentSQL("g.policy_version", "t.provider", "t.user_id", "$2", "$3")+`
+					ELSE `+connectConsentSQL("g.policy_version", "t.provider", "t.user_id", "$4", "$5")+` END
 			WHERE t.refresh_due_at <= now() AND t.refresh_enc IS NOT NULL AND c.status='connected'
 			  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id AND u.blocked_at IS NOT NULL)
 			ORDER BY t.refresh_due_at LIMIT $1 FOR UPDATE OF t SKIP LOCKED
@@ -818,7 +820,8 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int, gate model.Connec
 		UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'
 		FROM due WHERE t.user_id=due.user_id AND t.provider=due.provider
 		RETURNING t.user_id, due.consent_id, t.provider, COALESCE(due.provider_user_id, ''),
-		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, gate.Versions("garmin", false), gate.Versions("garmin", true))
+		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, gate.Versions("garmin", false), gate.Versions("garmin", true),
+		gate.Versions("fake", false), gate.Versions("fake", true)) // each provider by its own list (D455); every non-garmin provider uses the general list
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,17 @@ type stubStore struct {
 	// the tick
 	republished int
 	ages        store.InboxAges
+
+	// the held drain (D468 step 3): heldRows is what HeldDirect lists; ApplyHeld processes a row once, as the store's
+	// lock does (a second apply of the same revision is DirectNotPending)
+	heldRows     []store.InboxItem
+	heldKinds    [][]string
+	appliedHeld  []store.DirectRecord
+	processed    map[int64]bool
+	heldErr      error
+	heldApplyErr map[int64]error // ApplyHeld's error per inbox id
+	droppedHeld  []int64         // DropHeldStale's rows
+	heldOut      store.DirectOutcome
 }
 
 func (s *stubStore) ConnectPreviewAccount(_ context.Context, u uuid.UUID) (bool, error) {
@@ -145,6 +157,45 @@ func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.
 		also = append(also, x.InboxID)
 	}
 	return store.DirectResult{Outcome: o, Days: []string{"2026-11-24"}, Also: also}, nil
+}
+func (s *stubStore) HeldDirect(_ context.Context, provider string, kinds []string, after store.InboxItem, limit int) ([]store.InboxItem, error) {
+	s.heldKinds = append(s.heldKinds, kinds)
+	var out []store.InboxItem
+	for _, r := range s.heldRows {
+		past := after.ID == 0 || r.ReceivedAt.After(after.ReceivedAt) || r.ReceivedAt.Equal(after.ReceivedAt) && r.ID > after.ID
+		if r.Provider == provider && slices.Contains(kinds, r.Kind) && !s.processed[r.ID] && past && len(out) < limit {
+			out = append(out, r)
+		}
+	}
+	return out, s.heldErr
+}
+func (s *stubStore) DropHeldStale(_ context.Context, id int64, _ int) (bool, error) {
+	if s.processed == nil {
+		s.processed = map[int64]bool{}
+	}
+	s.droppedHeld = append(s.droppedHeld, id)
+	s.processed[id] = true
+	return true, nil
+}
+func (s *stubStore) ApplyHeld(_ context.Context, r store.DirectRecord) (store.DirectResult, error) {
+	s.appliedHeld = append(s.appliedHeld, r)
+	if s.processed == nil {
+		s.processed = map[int64]bool{}
+	}
+	if s.processed[r.InboxID] {
+		return store.DirectResult{Outcome: store.DirectNotPending}, nil
+	}
+	if err := s.heldApplyErr[r.InboxID]; err != nil {
+		return store.DirectResult{}, err
+	}
+	if s.heldOut != "" {
+		return store.DirectResult{Outcome: s.heldOut}, nil
+	}
+	s.processed[r.InboxID] = true
+	if r.Emit != nil {
+		_ = r.Emit(nil, []string{"2026-11-24"})
+	}
+	return store.DirectResult{Outcome: store.DirectApplied, Days: []string{"2026-11-24"}}, nil
 }
 func (s *stubStore) ApplyDeregistration(_ context.Context, _ int64, _ int, _ uuid.UUID, _, _ string, gate model.ConnectGate, emit func(pgx.Tx, []string) error) (store.DirectResult, error) {
 	s.gate = gate
@@ -612,10 +663,9 @@ func TestConsumerStates(t *testing.T) {
 	wide.Payload = []byte(`{"night":{"state":"final","segments":[{"start":"2026-11-20T00:00:00Z","end":"2026-11-22T00:00:00Z","stage":"deep"}]}}`)
 	rg.now = time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC)
 	_ = rg.consume(wide)
-	// A provider that is no longer served, with its delivery type still listed.
-	rg.hook.garmin.Types = map[string]bool{"sleeps": true, "deregistrations": true, "permissions": true}
+	// A provider that is no longer served.
 	gone := sleepRow(rg.now)
-	gone.Provider = "garmin"
+	gone.Provider = "offline"
 	_ = rg.consume(gone)
 	want := []string{"dropped/no_connection", "failed/parse", "dropped/stale", "failed/parse", "failed/provider_off"}
 	if strings.Join(rg.st.finished, ",") != strings.Join(want, ",") {
@@ -1003,7 +1053,7 @@ func TestHookSlowBodyIsCutAndNothingIsStored(t *testing.T) {
 }
 
 func TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem(t *testing.T) {
-	for _, version := range []string{"2026-12-17", "2027-01-01"} {
+	for _, version := range []string{"2026-12-17", "2026-12-23", "2027-01-01"} {
 		t.Run(version, func(t *testing.T) {
 			rig := newRig(t)
 			rig.hook.gate.Policy = version
@@ -1038,6 +1088,7 @@ func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 		"older than the policy, after the cutoff": {"2026-06-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, true},
 		"the policy in force":                     {"2026-12-01", consented(), true},
 		"below the cutoff":                        {"2026-12-08", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, false},
+		"Garmin-only grant":                       {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-23"}}, false},
 		"unnamed later grant":                     {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2027-01-01"}}, false},
 		"withdrawn (no current consent)":          {"2026-06-01", model.User{}, false},
 	} {
@@ -1147,6 +1198,54 @@ func TestDeregistrationRetryFlushesStoredSiblings(t *testing.T) {
 	}
 	if w := rg.signed(body); w.Code != 503 || w.Header().Get("Retry-After") != "30" || rg.flush != 1 || len(rg.events) != 1 {
 		t.Fatalf("status %d, Retry-After %q, flushes %d, events %d", w.Code, w.Header().Get("Retry-After"), rg.flush, len(rg.events))
+	}
+}
+
+func newGarminHookRig(t *testing.T) *hookRig {
+	t.Helper()
+	rg := newRig(t)
+	rg.hook.gate.Policy = "2026-12-23"
+	rg.hook.minPolicy = "2026-12-01"
+	return rg
+}
+
+func TestGarminPushAndConsumerPolicy(t *testing.T) {
+	for _, serving := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
+		t.Run(serving, func(t *testing.T) {
+			rg := newGarminHookRig(t)
+			rg.hook.gate.Policy = serving
+			srv := garminMux(t, rg, true, true)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, delivery("hrv", testDelivery))
+			if serving == "2026-12-23" {
+				// hrv keeps its 2026-12-08 floor; the grant itself must be on Garmin's list (2026-12-23).
+				if w.Code != 200 || len(rg.st.stored) != 1 || rg.st.gotMin != garminRoutes[connect.KindHRV].minPolicy {
+					t.Fatal("eligible delivery did not reach the store with its floor")
+				}
+			} else if w.Code != 404 || len(rg.st.stored) != 0 {
+				t.Fatal("older serving policy admitted data")
+			}
+			raw, err := os.ReadFile("../../internal/connect/garmin/testdata/shapes/hrv-1.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rg.hook.now = func() time.Time { return time.Unix(1700000000, 0).Add(12 * time.Hour) }
+			row := store.InboxItem{ID: 1, Revision: 1, State: "pending", Provider: "garmin", Kind: connect.KindHRV, Payload: raw}
+			for _, grant := range []string{"2026-12-08", "2026-12-17", "2026-12-23"} {
+				rg.st.user.Consent = &model.Consent{PolicyVersion: grant}
+				rg.st.held, rg.st.finished = nil, nil
+				if err := rg.consume(row); err != nil {
+					t.Fatal(err)
+				}
+				if serving == "2026-12-23" && grant == serving {
+					if len(rg.st.held) != 1 || len(rg.st.applied) != 0 {
+						t.Error("eligible delivery was not held")
+					}
+				} else if len(rg.st.held)+len(rg.st.applied) != 0 || strings.Join(rg.st.finished, ",") != "dropped/no_consent" {
+					t.Errorf("unexpected admission for %s", grant)
+				}
+			}
+		})
 	}
 }
 

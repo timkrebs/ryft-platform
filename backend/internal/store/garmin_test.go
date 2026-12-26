@@ -16,6 +16,19 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
+// garminPolicy is the first text naming Garmin itself; the general list does not cover it (D455).
+const garminPolicy = "2026-12-23"
+
+// newGarminAccount is an account whose current grant names Garmin.
+func newGarminAccount(t *testing.T, st *Store) uuid.UUID {
+	t.Helper()
+	u := newAccount(t, st)
+	if err := st.GrantConsent(t.Context(), u, garminPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
 func linkGarmin(t *testing.T, st *Store, u uuid.UUID, account string) {
 	t.Helper()
 	hash := connect.Hash(connect.NewTicket())
@@ -36,7 +49,7 @@ func garminDelivery(t *testing.T, st *Store, account string, v int, want HookOut
 	it := items[0]
 	var ev model.InboxReceivedEvent
 	covers := garmin.New(garmin.Config{}).Covers
-	out, err := st.StoreInbox(t.Context(), "garmin", policy, model.ConnectGate{Policy: policy}, []HookItem{{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload, Covers: covers}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error {
+	out, err := st.StoreInbox(t.Context(), "garmin", garminPolicy, model.ConnectGate{Policy: garminPolicy}, []HookItem{{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload, Covers: covers}}, func(_ pgx.Tx, e model.InboxReceivedEvent) error {
 		if ev.InboxID != 0 {
 			t.Error("event repeated")
 		}
@@ -46,13 +59,13 @@ func garminDelivery(t *testing.T, st *Store, account string, v int, want HookOut
 	if err != nil || len(out) != 1 || out[0] != want || (ev.InboxID != 0) != (want == HookStored || want == HookUpdated) {
 		t.Fatalf("outcome %v want %s, error %v", out, want, err)
 	}
-	return DirectRecord{Gate: model.ConnectGate{Policy: policy}, UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: it.Kind, Provider: "garmin", MinPolicy: policy, Covers: covers}
+	return DirectRecord{Gate: model.ConnectGate{Policy: garminPolicy}, UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: it.Kind, Provider: "garmin", MinPolicy: garminPolicy, Covers: covers}
 }
 
 func TestGarminRevisions(t *testing.T) {
 	st, _ := testStore(t)
 	for i, reverse := range []bool{false, true} {
-		u := newAccount(t, st)
+		u := newGarminAccount(t, st)
 		account := fmt.Sprint("synthetic-", i)
 		linkGarmin(t, st, u, account)
 		first, second, want := 1, 2, HookUpdated
@@ -86,7 +99,7 @@ func TestGarminHoldLifecycle(t *testing.T) {
 		t.Run(op, func(t *testing.T) {
 			st, pool := testStore(t)
 			ctx := t.Context()
-			u := newAccount(t, st)
+			u := newGarminAccount(t, st)
 			linkGarmin(t, st, u, "owner")
 			r := garminDelivery(t, st, "owner", 1, HookStored)
 			must := func(err error) {
@@ -108,7 +121,7 @@ func TestGarminHoldLifecycle(t *testing.T) {
 			case "withdraw":
 				must(st.RevokeConsent(ctx, u))
 				garminDelivery(t, st, "owner", 2, HookNoConsent)
-				must(st.GrantConsent(ctx, u, policy, nil))
+				must(st.GrantConsent(ctx, u, garminPolicy, nil))
 				hold(DirectNoConsent)
 			case "permission":
 				exec("UPDATE connections SET permissions='{}'")
@@ -136,7 +149,7 @@ func TestGarminHoldLifecycle(t *testing.T) {
 			case "delete":
 				must(st.DeleteUser(ctx, u))
 			case "move":
-				other := newAccount(t, st)
+				other := newGarminAccount(t, st)
 				linkGarmin(t, st, other, "owner")
 				if garminDelivery(t, st, "owner", 1, HookStored).UserID != other {
 					t.Error("misdirected")
@@ -184,7 +197,7 @@ func TestGarminHoldLifecycle(t *testing.T) {
 func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
-	u, other := newAccount(t, st), newAccount(t, st)
+	u, other := newGarminAccount(t, st), newGarminAccount(t, st)
 	linkGarmin(t, st, u, "synthetic-one")
 	linkGarmin(t, st, other, "synthetic-two")
 	rec := garminDelivery(t, st, "synthetic-one", 1, HookStored)
@@ -233,7 +246,7 @@ func TestGarminShapesOnlyRequestedAccount(t *testing.T) {
 func TestGarminShapesReadOnlyTransaction(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
-	u := newAccount(t, st)
+	u := newGarminAccount(t, st)
 	linkGarmin(t, st, u, "synthetic-one")
 	garminDelivery(t, st, "synthetic-one", 1, HookStored)
 	visits := 0
@@ -268,11 +281,11 @@ func garminInboxItem(t *testing.T, st *Store, kind string) DirectRecord {
 	covers := garmin.New(garmin.Config{}).Covers
 	it := HookItem{Kind: kind, ProviderUserID: "synthetic-owner", RecordID: "synthetic-key", Payload: []byte("{}"), Covers: covers}
 	var ev model.InboxReceivedEvent
-	outs, err := st.StoreInbox(t.Context(), "garmin", policy, model.ConnectGate{Policy: policy}, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
+	outs, err := st.StoreInbox(t.Context(), "garmin", garminPolicy, model.ConnectGate{Policy: garminPolicy}, []HookItem{it}, func(_ pgx.Tx, e model.InboxReceivedEvent) error { ev = e; return nil })
 	if err != nil || len(outs) != 1 || outs[0] != HookStored || ev.InboxID == 0 {
 		t.Fatalf("store %s: %v %v", kind, outs, err)
 	}
-	return DirectRecord{Gate: model.ConnectGate{Policy: policy}, UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: kind, Provider: "garmin", MinPolicy: policy, Covers: covers}
+	return DirectRecord{Gate: model.ConnectGate{Policy: garminPolicy}, UserID: ev.UserID, InboxID: ev.InboxID, Revision: ev.Revision, Kind: kind, Provider: "garmin", MinPolicy: garminPolicy, Covers: covers}
 }
 
 func TestGarminHeldWithdrawal(t *testing.T) {
@@ -280,7 +293,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 		t.Run(op, func(t *testing.T) {
 			st, pool := testStore(t)
 			ctx := t.Context()
-			u := newAccount(t, st)
+			u := newGarminAccount(t, st)
 			linkGarmin(t, st, u, "synthetic-owner")
 			if _, err := pool.Exec(ctx, `UPDATE connections SET permissions='{HEALTH_EXPORT,ACTIVITY_EXPORT}' WHERE user_id=$1`, u); err != nil {
 				t.Fatal(err)
@@ -326,7 +339,7 @@ func TestGarminHeldWithdrawal(t *testing.T) {
 func TestGarminDeregistrationMove(t *testing.T) {
 	st, _ := testStore(t)
 	ctx := t.Context()
-	first, second := newAccount(t, st), newAccount(t, st)
+	first, second := newGarminAccount(t, st), newGarminAccount(t, st)
 	linkGarmin(t, st, first, "synthetic-owner")
 	n := garminInboxItem(t, st, "deregistration")
 	apply := func(want DirectOutcome) {
@@ -347,7 +360,7 @@ func TestGarminDeregistrationMove(t *testing.T) {
 func TestGarminHoldUpdatesLastData(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
-	u := newAccount(t, st)
+	u := newGarminAccount(t, st)
 	linkGarmin(t, st, u, "synthetic-owner")
 	r := garminInboxItem(t, st, "hrv")
 	if o, err := st.HoldDirect(ctx, r); err != nil || o != DirectHeld {
@@ -362,7 +375,7 @@ func TestGarminHoldUpdatesLastData(t *testing.T) {
 func TestGarminCannotHoldLinkNotices(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
-	u := newAccount(t, st)
+	u := newGarminAccount(t, st)
 	linkGarmin(t, st, u, "synthetic-owner")
 	for _, kind := range []string{"permissions", "deregistration"} {
 		r := garminInboxItem(t, st, kind)
@@ -530,7 +543,7 @@ func TestConnectPreviewWriteAndRefresh(t *testing.T) {
 	must(st.GrantConsent(ctx, owner, g.Policy, nil))
 	hold(pending, DirectNoConsent)
 	before := delivery(connect.KindHRV, "before", HookStored)
-	g.Policy = "2026-12-08"
+	g.Policy = garminPolicy // the text naming Garmin is published (D455)
 	delivery(connect.KindHRV, "published", HookNoConsent)
 	claim(0)
 	must(st.GrantConsent(ctx, owner, g.Policy, nil))
@@ -538,7 +551,7 @@ func TestConnectPreviewWriteAndRefresh(t *testing.T) {
 	hold(before, DirectNoConsent) // The original grant is still a preview grant.
 	flag(false, 0, owner)         // Normal-path data and refresh eligibility no longer depend on the preview.
 	hold(delivery(connect.KindHRV, "named", HookStored), DirectHeld)
-	claim(2)
+	claim(1) // The Garmin text names Garmin only: the other provider's link is not refreshed under it.
 	flag(true, 0, owner)
 	g.Policy = "2026-12-17"
 	linkGarmin(t, st, other, account)
