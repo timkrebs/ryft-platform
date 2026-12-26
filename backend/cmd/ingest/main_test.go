@@ -653,3 +653,37 @@ func TestTouchedDaysIncludeEveryDateAWorkoutOverlaps(t *testing.T) {
 		}
 	}
 }
+
+// The upload side of touchedDays: a night HRV sample queues its own day and the next (model.SampleSpillsToNextDay),
+// a heart-rate sample only its own day, a sleep segment only the day it ends on. Europe/Berlin on 2026-11-12, no
+// clock change. Contract: docs/API.md, POST /v1/sync (the days a page rescores).
+func TestTouchedDaysOfSamplesAndSleep(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 12, 3, 0, 0, 0, loc)
+	hrv := model.Sample{Type: model.SampleHRVSDNN, Start: at, End: at, Value: 48, Unit: "ms", Source: "W"}
+	hr := model.Sample{Type: model.SampleHeartRate, Start: at, End: at, Value: 52, Unit: "count/min", Source: "W"}
+	sleep := model.SleepSegment{Start: time.Date(2026, 11, 11, 23, 0, 0, 0, loc), End: at.Add(4 * time.Hour),
+		Stage: "core", Source: "W"}
+	if !model.SampleSpillsToNextDay(hrv.Type) || model.SampleSpillsToNextDay(hr.Type) {
+		t.Fatal("the test's sample types no longer match model.SampleSpillsToNextDay")
+	}
+	cases := []struct {
+		name string
+		req  model.SyncRequest
+		want []string
+	}{
+		{"hrv_sdnn at 03:00 spills to the next day", model.SyncRequest{Samples: []model.Sample{hrv}},
+			[]string{"2026-11-12", "2026-11-13"}},
+		{"heart_rate stays on its own day", model.SyncRequest{Samples: []model.Sample{hr}}, []string{"2026-11-12"}},
+		{"a sleep segment 23:00-07:00 touches only its end day", model.SyncRequest{Sleep: []model.SleepSegment{sleep}},
+			[]string{"2026-11-12"}},
+	}
+	for _, c := range cases {
+		if got := touchedDays(&c.req, loc); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: touchedDays = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

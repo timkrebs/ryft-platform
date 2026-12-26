@@ -191,6 +191,45 @@ func TestSaveSessionMergeConflictReplace(t *testing.T) {
 	}
 }
 
+// A session saved with its exercises and sets out of order reads back ordered by position, and each exercise's sets
+// by set_index, on the save's answer and on a later read. Contract: docs/API.md, PUT /v1/sessions/{id} (exercises
+// ordered by position, sets by set_index).
+func TestSessionReadsBackInOrder(t *testing.T) {
+	st, _, a, _ := trainStore(t)
+	ctx := context.Background()
+	sq := []model.Set{lift(2, 5, 100, t0.Add(9*time.Minute)), lift(0, 5, 100, t0.Add(3*time.Minute)), lift(1, 5, 100, t0.Add(6*time.Minute))}
+	bp := []model.Set{lift(1, 8, 60, t0.Add(15*time.Minute)), lift(0, 8, 60, t0.Add(12*time.Minute))}
+	body := model.Session{ID: uuid.New(), Title: "Order", StartedAt: t0, Status: model.SessionInProgress,
+		Exercises: []model.SessionExercise{
+			{ID: uuid.New(), ExerciseID: squat, Position: 1, Sets: sq},
+			{ID: uuid.New(), ExerciseID: bench, Position: 0, Sets: bp},
+		}}
+	res, err := st.SaveSession(ctx, a, body)
+	if err != nil || !res.Created {
+		t.Fatalf("save: %+v %v", res, err)
+	}
+	read, err := st.Session(ctx, a, body.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]model.Session{"the save's answer": res.Session, "a read": read} {
+		if len(got.Exercises) != 2 || got.Exercises[0].ID != body.Exercises[1].ID || got.Exercises[1].ID != body.Exercises[0].ID {
+			t.Fatalf("%s: exercises not by position: %+v", name, got.Exercises)
+		}
+		for k, want := range [][]uuid.UUID{{bp[1].ID, bp[0].ID}, {sq[1].ID, sq[2].ID, sq[0].ID}} {
+			sets := got.Exercises[k].Sets
+			if len(sets) != len(want) {
+				t.Fatalf("%s: exercise %d has %d sets, want %d", name, k, len(sets), len(want))
+			}
+			for i, id := range want {
+				if sets[i].ID != id || sets[i].SetIndex != i {
+					t.Errorf("%s: exercise %d set %d is %v (set_index %d), want %v (set_index %d)", name, k, i, sets[i].ID, sets[i].SetIndex, id, i)
+				}
+			}
+		}
+	}
+}
+
 func userPlan() model.Plan {
 	w := 2
 	day := func(week, idx int) model.PlanDay {
