@@ -28,11 +28,11 @@ import (
 // applyRig is a rig serving Garmin's sleep and hrv routes, with the fixtures' night inside the window.
 func applyRig(t *testing.T, on bool) *hookRig {
 	t.Helper()
-	rg := newRig(t)
+	// Garmin is named by its own list only (D455, D466): the policy and the grant are 2026-12-23.
+	rg := newGarminHookRig(t)
 	garminMux(t, rg, true, true)
-	rg.hook.minPolicy = "2026-12-01"
 	rg.hook.apply = on
-	rg.st.user = consented()
+	rg.st.user = garminConsented()
 	rg.now = time.Unix(1700000000, 0).Add(12 * time.Hour)
 	return rg
 }
