@@ -34,7 +34,11 @@ func newSyncRig(t *testing.T, mod ...func(*config.Beta, *config.AppAttest)) *syn
 	if now := time.Now().UTC(); now.Hour() == 23 && now.Minute() == 59 || now.Hour() == 0 && now.Minute() == 0 {
 		t.Skip("within a minute of 00:00 UTC: today would change under the test")
 	}
-	return &syncRig{newConnRig(t, mod...)}
+	// The rig's policy (connPolicy) does not name Garmin, so Garmin is served only through the preview, to the
+	// allow-listed accounts (D459, D466): the preview is on, as in production before the opening.
+	rg := newConnRig(t, mod...)
+	rg.conn.cfg.GarminPreview = true
+	return &syncRig{rg}
 }
 
 // user is a new UTC account, with consent to the policy unless noConsent.
