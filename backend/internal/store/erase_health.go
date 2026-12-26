@@ -76,7 +76,7 @@ var HealthErasureClasses = parseErasureTable(erasureTable)
 // erasureTable is one table per line: schema.table | erased, cleared or kept | the reason. A raw string, so that the
 // reasons read as prose.
 const erasureTable = `
-public.users | cleared | Sex, manual weight with its time, the learned sleep need and its reconciliation, a manually entered maximum heart rate (back to the estimate for the birth year, or the default) and the RYFT Age rebuild marker are cleared. The account, name, email, sign-in, time zone, birth year, goal, a sleep need the user set, notification and import settings stay.
+public.users | cleared | Sex, manual weight with its time, the learned sleep need and its reconciliation, a manually entered maximum heart rate (back to the estimate for the birth year, or the default) and the RYFT Age rebuild marker are cleared. The account, name, email, sign-in, time zone, birth year, goal, a sleep need the user set, notification and import settings and an operator's block (blocked_at, D469) stay.
 public.devices | cleared | Devices stay (decided): the install, its name, versions and last sync time. What the last sync carried (last_sync_summary: counts per kind) is cleared.
 public.push_tokens | kept | Push tokens stay (decided).
 public.apple_tokens | kept | Sign-in: the encrypted Sign in with Apple token.
@@ -106,6 +106,8 @@ public.daily_scores | erased | Recovery, strain, sleep, vitals, heart-zone and R
 public.user_sources | erased | Names of the apps and devices the data came from.
 public.score_queue | erased | Days queued for scoring.
 public.outbox | partial | Events of the account (ingested, scored, session, refresh, inbox), published or not. The Plus events stay.
+public.scoring_deferred | erased | Scoring events of the account that a maintenance pause or a block held back (D469): the outbox's events, counted with them.
+public.maintenance_pauses | kept | Operator configuration (D469): a pause per scope; paused_by_user is the operator who set it, not this account's data.
 public.provider_inbox | erased | Provider records (payloads) of direct connections.
 public.recovery_checkins | erased | Morning check-ins.
 public.athlete_status_periods | erased | Sick, injured or travel periods.
@@ -193,7 +195,7 @@ var HealthErasureGroups = []string{
 // schema, so a column that a migration adds to one of these tables fails until someone decides here. One table per
 // line: schema.table | cleared columns | kept columns.
 const erasureColumns = `
-public.users | sex, weight_manual_kg, weight_manual_at, sleep_base_learned_min, sleep_base_learned_at, sleep_base_min, sleep_base_source, sleep_base_reconciled_model, sleep_base_reconciled_outcome, age_rebuild_from, max_hr, max_hr_source | id, name, email, provider, tz, created_at, last_seen_at, recompute_requested_at, resync_requested_at, sleep_base_manual, beta_access_at, beta_invite_code, notify_categories, quiet_from, quiet_to, birth_year, import_lease_until, consent_rev, age_rev, recognition_memory_enabled, recognition_memory_revision, goal, goal_detail
+public.users | sex, weight_manual_kg, weight_manual_at, sleep_base_learned_min, sleep_base_learned_at, sleep_base_min, sleep_base_source, sleep_base_reconciled_model, sleep_base_reconciled_outcome, age_rebuild_from, max_hr, max_hr_source | id, name, email, provider, tz, created_at, last_seen_at, recompute_requested_at, resync_requested_at, sleep_base_manual, beta_access_at, beta_invite_code, notify_categories, quiet_from, quiet_to, birth_year, import_lease_until, consent_rev, age_rev, recognition_memory_enabled, recognition_memory_revision, goal, goal_detail, blocked_at
 public.sessions | bodyweight_kg, muscular_trimp, strain, workout_id, volume_kg | user_id, id, title, started_at, ended_at, status, plan_day_id, notes, device_id, created_at, updated_at, origin, import_source, imported_at
 public.session_exercises | shown_target_kg | user_id, id, session_id, exercise_id, plan_exercise_id, position, notes, created_at, updated_at
 public.session_sets | | user_id, id, session_exercise_id, set_index, reps, weight_kg, rpe, duration_sec, distance_m, is_warmup, completed_at, updated_at, created_at, assist_kg
@@ -425,6 +427,8 @@ func (e eraser) all(rules ErasureRules) error {
 		{"scoring_queue", `DELETE FROM score_queue WHERE user_id=$1`},
 		// Everything but Plus's own events: whatever event a later version adds for the account carries days or sessions.
 		{"events", `DELETE FROM outbox WHERE user_id=$1 AND routing_key <> '` + events.KeyPlusChanged + `'`},
+		// The scoring events a pause or a block deferred (D469): the same events, held by scoring.
+		{"events", `DELETE FROM scoring_deferred WHERE user_id=$1`},
 		// The claims of pushes that said something about the account's health. The PR and sync-stale claims stay.
 		{"notification_claims", `DELETE FROM notifications_sent WHERE user_id=$1 AND (category IN ('` + model.NotifyMorningScore + `', '` +
 			model.NotifySessionScored + `', '` + model.NotifyActivityScored + `', '` + model.NotifyCoachGuardrail + `')
