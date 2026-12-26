@@ -8,7 +8,7 @@ import (
 // env sets the variables of one case and clears the others this package reads.
 func connectEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
+	for _, k := range []string{"CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_APPLY", "CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
@@ -311,6 +311,27 @@ func TestConnectGarminPreview(t *testing.T) {
 		t.Setenv("CONNECT_GARMIN_USER_CAP", "2")
 		if _, err := LoadConnect(svc); (err != nil) != (svc == "api") {
 			t.Errorf("%s cap 2: %v", svc, err)
+		}
+	}
+}
+
+// D468 step 3: only "on" applies, and only ingest reads it; absent (empty) and off are off; anything else is off
+// and reported unknown, never a refused start.
+func TestConnectGarminApply(t *testing.T) {
+	for _, tc := range []struct {
+		raw         string
+		on, unknown bool
+	}{
+		{raw: ""}, {raw: "off"}, {raw: "on", on: true},
+		{raw: "true", unknown: true}, {raw: " on", unknown: true}, {raw: "ON", unknown: true}, {raw: "1", unknown: true},
+	} {
+		connectEnv(t, map[string]string{"CONNECT_GARMIN_APPLY": tc.raw})
+		c, err := LoadConnect("ingest")
+		if err != nil || c.GarminApply != tc.on || c.GarminApplyUnknown != tc.unknown {
+			t.Errorf("ingest %q: apply %v unknown %v err %v", tc.raw, c.GarminApply, c.GarminApplyUnknown, err)
+		}
+		if c, err := LoadConnect("api"); err != nil || c.GarminApply || c.GarminApplyUnknown {
+			t.Errorf("api read %q", tc.raw)
 		}
 	}
 }

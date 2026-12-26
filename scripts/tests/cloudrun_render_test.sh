@@ -33,6 +33,7 @@ minhard=1.3
 providers=garmin
 gcap=250
 push_types=sleeps,hrv,deregistrations,permissions
+garmin_apply=off  # D468 step 3
 cutoff=2026-10-01  # the consent cutoff (D259), before $policy
 printf -v s '%32s' ''; sentry_key=${s// /a}
 sentry_dsn="https://$sentry_key@o123.ingest.de.sentry.io/456"
@@ -47,7 +48,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -174,6 +175,9 @@ if grep -q 'CONNECT_GARMIN_USER_CAP\|CONNECT_CALLBACK_BASE' "$out/ingest.yaml"; 
 # The consent cutoff (D259) in ingest only: api's start and confirm keep requiring the policy in force.
 has ingest.yaml "name: CONNECT_GARMIN_PUSH_TYPES, value: \"$push_types\" }"
 if grep -q 'CONNECT_GARMIN_PUSH_TYPES' "$out/api.yaml"; then fail "api.yaml has ingest's delivery types"; fi
+# D468 step 3: the apply switch in ingest only.
+has ingest.yaml "name: CONNECT_GARMIN_APPLY, value: \"$garmin_apply\" }"
+if grep -q 'CONNECT_GARMIN_APPLY' "$out/api.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then fail "only ingest reads CONNECT_GARMIN_APPLY"; fi
 has ingest.yaml "name: CONNECT_MIN_POLICY_VERSION, value: \"$cutoff\" }"
 if grep -q 'CONNECT_MIN_POLICY_VERSION' "$out/api.yaml"; then fail "api.yaml has the consent cutoff: ingest only (D259)"; fi
 for f in api ingest scoring notify migrate; do
@@ -302,6 +306,18 @@ setcfg BETA_GATE ''
 bad "an empty gate mode" "BETA_GATE is empty" "${R[@]}" --out "$out" "${D[@]}"
 setcfg BETA_GATE -
 bad "no gate mode" "BETA_GATE is missing" "${R[@]}" --out "$out" "${D[@]}"
+# CONNECT_GARMIN_APPLY (D468 step 3): on or off as committed, required.
+setcfg CONNECT_GARMIN_APPLY on
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "CONNECT_GARMIN_APPLY=on does not render: $o"
+has ingest.yaml 'name: CONNECT_GARMIN_APPLY, value: "on" }'
+rm -rf "$out"
+fresh
+setcfg CONNECT_GARMIN_APPLY yes
+bad "an apply switch outside on|off" "CONNECT_GARMIN_APPLY='yes' does not have the shape on or off" "${R[@]}" --out "$out" "${D[@]}"
+setcfg CONNECT_GARMIN_APPLY ''
+bad "an empty apply switch" "CONNECT_GARMIN_APPLY is empty" "${R[@]}" --out "$out" "${D[@]}"
+setcfg CONNECT_GARMIN_APPLY -
+bad "no apply switch" "CONNECT_GARMIN_APPLY is missing" "${R[@]}" --out "$out" "${D[@]}"
 setcfg BETA_GATE -
 bad "no gate mode, linted" "BETA_GATE is missing" "${R[@]}" --lint
 # The minimum build (D469): each line required, its value empty or a build (digits and up to three dots,

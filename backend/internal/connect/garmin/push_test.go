@@ -26,11 +26,15 @@ func TestSyntheticShapes(t *testing.T) {
 			switch kind {
 			case connect.KindDeregistration:
 				wantVersion = 0
-			case connect.KindSleep, connect.KindHRV:
+			case connect.KindHRV:
 				// The observed structure (D468) carries no change time.
 				wantVersion, wantUser = 0, "user-1"
+			case connect.KindSleep:
+				// No change time either: the final night is ranked final (D468 step 3).
+				wantVersion, wantUser = rankFinal<<rankShift, "user-1"
 			}
-			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != wantUser {
+			unversioned := kind != connect.KindPermissions && kind != connect.KindDaily && kind != connect.KindActivity
+			if err != nil || len(items) != 1 || items[0].Kind != kind || items[0].Version != wantVersion || items[0].ProviderUserID != wantUser || items[0].Unversioned != unversioned {
 				t.Fatal("header")
 			}
 			rec, err := p.ParseRecord(kind, items[0].Payload)
@@ -75,6 +79,67 @@ func TestSyntheticShapes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// D468 step 3, review items 2 and 4: a sleep summary is ranked by its validation (final 2, anything else 1) above
+// its change time (0 when absent): version = rank<<rankShift | change time, so the inbox keeps a final copy against
+// a later provisional one with or without change times. hrv stays as before (its change time, or 0).
+func TestSleepRankWithoutChangeTime(t *testing.T) {
+	const head = `"userId":"synthetic","summaryId":"one"`
+	final, provisional := int64(rankFinal)<<rankShift, int64(rankProvisional)<<rankShift
+	for _, tc := range []struct {
+		kind, extra string
+		version     int64
+		unversioned bool
+	}{
+		{"sleep", `,"validation":"ENHANCED_FINAL"`, final, true},
+		{"sleep", `,"validation":"AUTO_FINAL"`, final, true},
+		{"sleep", `,"validation":"ENHANCED_TENTATIVE"`, provisional, true},
+		{"sleep", `,"validation":"enhanced_final"`, provisional, true},
+		{"sleep", ``, provisional, true},
+		{"sleep", `,"validation":null`, provisional, true},
+		{"sleep", `,"validation":7`, provisional, true},
+		{"sleep", `,"validation":{"state":"ENHANCED_FINAL"}`, provisional, true},
+		{"sleep", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000000`, final | 1700000000, false},
+		{"sleep", `,"validation":"ENHANCED_TENTATIVE","changeTimeInSeconds":0`, provisional, false},
+		{"sleep", `,"validation":"ENHANCED_TENTATIVE","changeTimeInSeconds":1700000000`, provisional | 1700000000, false},
+		{"hrv", `,"validation":"ENHANCED_FINAL"`, 0, true},
+		{"hrv", `,"changeTimeInSeconds":9`, 9, false},
+	} {
+		key := map[string]string{"sleep": "sleeps", "hrv": "hrv"}[tc.kind]
+		items, err := SplitPush(tc.kind, []byte(`{"`+key+`":[{`+head+tc.extra+`}]}`))
+		if err != nil || len(items) != 1 || items[0].Kind != tc.kind || items[0].Version != tc.version || items[0].Unversioned != tc.unversioned {
+			t.Errorf("%s %s: %+v %v", tc.kind, tc.extra, items, err)
+		}
+	}
+}
+
+// Review item 4: copies with and without a change time order by rank first. The inbox keeps a copy whose version is
+// at least the stored one (store.StoreInbox), so "replaces" is second >= first.
+func TestSleepVersionOrdersMixedCopies(t *testing.T) {
+	version := func(extra string) int64 {
+		t.Helper()
+		items, err := SplitPush(connect.KindSleep, []byte(`{"sleeps":[{"userId":"synthetic","summaryId":"one"`+extra+`}]}`))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("split %s: %v", extra, err)
+		}
+		return items[0].Version
+	}
+	for _, tc := range []struct {
+		name, first, second string
+		replaces            bool
+	}{
+		{"provisional with a change time, then final without", `,"validation":"ENHANCED_TENTATIVE","changeTimeInSeconds":1700000000`, `,"validation":"ENHANCED_FINAL"`, true},
+		{"final with a change time, then provisional without", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000000`, `,"validation":"ENHANCED_TENTATIVE"`, false},
+		{"final, then final with a later change time", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000000`, `,"validation":"AUTO_FINAL","changeTimeInSeconds":1700000100`, true},
+		{"final, then final with an earlier change time", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000100`, `,"validation":"AUTO_FINAL","changeTimeInSeconds":1700000000`, false},
+		{"two finals, equal change time: the last arrival", `,"validation":"ENHANCED_FINAL","changeTimeInSeconds":1700000000`, `,"validation":"AUTO_FINAL","changeTimeInSeconds":1700000000`, true},
+		{"two finals without a change time: the last arrival", `,"validation":"ENHANCED_FINAL"`, `,"validation":"AUTO_FINAL"`, true},
+	} {
+		if got := version(tc.second) >= version(tc.first); got != tc.replaces {
+			t.Errorf("%s: replaces %v, want %v", tc.name, got, tc.replaces)
+		}
 	}
 }
 
