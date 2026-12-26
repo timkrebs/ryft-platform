@@ -237,10 +237,28 @@ func (s *syncRig) deliver(provider, puid string, receivedAgo time.Duration) deli
 	ctx := context.Background()
 	d := delivery{recordID: "rec-" + uuid.NewString()}
 	// The link's permissions are not this test's subject: the delivery counts as shared (D451's check has its own tests).
-	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, model.ConnectGate{Policy: connPolicy}, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
+	// Neither is the receiver's consent gate (its own tests): Garmin is named by its own list only (D455, D466), so a
+	// Garmin delivery is stored under a grant to that list, and the account's grant to the rig's policy is restored.
+	gate := model.ConnectGate{Policy: connPolicy}
+	var owner uuid.UUID
+	if provider == "garmin" {
+		gate.Policy = model.GarminConnectionPolicyVersions()[0]
+		if err := s.pool.QueryRow(ctx, `SELECT user_id FROM connections WHERE provider = $1 AND provider_user_id = $2`, provider, puid).Scan(&owner); err != nil {
+			s.t.Fatal(err)
+		}
+		if err := s.st.GrantConsent(ctx, owner, gate.Policy, nil); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	outs, err := s.st.StoreInbox(ctx, provider, connPolicy, gate, []store.HookItem{{Kind: connect.KindSleep, RecordID: d.recordID, ProviderUserID: puid,
 		Version: 1, Payload: []byte(`{"n":1}`), Covers: func(string, []string) bool { return true }}}, nil)
 	if err != nil || len(outs) != 1 || outs[0] != store.HookStored {
 		s.t.Fatalf("store the push: %v %v", outs, err)
+	}
+	if provider == "garmin" {
+		if err := s.st.GrantConsent(ctx, owner, s.conn.beta.PrivacyPolicyVersion, nil); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 	if err := s.pool.QueryRow(ctx, `SELECT id FROM provider_inbox WHERE provider = $1 AND kind = $2 AND record_id = $3`,
 		provider, connect.KindSleep, d.recordID).Scan(&d.id); err != nil {
