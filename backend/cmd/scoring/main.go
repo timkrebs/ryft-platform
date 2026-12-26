@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -14,7 +18,10 @@ import (
 
 	"github.com/timkrebs/ryft/internal/app"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/controls"
+	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
+	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
@@ -112,6 +119,332 @@ func handleEvent(ctx context.Context, log *slog.Logger, engine *scoring.Engine, 
 		return nil
 	}
 	return err
+}
+
+// deferStore is what the scoring pause and the account block need of the store (D469; *store.Store, a fake in tests).
+type deferStore interface {
+	MaintenancePauses(ctx context.Context) ([]model.AdminMaintenancePause, error)
+	AccountBlocked(ctx context.Context, id uuid.UUID) (bool, error)
+	DeferScoring(ctx context.Context, id string, user uuid.UUID, event []byte) error
+	DeferredScoring(ctx context.Context, after store.DeferredCursor, limit int) ([]store.DeferredEvent, error)
+	DropDeferredScoring(ctx context.Context, id string) error
+}
+
+// deferredEvent is the id and the JSON an event is kept under in scoring_deferred. The ingested events carry no id of
+// their own to the handler (the transport's ryft-message-id is not handed on and is no dedup key, D100), so the id is
+// the SHA-256 of the event's JSON with its days sorted: the same event delivered again, from Pub/Sub or from the
+// outbox's sweep, is the same row, and two events that are the same in every field ask for the same work anyway.
+func deferredEvent(ev model.IngestedEvent) (string, []byte, error) {
+	ev.Days = slices.Sorted(slices.Values(ev.Days))
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return "", nil, err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), body, nil
+}
+
+// erasing says whether ev rescores days because data was removed: a connection's end (api's disconnect, a
+// partner's deregistration, both of which remove its data) or a session's deletion (api's reasonSessionDeleted).
+// Its scores must not keep what was erased, so it passes a scoring pause and the block (D469, SEC1). A session's
+// edit or completion waits like any other event.
+func erasing(ev model.IngestedEvent) bool {
+	return ev.Reason == model.ReasonDisconnect || ev.Reason == reasonSessionDeleted
+}
+
+// erasingBlocked is erasing for a blocked account: also a session change of an older api that sent its deletion
+// as reasonSession too. A blocked account can only delete a session (the narrow path lets every DELETE through,
+// never an edit), so such an event is its deletion.
+func erasingBlocked(ev model.IngestedEvent) bool {
+	return erasing(ev) || ev.Reason == reasonSession
+}
+
+// reasonSession is the reason of a session's edit (and of its deletion before session_deleted); reasonSessionDeleted
+// of its deletion (api's rescoreDaysAs); a completion is events.ReasonSessionCompleted.
+const (
+	reasonSession        = "session"
+	reasonSessionDeleted = "session_deleted"
+)
+
+// scoreOnly is the push's scoring without its announcements (D469): what a deletion's event that passes a hold, and
+// every event the drain replays, run. Nothing is told to notify: a drained event's session and refresh are old news,
+// and a blocked account gets nothing. A deleted account's event is dropped (events.Permanent) as the push drops it.
+func scoreOnly(score func(context.Context, model.IngestedEvent) error) func(context.Context, model.IngestedEvent) error {
+	return func(ctx context.Context, ev model.IngestedEvent) error {
+		ctx = logx.WithFields(ctx, &logx.Fields{RequestID: ev.RequestID, UserID: ev.UserID.String()})
+		err := score(ctx, ev)
+		if errors.Is(err, store.ErrNotFound) {
+			return events.Permanent(err)
+		}
+		return err
+	}
+}
+
+// deferring is the scoring pause and the account block in front of handle, the push's whole handler (score, then
+// announce; D469). While scoring or all is paused, or the event's account is blocked, the event is kept in
+// scoring_deferred and acked, so Pub/Sub neither retries it nor dead-letters it; nothing is scored or announced.
+// The pass drains it later. A failed read of the pause or the block, or a failed write of the row, is an error:
+// Pub/Sub delivers the event again, and nothing is lost or let through. A deleted account's event is dropped as
+// handle drops it (events.Permanent). A deletion's event (erasing) that would be held is scored at once through
+// quiet instead, never announced, so no score keeps erased data for the length of a hold.
+func deferring(log *slog.Logger, st deferStore, handle, quiet func(context.Context, model.IngestedEvent) error) func(context.Context, model.IngestedEvent) error {
+	return func(ctx context.Context, ev model.IngestedEvent) error {
+		paused, err := controls.Paused(ctx, st.MaintenancePauses, model.ScopeScoring)
+		if paused && erasing(ev) {
+			metrics.ScoringDeferred.WithLabelValues("passed").Inc()
+			return quiet(ctx, ev)
+		}
+		if err != nil {
+			controls.Skipped("scoring", "event", controls.CauseUnknown)
+			log.WarnContext(logx.WithoutFields(ctx), "maintenance state unknown", "scope", model.ScopeScoring, "err", err)
+			return fmt.Errorf("the scoring pause state could not be read: %w", err)
+		}
+		cause := controls.CausePaused
+		if !paused {
+			blocked, err := st.AccountBlocked(ctx, ev.UserID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return handle(ctx, ev) // the account is gone: handle drops the event as before
+			case err == nil && !blocked:
+				return handle(ctx, ev)
+			case erasingBlocked(ev): // blocked, or its block unknown
+				metrics.ScoringDeferred.WithLabelValues("passed").Inc()
+				return quiet(ctx, ev)
+			case err != nil:
+				return fmt.Errorf("the account's block could not be read: %w", err)
+			}
+			cause = controls.CauseBlocked
+		}
+		id, body, err := deferredEvent(ev)
+		if err != nil {
+			return events.Bad(err)
+		}
+		if err := st.DeferScoring(ctx, id, ev.UserID, body); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return events.Permanent(err) // deleted since: nothing to keep
+			}
+			return fmt.Errorf("defer the scoring event: %w", err)
+		}
+		controls.Skipped("scoring", "event", cause)
+		metrics.ScoringDeferred.WithLabelValues("deferred").Inc()
+		return nil
+	}
+}
+
+// drainBatch is how many deferred events one read of the drain takes; dropTimeout bounds the delete of a replayed one.
+const (
+	drainBatch  = 100
+	dropTimeout = 3 * time.Second
+)
+
+// reasonDrained is the reason of an event the drain coalesced from deferred events of different reasons: a list of
+// days, scored as a sync's are (scoreEvent branches only on a range's reasons).
+const reasonDrained = "drained"
+
+// drainDeferred replays the deferred events of accounts that are not blocked, oldest first, through score (the
+// push's scoring without its announcements, scoreOnly: idempotent, D100), and deletes each row only after its event
+// succeeded: a crash between the two replays it on the next pass, which scores nothing twice. A page's list events
+// of one account are coalesced into one event with the union of their days (one rescore per account, not one per
+// deferred sync); a range (recompute, merge) is replayed on its own. Consent is the engine's, read at the moment of
+// scoring, so an account that withdrew meanwhile has its queue closed as for a live event. It reads page by page
+// behind a cursor, so rows that fail stay behind it and never hold back the rest, and stops between two accounts
+// when ctx ends (the tick's budget) and when scoring is paused again or its state cannot be read. An account
+// blocked since the read is passed over. A row that does not decode, or whose replay is a bad event, is deleted
+// (dropped); one that fails otherwise stays for the next pass, tried once a pass.
+func drainDeferred(ctx context.Context, log *slog.Logger, st deferStore, score func(context.Context, model.IngestedEvent) error) {
+	const limit = drainBatch
+	var after store.DeferredCursor
+	for ctx.Err() == nil {
+		if paused, err := controls.Paused(ctx, st.MaintenancePauses, model.ScopeScoring); paused {
+			if err != nil && ctx.Err() == nil {
+				log.Warn("maintenance state unknown", "scope", model.ScopeScoring, "err", err)
+			}
+			return
+		}
+		rows, err := st.DeferredScoring(ctx, after, limit)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Error("read the deferred scoring events", "err", err)
+			}
+			return
+		}
+		if len(rows) == 0 {
+			return
+		}
+		after = rows[len(rows)-1].After()
+		for _, account := range byAccount(rows) {
+			if ctx.Err() != nil {
+				return
+			}
+			if blocked, err := st.AccountBlocked(ctx, account[0].User); err != nil || blocked {
+				continue // blocked since the read, gone, or unknown: its rows wait (a deleted account's went with it)
+			}
+			if !replayAccount(ctx, log, st, score, account) {
+				return // a delete failed: the rest next pass
+			}
+		}
+		if len(rows) < limit {
+			return
+		}
+	}
+}
+
+// byAccount splits a page into each account's rows, in the order of each account's oldest row.
+func byAccount(rows []store.DeferredEvent) [][]store.DeferredEvent {
+	var out [][]store.DeferredEvent
+	at := map[uuid.UUID]int{}
+	for _, r := range rows {
+		i, ok := at[r.User]
+		if !ok {
+			i = len(out)
+			at[r.User] = i
+			out = append(out, nil)
+		}
+		out[i] = append(out[i], r)
+	}
+	return out
+}
+
+// deferredRow is a decoded deferred row.
+type deferredRow struct {
+	id string
+	ev model.IngestedEvent
+}
+
+// replayAccount replays one account's rows of a page: its list events as one coalesced event, then each range on
+// its own. A coalesced event that is bad is replayed row by row, so only the bad row is dropped. It returns false
+// when a delete failed (the drain stops; the rows replay next pass, harmlessly).
+func replayAccount(ctx context.Context, log *slog.Logger, st deferStore, score func(context.Context, model.IngestedEvent) error, rows []store.DeferredEvent) bool {
+	var lists, ranges []deferredRow
+	for _, r := range rows {
+		var ev model.IngestedEvent
+		if err := json.Unmarshal(r.Event, &ev); err != nil || ev.UserID != r.User {
+			log.Error("a deferred scoring event does not decode; dropped") // never the account or the body
+			if !dropDeferred(ctx, log, st, "dropped", r.ID) {
+				return false
+			}
+			continue
+		}
+		ev.SessionID = nil // never announced from the drain; a range keeps its two days
+		if isRange(ev) {
+			ranges = append(ranges, deferredRow{r.ID, ev})
+		} else {
+			lists = append(lists, deferredRow{r.ID, ev})
+		}
+	}
+	if len(lists) > 0 {
+		err := score(ctx, coalesce(lists))
+		switch {
+		case err == nil || events.IsPermanent(err):
+			for _, r := range lists {
+				if !dropDeferred(ctx, log, st, "replayed", r.id) {
+					return false
+				}
+			}
+		case events.IsBad(err) && len(lists) > 1:
+			ranges = append(lists, ranges...) // row by row below: only the bad one is dropped
+		case events.IsBad(err):
+			log.Error("a deferred scoring event is bad; dropped", "err", err)
+			if !dropDeferred(ctx, log, st, "dropped", lists[0].id) {
+				return false
+			}
+		default:
+			failedReplay(ctx, log, len(lists), err)
+		}
+	}
+	for _, r := range ranges {
+		if ctx.Err() != nil {
+			return true
+		}
+		err := score(ctx, r.ev)
+		switch {
+		case err == nil || events.IsPermanent(err):
+			if !dropDeferred(ctx, log, st, "replayed", r.id) {
+				return false
+			}
+		case events.IsBad(err):
+			log.Error("a deferred scoring event is bad; dropped", "err", err)
+			if !dropDeferred(ctx, log, st, "dropped", r.id) {
+				return false
+			}
+		default:
+			failedReplay(ctx, log, 1, err)
+		}
+	}
+	return true
+}
+
+func failedReplay(ctx context.Context, log *slog.Logger, rows int, err error) {
+	metrics.ScoringDeferred.WithLabelValues("failed").Add(float64(rows))
+	if ctx.Err() == nil {
+		log.Error("replay a deferred scoring event", "rows", rows, "err", err)
+	}
+}
+
+// isRange says whether ev scores a range (scoreEvent's recompute and merge), which cannot join a list of days.
+func isRange(ev model.IngestedEvent) bool {
+	return (ev.Reason == "recompute" || ev.Reason == "merge") && len(ev.Days) == 2
+}
+
+// coalesce is one event for an account's list events: the union of their days, sorted; their reason when they
+// share one, else reasonDrained; no request id unless there is one row.
+func coalesce(rows []deferredRow) model.IngestedEvent {
+	if len(rows) == 1 {
+		return rows[0].ev
+	}
+	ev := model.IngestedEvent{UserID: rows[0].ev.UserID, Reason: rows[0].ev.Reason}
+	for _, r := range rows {
+		ev.Days = append(ev.Days, r.ev.Days...)
+		if r.ev.Reason != ev.Reason {
+			ev.Reason = reasonDrained
+		}
+	}
+	slices.Sort(ev.Days)
+	ev.Days = slices.Compact(ev.Days)
+	return ev
+}
+
+// dropDeferred deletes a row the drain settled, counted under result. The delete outlives the tick's budget a
+// little: the event is scored, and a replay next pass would only redo it. false when it failed.
+func dropDeferred(ctx context.Context, log *slog.Logger, st deferStore, result, id string) bool {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTimeout)
+	err := st.DropDeferredScoring(dctx, id)
+	cancel()
+	if err != nil {
+		log.Error("delete a settled deferred scoring event", "err", err)
+		return false
+	}
+	metrics.ScoringDeferred.WithLabelValues(result).Inc()
+	return true
+}
+
+// pausedPass says whether the timer pass is skipped: while scoring or all is paused, or the state cannot be read
+// (closed, D469). The housekeeping after it still runs.
+func pausedPass(ctx context.Context, log *slog.Logger, st deferStore) bool {
+	paused, err := controls.Paused(ctx, st.MaintenancePauses, model.ScopeScoring)
+	if !paused {
+		return false
+	}
+	controls.Skipped("scoring", "pass", controls.Cause(err))
+	if err != nil && ctx.Err() == nil {
+		log.Warn("maintenance state unknown", "scope", model.ScopeScoring, "err", err)
+	}
+	return true
+}
+
+// passWork is the timer pass behind the scoring pause (D469): nothing while paused; otherwise the deferred events
+// first (through score, scoreOnly in production), then refresh (the active users), each inside the tick's budget.
+func passWork(log *slog.Logger, st deferStore, score func(context.Context, model.IngestedEvent) error, refresh func(context.Context)) func(context.Context) {
+	return func(ctx context.Context) {
+		if pausedPass(ctx, log, st) {
+			return
+		}
+		drainDeferred(ctx, log, st, score)
+		if ctx.Err() != nil {
+			return
+		}
+		refresh(ctx)
+	}
 }
 
 func scoreEvent(ctx context.Context, engine *scoring.Engine, ev model.IngestedEvent) error {

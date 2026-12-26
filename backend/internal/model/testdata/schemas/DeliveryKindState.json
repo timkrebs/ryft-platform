@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "at",
+    "kind",
+    "state"
+  ],
+  "title": "DeliveryKindState",
+  "type": "object"
+}

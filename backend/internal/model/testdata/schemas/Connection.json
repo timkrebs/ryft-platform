@@ -5,6 +5,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "deliveries": {
+      "$ref": "ConnectionDeliveries",
+      "nullable": true
+    },
     "history": {
       "type": "string"
     },

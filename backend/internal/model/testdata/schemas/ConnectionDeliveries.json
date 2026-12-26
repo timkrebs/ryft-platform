@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kinds": {
+      "items": {
+        "$ref": "DeliveryKindState"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "last_applied_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kinds",
+    "last_applied_at",
+    "state"
+  ],
+  "title": "ConnectionDeliveries",
+  "type": "object"
+}

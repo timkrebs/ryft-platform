@@ -18,6 +18,8 @@ import (
 type auditEntry struct {
 	target  *uuid.UUID
 	details map[string]any
+	// written: the handler's store call wrote the row in its own transaction (auditRow), so audited writes none.
+	written bool
 }
 
 type auditKey struct{}
@@ -61,25 +63,53 @@ func (a admin) audited(next http.Handler) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), auditKey{}, e))
 		sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		action, requestID := r.Method+" "+r.URL.Path, ""
-		if ri := httpx.Info(r.Context()); ri != nil {
-			requestID = ri.RequestID
-			if ri.Route != "" {
-				action = ri.Route
-			}
+		if e.written {
+			return
 		}
 		ctx, cancel := httpx.Detach(r.Context(), 5*time.Second) // past the client's hang-up, not the shutdown's hard stop
 		defer cancel()
-		entry := store.AuditEntry{Action: action, TargetUser: e.target, Status: sw.status, RequestID: requestID, Details: e.details}
-		if act, ok := adminActorFrom(r.Context()); ok && act.isKey() {
-			entry.KeyFingerprint = act.fingerprint
-		} else if ok && act.isUser() {
-			entry.ActorUser = &act.user
-		}
+		entry := auditRow(r, e, sw.status)
 		if err := a.h.st.Audit(ctx, entry); err != nil {
-			a.h.log.ErrorContext(ctx, "admin audit write failed", "err", err, "action", action)
+			a.h.log.ErrorContext(ctx, "admin audit write failed", "err", err, "action", entry.Action)
 		}
 	})
+}
+
+// auditRow is the admin_audit row of the call r as e has it so far, with status: the route pattern, the request
+// id, the actor (the key's fingerprint, or the operator's user id for a token), the target and the details.
+func auditRow(r *http.Request, e *auditEntry, status int) store.AuditEntry {
+	action, requestID := r.Method+" "+r.URL.Path, ""
+	if ri := httpx.Info(r.Context()); ri != nil {
+		requestID = ri.RequestID
+		if ri.Route != "" {
+			action = ri.Route
+		}
+	}
+	entry := store.AuditEntry{Action: action, TargetUser: e.target, Status: status, RequestID: requestID, Details: e.details}
+	if act, ok := adminActorFrom(r.Context()); ok && act.isKey() {
+		entry.KeyFingerprint = act.fingerprint
+	} else if ok && act.isUser() {
+		entry.ActorUser = &act.user
+	}
+	return entry
+}
+
+// auditInTx is the row a change writes in its own transaction (D469: the block and the pauses commit with their
+// audit row), with the status it answers on success; auditWritten then tells audited not to write another. On a
+// failure the call answers an error and audited writes the row with that status instead.
+func auditInTx(r *http.Request, status int) store.AuditEntry {
+	e := auditOf(r)
+	if e == nil {
+		e = &auditEntry{details: map[string]any{}}
+	}
+	return auditRow(r, e, status)
+}
+
+// auditWritten marks the call's row as written (auditInTx committed).
+func auditWritten(r *http.Request) {
+	if e := auditOf(r); e != nil {
+		e.written = true
+	}
 }
 
 // resolve reads {id} (a full user id or its first 8 hex digits) and answers
