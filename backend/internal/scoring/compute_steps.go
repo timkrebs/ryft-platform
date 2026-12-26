@@ -84,6 +84,11 @@ type overnight struct {
 // hasNight: the day has a night of data from the user's device (HasNight).
 func (n overnight) hasNight() bool { return HasNight(n.sleep, n.hrv, n.resp) }
 
+// nightHRVType is the one sample type the night's HRV (hrv_ms, the HRV baseline, Recovery's HRV input) is read
+// from. Only SDNN until D468 step 4 brings RMSSD in per metric (D257): a hrv_rmssd sample (a direct connection's)
+// is stored and moves no score. TestGarminRMSSDDoesNotMoveRecoveryWhileSDNNPath pins it.
+const nightHRVType = model.SampleHRVSDNN
+
 // loadNight reads the sleep ending in yesterday's and today's sleep windows,
 // the HRV, respiratory rate and SpO2 around the night (overnightWindow), and
 // the day's last resting HR or its carry from yesterday.
@@ -97,7 +102,7 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	}
 	n := splitSleep(segs, d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to, n.sleepSource)
+	n.hrv = e.mean(ctx, userID, nightHRVType, from, to, n.sleepSource)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to, n.sleepSource)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to, n.sleepSource)
 	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)
