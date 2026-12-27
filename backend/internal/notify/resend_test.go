@@ -177,7 +177,7 @@ func TestExpiredProviderTokenResendTakesAFreshHold(t *testing.T) {
 			r := st.recipient
 			r.Tokens = tokens[:1]
 			_, err, _ := s.sendAll(t.Context(), &r, model.NotifyMorningScore, apns.PushAlert, false, time.Time{}, nil, func(string) ([]byte, string, time.Time) {
-				m := Morning(day, 82, nil, "balanced", berlin, "en", false)
+				m := Message{Category: model.NotifyMorningScore, Day: day}
 				return m.Payload(), "", m.Expiration()
 			})
 			if err != nil {

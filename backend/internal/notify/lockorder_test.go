@@ -61,7 +61,7 @@ func TestGuardrailTakesTheGrantLockBeforeTheBindingHold(t *testing.T) {
 		r := base.claims.recipient
 		if err := s.deliver(t.Context(), &r, model.NotifyMorningScore, day, apns.PushAlert,
 			func(string) ([]byte, string, time.Time) {
-				return Morning(day, 72, nil, "", time.UTC, "en", false).Payload(), "", time.Time{}
+				return Message{Category: model.NotifyMorningScore, Day: day}.Payload(), "", time.Time{}
 			}); err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func guardedSend(t *testing.T, mayGo func(int) bool, setup func(*coachPushData, 
 	day := now.Format(time.DateOnly)
 	accepted, lastErr, held = s.sendAll(t.Context(), &r, model.NotifyCoachGuardrail, apns.PushAlert, false, time.Time{}, gate,
 		func(string) ([]byte, string, time.Time) {
-			m := Guardrail(day)
+			m := Message{Category: model.NotifyCoachGuardrail, Day: day}
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
 		})
 	return f, ap, accepted, held, len(r.Tokens), lastErr

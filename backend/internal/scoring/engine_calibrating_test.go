@@ -110,9 +110,13 @@ type morningWatch struct {
 // read fails when the day has a recovery and no readiness, or the reverse; it says whether there is a recovery.
 func (w *morningWatch) read(day string) bool {
 	w.t.Helper()
-	m, err := w.st.MorningScore(context.Background(), w.user, day)
+	notice, err := w.st.MorningScore(context.Background(), w.user, day)
 	if err != nil {
 		w.t.Fatalf("%s: %v", day, err)
+	}
+	m, ok := scoresByDay(w.t, w.st, w.user, day, day)[day]
+	if !ok || notice.HasRecovery != (m.Recovery != nil) {
+		w.t.Fatalf("%s: morning eligibility differs from stored recovery", day)
 	}
 	if (m.Recovery == nil) != (m.Readiness == nil) {
 		w.t.Fatalf("%s: recovery set = %t, readiness set = %t", day, m.Recovery != nil, m.Readiness != nil)
@@ -142,8 +146,7 @@ func (w *morningWatch) finish(from, to string) {
 	}
 }
 
-// The morning push reads the stored day and quotes its readiness (notify.Morning); a recovery without a
-// readiness would make it fall back to the recovery. The only writer of both columns is UpsertDailyScore with
+// The only writer of both columns is UpsertDailyScore with
 // one scoreRow, so no order of scoring can store one without the other. The orders that change what a day is
 // scored from: before its strain, before its night, newest day first and then the range (a recalculation).
 func TestStoredMorningHasReadinessWheneverRecovery(t *testing.T) {

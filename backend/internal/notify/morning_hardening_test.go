@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
@@ -42,8 +41,7 @@ func (f *nightDuringClaim) MorningScore(ctx context.Context, user uuid.UUID, day
 func TestFailedMorningCheckLeavesTheAlertToTheNextSender(t *testing.T) {
 	day := "2026-12-15"
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
-	rec, ready := 71, 69
-	scored := store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+	scored := store.Morning{HasRecovery: true}
 	for _, next := range []string{"the next tick", "a later scored event"} {
 		t.Run(next, func(t *testing.T) {
 			s, st, ap := service(at(10, 30), model.NotificationPrefs{})
@@ -81,7 +79,7 @@ func TestFailedMorningCheckLeavesTheAlertToTheNextSender(t *testing.T) {
 			_ = s.CheckMorning(t.Context())
 			_ = s.Handle(t.Context(), event)
 			a := alertsOf(t, ap)
-			if len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Readiness 69. Feeling good? Try a slightly harder workout today." {
+			if len(a) != 2 || a[0] != englishAlert {
 				t.Fatalf("the scored morning, once per device: %+v", a)
 			}
 			if got := st.held()[key(day, model.NotifyMorningScore)]; got != 2 {
@@ -109,7 +107,7 @@ func TestMorningCheckRechecksTheDayUnderTheClaim(t *testing.T) {
 	s.Now = func() time.Time { return at(10, 45) }
 	_ = s.CheckMorning(t.Context())
 	_ = s.CheckMorning(t.Context())
-	if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 		t.Fatalf("sent once when the day is in again: %+v", a)
 	}
 }
@@ -119,9 +117,9 @@ func TestMorningCheckRechecksTheDayUnderTheClaim(t *testing.T) {
 // two; the event is not failed (no retry storm), and a later grant does not replay it.
 func TestSessionPushesCheckConsentAtTheSend(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
-	notice := store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain,
-		PRs: []store.PRNotice{{ExerciseEN: "Bench press", ExerciseDE: "Bankdrücken", Kind: model.PRE1RM, Value: 101.3}}}
+	ended := now.Add(-20 * time.Minute)
+	notice := store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended,
+		HasRecord: true}
 	for category, prefs := range map[string]model.NotificationPrefs{
 		model.NotifySessionScored: {},
 		model.NotifyPR:            {Categories: map[string]bool{model.NotifySessionScored: false}},
@@ -183,7 +181,7 @@ func TestFailedGiveBackIsLoggedWithoutTheAccountAndRetriedByTheNextTick(t *testi
 	s.Now = func() time.Time { return at(11, 15) }
 	_ = s.CheckMorning(ctx)
 	_ = s.CheckMorning(ctx)
-	if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 		t.Fatalf("the next tick recovers the claim and sends once: %+v", a)
 	}
 }
@@ -193,7 +191,6 @@ func TestFailedGiveBackIsLoggedWithoutTheAccountAndRetriedByTheNextTick(t *testi
 func TestRetriedGiveBackNeverReopensANewerClaim(t *testing.T) {
 	day := "2026-12-15"
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
-	rec, ready := 71, 69
 	s, st, ap := service(at(11, 0), model.NotificationPrefs{})
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
 	st.morning = store.Morning{NoNight: true}
@@ -206,7 +203,7 @@ func TestRetriedGiveBackNeverReopensANewerClaim(t *testing.T) {
 
 	st.mu.Lock()
 	st.releaseErr, st.releaseLands = nil, false
-	st.morning, st.nightArrived = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}, true
+	st.morning, st.nightArrived = store.Morning{HasRecovery: true}, true
 	st.mu.Unlock()
 	ap.mu.Lock()
 	ap.down = false
@@ -231,10 +228,10 @@ func TestRetriedGiveBackNeverReopensANewerClaim(t *testing.T) {
 // rest of the delivery: the new grant never sends what was queued under the withdrawn one. No retry storm.
 func TestNewGrantBetweenDevicesStopsTheDelivery(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
+	ended := now.Add(-20 * time.Minute)
 	paths := map[string]func(*Service, *fakeStore) error{
 		"session": func(s *Service, st *fakeStore) error {
-			st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain}
+			st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended}
 			return s.Handle(t.Context(), events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: st.recipient.ID,
 				SessionID: uuid.New(), Day: "2026-10-19"}})
 		},
@@ -292,19 +289,18 @@ func TestMorningAlertSurvivesAPNsBusyAndChangedBindings(t *testing.T) {
 }
 
 // Fix round (code review R3; class 10): the scored morning a tick sends in place of the event that gave way is
-// worded as the event would word it, the brief prompt for an account the brief is served to.
-func TestTickSendsTheScoredMorningWithTheBriefWording(t *testing.T) {
+// identical to the event alert even when the daily brief is enabled.
+func TestTickKeepsMorningPrivateWithBriefEnabled(t *testing.T) {
 	day := "2026-12-15"
-	rec, ready := 71, 69
 	s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
 	s.Coach = &coach.Coach{Policy: pushPolicy()}
 	st.flags = []model.FeatureFlag{{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{st.recipient.ID}}}
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-	st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+	st.morning = store.Morning{HasRecovery: true}
 	if err := s.CheckMorning(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Your daily brief is ready whenever you are." {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 		t.Fatalf("%+v", a)
 	}
 }
@@ -314,7 +310,6 @@ func TestTickSendsTheScoredMorningWithTheBriefWording(t *testing.T) {
 func TestUndeliveredMorningIsNotSentUnderANewGrant(t *testing.T) {
 	day := "2026-12-15"
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
-	rec, ready := 71, 69
 	s, st, ap := service(at(11, 0), model.NotificationPrefs{})
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
 	st.morning = store.Morning{NoNight: true}
@@ -328,7 +323,7 @@ func TestUndeliveredMorningIsNotSentUnderANewGrant(t *testing.T) {
 	ap.mu.Unlock()
 	st.mu.Lock()
 	st.withdrawnAt = at(11, 10) // withdrawn, and granted again since
-	st.morning, st.nightArrived = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}, true
+	st.morning, st.nightArrived = store.Morning{HasRecovery: true}, true
 	st.mu.Unlock()
 	s.Now = func() time.Time { return at(11, 15) }
 	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
@@ -344,9 +339,9 @@ func TestUndeliveredMorningIsNotSentUnderANewGrant(t *testing.T) {
 // before device C. The delivery keeps device A's grant, so C is not sent to.
 func TestFailedHoldKeepsTheDeliverysGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
+	ended := now.Add(-20 * time.Minute)
 	s, st, ap := service(now, model.NotificationPrefs{})
-	st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain}
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended}
 	third := model.PushToken{DeviceID: uuid.New(), Token: "cccc", Env: tokens[0].Env, Locale: "en"}
 	st.recipient.Tokens = []model.PushToken{tokens[0], tokens[1], third}
 	st.move(tokens[1].Token)
@@ -374,59 +369,35 @@ func (f *flakyFlags) Flags(ctx context.Context) ([]model.FeatureFlag, error) {
 	return f.fakeStore.Flags(ctx)
 }
 
-// Codex round 2 (Y4; classes 7 and 10): the brief wording cannot be read, so the tick sends nothing (not the
-// readiness to an account the brief is served to) and the next tick sends the brief prompt.
-func TestTickWaitsWhenTheBriefWordingCannotBeRead(t *testing.T) {
+func TestTickWaitsWhenFlagsCannotBeRead(t *testing.T) {
 	day := "2026-12-15"
-	rec, ready := 71, 69
 	s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
 	s.Coach = &coach.Coach{Policy: pushPolicy()}
 	s.St = &flakyFlags{fakeStore: st, fails: 1}
 	st.flags = []model.FeatureFlag{{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{st.recipient.ID}}}
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-	st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+	st.morning = store.Morning{HasRecovery: true}
 	_ = s.CheckMorning(t.Context())
 	if len(ap.sent) != 0 || !st.undelivered[key(day, model.NotifyMorningScore)] {
 		t.Fatalf("nothing sent, the claim undelivered: %d %v", len(ap.sent), st.undelivered)
 	}
 	_ = s.CheckMorning(t.Context())
-	if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 71% | Your daily brief is ready whenever you are." {
+	if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 		t.Fatalf("%+v", a)
 	}
 }
 
-// The invariant behind Morning's doc comment: a day with a recovery has a readiness, so the body's argument is
-// the stored readiness and never the recovery. Recovery and readiness differ here, so a fall back would show.
-// Both senders are covered: the scored event (Handle) and the morning check that finds the night under its claim.
-func TestMorningBodyArgumentIsTheStoredReadiness(t *testing.T) {
+func TestMorningPrivateOnBothPaths(t *testing.T) {
 	day := "2026-12-15"
-	rec, ready := 71, 64
-	stored := store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateStrained}
+	stored := store.Morning{HasRecovery: true}
 	check := func(t *testing.T, ap *fakeAPNs) {
 		t.Helper()
 		a := alertsOf(t, ap)
 		if len(a) != 2 {
 			t.Fatalf("one alert per device: %+v", a)
 		}
-		for _, x := range a {
-			if x.Key != "MORNING_SCORE_BODY_STRAINED" || len(x.Args) != 1 || x.Args[0] != "64" || len(x.TitleArgs) != 1 {
-				t.Fatalf("the body takes the readiness: %+v", x)
-			}
-		}
-		if a[0].TitleArgs[0] != "71%" || a[1].TitleArgs[0] != pct(71, "de") {
-			t.Fatalf("the title takes the recovery: %+v", a)
-		}
-		if got := rendered(a[0], "en"); got != "Your recovery is 71% | Readiness 64. Keep a steady pace and save a little energy for later." {
-			t.Fatalf("en: %q", got)
-		}
-		if got := rendered(a[1], "de"); got != "Deine Erholung liegt bei "+pct(71, "de")+" | Tagesform 64. Ein moderates Training passt heute gut." {
-			t.Fatalf("de: %q", got)
-		}
-		for _, n := range ap.sent {
-			if n.PushType == apns.PushAlert {
-				t.Logf("payload: %s", n.Payload)
-				break
-			}
+		if a[0] != englishAlert || a[1] != germanAlert {
+			t.Fatal("unexpected morning text")
 		}
 	}
 	t.Run("the scored event", func(t *testing.T) {

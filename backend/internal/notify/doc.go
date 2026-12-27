@@ -3,10 +3,8 @@
 // The pushes are the morning score, a scored strength session or its records, a
 // silent refresh, and a reminder when no data has arrived. cmd/notify runs it.
 //
-// It must not write anything but notifications_sent and push_tokens (dead
-// tokens are deleted, last_success_at is updated): the ryft_notify role allows
-// nothing else (migrations 0015, 0023, and 0028 for reading sessions.origin).
-// It publishes no events.
+// Delivery writes claims, token status and retry events. The coach producer
+// also maintains its decision and guardrail state under the same role.
 //
 // Invariants:
 //   - A claimed (user, day, category) is sent once: a redelivered event or a
@@ -19,7 +17,7 @@
 //   - Per-sync refreshes are throttled to one per RefreshEvery per account, in
 //     the single replica's memory; the morning refresh (once a day, claimed)
 //     counts toward it (D92).
-//   - Messages carry localisation keys the app resolves, not finished prose.
+//   - Alerts carry fixed localized text. The app loads details after the account check.
 //
 // See docs/API.md → Push notifications; D70–D73, D92.
 package notify

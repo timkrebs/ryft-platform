@@ -28,7 +28,7 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 		if ev.Due == model.CoachDueEndOfDay {
 			return nil
 		}
-		return s.morning(ctx, ev, false)
+		return s.morning(ctx, ev)
 	}
 	all, err := s.Coach.St.Flags(ctx)
 	if err != nil {
@@ -42,7 +42,7 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	}
 	served := model.NamesCoachBrief(s.Coach.Policy.Version) && flags.Enabled(all, model.FlagTodayRecommendation, ev.UserID)
 	// Send the morning alert before doing any brief read or decision work.
-	morningErr := s.morning(ctx, ev, served)
+	morningErr := s.morning(ctx, ev)
 	drainErr := s.drainCoach(ctx, ev, all)
 	var guardrailErr error
 	if served { // the observation needs no APNs client (see guardrailDelivery)
@@ -171,8 +171,8 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		grant: result.NutritionGrant,
 		mayGo: func() bool { return s.guardrailMayGo(&r, ev.Day) },
 	}
-	return s.deliverClaimed(ctx, &r, category, ev.Day, time.Time{}, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
-		m := Guardrail(ev.Day)
+	return s.deliverClaimed(ctx, &r, category, ev.Day, time.Time{}, apns.PushAlert, gate, func(lang string) ([]byte, string, time.Time) {
+		m := Message{Category: model.NotifyCoachGuardrail, Day: ev.Day, Lang: lang}
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
 }
