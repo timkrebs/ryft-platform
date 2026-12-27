@@ -166,7 +166,11 @@ and records in the user window, which also counts the morning refresh. A provide
 refresh checks both windows and records in the provider window. Notify consumes all three
 events, loads what the message needs as `ryft_notify`, checks the category and quiet hours,
 claims `(user, day, category)` in `notifications_sent` and sends one APNs request per
-device (`internal/apns`, token-based, HTTP/2), with fixed DE/EN copy. Only routing metadata and the account binding accompany the alert.
+device (`internal/apns`, token-based, HTTP/2), with fixed DE/EN copy. Only routing metadata and the recipient binding accompany the alert.
+Migration 0127 adds a random nonce per sign-in to the push token row. The api stores the nonce,
+and notify derives an installation address from it, the authenticated account and the device
+(see `API.md` → Push notifications). The same check covers silent refreshes and retries.
+The nonce expires with the registration. Legacy rows still use D429 until their next upgraded registration.
 A 15-minute timer sends the no-data reminder. Without an APNs key it counts instead of
 sending. The shared send path reads `push.enabled` from Postgres before each APNs
 request and resend; `enabled: false` stops every send (D416). Rules: D70–D73, payloads: `API.md` → Push notifications.

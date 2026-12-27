@@ -38,9 +38,10 @@ var NotifyCategories = []string{NotifyMorningScore, NotifySessionScored, NotifyP
 
 // PushRegistration is POST /v1/devices/{id}/push.
 type PushRegistration struct {
-	Token  string `json:"token"`  // the APNs device token, hex
-	Env    string `json:"env"`    // sandbox | production (the app's aps-environment)
-	Locale string `json:"locale"` // the app's language, e.g. de or de-DE; en or de is kept
+	PushNonce *string `json:"push_nonce,omitempty"` // optional per-install, per-sign-in UUIDv4
+	Token     string  `json:"token"`                // the APNs device token, hex
+	Env       string  `json:"env"`                  // sandbox | production (the app's aps-environment)
+	Locale    string  `json:"locale"`               // the app's language, e.g. de or de-DE; en or de is kept
 	// AuthIssuedAt is the iat of the access token that sent it, set by the api (never
 	// from the body); zero when unknown. It orders accounts on one install (D327).
 	AuthIssuedAt time.Time `json:"-"`
@@ -48,6 +49,7 @@ type PushRegistration struct {
 
 // PushToken is a registered app install.
 type PushToken struct {
+	PushNonce string `json:"-"` // canonical UUID or empty for legacy installations
 	DeviceID  uuid.UUID
 	Token     string
 	Env       string

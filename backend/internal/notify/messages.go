@@ -1,6 +1,8 @@
 package notify
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -60,8 +62,18 @@ func SilentPayload(day string) []byte {
 	return b
 }
 
-// WithAccount binds an APNs payload to its recipient (D429).
-func WithAccount(payload []byte, account uuid.UUID) ([]byte, error) {
+// withRecipient binds every alert and silent push under the delivery hold.
+// Keep the field present so legacy clients cannot treat a refresh as unbound.
+func withRecipient(payload []byte, account uuid.UUID, token model.PushToken) ([]byte, error) {
+	address := account.String()
+	if token.PushNonce != "" {
+		nonce, err := uuid.Parse(token.PushNonce)
+		if err != nil || nonce.Version() != 4 || nonce.Variant() != uuid.RFC4122 || account == uuid.Nil || token.DeviceID == uuid.Nil {
+			return nil, errors.New("invalid push binding")
+		}
+		sum := sha256.Sum256([]byte("ryft.push.v1:" + account.String() + ":" + token.DeviceID.String() + ":" + nonce.String()))
+		address = "i1." + hex.EncodeToString(sum[:])
+	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &object); err != nil || object == nil {
 		return nil, errors.New("push payload must be a JSON object")
@@ -72,7 +84,7 @@ func WithAccount(payload []byte, account uuid.UUID) ([]byte, error) {
 			return nil, errors.New("push ryft must be a JSON object")
 		}
 	}
-	ryft["account"] = json.RawMessage(strconv.Quote(account.String()))
+	ryft["account"] = json.RawMessage(strconv.Quote(address))
 	encoded, err := json.Marshal(ryft)
 	if err != nil {
 		return nil, errors.New("encode push ryft object")

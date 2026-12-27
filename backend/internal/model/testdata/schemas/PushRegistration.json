@@ -7,6 +7,10 @@
     "locale": {
       "type": "string"
     },
+    "push_nonce": {
+      "nullable": true,
+      "type": "string"
+    },
     "token": {
       "type": "string"
     }

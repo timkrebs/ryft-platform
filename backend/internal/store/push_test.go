@@ -88,7 +88,7 @@ func TestPushTokensMoveWithTheInstall(t *testing.T) {
 		t.Fatalf("previous account's tokens: %+v, %v", ra.Tokens, err)
 	}
 	// Signing out of a cannot remove b's binding.
-	if err := st.DeletePushToken(ctx, a, phone); err != nil {
+	if err := st.DeletePushToken(ctx, a, phone, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	rb, err := ns.Recipient(ctx, b)
@@ -102,7 +102,7 @@ func TestPushTokensMoveWithTheInstall(t *testing.T) {
 	if err := st.RegisterPushToken(ctx, b, other, regB); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeletePushToken(ctx, b, phone); err != nil {
+	if err := st.DeletePushToken(ctx, b, phone, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if rb, err := ns.Recipient(ctx, b); err != nil || len(rb.Tokens) != 1 || rb.Tokens[0].DeviceID != other {
@@ -695,7 +695,7 @@ func TestDelayedRegistrationKeepsTheNewerAccount(t *testing.T) {
 	if err := st.RegisterPushToken(ctx, a, phone, regA); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeletePushToken(ctx, a, phone); err != nil { // a signs out
+	if err := st.DeletePushToken(ctx, a, phone, time.Time{}); err != nil { // a signs out
 		t.Fatal(err)
 	}
 	if err := st.RegisterPushToken(ctx, b, phone, regB); err != nil {
@@ -886,5 +886,76 @@ func TestNotifyReadsAndClaims(t *testing.T) {
 	n, err := ns.SessionNotice(ctx, a, s.ID)
 	if err != nil || n.Status != model.SessionCompleted || !n.HasRecord {
 		t.Fatalf("session notice %+v %v", n, err)
+	}
+}
+
+func TestPushNonceSwitch(t *testing.T) {
+	_, pool, a, b := pushAccounts(t)
+	st, ns := asPushRole(t, pool, "ryft_api"), asNotify(t, pool)
+	phone := uuid.New()
+	nonce := uuid.NewString()
+	reg := model.PushRegistration{Token: hexToken(phone), Env: "production", Locale: "de", PushNonce: &nonce, AuthIssuedAt: time.Now().UTC()}
+	register := func(user uuid.UUID, r model.PushRegistration) {
+		t.Helper()
+		if err := st.RegisterPushToken(t.Context(), user, phone, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(a, reg)
+	first := onlyBinding(t, ns, a)
+	if first.PushNonce != nonce {
+		t.Fatal("nonce missing")
+	}
+	legacy := reg
+	legacy.PushNonce = nil
+	if err := st.RegisterPushToken(t.Context(), a, phone, legacy); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatal("downgrade accepted")
+	}
+	newer := reg
+	fresh := uuid.NewString()
+	newer.PushNonce = &fresh
+	newer.AuthIssuedAt = reg.AuthIssuedAt.Add(time.Minute)
+	register(a, newer)
+	if err := st.RegisterPushToken(t.Context(), a, phone, reg); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatal("old session overwrote nonce")
+	}
+	if err := st.DeletePushToken(t.Context(), a, phone, reg.AuthIssuedAt); err != nil {
+		t.Fatal(err)
+	}
+	held := onlyBinding(t, ns, a)
+	if held.PushNonce != fresh {
+		t.Fatal("nonce not rotated")
+	}
+	wrong := held
+	wrong.PushNonce = nonce
+	if release, err := ns.HoldPushBinding(t.Context(), a, wrong); !errors.Is(err, ErrPushBindingChanged) {
+		if release != nil {
+			release()
+		}
+		t.Fatal("wrong nonce held")
+	}
+	newer.AuthIssuedAt = newer.AuthIssuedAt.Add(time.Minute)
+	register(b, newer)
+	if release, err := ns.HoldPushBinding(t.Context(), a, held); !errors.Is(err, ErrPushBindingChanged) {
+		if release != nil {
+			release()
+		}
+		t.Fatal("previous account held")
+	}
+	if err := st.DeletePushToken(t.Context(), a, phone, reg.AuthIssuedAt); err != nil {
+		t.Fatal(err)
+	}
+	only := onlyBinding(t, ns, b)
+	if only.PushNonce != fresh {
+		t.Fatal("delayed logout affected new binding")
+	}
+	if err := st.DeletePushToken(t.Context(), b, phone, newer.AuthIssuedAt); err != nil {
+		t.Fatal(err)
+	}
+	if release, err := ns.HoldPushBinding(t.Context(), b, only); !errors.Is(err, ErrPushBindingChanged) {
+		if release != nil {
+			release()
+		}
+		t.Fatal("current logout did not remove the binding")
 	}
 }

@@ -156,14 +156,25 @@ func TestDelayedPushRegistrationAnswers204AndKeepsTheNewerAccount(t *testing.T) 
 		return rec.Code
 	}
 	signedIn := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	legacy := body
+	for _, invalid := range []string{"", "no-uuid", "00000000-0000-0000-0000-000000000000", "33333333-3333-1333-8333-333333333333"} {
+		body = legacy[:len(legacy)-1] + `,"push_nonce":"` + invalid + `"}`
+		if code := register(b, signedIn); code != 422 {
+			t.Fatalf("invalid nonce: got %d", code)
+		}
+	}
+	nonce := uuid.NewString()
+	body = legacy[:len(legacy)-1] + `,"push_nonce":"` + nonce + `"}`
 	if code := register(b, signedIn); code != http.StatusNoContent {
 		t.Fatalf("b registers: %d", code)
 	}
+	body = legacy
 	if code := register(a, signedIn.Add(-time.Minute)); code != http.StatusNoContent {
 		t.Fatalf("a's delayed registration: %d, want 204", code)
 	}
 	var owner uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT user_id FROM push_tokens WHERE device_id=$1`, phone).Scan(&owner); err != nil || owner != b.ID {
+	var stored string
+	if err := pool.QueryRow(ctx, `SELECT user_id,push_nonce::text FROM push_tokens WHERE device_id=$1`, phone).Scan(&owner, &stored); err != nil || owner != b.ID || stored != nonce {
 		t.Fatalf("the install stays b's: %v, %v", owner, err)
 	}
 }
