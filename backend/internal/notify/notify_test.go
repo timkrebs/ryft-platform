@@ -1307,7 +1307,7 @@ func TestWithAccount(t *testing.T) {
 		{name: "string ryft", payload: `{"ryft":"refresh"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := WithAccount([]byte(tc.payload), account)
+			got, err := withRecipient([]byte(tc.payload), account, model.PushToken{})
 			if tc.wantRYFT == "" {
 				if err == nil || got != nil {
 					t.Error("invalid payload must return an error and no bytes")
@@ -1521,5 +1521,57 @@ func TestPrivateAlert(t *testing.T) {
 				t.Errorf("%s %s: unexpected APNs payload", category, locale)
 			}
 		}
+	}
+}
+
+func TestInstallationBoundPush(t *testing.T) {
+	const day = "2026-10-19"
+	const expected = "i1.c8c1b0524c5a05e7c5beb8292d75c341ae516eb6a930c2f95becd239a4df3c4f"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	a := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	device := tokens[0]
+	device.DeviceID = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	device.PushNonce = "33333333-3333-4333-8333-333333333333"
+	st.recipient.ID = a
+	st.recipient.Tokens = []model.PushToken{device, tokens[1]}
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: a, Day: day}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 4 {
+		t.Fatal("missing mixed-version deliveries")
+	}
+	for _, n := range ap.sent {
+		var obj struct{ Ryft map[string]string }
+		if err := json.Unmarshal(n.Payload, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if n.Token == device.Token {
+			if obj.Ryft["account"] != expected {
+				t.Fatal("wrong installation address")
+			}
+			for _, sensitive := range []string{a.String(), device.DeviceID.String(), device.PushNonce} {
+				if bytes.Contains(n.Payload, []byte(sensitive)) {
+					t.Fatal("raw identifier in payload")
+				}
+			}
+		} else if obj.Ryft["account"] != a.String() {
+			t.Fatal("legacy binding lost")
+		}
+	}
+	other, again := device, device
+	other.DeviceID = uuid.New()
+	again.PushNonce = uuid.NewString()
+	for _, tc := range []struct {
+		id    uuid.UUID
+		token model.PushToken
+	}{{uuid.New(), device}, {a, other}, {a, again}} {
+		b, err := withRecipient(SilentPayload(day), tc.id, tc.token)
+		if err != nil || bytes.Contains(b, []byte(expected)) {
+			t.Fatal("installation address reused")
+		}
+	}
+	device.PushNonce = "broken"
+	if _, err := withRecipient(SilentPayload(day), a, device); err == nil {
+		t.Fatal("invalid binding downgraded")
 	}
 }

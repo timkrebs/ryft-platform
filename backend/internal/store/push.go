@@ -92,21 +92,19 @@ func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUI
 			ORDER BY device_id FOR UPDATE`, reg.Token, deviceID); err != nil {
 			return err
 		}
-		if iat != nil {
-			// Newer than this request: another account's binding of the install or
-			// token, or the account's own binding of the token under another install
-			// ID (moving it back would store the older iat, which a signed-out
-			// account's delayed request could then beat).
-			var newer bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
-				WHERE auth_iat > $4 AND ((token=$1 OR device_id=$2) AND user_id <> $3
-				  OR token=$1 AND user_id=$3 AND device_id <> $2))`,
-				reg.Token, deviceID, userID, *iat).Scan(&newer); err != nil {
-				return err
-			}
-			if newer {
-				return ErrPushSuperseded
-			}
+		// Keep D327 across accounts and installs. Also reject an old
+		// session's nonce or a legacy downgrade of the current binding.
+		var stale bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
+            WHERE (token=$1 OR device_id=$2) AND (
+                (auth_iat > $4 AND (user_id <> $3 OR device_id <> $2))
+                OR (user_id=$3 AND device_id=$2 AND push_nonce IS NOT NULL
+                    AND ($5::uuid IS NULL OR (push_nonce <> $5 AND auth_iat > $4)))
+            ))`, reg.Token, deviceID, userID, iat, reg.PushNonce).Scan(&stale); err != nil {
+			return err
+		}
+		if stale {
+			return ErrPushSuperseded
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE (token=$3 OR device_id=$2) AND (user_id, device_id) <> ($1, $2)`,
 			userID, deviceID, reg.Token); err != nil {
@@ -115,19 +113,26 @@ func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUI
 		// Refresh the timestamp after waiting for locks. An in-place registration
 		// must advance it even if the clock repeats a Postgres microsecond. The
 		// account's iat only moves forward (a delayed request of its own is older).
-		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at, auth_iat)
-			VALUES ($1, $2, $3, $4, $5, clock_timestamp(), $6)
+		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at, auth_iat, push_nonce)
+			VALUES ($1, $2, $3, $4, $5, clock_timestamp(), $6, $7)
 			ON CONFLICT (user_id, device_id) DO UPDATE SET token=EXCLUDED.token, env=EXCLUDED.env,
-			  locale=EXCLUDED.locale, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond'),
+			  locale=EXCLUDED.locale, push_nonce=EXCLUDED.push_nonce, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond'),
 			  auth_iat=GREATEST(push_tokens.auth_iat, EXCLUDED.auth_iat)`,
-			userID, deviceID, reg.Token, reg.Env, reg.Locale, iat)
+			userID, deviceID, reg.Token, reg.Env, reg.Locale, iat, reg.PushNonce)
 		return err
 	})
 }
 
 // DeletePushToken removes the install's token (sign-out); none is fine.
-func (s *Store) DeletePushToken(ctx context.Context, userID, deviceID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE user_id=$1 AND device_id=$2`, userID, deviceID)
+// Ignore an older session's delayed DELETE after re-login. As in registration,
+// a missing issuance time cannot be ordered.
+func (s *Store) DeletePushToken(ctx context.Context, userID, deviceID uuid.UUID, issuedAt time.Time) error {
+	var iat *time.Time
+	if !issuedAt.IsZero() {
+		iat = &issuedAt
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE user_id=$1 AND device_id=$2
+        AND (push_nonce IS NULL OR auth_iat IS NULL OR $3::timestamptz IS NULL OR auth_iat <= $3)`, userID, deviceID, iat)
 	return err
 }
 
@@ -184,13 +189,13 @@ func scanRecipient(row pgx.Row) (Recipient, error) {
 }
 
 func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushToken, error) {
-	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at, COALESCE(push_nonce::text, '') FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.PushToken, error) {
 		var t model.PushToken
-		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt)
+		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt, &t.PushNonce)
 		return t, err
 	})
 }
@@ -698,8 +703,9 @@ func lockPushBinding(ctx context.Context, tx pgx.Tx, userID uuid.UUID, token mod
 	if err == nil {
 		var one int
 		err = tx.QueryRow(ctx, `SELECT 1 FROM push_tokens
-			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4 FOR SHARE`,
-			token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&one)
+			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4
+            AND COALESCE(push_nonce::text, '')=$5 FOR SHARE`,
+			token.Token, userID, token.DeviceID, token.UpdatedAt, token.PushNonce).Scan(&one)
 	}
 	var pgErr *pgconn.PgError
 	switch {

@@ -645,7 +645,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		err := check(ctx)
 		if err == nil {
 			payload, collapse, expires := build(Language(t.Locale))
-			payload, err = WithAccount(payload, r.ID)
+			payload, err = withRecipient(payload, r.ID, t)
 			if err != nil {
 				releaseBinding()
 			} else {
