@@ -814,7 +814,7 @@ func TestNotificationPrefs(t *testing.T) {
 }
 
 func TestNotifyReadsAndClaims(t *testing.T) {
-	st, pool, a, _ := trainStore(t)
+	st, pool, a, b := trainStore(t)
 	ctx := context.Background()
 	ns := asNotify(t, pool)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -861,7 +861,7 @@ func TestNotifyReadsAndClaims(t *testing.T) {
 	if _, err := st.UpsertDailyScore(ctx, a, ScoreRow{DailyScore: model.DailyScore{Day: day, Recovery: &rec, State: model.StateBalanced}}); err != nil {
 		t.Fatal(err)
 	}
-	if m, err := ns.MorningScore(ctx, a, day); err != nil || *m.Recovery != 81 || m.State != model.StateBalanced {
+	if m, err := ns.MorningScore(ctx, a, day); err != nil || !m.HasRecovery {
 		t.Fatalf("morning %+v %v", m, err)
 	}
 
@@ -880,9 +880,11 @@ func TestNotifyReadsAndClaims(t *testing.T) {
 		SessionID: s.ID, AchievedAt: *set.CompletedAt}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := ns.SessionNotice(ctx, b, s.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other account session lookup: %v", err)
+	}
 	n, err := ns.SessionNotice(ctx, a, s.ID)
-	if err != nil || n.Status != model.SessionCompleted || n.Strain == nil || *n.Strain < 7.3 || len(n.PRs) == 0 ||
-		n.PRs[0].Kind != model.PRE1RM || n.PRs[0].ExerciseDE == "" {
+	if err != nil || n.Status != model.SessionCompleted || !n.HasRecord {
 		t.Fatalf("session notice %+v %v", n, err)
 	}
 }

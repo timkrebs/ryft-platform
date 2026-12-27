@@ -2,6 +2,8 @@ package notify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -129,8 +131,7 @@ func count(category, result string) {
 	metrics.PushNotifications.WithLabelValues(categoryLabel(category), result).Inc()
 }
 
-// carriesHealthData is a push whose text or category discloses health data: a morning score (or the day
-// without a night), a scored workout's strain, and a session's strain and records (SESSION_SCORED, PR).
+// carriesHealthData is true when the category can reveal a health event.
 // Each of its sends, and each resend, requires the health_processing consent in force at that moment
 // (store.HoldHealthPushBinding, D435): a withdrawal after the event was read stops it, not only one before.
 func carriesHealthData(category string) bool {
@@ -246,9 +247,9 @@ func (s *Service) recipient(ctx context.Context, id uuid.UUID, category string) 
 	return r, true, nil
 }
 
-// morning: the silent refresh, then MORNING_SCORE with the score as it is at
+// morning: the silent refresh, then MORNING_SCORE if still eligible at
 // send time; during quiet hours the message comes back when they end.
-func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool) (retErr error) {
+func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) (retErr error) {
 	morningCtx, tr := withTrace(ctx)
 	defer func() { s.decide(ctx, triggerScored, model.NotifyMorningScore, ev.Day, tr, retErr) }()
 	// Before the refresh, the quiet-hours deferral and every claim: a morning due in a push pause is skipped, and
@@ -305,13 +306,13 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool)
 	if err != nil {
 		return err
 	}
-	if score.Recovery == nil {
+	if !score.HasRecovery {
 		count(model.NotifyMorningScore, "stale")
 		tr.reason = ReasonNoRecovery
 		return nil
 	}
 	return pausedOK(s.deliver(morningCtx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
-		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
+		m := Message{Category: model.NotifyMorningScore, Day: ev.Day, Lang: lang}
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	}))
 }
@@ -347,7 +348,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 	switch {
 	case Allowed(r.Prefs, model.NotifySessionScored):
 		category = model.NotifySessionScored
-	case Allowed(r.Prefs, model.NotifyPR) && len(n.PRs) > 0:
+	case Allowed(r.Prefs, model.NotifyPR) && n.HasRecord:
 		category = model.NotifyPR
 	default:
 		count(model.NotifySessionScored, "muted")
@@ -357,23 +358,9 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 		count(category, "quiet")
 		return nil
 	}
-	strain := 0.0
-	if n.Strain != nil {
-		strain = *n.Strain
-	}
 	return pausedOK(s.deliver(ctx, &r, category, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
-		var m Message
-		if category == model.NotifyPR {
-			p := n.PRs[0]
-			name := p.ExerciseEN
-			if lang == "de" {
-				name = p.ExerciseDE
-			}
-			m = Record(ev.Day, ev.SessionID.String(), name, p.Kind, p.Value, now, lang)
-		} else {
-			m = Session(ev.Day, ev.SessionID.String(), n.Title, strain, len(n.PRs), now, lang)
-		}
-		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expiration()
+		m := Message{Category: category, Day: ev.Day, Lang: lang}
+		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	}))
 }
 
@@ -413,7 +400,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 			s.decide(ctx, triggerStaleCheck, model.NotifySyncStale, day, &pushTrace{reason: ReasonQuietHours}, nil)
 			continue
 		}
-		hours := int(now.Sub(*r.LastSample).Hours())
+
 		// The stale loop's context has no user; the lines below get it from here,
 		// as the event handlers' do from main, so no line carries user_id twice.
 		f := logx.Fields{}
@@ -422,8 +409,8 @@ func (s *Service) CheckStale(ctx context.Context) error {
 		}
 		f.UserID = r.ID.String()
 		uctx, tr := withTrace(logx.WithFields(ctx, &f))
-		err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
-			m := Stale(day, hours, now)
+		err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
+			m := Message{Category: model.NotifySyncStale, Day: day, Lang: lang, Expires: now.Add(6 * time.Hour)}
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
 		})
 		if errors.Is(err, errPushPaused) || errors.Is(err, errPushPauseUnknown) {
@@ -932,10 +919,11 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 			count(model.NotifyActivityScored, settle)
 			continue
 		}
-		strain := a.Strain
+
 		err = s.deliverClaimed(ctx, &r, claim, day, time.Time{}, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
-			m := Activity(day, strain, now, lang)
-			return m.Payload(), m.Category + "-" + a.ID.String()[:8], m.Expiration()
+			digest := sha256.Sum256(a.ID[:])
+			m := Message{Category: model.NotifyActivityScored, Day: day, Lang: lang}
+			return m.Payload(), m.Category + "-" + hex.EncodeToString(digest[:16]), m.Expiration()
 		})
 		if _, deferred := events.Deferred(err); deferred {
 			return err // the wait box brings the event back; the claims already settled stay
@@ -1030,9 +1018,9 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 		return nil
 	}
 	undelivered := giveback{user: r.ID, day: day, category: model.NotifyMorningScore, undelivered: true, claimedAt: claimedAt}
-	// The day as it is now the claim is held, not as the candidates' read saw it: the text must match it.
+	// Recheck eligibility under the claim in case a rescore emptied the day.
 	score, err := s.St.MorningScore(ctx, r.ID, day)
-	if err == nil && score.Recovery == nil && !score.NoNight {
+	if err == nil && !score.HasRecovery && !score.NoNight {
 		err = store.ErrNotFound // emptied since the read (a range rescore): the no-night alert would be false
 	}
 	if err != nil {
@@ -1045,23 +1033,16 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 		}
 		return err
 	}
-	brief := false
-	if score.Recovery != nil && s.Coach != nil && model.NamesCoachBrief(s.Coach.Policy.Version) {
-		// The scored morning the event gave way to, worded as the event would (coach.go's scored). The
-		// wording depends on the rollout: a flag read that fails sends nothing, and a later tick tries again.
-		all, err := s.St.Flags(ctx)
-		if err != nil {
+	// Keep the same fail-closed rollout check as the scored event.
+	if score.HasRecovery && s.Coach != nil && model.NamesCoachBrief(s.Coach.Policy.Version) {
+		if _, err := s.St.Flags(ctx); err != nil {
 			s.giveBack(ctx, undelivered)
 			count(model.NotifyMorningScore, "flag_error")
 			return errPushFlagRead
 		}
-		brief = flags.Enabled(all, model.FlagTodayRecommendation, r.ID)
 	}
 	return s.deliverClaimed(ctx, r, model.NotifyMorningScore, day, claimedAt, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
-		m := NoNight(day, r.Loc)
-		if score.Recovery != nil {
-			m = Morning(day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
-		}
+		m := Message{Category: model.NotifyMorningScore, Day: day, Lang: lang}
 		return m.Payload(), m.Category + "-" + day, m.Expiration()
 	})
 }

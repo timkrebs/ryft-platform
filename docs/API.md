@@ -3480,7 +3480,7 @@ into the stored ones; the four categories above, and `COACH_GUARDRAIL` once it i
 | --- | --- | --- |
 | `token` | string | The APNs device token as hex (64+ characters, any case). |
 | `env` | string | `sandbox` or `production`: the build's `aps-environment` (Xcode debug builds `sandbox`, TestFlight and the App Store `production`). |
-| `locale` | string | The app's language, e.g. `de-DE`; `de…` is kept as `de`, everything else as `en`. It picks the language of names and number formats in the notification's arguments. |
+| `locale` | string | The app's language, e.g. `de-DE`; `de…` is kept as `de`, everything else as `en`. It selects the language of the alert text. |
 
 `204`. Send it again whenever the token or the language changes. Registration
 atomically removes every other account's binding of the same token or the same
@@ -3495,18 +3495,17 @@ the account removes every token.
 ### Push notifications
 
 RYFT's notifications come from the platform's `notify` service over APNs, with the app's
-bundle ID as topic. **Until the APNs key is configured** (Apple Developer Program,
-`STATUS.md`) nothing is sent; registration and preferences already work.
+bundle ID as topic. Delivery requires a configured APNs key.
 
-| Category | Sent when | Title · body keys (arguments) | Opens (`ryft.url`) |
-| --- | --- | --- | --- |
-| `MORNING_SCORE` | Today's day is **final** (`score.coverage.status`) with a recovery and a night's sleep for the first time: not on a provisional scoring (a 03:00 sync of half a night sends nothing), but when the night is complete or at 10:00 local, whichever comes first; if sleep only arrives after the 10:00 ceiling, when it does. Once a day; during quiet hours it waits until they end, the score as it is then. | `MORNING_SCORE_TITLE` (recovery `82%`) · `MORNING_SCORE_BODY_BALANCED`, `_STRAINED`, `_DEPLETED` or `_CALIBRATING` by `state` (readiness); **while the daily brief is served** the body is `MORNING_SCORE_BODY_BRIEF`, one key for every stance, no argument (**The morning notification with the brief** below) | `https://ryftlab.de/day/<day>` |
-| `MORNING_SCORE`, a day without a night (D435) | Today is stored with `recovery: null` and `recovery_missing: "no_night"` (D434), and no `MORNING_SCORE` went out today: from 10:00 to 21:00 local, not during quiet hours (it goes once they end, if still before 21:00). **The same category, the same once-a-day claim:** a night that syncs later scores the day and refreshes the app silently, but sends no second alert. Off with the `MORNING_SCORE` toggle. | `MORNING_NO_NIGHT_TITLE` · `MORNING_NO_NIGHT_BODY`, **no arguments and no number** | `https://ryftlab.de/day/<day>` |
-| `ACTIVITY_SCORED` (D435) | A workout from Apple Health or a connected provider has its strain (scoring has run after a sync), within 12 h of its end: **one per workout, once**. A copy that replaced an announced workout (a fold, or a cross-source duplicate shown under another) is not announced again. Not for a strength session (`SESSION_SCORED`), an import or a disconnect. **Not a toggle of its own:** the `SESSION_SCORED` toggle turns it off. A workout scored while that toggle is off or during quiet hours is never announced later. | `ACTIVITY_SCORED_TITLE` · `ACTIVITY_SCORED_BODY` (strain) | `https://ryftlab.de/day/<day of the workout's start>` |
-| `SESSION_SCORED` | A completed strength session has its load (scoring has run), within 12 h of its end. The first one each day; not during quiet hours. | `SESSION_SCORED_TITLE` (session title) or `SESSION_SCORED_TITLE_UNTITLED` · `SESSION_SCORED_BODY` (strain), `_PR` (strain) or `_PRS` (strain, number of records) | `https://ryftlab.de/train/session/<id>` |
-| `PR` | Instead of `SESSION_SCORED` when that category is off and the session set a record. | `PR_TITLE` (exercise name) · `PR_BODY_E1RM`, `_MAX_WEIGHT`, `_MAX_REPS` or `_MAX_VOLUME` (value) | `https://ryftlab.de/train/session/<id>` |
-| `SYNC_STALE` | No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | `SYNC_STALE_TITLE` · `SYNC_STALE_BODY` (hours) | — |
-| `COACH_GUARDRAIL` | The daily brief lists a fuel guardrail (`CoachGuardrail`) for the first time in its period (the run of days the brief's availability is `YELLOW` or `RED`, either, from `since`; a change between `YELLOW` and `RED` stays in the same period, only a `GREEN` day ends it): **at most once per guardrail period**, never during quiet hours. | `COACH_GUARDRAIL_TITLE` · `COACH_GUARDRAIL_BODY`, **no arguments and no health value** | `https://ryftlab.de/day/<day>` |
+| Category | Sent when | Opens (`ryft.url`) |
+| --- | --- | --- |
+| `MORNING_SCORE` | Today's day is **final** (`score.coverage.status`) with a recovery and a night's sleep for the first time: not on a provisional scoring (a 03:00 sync of half a night sends nothing), but when the night is complete or at 10:00 local, whichever comes first; if sleep only arrives after the 10:00 ceiling, when it does. Once a day; during quiet hours it waits until they end, the score as it is then. | `https://ryftlab.de/day/<day>` |
+| `MORNING_SCORE`, a day without a night (D435) | Today is stored with `recovery: null` and `recovery_missing: "no_night"` (D434), and no `MORNING_SCORE` went out today: from 10:00 to 21:00 local, not during quiet hours (it goes once they end, if still before 21:00). **The same category, the same once-a-day claim:** a night that syncs later scores the day and refreshes the app silently, but sends no second alert. Off with the `MORNING_SCORE` toggle. | `https://ryftlab.de/day/<day>` |
+| `ACTIVITY_SCORED` (D435) | A workout from Apple Health or a connected provider has its strain (scoring has run after a sync), within 12 h of its end: **one per workout, once**. A copy that replaced an announced workout (a fold, or a cross-source duplicate shown under another) is not announced again. Not for a strength session (`SESSION_SCORED`), an import or a disconnect. **Not a toggle of its own:** the `SESSION_SCORED` toggle turns it off. A workout scored while that toggle is off or during quiet hours is never announced later. | `https://ryftlab.de/day/<day of the workout's start>` |
+| `SESSION_SCORED` | A completed strength session has its load (scoring has run), within 12 h of its end. The first one each day; not during quiet hours. | `https://ryftlab.de/day/<day>` |
+| `PR` | Instead of `SESSION_SCORED` when that category is off and the session set a record. | `https://ryftlab.de/day/<day>` |
+| `SYNC_STALE` | No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | — |
+| `COACH_GUARDRAIL` | The daily brief lists a fuel guardrail (`CoachGuardrail`) for the first time in its period (the run of days the brief's availability is `YELLOW` or `RED`, either, from `since`; a change between `YELLOW` and `RED` stays in the same period, only a `GREEN` day ends it): **at most once per guardrail period**, never during quiet hours. | `https://ryftlab.de/day/<day>` |
 
 With every `MORNING_SCORE` event, also when that category is off or quiet hours hold
 it back, a **silent** push (`content-available`, background priority) tells the app to
@@ -3522,25 +3521,22 @@ leaves it `provisional`, is followed by it, so the app can show the provisional 
 final one. Only the `MORNING_SCORE` alert waits for `final` (table above); the 5-minute cap above can fold the
 final refresh into the provisional one, so refresh the day when the app opens as well.
 
-An alert's payload:
+All alert categories use the same literal text. The German body is “Öffne RYFT, um zu sehen, was neu ist.”
+The English fallback appears below. A tap opens the day where applicable. Session identifiers, scores,
+names, record details and elapsed hours stay out of the alert. No service extension attachment is requested.
+The iOS category and thread use `RYFT_GENERIC` so hidden previews do not name a health event.
+`SYNC_STALE` keeps its own category and thread for the sync action. In the foreground, generic alerts use
+the app’s standard banner and list presentation without the morning sound. The original `ryft.category`
+and day remain routing metadata and can reveal event timing and type.
 
 ```json
-{ "aps": { "alert": { "title-loc-key": "MORNING_SCORE_TITLE", "title-loc-args": ["82%"],
-                      "loc-key": "MORNING_SCORE_BODY_BALANCED", "loc-args": ["78"] },
-           "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
-           "mutable-content": 1 },
+{ "aps": { "alert": { "title": "RYFT", "body": "Open RYFT to see what’s new." },
+           "sound": "default", "category": "RYFT_GENERIC", "thread-id": "RYFT_GENERIC" },
   "ryft": { "category": "MORNING_SCORE", "day": "2026-10-19", "url": "https://ryftlab.de/day/2026-10-19",
             "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
 ```
 
-`category` is the `UNNotificationCategory` identifier, `thread-id` groups by category,
-`mutable-content` lets a Notification Service Extension attach the ring. A notification
-replaces an undelivered one of the same category and day (`apns-collapse-id`). An alert
-with health values (`MORNING_SCORE`, `SESSION_SCORED`, `PR`) and `COACH_GUARDRAIL` is deliver-now-or-never
-(`apns-expiration: 0`, D327): APNs does not keep it for a phone that is offline, so it
-cannot arrive later, after another account took over the install. `SYNC_STALE`
-expires after 6 h. Arguments are formatted for the registered `locale`:
-`82%` / `82 %`, `11.2` / `11,2`, exercise names in English or German.
+All alerts except `SYNC_STALE` use `apns-expiration: 0` (D327). The sync reminder expires after six hours.
 
 Every push, alert or silent, carries `ryft.account`. The server adds the recipient account's
 `id` from `GET /v1/me` as a lowercase UUID string alongside the other `ryft` keys. If it differs
@@ -3548,73 +3544,10 @@ from the signed-in account's id, the app ignores the notification or routes its 
 It records no analytics event for that notification (D429). A missing `ryft.account` from an older
 server is unbound.
 
-The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
-`%1$@`, as iOS fills `loc-args`):
-
-| Key | en | de |
-| --- | --- | --- |
-| `MORNING_SCORE_BODY_BALANCED` | Readiness %@. Feeling good? Try a slightly harder workout today. | Tagesform %@. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren. |
-| `MORNING_SCORE_BODY_CALIBRATING` | Readiness %@. RYFT is still learning what’s typical for you. | Tagesform %@. RYFT lernt noch, welche Werte für dich typisch sind. |
-| `MORNING_SCORE_BODY_DEPLETED` | Readiness %@. Take it easy today and give yourself time for a good night’s sleep. | Tagesform %@. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht. |
-| `MORNING_SCORE_BODY_STRAINED` | Readiness %@. Keep a steady pace and save a little energy for later. | Tagesform %@. Ein moderates Training passt heute gut. |
-| `MORNING_SCORE_TITLE` | Your recovery is %@ | Deine Erholung liegt bei %@ |
-| `MORNING_NO_NIGHT_TITLE` | No recovery score yet | Noch kein Erholungswert |
-| `MORNING_NO_NIGHT_BODY` | We need last night’s sleep data before we can show your recovery score. | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht. |
-| `ACTIVITY_SCORED_TITLE` | Your activity summary | Deine Aktivität im Überblick |
-| `ACTIVITY_SCORED_BODY` | Your strain was %@. See the details in RYFT. | Deine Belastung lag bei %@. In RYFT siehst du die Details. |
-| `PR_BODY_E1RM` | Your estimated one-rep max is now %@ kg. | Dein geschätztes Maximalgewicht für eine Wiederholung liegt jetzt bei %@ kg. |
-| `PR_BODY_MAX_REPS` | You’ve set a new single-set rep record of %@! | Dein neuer Rekord für Wiederholungen in einem Satz liegt bei %@! |
-| `PR_BODY_MAX_VOLUME` | %@ kg of volume in one set! That’s a new personal best. | %@ kg Trainingsvolumen in einem Satz! Das ist deine neue Bestleistung. |
-| `PR_BODY_MAX_WEIGHT` | %@ kg! That’s your heaviest set yet. | %@ kg! Das ist dein bisher schwerster Satz. |
-| `PR_TITLE` | New personal record · %@ | Neue Bestleistung · %@ |
-| `SESSION_SCORED_BODY` | Nice work! Your strain was %@. | Gut gemacht! Deine Belastung lag bei %@. |
-| `SESSION_SCORED_BODY_PR` | You set a new personal record! Your strain was %@. | Du hast eine neue Bestleistung aufgestellt! Deine Belastung lag bei %@. |
-| `SESSION_SCORED_BODY_PRS` | You set %2$@ new personal records! Your strain was %1$@. | Du hast %2$@ neue Bestleistungen aufgestellt! Deine Belastung lag bei %1$@. |
-| `SESSION_SCORED_TITLE` | %@ · Workout summary | %@ · Trainingsübersicht |
-| `SESSION_SCORED_TITLE_UNTITLED` | Your workout summary | Dein Training im Überblick |
-| `SYNC_STALE_BODY` | No new data has come through for %@ hours. Open RYFT to sync. | Seit %@ Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync. |
-| `SYNC_STALE_TITLE` | Time to sync | Daten aktualisieren |
-
-The readiness argument of the four `MORNING_SCORE_BODY_*` keys is always the day's readiness, never the recovery: a day with a recovery always has a readiness, because scoring writes both together.
-
-#### The morning notification with the brief; the guardrail notification (D358; A3; not served yet)
-
-While `flags["today.recommendation"]` is on for the account **and** the day has a brief (`GET /v1/coach/brief`), the `MORNING_SCORE` alert says that the day's brief is ready instead of giving the readiness sentence. It is still **one morning notification**: the same category, the same send conditions and the same title key `MORNING_SCORE_TITLE` (recovery `82%`); the body is **one key for every brief, `MORNING_SCORE_BODY_BRIEF`, with no argument**, whatever the stance:
-
-| Brief | `loc-key` | `loc-args` |
-| --- | --- | --- |
-| any stance (`build`, `hold`, `ease`, `recover`, `paused`, or one the server does not know), with or without a range | `MORNING_SCORE_BODY_BRIEF` | none |
-
-**Why one body** (Codex r1 on #316, finding 5, and its re-verify). The title shows the recovery, so anything in the body that depends on the stance can be checked against it by whoever sees the lock screen. A range can: at recovery 72 an ordinary range tops out at 12.7 or more (11.2–15.2 less both shifts, 8.7–12.7), while `recover` caps it at 10.0, and a `hold` range 1.0 below D331's base shows the fuel shift. A stance word can too: which stances an ordinary day can have at a given recovery depends on whether the account has a measured fuel pillar (`ease` at 72 needs the load above the usual **and** the fuel low), so for most testers, who log no food, "72 %" with "ease" could only mean a status. No mapping of `recover` and `paused` onto an ordinary word is safe for every account, and telling someone who is sick, or in an energy guardrail, to keep the usual routine is not acceptable. So the lock screen shows the recovery, as it does today, and nothing the brief decided; the stance, the range and the reasons are in the app. The payloads below are byte-for-byte equal; A3 pins them with a test:
-
-| Recovery 72, the day | Brief | `title-loc-args` | `loc-key` | `loc-args` |
-| --- | --- | --- | --- | --- |
-| ordinary, no food log | `build`, 11.2–15.2 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
-| ordinary: load above the usual | `hold`, 9.7–13.7 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
-| ordinary: load above the usual, fuel low | `ease`, 8.7–12.7 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
-| availability `RED` | `recover`, 6.0–10.0 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
-| a counted `sick` status | `paused`, no range | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
-
-The notification holds the recovery (the title, as today) and nothing else from the brief: no stance, no range, no recovery reason, no energy figure, no status, no guardrail. Its payload is deliver-now-or-never as before (`apns-expiration: 0`).
-
-```json
-{ "aps": { "alert": { "title-loc-key": "MORNING_SCORE_TITLE", "title-loc-args": ["52%"],
-                      "loc-key": "MORNING_SCORE_BODY_BRIEF", "loc-args": [] },
-           "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
-           "mutable-content": 1 },
-  "ryft": { "category": "MORNING_SCORE", "day": "2027-01-18", "url": "https://ryftlab.de/day/2027-01-18",
-            "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
-```
-
-| Key | en | de |
-| --- | --- | --- |
-| `COACH_GUARDRAIL_BODY` | See what’s changed and why in RYFT. | In RYFT siehst du, was neu ist und warum. |
-| `COACH_GUARDRAIL_TITLE` | Your plan for today has changed | Dein Tagesplan hat sich geändert |
-| `MORNING_SCORE_BODY_BRIEF` | Your daily brief is ready whenever you are. | Dein Tagesüberblick ist da. Schau rein, wenn du magst. |
-
 **`COACH_GUARDRAIL`** (served with `today.recommendation`, beside `MORNING_SCORE`): sent on the first day the brief lists a fuel guardrail within its period (the period is the run of days the brief's availability, from complete intake days, `SCORING.md` → `avail`, is `YELLOW` or `RED`, **either: a change from `YELLOW` to `RED` or back stays in the same period**, so the lock screen never tells an escalation from a guardrail that holds (Codex r2 on #316, finding 4); only a `GREEN` day ends it; its first day is `CoachGuardrail.since`; a day the brief does not list it, because the fuel pillar is `missing` or that availability is `UNKNOWN`, sends nothing and neither starts nor ends a period, so a gate that opens late sends it once, later, and a gate that flaps does not send it again), **at most once per guardrail period**, never during quiet hours, with the title and body above: **no argument and no health value**, so it does not say what the guardrail is. It opens the day's page like the others (`ryft.url`), collapses with `apns-collapse-id` per category and day, and is delivered now or never (`apns-expiration: 0`), like the alerts that carry a value (D327): its category alone says something about the day. The category joins `User.notifications.categories` and the keys `PATCH /v1/me/notifications` accepts **only when the flag is on for the account** (`PATCH` answers `422` when the category is unavailable): an app builds its toggle from the keys of the last `GET /v1/me` and never from its own list. Analytics events and logs carry no guardrail. **A3's test:** two consecutive days outside quiet hours, guardrail alerts on, the same recovery, `YELLOW` → `YELLOW` against `YELLOW` → `RED`: the two full notification sequences (every `MORNING_SCORE` and `COACH_GUARDRAIL` payload, in order) are byte-equal, one `COACH_GUARDRAIL` on day 1 and none on day 2.
 
-**Before a flag moves.** An alert whose `loc-key` the installed app does not have shows the raw key. The app therefore ships the `MORNING_SCORE_BODY_BRIEF` string (and `COACH_GUARDRAIL_*`) in the build that reads the brief (A4), and the operator turns `today.recommendation` on only for accounts on such a build: the server does not read the app's build for this.
+Older server versions can send localization keys, arguments, session links and mutable content.
+Keep their decoding and localization resources during rollout. The Swift mirror for `ryft` is unchanged.
 
 ### `POST /v1/me/consent` · `DELETE /v1/me/consent` — consent to health-data processing
 
@@ -10907,6 +10840,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
 | 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |
 | 2026-12-25 | **Launch controls, review round 1 (D469). Additive; before any server served them.** The narrow path gains `GET /v1/me` and the reads the data export is built from (`GET /v1/sessions`, `GET /v1/sessions/{id}`, `GET /v1/workouts`, `GET /v1/days`, `GET /v1/days/{day}`, `GET /v1/age`, `GET /v1/me/status`, `GET /v1/recovery/checkins`). A blocked account's sync page of deletions only is applied; any other is `403 account_blocked`, decided from the page after App Attest, the hard minimum and the sync pause. A blocked install without a valid app token gets `403 app_attest_required` on a `granted` AI choice. A repeated completion sends `X-RYFT-Already-Stored` only with the stored `ended_at` and `bodyweight_kg`. The provider callback answers `status=error` for an account blocked after the start. A covered request reads the pauses within its own time limit. No new field, code or route. |
 | 2026-12-25 | **Launch controls: maintenance pauses, the account block, the minimum build (D469; head architect's brief of 2026-12-25, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: Conventions → [Launch controls](#launch-controls-maintenance-account-block-minimum-build-d469). **Fields:** `GET /v1/config` → `invite_required` (bool), `maintenance` (`MaintenanceState`: `state` `known` / `unknown`, closed; `paused` `[MaintenancePause]` with `scope` (open), `retry_after_sec`, `since`) and `app_update` (`AppUpdate`: `state` `none` / `soft` / `hard` / `unknown`, closed; `soft_min_build`, `hard_min_build` string or `null`), each always present from this server on; the error body gains `scope` and `state` with `maintenance`. **Codes:** `account_blocked` (`403`), `update_required` (`403`), `maintenance` (`503`, with `Retry-After`), in both Errors tables. **Header:** `X-RYFT-Already-Stored: true` on a repeat that stored nothing new (`POST /v1/sync`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete`). **Routes (operator only):** `POST` / `DELETE /v1/admin/users/{id}/block`, `GET /v1/admin/maintenance`, `POST` / `DELETE /v1/admin/maintenance/{scope}`, all audited with actor and reason. **Behaviour:** nothing changes until the operator acts: no pause, no block and empty `APP_MIN_BUILD_SOFT` / `APP_MIN_BUILD_HARD` refuse nothing. A pause answers `503 maintenance` on its scope's routes before the body is read; a failed read of the pause state answers `503` with `state` `unknown` and `Retry-After: 30` for that scope only; `scoring` and `push` pauses have no answer (scores arrive late; a push due in a push pause is skipped). A block answers `403 account_blocked` on every user route of api and ingest outside the narrow path (every `DELETE` on api, a `declined` AI choice, `POST /v1/me/apple-authorization`, the four exports, the three App Attest routes), from the next request; nothing is deleted. A build below the hard minimum gets `403 update_required` except on `GET /v1/config` and the narrow path; a missing or malformed `X-RYFT-App-Build` is admitted; `app_version` is not compared. The priority is fixed: `401` → `account_blocked` → `app_attest_required` → `update_required` → `maintenance` → `invite_required` → `consent_required` → `connection_limit`. Repeats after a lost answer store one copy: sync `200` with `ignored.*.duplicate`, a session `PUT` `200` (not `201`), a completion `200` with the same body. A full provider cap stays `available[].accepting: false` and `409 connection_limit` (unchanged), now documented as a state, not an error. **Old builds:** they ignore the new fields and header; they retry the `503` after `Retry-After` as before; they read the two `403`s as no `code` (today's app holds a Train write on any `403`; a build that drops the edit on a code-less `403` would lose a queued Train write, so a hard minimum goes only to a build the affected testers can install and at or above the first build that handles `update_required`, and before that build a block may make an old build drop its queued edits). **The app:** keep the outbox in order and all local data on every one of these answers; wait at least `Retry-After` plus jitter; show the quiet paused line, the block screen (export, withdrawal, deletion) and the update screen; after an unblock send `GET /v1/config`, `GET /v1/me`, then the outbox in order; show the invite field only when `invite_required` is `true`; treat "unknown" as never "off". **Swift:** `RemoteConfig.inviteRequired`, `.maintenance`, `.appUpdate`; `MaintenanceState`, `MaintenancePause`, `AppUpdate`; `APIErrorBody.scope`, `.state`; `APIErrorCode` gains `accountBlocked`, `updateRequired`, `maintenance`. Go: `model.MaintenanceState`, `MaintenancePause`, `AppUpdate`, `AdminReason`, `MaintenancePauseInput`, `AdminMaintenance`, `AdminMaintenancePause`, `RemoteConfig`'s three fields, `APIError.Scope` / `.State`, the three `Code*` constants and `HeaderAlreadyStored` (types first; the handlers serve them in the same PR). |
