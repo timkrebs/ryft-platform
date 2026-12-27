@@ -36,9 +36,8 @@ func launchFixture(t *testing.T) (*Service, *fakeStore, *fakeAPNs, []events.Noti
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
 	ended := now.Add(-time.Hour)
-	strain := 11.0
-	st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain, Origin: "app"}
-	st.activities = []store.ScoredActivity{{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour), Strain: 9.5}}
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended, Origin: "app"}
+	st.activities = []store.ScoredActivity{{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour)}}
 	last := now.Add(-StaleAfter - time.Hour)
 	st.recipient.LastSample = &last
 	st.stale = []store.Recipient{st.recipient}

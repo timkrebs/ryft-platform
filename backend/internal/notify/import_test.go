@@ -19,9 +19,9 @@ import (
 // would carry its id). It is counted as result import; an app session still gets its push.
 func TestImportedSessionIsNeverAnnounced(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
-	notice := store.SessionNotice{Title: "Lower", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain,
-		Origin: model.OriginImport, PRs: []store.PRNotice{{ExerciseEN: "Back squat", ExerciseDE: "Kniebeuge", Kind: model.PRE1RM, Value: 120}}}
+	ended := now.Add(-20 * time.Minute)
+	notice := store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended,
+		Origin: model.OriginImport, HasRecord: true}
 	ev := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: uuid.New(), SessionID: uuid.New(), Day: "2026-10-19"}}
 	imported := metrics.PushNotifications.WithLabelValues(model.NotifySessionScored, "import")
 

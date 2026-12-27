@@ -43,7 +43,7 @@ func TestScoredActivitiesAsNotify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].ID != fresh || list[0].Strain != nine {
+	if len(list) != 1 || list[0].ID != fresh {
 		t.Fatalf("only the fresh scored workout: %+v", list)
 	}
 	if got, _ := ns.ScoredActivities(ctx, b, now.Add(-12*time.Hour)); len(got) != 0 {
@@ -169,7 +169,7 @@ func TestUndeliveredMorningClaimAsNotify(t *testing.T) {
 		}
 		return out
 	}
-	if m, err := ns.MorningScore(ctx, a, day); err != nil || !m.NoNight || m.Recovery != nil {
+	if m, err := ns.MorningScore(ctx, a, day); err != nil || !m.NoNight || m.HasRecovery {
 		t.Fatalf("a day without a night, with data: %+v %v", m, err)
 	}
 	if m, err := ns.MorningScore(ctx, b, day); err != nil || m.NoNight {

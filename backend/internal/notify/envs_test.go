@@ -79,8 +79,7 @@ func TestPushEnvironmentsReachTheirHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, ready := 82, 78
-	st := &fakeStore{claims: map[string]int{}, morning: store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced},
+	st := &fakeStore{claims: map[string]int{}, morning: store.Morning{HasRecovery: true},
 		recipient: store.Recipient{ID: uuid.New(), Loc: berlin, Tokens: []model.PushToken{
 			{DeviceID: uuid.New(), Token: "aaaa01", Env: apns.Sandbox, Locale: "en"},
 			{DeviceID: uuid.New(), Token: "bbbb02", Env: apns.Production, Locale: "de"},

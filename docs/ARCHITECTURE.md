@@ -166,7 +166,7 @@ and records in the user window, which also counts the morning refresh. A provide
 refresh checks both windows and records in the provider window. Notify consumes all three
 events, loads what the message needs as `ryft_notify`, checks the category and quiet hours,
 claims `(user, day, category)` in `notifications_sent` and sends one APNs request per
-device (`internal/apns`, token-based, HTTP/2), with localisation keys the app resolves.
+device (`internal/apns`, token-based, HTTP/2), with fixed DE/EN copy. Only routing metadata and the account binding accompany the alert.
 A 15-minute timer sends the no-data reminder. Without an APNs key it counts instead of
 sending. The shared send path reads `push.enabled` from Postgres before each APNs
 request and resend; `enabled: false` stops every send (D416). Rules: D70–D73, payloads: `API.md` → Push notifications.
@@ -361,7 +361,7 @@ guide formula and uses N2R's shared sweat calculation.
 | `ryft_ingest` | read `users`, insert only `id`, `name`, `email`, `provider`, `last_seen_at` and update only the last four (0125, D469). No writes to `blocked_at` or `consent_rev`. Read/insert/update `devices`, `samples`, `sleep_segments`, `workouts`; read `deleted_users.id` only; all of `provider_inbox`; read the provider-user lookup, `permissions` and `permissions_at` of `connections` and update only its status columns, `last_data_at`, `permissions`, `permissions_at` and, to clear it on revocation, `provider_user_id`; delete `user_sources` (the direct source of a revoked link); read `smoke_account` (0060); never a token (0042) |
 | `ryft_scoring` | read the raw tables, exercises and sessions; insert/update `daily_scores`; update only `strain`, `trimp`, `zone_minutes`, `muscular_load`, `session_id` of `workouts`, and create and delete only its own (`ryft-session`); update only the load columns of `sessions` |
 | `ryft_api` | read everything; insert/update/delete `users`; delete the user's rows (account deletion); insert/update `deleted_users`; all of `apple_tokens`, which no other role can read; all of the Train tables, the journal tables, `feature_flags` and `push_tokens`; read and delete `notifications_sent`; all of `app_attest_keys` and read/insert/delete `app_attest_challenges`, which no other role can read (0037); all of `connections`, `connection_tokens`, `connection_pending`, `connection_deregistrations`, and insert/read/delete `connection_states`, which no other role can read; read and delete `provider_inbox` rows (0042, D257; the columns id, user_id, provider, state, received_at, kind, attempts, processed_at, never the payload: 0067, 0123 D468); read `smoke_account`, which no service writes (0060, D286) |
-| `ryft_notify` | read a user's `id`, `tz` and notification settings only; read and delete `push_tokens`; all of `notifications_sent`; read `devices.last_sync_at`, `samples` (user, type, start), the morning's score columns, a session's title, status and load, `personal_records` and exercise names (migration 0015) |
+| `ryft_notify` | Push registration and delivery, claims, retry outbox, feature and account gates. The coach producer shares this role and reads health and nutrition inputs (0100, 0106). The push queries fetch eligibility flags for the morning and records, and workout IDs and times. No scores, record details or exercise names enter alert text. |
 
 None of them may create, alter or drop anything, or truncate. Every new table must grant
 the roles what they need in the same migration, and the grants test must be extended.

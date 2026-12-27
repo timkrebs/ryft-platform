@@ -271,7 +271,6 @@ func ActivityClaim(workout uuid.UUID) string {
 type ScoredActivity struct {
 	ID      uuid.UUID
 	StartAt time.Time
-	Strain  float64
 }
 
 // ScoredActivities are the user's workouts that ended at or after since and have their strain, while
@@ -281,10 +280,10 @@ type ScoredActivity struct {
 // duplicates hold a claim: a copy that replaces an announced one is the same activity.
 func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time.Time) ([]ScoredActivity, error) {
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE w AS (
-		SELECT id, start_at, strain FROM workouts
+		SELECT id, start_at FROM workouts
 		WHERE user_id = $1 AND end_at >= $2 AND `+announceableWorkout+`
 	), `+activityChainSQL+`
-	SELECT w.id, w.start_at, w.strain FROM w
+	SELECT w.id, w.start_at FROM w
 	WHERE NOT EXISTS (SELECT 1 FROM chain c JOIN notifications_sent n
 		ON n.user_id = $1 AND n.category = $4 || ':' || c.id::text WHERE c.kept = w.id)
 	ORDER BY w.start_at, w.id`, user, since, model.SessionSource, model.NotifyActivityScored)
@@ -293,7 +292,7 @@ func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (ScoredActivity, error) {
 		var a ScoredActivity
-		err := r.Scan(&a.ID, &a.StartAt, &a.Strain)
+		err := r.Scan(&a.ID, &a.StartAt)
 		return a, err
 	})
 }
@@ -720,66 +719,39 @@ func (s *Store) PushDelivered(ctx context.Context, token string) error {
 	return err
 }
 
-// SessionNotice is what the session and record notifications say.
+// SessionNotice contains only delivery eligibility, scoped to the recipient.
 type SessionNotice struct {
-	Title         string
-	Status        string
-	EndedAt       *time.Time
-	Strain        *float64
-	MuscularTRIMP *float64
-	Origin        string // "app" or "import": notify sends nothing for an imported session (D125)
-	PRs           []PRNotice
+	Status    string
+	EndedAt   *time.Time
+	Origin    string
+	HasRecord bool
 }
 
-// PRNotice is one record a session set, with the exercise's names.
-type PRNotice struct {
-	ExerciseEN, ExerciseDE string
-	Kind                   string
-	Value                  float64
-}
-
-// SessionNotice loads a session for its notification; ErrNotFound when it is gone.
+// SessionNotice checks the recipient and record existence in one snapshot.
 func (s *Store) SessionNotice(ctx context.Context, userID, sessionID uuid.UUID) (SessionNotice, error) {
 	var n SessionNotice
-	err := s.pool.QueryRow(ctx, `SELECT title, status, ended_at, strain, muscular_trimp, origin FROM sessions
-		WHERE user_id=$1 AND id=$2`, userID, sessionID).Scan(&n.Title, &n.Status, &n.EndedAt, &n.Strain, &n.MuscularTRIMP, &n.Origin)
+	err := s.pool.QueryRow(ctx, `SELECT s.status,s.ended_at,s.origin,
+        EXISTS (SELECT 1 FROM personal_records p WHERE p.user_id=s.user_id AND p.session_id=s.id)
+        FROM sessions s WHERE s.user_id=$1 AND s.id=$2`, userID, sessionID).Scan(&n.Status, &n.EndedAt, &n.Origin, &n.HasRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return n, ErrNotFound
 	}
-	if err != nil {
-		return n, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT e.name_en, e.name_de, p.kind, p.value FROM personal_records p
-		JOIN exercises e ON e.id = p.exercise_id WHERE p.user_id=$1 AND p.session_id=$2
-		ORDER BY p.kind = 'e1rm' DESC, e.name_en, p.kind`, userID, sessionID)
-	if err != nil {
-		return n, err
-	}
-	n.PRs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PRNotice, error) {
-		var p PRNotice
-		err := r.Scan(&p.ExerciseEN, &p.ExerciseDE, &p.Kind, &p.Value)
-		return p, err
-	})
 	return n, err
 }
 
-// Morning is a day's score as the morning push states it.
+// Morning carries only the gates for sending the daily alert.
 type Morning struct {
-	Recovery  *int
-	Readiness *int
-	State     string
-	// NoNight: the day has no night and some day data (dayWithoutNight), what the no-night alert says (D435).
-	// False for a day a range rescore emptied after the morning check read it.
-	NoNight bool
+	HasRecovery bool
+	NoNight     bool
 }
 
 // MorningScore reads day's score at send time (not the event's copy, which a
 // deferral may have outdated); ErrNotFound when the day has no score.
 func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) (Morning, error) {
 	var m Morning
-	err := s.pool.QueryRow(ctx, `SELECT d.recovery, d.readiness, d.state, `+dayWithoutNight+` FROM daily_scores d
+	err := s.pool.QueryRow(ctx, `SELECT d.recovery IS NOT NULL, `+dayWithoutNight+` FROM daily_scores d
 		WHERE d.user_id=$1 AND d.day=$2::date`,
-		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State, &m.NoNight)
+		userID, day).Scan(&m.HasRecovery, &m.NoNight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}
