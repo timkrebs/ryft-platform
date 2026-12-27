@@ -15,10 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/fake"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/controls"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
@@ -40,6 +42,7 @@ type connectStore interface {
 	ConnectPreviewAccount(context.Context, uuid.UUID) (bool, error)
 	Flags(ctx context.Context) ([]model.FeatureFlag, error)
 	Connections(ctx context.Context, user uuid.UUID) ([]store.ConnectionRow, error)
+	Deliveries(ctx context.Context, user uuid.UUID) (map[string]*model.ConnectionDeliveries, error)
 	Accepting(ctx context.Context, user uuid.UUID, provider string, cap int) (bool, error)
 	StartConnect(ctx context.Context, user uuid.UUID, provider string, cap int, st store.NewState) error
 	ConsumeState(ctx context.Context, hash [32]byte, provider string) (store.FlowState, error)
@@ -110,6 +113,10 @@ type connectAPI struct {
 
 	// The deadlines of the tick's steps (the constants above; tests shorten them).
 	dbBudget, providerBudget, persist, callBudget time.Duration
+
+	// pauses reads the maintenance pauses (D469): the refresh step claims nothing while connections or all is
+	// paused. nil pauses nothing (tests).
+	pauses controls.Pauses
 }
 
 func newConnectAPI(st connectStore, reg *connect.Registry, cfg config.Connect, key *sealed.Key, beta config.Beta, ob *outbox.Outbox, log *slog.Logger) *connectAPI {
@@ -296,8 +303,17 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := model.ConnectionsResponse{Connections: []model.Connection{}, Available: []model.AvailableConnection{}}
+	live := 0
 	for _, row := range rows {
-		out.Connections = append(out.Connections, c.toModel(row))
+		if row.Status != model.ConnectionRevoked {
+			live++
+		}
+	}
+	deliveries := c.deliveries(ctx, u.ID, live)
+	for _, row := range rows {
+		m := c.toModel(row)
+		m.Deliveries = deliveriesOf(deliveries, row, m.Provides)
+		out.Connections = append(out.Connections, m)
 	}
 	for _, name := range c.reg.Names() {
 		p, ok, err := c.served(ctx, name, u.ID)
@@ -318,6 +334,54 @@ func (c *connectAPI) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Providers = providerCatalog(c.reg.Names(), out.Available)
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// deliveries reads the delivery state of the account's connections in one query (D468 step 3b); nil when the read
+// failed, which makes every entry unknown and never fails the list. The line adds the failure's class only (no error
+// text, no account id beyond logx's request fields). An account without a connection that is not revoked reads nothing.
+func (c *connectAPI) deliveries(ctx context.Context, user uuid.UUID, live int) map[string]*model.ConnectionDeliveries {
+	if live == 0 {
+		return map[string]*model.ConnectionDeliveries{}
+	}
+	rctx, cancel := context.WithTimeout(ctx, deliveriesTimeout)
+	defer cancel()
+	d, err := c.st.Deliveries(rctx, user)
+	if err != nil {
+		if ctx.Err() != nil { // the client is gone: nobody reads the answer, nothing to count
+			return nil
+		}
+		metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesUnknown).Inc()
+		c.log.WarnContext(ctx, "connect deliveries read failed", "op", "connect_deliveries_read", coach.ErrorAttribute(err))
+		return nil
+	}
+	metrics.ConnectDeliveriesReads.WithLabelValues(model.DeliveriesKnown).Inc()
+	return d
+}
+
+// deliveriesTimeout bounds the deliveries read: a slow read answers unknown instead of holding the list. A var so
+// tests can shorten it.
+var deliveriesTimeout = 2 * time.Second
+
+// deliveriesOf is one connection's deliveries: known and empty for a revoked connection (what it delivered is
+// deleted, whatever rows remain; it needs no read), unknown after a failed read (all nil), known and empty for one
+// without a kept delivery. Only the kinds the connection provides are listed; last_applied_at is the store's.
+func deliveriesOf(all map[string]*model.ConnectionDeliveries, row store.ConnectionRow, provides []string) *model.ConnectionDeliveries {
+	d := all[row.Provider]
+	switch {
+	case row.Status == model.ConnectionRevoked:
+		return model.NoDeliveries()
+	case all == nil:
+		return model.UnknownDeliveries()
+	case d == nil:
+		return model.NoDeliveries()
+	}
+	out := &model.ConnectionDeliveries{State: d.State, LastAppliedAt: d.LastAppliedAt, Kinds: []model.DeliveryKindState{}}
+	for _, k := range d.Kinds {
+		if slices.Contains(provides, k.Kind) {
+			out.Kinds = append(out.Kinds, k)
+		}
+	}
+	return out
 }
 
 func providerCatalog(configured []string, offered []model.AvailableConnection) []model.ConnectionProvider {
@@ -396,6 +460,7 @@ const (
 	reasonStateUnknown, reasonStateExpired    = "state_unknown", "state_expired"
 	reasonExchange, reasonNoAccount           = "exchange_failed", "no_account"
 	reasonNoConsent, reasonCap, reasonUnknown = "no_consent", "cap", "provider_unknown"
+	reasonBlocked                             = "account_blocked" // D469: the account was blocked after the start
 )
 
 // callbackOut redirects the browser to the app: ryft://connect/<provider>?status=<s>[&ticket=<t>]. No body, no
@@ -469,6 +534,11 @@ func (c *connectAPI) callback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		reason = reasonExchange
 		c.log.ErrorContext(ctx, "connect callback user", "err", err)
+		return
+	case user.Blocked():
+		// A block between the start and the callback (D469, review CR7): no exchange, nothing stored; the app gets
+		// the failure redirect it gets today, and its confirm would answer 403 account_blocked anyway.
+		reason = reasonBlocked
 		return
 	case c.requiresConsent(name) && !gate.Consented(c.beta, user):
 		reason = reasonNoConsent
@@ -900,6 +970,15 @@ func (c *connectAPI) within(budget *time.Duration, step func(context.Context) er
 // (tokens kept); a transient failure backs off. Processing a push never waits for this.
 func (c *connectAPI) refreshStep(ctx context.Context) error {
 	if !slices.ContainsFunc(c.reg.Names(), c.connectGate().Open) {
+		return nil
+	}
+	// D469: nothing is claimed while connections is paused, or while its state cannot be read; the due times stay.
+	// A blocked account's links are not claimed (ClaimRefreshes). The deregistrations and the purge keep running.
+	if paused, err := controls.Paused(ctx, c.pauses, model.ScopeConnections); paused {
+		controls.Skipped("api", "connect_refresh", controls.Cause(err))
+		if err != nil {
+			return errors.New("connect refresh: the pause state could not be read")
+		}
 		return nil
 	}
 	due, err := c.st.ClaimRefreshes(ctx, refreshBatch, c.connectGate())

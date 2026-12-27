@@ -40,7 +40,11 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     CONNECT_MIN_POLICY_VERSION (D259, config.env) in ingest only, empty or a calendar date not after
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
     CONNECT_GARMIN_PUSH_TYPES in ingest only, with both link notices for data and privacy 2026-12-23
-    or later for daily summaries and activities (D452–D453);
+    or later for daily summaries and activities (D452–D453); CONNECT_GARMIN_APPLY (D468 step 3) in ingest
+    only, on or off, read from config.env;
+  - the minimum app build (D469): APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD from config.env in api and ingest
+    only, each empty or a build (digits and up to three dots, at most 24 characters), and with both set the
+    hard not above the soft (the soft hint covers every build the hard refuses);
   - optional waitlist rows (D450) in api only: all four pins only while collecting or launching,
     the public TestFlight link only while launching (docs/WAITLIST-DEPLOY.md);
   - the env exactly as ticket-b.md's tables (names and the values the renderer builds; api may add the
@@ -88,9 +92,15 @@ SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsu
 # BETA_GATE (D238), XFF_TRUSTED_HOPS (D240) and App Attest's pair (D245, D247) are the rows ticket-b.md's
 # tables lack, all from config.env, all in the two public services only: the beta gate's mode, the proxies the edge limit trusts (scoring and notify are internal and run
 # no edge limit), and App Attest's mode and exempt accounts (only the app's requests carry a token).
+# The minimum app build (D469) likewise: both rows from config.env in api and ingest only (the two services that
+# read X-RYFT-App-Build), each empty or a build, hard never above soft (check_min_build).
+MIN_SOFT, MIN_HARD = "APP_MIN_BUILD_SOFT", "APP_MIN_BUILD_HARD"
 PUBLIC = {"AUTH_MODE": "supabase", "SUPABASE_PROJECT_REF": None, "PRIVACY_POLICY_VERSION": None,
           "PRIVACY_POLICY_URL": "https://ryftlab.de/privacy", "BETA_GATE": None, "XFF_TRUSTED_HOPS": None,
-          "APP_ATTEST": None, "APP_ATTEST_EXEMPT_USERS": None}
+          "APP_ATTEST": None, "APP_ATTEST_EXEMPT_USERS": None, MIN_SOFT: None, MIN_HARD: None}
+# X-RYFT-App-Build's form (D247; internal/config/appbuild.go ValidBuild): digits and up to three dots, 24 at most.
+BUILD = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")
+BUILD_MAX = 24
 # The only ingress under which a hop count other than 1 may run: then Cloud Run takes requests from the
 # load balancer alone, which appends the entry a second hop trusts.
 LB_INGRESS = "internal-and-cloud-load-balancing"
@@ -115,7 +125,9 @@ CONNECT_PUBLIC = {"CONNECT_PROVIDERS": None, PREVIEW: None}
 # consent to the policy in force, so api never reads it (check_cutoff names it there).
 CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
 PUSH_TYPES = "CONNECT_GARMIN_PUSH_TYPES"
-CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None}
+# D468 step 3: ingest only, on or off, read from config.env (check_connect, and the template row below).
+APPLY = "CONNECT_GARMIN_APPLY"
+CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None}
 CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
 # Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
@@ -255,6 +267,10 @@ def fakes(committed):
     v["APP_ATTEST"] = m.group(1) if m else "off"
     m = re.search(r"^APP_ATTEST_EXEMPT_USERS=(.*)$", committed, re.M)
     v["APP_ATTEST_EXEMPT_USERS"] = m.group(1) if m else ""
+    # The minimum build's pair likewise (D469): check_min_build compares hard with soft, and a build is no secret.
+    for name in (MIN_SOFT, MIN_HARD):
+        m = re.search(rf"^{name}=(.*)$", committed, re.M)
+        v[name] = m.group(1) if m else ""
     # The connection switch and the cap likewise: check_connect reads both, and neither is a secret.
     m = re.search(r"^CONNECT_PROVIDERS=(.*)$", committed, re.M)
     v["CONNECT_PROVIDERS"] = m.group(1) if m else ""
@@ -264,6 +280,8 @@ def fakes(committed):
     v["CONNECT_GARMIN_USER_CAP"] = m.group(1) if m else "0"
     m = re.search(rf"^{PUSH_TYPES}=(.*)$", committed, re.M)
     v[PUSH_TYPES] = m.group(1) if m else ""
+    m = re.search(rf"^{APPLY}=(.*)$", committed, re.M)
+    v[APPLY] = m.group(1) if m else ""
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
@@ -350,6 +368,9 @@ def check_connect(cfg, pins):
             fail("account.go", "cannot verify the direct connection naming lists for the preview")
         if any(cfg.get("PRIVACY_POLICY_VERSION") in versions.split() for _, versions in lists):
             fail("config.env", f"policy names direct connections, the publication PR must set {PREVIEW}=off")
+    # D468 step 3: on or off only (unknown is off in ingest, but never committed); check_env keeps it in ingest alone.
+    if cfg.get(APPLY) not in ("on", "off"):
+        fail("config.env", f"{APPLY} must be on or off")
     # D453: validate even while dark. check_env requires the same plain value in ingest alone.
     raw_types = cfg.get(PUSH_TYPES, "")
     routes = raw_types.split(",") if raw_types else []
@@ -602,6 +623,35 @@ def load(yq, path):
         fail(path.name, "anchors and aliases are not allowed (gcloud and yq may read them differently)"
              + (f": {', '.join('&' + n for n in names)}" if names else ""))
     return docs[0]
+
+
+def build_cmp(a, b):
+    """internal/config/appbuild.go CompareBuild: component by component as whole numbers, a missing one 0."""
+    xs, ys = [int(p) for p in a.split(".")], [int(p) for p in b.split(".")]
+    n = max(len(xs), len(ys))
+    xs, ys = xs + [0] * (n - len(xs)), ys + [0] * (n - len(ys))
+    return (xs > ys) - (xs < ys)
+
+
+def check_min_build():
+    """D469: the minimum build as rendered in api and ingest (check_env keeps the rows out of every other file and
+    equal to config.env's): each empty or a build in X-RYFT-App-Build's form, and with both set the hard not above
+    the soft, so the soft hint covers every build the hard refuses."""
+    for s in ("api", "ingest"):
+        env = plains.get(s)
+        if env is None:
+            continue
+        ok = {}
+        for n in (MIN_SOFT, MIN_HARD):
+            v = env.get(n, "")
+            if v and not (len(v) <= BUILD_MAX and BUILD.fullmatch(v)):
+                fail(f"{s}.yaml", f"{n}={v!r}: empty, or a build of digits and up to three dots, at most {BUILD_MAX} "
+                     "characters (X-RYFT-App-Build's form, D469)")
+            elif v:
+                ok[n] = v
+        if len(ok) == 2 and build_cmp(ok[MIN_HARD], ok[MIN_SOFT]) > 0:
+            fail(f"{s}.yaml", f"{MIN_HARD}={ok[MIN_HARD]} is above {MIN_SOFT}={ok[MIN_SOFT]}: the hard minimum is never "
+                 "above the soft one, so every build the hard refuses was shown the soft hint first (D469)")
 
 
 def check_env(name, env, want_plain, cfg):
@@ -885,6 +935,10 @@ def main(argv):
                 row = '- { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }'
                 if not any(line.strip() == row for line in source.splitlines()):
                     fail(f"{n}.yaml", f"{PREVIEW} must read config.env via {row}")
+            if n == "ingest":
+                row = f'- {{ name: {APPLY}, value: "${{{APPLY}}}" }}'
+                if not any(line.strip() == row for line in source.splitlines()):
+                    fail("ingest.yaml", f"{APPLY} must read config.env via {row}")
         check_waitlist(pins, yq, d / "api.yaml", tmp)
     # design §4: a role's pin in migrate equals the service's own, or the next deploy sets the role back.
     for s in SERVICES:
@@ -895,6 +949,7 @@ def main(argv):
     check_app_attest(cfg["APP_ATTEST"], pins, base)
     check_connect(cfg, pins)
     check_cutoff()
+    check_min_build()
     check_smoke()
     if not a.base_config:
         print("check_cloudrun: no --base-config, so the APP_ATTEST order against a base (off -> warn -> on, D245) "
@@ -913,7 +968,8 @@ def report(based=False):
           "accounts, h2c, probes, env, secret pins (by number, migrate = the services), accessors, P5, the "
           "connection switch (api = ingest, no fake, garmin only with seven api pins and cap), the smoke identity "
           "(four rows, equal in api and ingest, nowhere else), the consent cutoff "
-          "(ingest only, not after the policy version) and App Attest's ring "
+          "(ingest only, not after the policy version), the minimum build (api and ingest only, hard not above "
+          "soft) and App Attest's ring "
           f"under warn and on{order} hold")
     return 0
 

@@ -37,7 +37,7 @@ const (
 	maxTZOffsetSec      = 14 * 3600
 )
 
-func (h *handler) recoveryRoutes(api *http.ServeMux) {
+func (h *handler) recoveryRoutes(api routeMux) {
 	api.HandleFunc("PUT /v1/recovery/checkins/{date}", recoveryRoute(h.recoveryFlag(h.writeConsent(h.putCheckin))))
 	api.HandleFunc("GET /v1/recovery/checkins/{date}", recoveryRoute(h.getCheckin))
 	api.HandleFunc("DELETE /v1/recovery/checkins/{date}", recoveryRoute(h.deleteCheckin))
@@ -74,9 +74,9 @@ func (h *handler) recoveryFlag(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// writeConsent is the consent gate of the writes that store health or training data (the recovery writes, D300, and the
-// Train writes, D338): a user without a current consent gets 403 consent_required before the body is read.
-// CONSENT_ENFORCE=warn acts as on (writeConsentBeta); off serves the write.
+// writeConsent is the consent gate of the writes that store health or training data (the recovery writes, D300, the
+// Train writes, D338, and the journal save and the two behavior writes, D464): a user without a current consent gets
+// 403 consent_required before the body is read. CONSENT_ENFORCE=warn acts as on (writeConsentBeta); off serves the write.
 func (h *handler) writeConsent(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if gate.Consent(w, r, h.writeConsentBeta(), userOf(r), "api") {

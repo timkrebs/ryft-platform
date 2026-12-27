@@ -350,7 +350,7 @@ describe.skipIf(!built)('built site', () => {
     for (const f of ['open.html', 'sticker.html', '404.html', 'styleguide.html'])
       expect(noindex(f), f).toBe(true);
     // A page is a draft by the front matter of the file its alias serves.
-    for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
+    for (const doc of ['privacy', 'terms', 'impressum', 'support', 'website-privacy']) {
       const dir = join('content/legal/en', doc);
       const source =
         doc === 'privacy'
@@ -389,6 +389,8 @@ describe.skipIf(!built)('built site', () => {
     'impressum/2026-12-20',
     'support',
     'support/2026-11-26',
+    'website-privacy',
+    'website-privacy/2026-12-23',
   ];
   /** The English page of a German path: a single document's permalink pairs with its alias. */
   const englishOf = (path: string) => (/^(?:privacy|terms)\//.test(path) ? path : path.split('/')[0]);
@@ -495,6 +497,22 @@ describe.skipIf(!built)('built site', () => {
       expect(page, path).not.toMatch(/hrefLang=/i);
       expect(page, path).toContain('<html lang="en"');
     }
+  });
+
+  it('publishes the website notice at its own URL and links to the app policy in the text', () => {
+    const page = parseDocument(readFileSync(join(OUT, 'website-privacy.html'), 'utf8'));
+    const tags = DomUtils.getElementsByTagName;
+    const article = tags('article', page.children)[0];
+    expect(DomUtils.textContent(article)).toContain('www.ryftlab.de');
+    expect(tags('a', article.children).map((a) => a.attribs.href)).toContain('/privacy');
+    expect(DomUtils.textContent(tags('main', page.children)[0])).toContain('2026-12-23');
+    const url = 'https://ryftlab.de/website-privacy';
+    expect(tags('link', page.children).find((el) => el.attribs.rel === 'canonical')?.attribs.href).toBe(url);
+    const robots = tags('meta', page.children).find((el) => el.attribs.name === 'robots');
+    expect(robots?.attribs.content ?? '').not.toContain('noindex');
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).toContain(`<loc>${url}</loc>`);
+    expect(existsSync(join(OUT, 'privacy/website-privacy.html'))).toBe(false);
+    expect(existsSync(join(OUT, 'website-privacy/2026-12-23.html'))).toBe(false);
   });
 
   // D440: English 2026-12-17 is in force from 16 December 2026; 2026-12-08 stays at its permalink.

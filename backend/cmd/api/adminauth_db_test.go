@@ -164,6 +164,11 @@ func (d *adminDB) calls() []adminRouteCall {
 		{"GET", "/v1/admin/users/" + u8, "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/access", "", false},
 		{"DELETE", "/v1/admin/users/" + u8 + "/access", "", false},
+		{"POST", "/v1/admin/users/" + u8 + "/block", `{"reason":"matrix"}`, false},
+		{"DELETE", "/v1/admin/users/" + u8 + "/block", `{"reason":"matrix"}`, false},
+		{"GET", "/v1/admin/maintenance", "", false},
+		{"POST", "/v1/admin/maintenance/push", `{"reason":"matrix"}`, false},
+		{"DELETE", "/v1/admin/maintenance/push", `{"reason":"matrix"}`, false},
 		{"POST", "/v1/admin/users/ffffffff/merge-into/fffffffe", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/resync-hint", "", true},
 		{"GET", "/v1/admin/users/" + u8 + "/plus", "", true},
@@ -190,6 +195,9 @@ func TestAdminRoutesAreClassified(t *testing.T) {
 		"GET /v1/admin/feedback": false, "POST /v1/admin/feedback/{id}/resolve": false,
 		"GET /v1/admin/users": false, "GET /v1/admin/users/{id}": true,
 		"POST /v1/admin/users/{id}/access": false, "DELETE /v1/admin/users/{id}/access": false,
+		// D469: the launch controls, reached like …/access (the key or an MFA token).
+		"POST /v1/admin/users/{id}/block": false, "DELETE /v1/admin/users/{id}/block": false,
+		"GET /v1/admin/maintenance": false, "POST /v1/admin/maintenance/{scope}": false, "DELETE /v1/admin/maintenance/{scope}": false,
 		"POST /v1/admin/users/{id}/merge-into/{to}": true, "POST /v1/admin/users/{id}/resync-hint": true,
 		"GET /v1/admin/audit":                                                       false,
 		"GET /v1/admin/users/{id}/plus":                                             true,
@@ -229,11 +237,17 @@ func TestAdminRouteMatrix(t *testing.T) {
 	if len(calls) != len((admin{}).routes()) {
 		t.Fatalf("the matrix has %d calls for %d routes", len(calls), len((admin{}).routes()))
 	}
+	covered := make(map[string]bool)
 	for _, c := range calls { // every route of the table is called
 		found := false
 		for _, r := range (admin{}).routes() {
 			p := r.pattern
-			found = found || (strings.HasPrefix(p, c.method+" ") && sameShape(strings.TrimPrefix(p, c.method+" "), c.path) && !r.tokenOK == c.keyOnly)
+			if strings.HasPrefix(p, c.method+" ") && sameShape(strings.TrimPrefix(p, c.method+" "), c.path) && !r.tokenOK == c.keyOnly {
+				if covered[p] {
+					t.Fatalf("duplicate admin matrix case: %s", p)
+				}
+				covered[p], found = true, true
+			}
 		}
 		if !found {
 			t.Errorf("%s %s does not match a route of the table with its class", c.method, c.path)

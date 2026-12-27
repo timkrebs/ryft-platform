@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "retry_after_sec": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "reason",
+    "retry_after_sec"
+  ],
+  "title": "MaintenancePauseInput",
+  "type": "object"
+}

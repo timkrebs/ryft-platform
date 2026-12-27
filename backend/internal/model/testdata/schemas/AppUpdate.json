@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hard_min_build": {
+      "nullable": true,
+      "type": "string"
+    },
+    "soft_min_build": {
+      "nullable": true,
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "hard_min_build",
+    "soft_min_build",
+    "state"
+  ],
+  "title": "AppUpdate",
+  "type": "object"
+}

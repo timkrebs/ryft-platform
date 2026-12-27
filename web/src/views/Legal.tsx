@@ -63,7 +63,7 @@ export async function LegalPage({
   version,
 }: {
   locale: Locale;
-  doc: LegalDoc;
+  doc: Exclude<LegalDoc, 'website-privacy'>;
   version?: string;
 }) {
   const t = messages(locale);

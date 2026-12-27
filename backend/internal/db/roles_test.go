@@ -2,12 +2,14 @@ package db
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/testsupport"
 )
@@ -61,7 +63,7 @@ var trainTables = []string{"exercises", "plans", "plan_days", "plan_exercises", 
 
 var grants = map[string]map[string][]string{
 	"ryft_ingest": {
-		"users": {"SELECT", "INSERT", "UPDATE"}, "devices": {"SELECT", "INSERT", "UPDATE"},
+		"users": {"SELECT"}, "devices": {"SELECT", "INSERT", "UPDATE"},
 		"samples": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "sleep_segments": {"SELECT", "INSERT", "UPDATE", "DELETE"}, // DELETE: 0029, the app's deletions
 		"workouts": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "schema_migrations": {"SELECT"}, "consents": {"SELECT"},
 		"workout_deletions": {"SELECT", "INSERT"},
@@ -150,6 +152,29 @@ func TestServiceRoleGrants(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&create); err != nil || create {
 			t.Errorf("%s must not create objects in public (err %v)", role, err)
 		}
+	}
+	// D469: only EnsureUser writes users as ingest. Include future columns by default.
+	rows, err := pool.Query(ctx, `SELECT attname,
+		has_column_privilege('ryft_ingest', attrelid, attnum, 'INSERT'),
+		has_column_privilege('ryft_ingest', attrelid, attnum, 'UPDATE')
+		FROM pg_attribute WHERE attrelid='public.users'::regclass AND attnum>0 AND NOT attisdropped`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var col string
+		var insert, update bool
+		if err := rows.Scan(&col, &insert, &update); err != nil {
+			t.Fatal(err)
+		}
+		refresh := col == "name" || col == "email" || col == "provider" || col == "last_seen_at"
+		if insert != (refresh || col == "id") || update != refresh {
+			t.Errorf("ingest users.%s: INSERT=%t UPDATE=%t", col, insert, update)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	// Only the API can move either kind of marker during an account merge (D425).
 	for table, columns := range map[string][]string{
@@ -318,7 +343,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_scoring", "sessions", "import_source", "UPDATE", false}, {"ryft_scoring", "session_sets", "assist_kg", "SELECT", true},
 		{"ryft_scoring", "session_sets", "assist_kg", "UPDATE", false},
 		{"ryft_scoring", "users", "import_lease_until", "UPDATE", false}, {"ryft_scoring", "users", "import_lease_until", "SELECT", true},
-		{"ryft_notify", "users", "import_lease_until", "SELECT", false}, {"ryft_ingest", "users", "import_lease_until", "UPDATE", true},
+		{"ryft_notify", "users", "import_lease_until", "SELECT", false}, {"ryft_ingest", "users", "import_lease_until", "UPDATE", false},
 		{"ryft_api", "sessions", "origin", "INSERT", true}, {"ryft_api", "session_sets", "assist_kg", "UPDATE", true},
 		{"ryft_api", "users", "import_lease_until", "UPDATE", true},
 	} {
@@ -369,6 +394,15 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_api", "provider_inbox", "provider", "SELECT", true}, {"ryft_api", "provider_inbox", "state", "SELECT", true},
 		{"ryft_api", "provider_inbox", "payload", "SELECT", false}, {"ryft_api", "provider_inbox", "record_id", "SELECT", false},
 		{"ryft_api", "provider_inbox", "state", "UPDATE", false},
+		// 0123 (D468 step 3b): the delivery state per (provider, kind) reads kind, attempts and processed_at, and
+		// still no hash, error, version, revision or consent; it writes none of the three.
+		{"ryft_api", "provider_inbox", "kind", "SELECT", true}, {"ryft_api", "provider_inbox", "attempts", "SELECT", true},
+		{"ryft_api", "provider_inbox", "processed_at", "SELECT", true}, {"ryft_api", "provider_inbox", "payload_sha256", "SELECT", false},
+		{"ryft_api", "provider_inbox", "error", "SELECT", false}, {"ryft_api", "provider_inbox", "version", "SELECT", false},
+		{"ryft_api", "provider_inbox", "revision", "SELECT", false}, {"ryft_api", "provider_inbox", "consent_id", "SELECT", false},
+		{"ryft_api", "provider_inbox", "kind", "UPDATE", false}, {"ryft_api", "provider_inbox", "attempts", "UPDATE", false},
+		{"ryft_api", "provider_inbox", "processed_at", "UPDATE", false}, {"ryft_api", "provider_inbox", "kind", "INSERT", false},
+		{"ryft_scoring", "provider_inbox", "kind", "SELECT", false}, {"ryft_notify", "provider_inbox", "processed_at", "SELECT", false},
 		{"ryft_scoring", "samples", "origin", "SELECT", true}, {"ryft_scoring", "samples", "vendor", "SELECT", true},
 		{"ryft_scoring", "sleep_segments", "record_state", "SELECT", true}, {"ryft_scoring", "samples", "origin", "UPDATE", false},
 		{"ryft_scoring", "daily_scores", "hrv_metric", "UPDATE", true}, {"ryft_scoring", "daily_scores", "coverage", "INSERT", true},
@@ -403,7 +437,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_api", "provider_inbox", "received_at", "SELECT", true}, {"ryft_api", "provider_inbox", "received_at", "UPDATE", false},
 		{"ryft_api", "provider_inbox", "received_at", "INSERT", false}, {"ryft_api", "provider_inbox", "payload", "SELECT", false},
 		{"ryft_api", "provider_inbox", "record_id", "SELECT", false}, {"ryft_api", "provider_inbox", "payload_sha256", "SELECT", false},
-		{"ryft_api", "provider_inbox", "error", "SELECT", false}, {"ryft_api", "provider_inbox", "processed_at", "SELECT", false},
+		{"ryft_api", "provider_inbox", "error", "SELECT", false},
 		{"ryft_scoring", "provider_inbox", "received_at", "SELECT", false}, {"ryft_notify", "provider_inbox", "received_at", "SELECT", false},
 		{"ryft_ingest", "provider_inbox", "received_at", "SELECT", true}, {"ryft_ingest", "provider_inbox", "received_at", "UPDATE", true},
 		{"ryft_scoring", "score_queue", "closed_reason", "UPDATE", true}, {"ryft_scoring", "score_queue", "closed_reason", "SELECT", true},
@@ -503,6 +537,16 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	}
 	if _, err := ingest.Exec(ctx, `INSERT INTO users (id) VALUES ($1)`, id); err != nil {
 		t.Fatalf("ingest insert through RLS: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO users (id,blocked_at) VALUES (gen_random_uuid(),now())`,
+		`UPDATE users SET blocked_at=now()`,
+	} {
+		_, err := ingest.Exec(ctx, stmt)
+		var denied *pgconn.PgError
+		if !errors.As(err, &denied) || denied.Code != "42501" {
+			t.Fatalf("expected insufficient privilege for ingest: %v", err)
+		}
 	}
 	if _, err := ingest.Exec(ctx, `INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source)
 		VALUES ($1, 'steps', now(), now(), 1, 'count', 't')`, id); err != nil {
