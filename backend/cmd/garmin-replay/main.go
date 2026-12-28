@@ -23,13 +23,13 @@ import (
 
 // The owner runs it once against production with DATABASE_URL for ryft_ingest (docs/OPERATIONS.md → Garmin: replay
 // the two failed rows). It prints counts and kinds only: never the account, a record id, a payload, a value, a date,
-// a flag or a database error.
+// a flag or a database error. -inventory (inventory.go) adds states, yes/no and dates, still never the rest.
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
 
-const usage = "garmin-replay: -user <uuid> and exactly one of -check, -apply, -effect; DATABASE_URL set"
+const usage = "garmin-replay: -user <uuid>, one of -check -apply -effect -inventory -from D -to D; DATABASE_URL"
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	flags := flag.NewFlagSet("garmin-replay", flag.ContinueOnError)
@@ -38,19 +38,28 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	check := flags.Bool("check", false, "count the failed/parse rows, read only")
 	apply := flags.Bool("apply", false, "move exactly those two rows back to pending")
 	effect := flags.Bool("effect", false, "count what the rows would change, read only")
+	inventory := flags.Bool("inventory", false, "states and yes/no per signal, source and wake day, read only")
+	from := flags.String("from", "", "the inventory's first wake day, YYYY-MM-DD")
+	to := flags.String("to", "", "the inventory's last wake day, YYYY-MM-DD")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	modes := 0
-	for _, on := range []bool{*check, *apply, *effect} {
+	for _, on := range []bool{*check, *apply, *effect, *inventory} {
 		if on {
 			modes++
 		}
 	}
+	// -from and -to belong to -inventory: both with it (in order, at most store.MaxInventoryDays), neither without.
+	window := !*inventory && *from == "" && *to == ""
+	if *inventory {
+		_, err := store.InventoryRange(*from, *to)
+		window = err == nil
+	}
 	user, err := uuid.Parse(*account)
 	url := getenv("DATABASE_URL")
-	if err != nil || user == uuid.Nil || url == "" || modes != 1 {
+	if err != nil || user == uuid.Nil || url == "" || modes != 1 || !window {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -68,12 +77,14 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return doCheck(ctx, st, user, stdout, stderr)
 	case *apply:
 		return doApply(ctx, st, user, stdout, stderr)
+	case *inventory:
+		return doInventory(ctx, st, user, *from, *to, stdout, stderr)
 	}
 	return doEffect(ctx, st, user, stdout, stderr)
 }
 
-// The exit codes (docs/OPERATIONS.md): 0 done, 1 nothing changed (the counts say why), 2 usage, 3 the database
-// step failed (nothing changed: the transaction rolled back; run -check again).
+// The exit codes (docs/OPERATIONS.md): 0 done, 1 nothing changed (the counts say why; -inventory: no such
+// account), 2 usage, 3 the database step failed (nothing changed: the transaction rolled back; run -check again).
 const exitDatabase = 3
 
 func failed(stderr io.Writer, err error) int {

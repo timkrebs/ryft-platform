@@ -38,6 +38,18 @@ func TestFlagsRefusedBeforeAnyConnection(t *testing.T) {
 		{"extra arg", []string{"-user", id, "-check", "more"}, "postgres://x"},
 		{"unknown flag", []string{"-user", id, "-check", "-all"}, "postgres://x"},
 		{"no database", []string{"-user", id, "-check"}, ""},
+		{"inventory without a window", []string{"-user", id, "-inventory"}, "postgres://x"},
+		{"inventory without -to", []string{"-user", id, "-inventory", "-from", "2026-12-22"}, "postgres://x"},
+		{"inventory without -from", []string{"-user", id, "-inventory", "-to", "2026-12-28"}, "postgres://x"},
+		{"inventory reversed", []string{"-user", id, "-inventory", "-from", "2026-12-28", "-to", "2026-12-22"}, "postgres://x"},
+		{"inventory not a date", []string{"-user", id, "-inventory", "-from", "2026-12-2", "-to", "2026-12-28"}, "postgres://x"},
+		{"inventory too long", []string{"-user", id, "-inventory", "-from", "2026-01-01", "-to", "2026-12-28"}, "postgres://x"},
+		{"inventory and check", []string{"-user", id, "-inventory", "-check", "-from", "2026-12-22", "-to", "2026-12-28"}, "postgres://x"},
+		{"inventory and apply", []string{"-user", id, "-inventory", "-apply", "-from", "2026-12-22", "-to", "2026-12-28"}, "postgres://x"},
+		{"window without inventory", []string{"-user", id, "-check", "-from", "2026-12-22", "-to", "2026-12-28"}, "postgres://x"},
+		{"-from without inventory", []string{"-user", id, "-effect", "-from", "2026-12-22"}, "postgres://x"},
+		{"inventory without user", []string{"-inventory", "-from", "2026-12-22", "-to", "2026-12-28"}, "postgres://x"},
+		{"inventory without database", []string{"-user", id, "-inventory", "-from", "2026-12-22", "-to", "2026-12-28"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
@@ -56,9 +68,9 @@ func TestFlagsRefusedBeforeAnyConnection(t *testing.T) {
 func TestDatabaseFailureExitsThree(t *testing.T) {
 	id := uuid.New().String()
 	url := "postgres://synthetic@127.0.0.1:1/x?connect_timeout=2&sslmode=disable"
-	for _, mode := range []string{"-check", "-apply", "-effect"} {
+	for _, mode := range [][]string{{"-check"}, {"-apply"}, {"-effect"}, {"-inventory", "-from", "2026-12-22", "-to", "2026-12-28"}} {
 		var out, errOut bytes.Buffer
-		code := run([]string{"-user", id, mode}, &out, &errOut, func(string) string { return url })
+		code := run(append([]string{"-user", id}, mode...), &out, &errOut, func(string) string { return url })
 		if code != exitDatabase || out.Len() != 0 || !strings.Contains(errOut.String(), "nothing changed") ||
 			strings.Contains(errOut.String(), "synthetic") || strings.Contains(errOut.String(), id) {
 			t.Fatalf("%s: exit %d, %q / %q", mode, code, out.String(), errOut.String())
