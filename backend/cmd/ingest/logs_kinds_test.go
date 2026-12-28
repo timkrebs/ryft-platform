@@ -22,7 +22,7 @@ func TestSyncLogKindsRejectMutations(t *testing.T) {
 		return `{` + stamp + `,"msg":"` + msg + `",` + ctx + `,` + rest + `}`
 	}
 	dev := uuid.NewString()
-	syncOK := `"device":"` + dev + `","samples":3,"sleep":1,"workouts":1,"days":2`
+	syncOK := `"samples":3,"sleep":1,"workouts":1,"days":2`
 	httpOK := `"method":"POST","path":"/v1/sync","status":200,"bytes":311,"dur_ms":4`
 	flushOK := `"publisher":"ingest","err":"pubsub: publish ryft-ingested: 503 Service Unavailable"`
 	forbid := logcheck.Forbidden{Texts: syncTexts, Numbers: syncNumbers}
@@ -46,7 +46,7 @@ func TestSyncLogKindsRejectMutations(t *testing.T) {
 		{"a request's integer under a count", line("sync", strings.Replace(syncOK, `"samples":3`, `"samples":12345`, 1)), "value 12345"},
 		{"score under a renamed key", line("sync", syncOK+`,"score":81`), key("score")},
 		{"hrv under a new key", line("sync", syncOK+`,"hrv_ms":61.7`), key("hrv_ms")},
-		{"non-UUID device", line("sync", strings.Replace(syncOK, `"device":"`+dev+`"`, `"device":"Tims iPhone"`, 1)), key("device")},
+		{"device UUID", line("sync", syncOK+`,"device":"`+dev+`"`), key("device")},
 		{"float status", line("http", strings.Replace(httpOK, `"status":200`, `"status":47.3`, 1)), key("status")},
 		{"status out of range", line("http", strings.Replace(httpOK, `"status":200`, `"status":81`, 1)), key("status")},
 		{"float dur_ms", line("http", strings.Replace(httpOK, `"dur_ms":4`, `"dur_ms":4.5`, 1)), key("dur_ms")},

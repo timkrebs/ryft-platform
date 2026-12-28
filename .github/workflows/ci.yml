@@ -956,6 +956,63 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: ./scripts/docs_fragments.sh guard "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
 
+  # Fresh hosted VM per run. No production credentials, exposed ports or artifacts.
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate isolation and the report boundary
+        id: guards
+        run: |
+          python3 -I scripts/tests/staging_test.py
+          python3 -I scripts/tests/staging_report_test.py
+      - name: Disposable synthetic stack and log checks
+        id: synthetic
+        run: python3 -I scripts/staging.py test
+      - name: Record outcomes only
+        if: always()
+        env:
+          GUARDS: ${{ steps.guards.outcome }}
+          SYNTHETIC: ${{ steps.synthetic.outcome }}
+        run: |
+          {
+            echo '### Synthetic staging'
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| Configuration and reporting guards | $GUARDS |"
+            echo "| Synthetic sync, scoring, account isolation, notify, log markers and cleanup | $SYNTHETIC |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Advisory only. A failed gate stays red. Never pass PR code, files or job outputs.
+  staging-advice:
+    needs: [staging, test, smoke, vulns]
+    if: >-
+      ${{ failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && vars.STAGING_OPENAI == 'on' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/staging_report.py
+          sparse-checkout-cone-mode: false
+      - name: Select a fixed troubleshooting hint using four job states
+        env:
+          RESULT_STAGING: ${{ needs.staging.result }}
+          RESULT_TEST: ${{ needs.test.result }}
+          RESULT_SMOKE: ${{ needs.smoke.result }}
+          RESULT_VULNS: ${{ needs.vulns.result }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python3 -I -S scripts/staging_report.py >> "$GITHUB_STEP_SUMMARY"
+
   # The required check on main (with pr-title), and what deploy.yml waits for on a push to main.
   # Skipped checks are fine, failed or cancelled ones are not; if `changes` itself fails,
   # everything behind it is skipped and this is red. A new check job is one more entry in `needs`.
@@ -963,12 +1020,14 @@ jobs:
     # always(), not !cancelled(): a cancelled run must still report (red), because a skipped
     # required check counts as passing for branch protection.
     if: always()
-    needs: [changes, bytes, test, pooler, lint, vulns, topology, migrations, smoke, manifests, terraform, web-checks, web-e2e, secrets, golden-guard, docs-guard]
+    needs: [changes, bytes, test, pooler, lint, vulns, topology, migrations, smoke, staging, manifests, terraform, web-checks, web-e2e, secrets, golden-guard, docs-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - env:
+          STAGING: ${{ needs.staging.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
+          test "$STAGING" = success
           echo "$RESULTS"
           case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac

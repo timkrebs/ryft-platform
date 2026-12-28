@@ -7792,8 +7792,8 @@ when supplied to the service, takes precedence over the image's commit stamp.
 ## Data protection (logs)
 
 - **What is logged:** one access line per request (method, path, status, bytes,
-  duration, route, request id, user id) and what the services decide: a sync's counts
-  and device id, a training import's counts (`train import`: source, result, items per
+  duration, route, request id, user id) and what the services decide: a sync's counts,
+  a training import's counts (`train import`: source, result, items per
   status, days), which day was scored by which model (`scored day`: `day`,
   `model_version`, `inputs_changed`), a push's category and day, errors with their
   cause. The api's `admin signed in` (D244), once per operator session per instance,
