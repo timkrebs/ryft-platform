@@ -1203,6 +1203,58 @@ Authorization: Bearer <access token>
 HTTP/1.1 204 No Content
 ```
 
+**Barcode** (clarified 2026-12-28, no shape change). `POST /v1/nutrition/foods/barcode` takes `model.FoodBarcodeQuery`: `barcode` is a string of 8, 12, 13 or 14 digits with a valid check digit, `market` is optional (two capital letters). A valid code always answers `200` with `FoodBarcodeResult`, whose `gtin` is the code as 14 digits (a 13-digit EAN and its 14-digit form find the same foods). Barcode matches carry no selection fields. The four outcomes:
+
+| `matches` | `conflicted` | `truncated` | Meaning and what the app does |
+| --- | --- | --- | --- |
+| one food | `false` | `false` | The product. Show it for review (product, variant, amount, kcal) before saving. |
+| `[]` | `false` | `false` | Unknown code. Nothing is saved. Offer the search and a private food (`POST /v1/nutrition/foods/custom`); both work right after the miss. A private food carries no barcode, so the same code stays unknown afterwards. |
+| two to 20 foods | `true` | `false` | Several catalog foods share the code. The caller's `market` comes first. Let the user pick. |
+| the first 20 | `true` | `true` | More than 20 foods share the code. Let the user pick or search. |
+
+An invalid code (wrong length, a non-digit, a wrong check digit, all zeros) or a `market` that is not two capital letters answers `422` with the existing error body without a `code` (its message reads `invalid nutrition input`; match on the status, not the text). A `barcode` sent as a JSON number, or an unknown field, is malformed JSON: `400`. A barcode only finds public catalog foods: no account's private food is ever a barcode match, for its owner or anyone else.
+
+<!-- type: model.FoodBarcodeQuery -->
+```json
+{"barcode": "4000000001010", "market": "DE"}
+```
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04000000001010",
+  "matches": [
+    {"id": "6f1d2c3b-4a59-4e8f-9a0b-1c2d3e4f5a61", "name": "Skyr Natur", "brand": "Marke A", "type": "branded", "quality": "source_reported"}
+  ],
+  "conflicted": false,
+  "truncated": false
+}
+```
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{"gtin": "04000000002024", "matches": [], "conflicted": false, "truncated": false}
+```
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04000000003038",
+  "matches": [
+    {"id": "7a2e3d4c-5b6a-4f90-8b1c-2d3e4f5a6b72", "name": "Skyr Natur", "brand": "Marke D", "type": "branded", "quality": "source_reported"},
+    {"id": "8b3f4e5d-6c7b-4a01-9c2d-3e4f5a6b7c83", "name": "Skyr Natur", "brand": "Marke Ö", "type": "branded", "quality": "source_reported"}
+  ],
+  "conflicted": true,
+  "truncated": false
+}
+```
+
+**Per 100 ml** (clarified 2026-12-28, no shape change). A drink's nutrients can be given per volume: `reference_amount: 100` with `reference_unit: "ml"`. Its `reference_portion` is then 100 ml, and a quantity in `ml` scales the reference: 250 ml of a drink at 60 kcal per 100 ml is saved as exactly 150 kcal, and the day's `energy_kcal` rises by 150. A measured portion with `volume_ml` (for example `1 Glas` of 250 ml) gives the same value. A food with per-volume nutrients and no verified `density` cannot be logged in `g`: `422`.
+
+**Lookups never save; saved entries keep their values** (clarified 2026-12-28, no shape change). Search, barcode, detail, portions and a photo draft never create a meal, a meal item or a request key: only `POST /v1/nutrition/meals` and the confirm of a photo draft save, after the user has checked the product, variant, amount and kcal. Each saved item holds the nutrient values computed when it was saved. A later correction of the catalog (a changed value, name or portion) changes neither that item nor the daily and range totals nor the export; only new items use the corrected value.
+
+**Base tier and Plus** (clarified 2026-12-28, no shape change). Search, barcode, detail and portions, private foods, favourites, meals, goals and the daily and range totals need the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`) and, for writes, the current health-data consent. They need neither Plus nor an AI consent, and the server checks no age on them. Photo recognition is Plus by default: without `PLUS_FEATURES` the server's feature map has `"nutrition.photo": true` (`GET /v1/config` → `plus.features`), so `POST /v1/nutrition/recognition/image` needs an active Plus entitlement (`403 plus_required`) next to `nutrition.recognition`, an adult birth year (`404` without one), the health-data consent (`403 consent_required`) and a granted meal-photo AI consent (`403 ai_consent_required`); [Meal recognition from a photo](#meal-recognition-from-a-photo-d370d374) has the full order. Confirming a draft is a diary write: it needs the diary gate and the consent, not Plus. A withdrawal of the health-data consent refuses every diary write from that moment, a write already in flight included (`403 consent_required`, nothing stored); reads, the export and the erasure routes stay open.
+
 **Old builds** send no `language` and get the same items as before, plus the optional labels, which they ignore. Search and detail still return every field they returned before.
 
 ### Nutrition-to-Recovery
@@ -10865,6 +10917,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-28 | **[Nutrition food selection](#nutrition-food-selection): the food rules written down** (ticket C1, platform branch `feat/food-catalog-de-prod`). No shape change: no field, route or `code` is added, renamed, removed or retyped; the server's behaviour is unchanged, now pinned by tests. **Clarified:** the four barcode outcomes (one match; unknown → `matches: []`, then search or `POST /foods/custom`; `conflicted`, the caller's market first; `truncated` at 20), an invalid code is `422` without a `code` and a numeric one `400`, and a private food is never a barcode match; per-100-ml nutrients (`reference_portion` of 100 ml; 250 ml at 60 kcal per 100 ml is 150 kcal); lookups and photo drafts never save, and a catalog correction never changes a saved item, the totals or the export; what the base tier unlocks (search, barcode, private foods, diary: the diary gate and the health-data consent, no Plus, no AI consent, no age) and what Plus unlocks (the photo: `nutrition.photo` is `true` by default, Plus only). New JSON examples of `FoodBarcodeQuery` and `FoodBarcodeResult`. **Old builds:** nothing changes. **Swift:** none. |
 | 2026-12-28 | **[Nutrition food selection](#nutrition-food-selection): German spelling variants in search** (platform PR `feat/food-catalog-de-search`). No shape change: no field is added, renamed, removed or retyped. **Behaviour:** `POST /v1/nutrition/foods/search` also looks up generic foods under the catalog's spelling of a known variant (`Brokkoli` finds `Broccoli roh`, `Jogurt` finds `Joghurt`) and under the umlaut spelling of `ae`/`oe`/`ue` (`Moehre` finds `Möhre`, `Muesli` finds `Müsli`). A variant is tried before the German–English pair. Raw, cooked and prepared foods stay separate results; the order is otherwise unchanged. **Old builds** get more results for those spellings and nothing else. **Swift:** none. |
 | 2026-12-28 | **[Nutrition food selection](#nutrition-food-selection): plain foods before dishes** (D473, migration 0128; platform PR `feat/food-search-ranking`). No shape change: no field is added, renamed, removed or retyped. **Behaviour:** `POST /v1/nutrition/foods/search` ranks plain foods before prepared dishes (BLS groups X and Y). An exact name match, a dish included, still comes first. A name written without its spaces counts as the same name (`Haferflocken` finds `Hafer Flocken`). Favourites and recent use no longer lift a dish above plain foods. **Old builds** see the new order and nothing else. **Swift:** none. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
