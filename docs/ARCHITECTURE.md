@@ -78,6 +78,12 @@ flowchart LR
   `CONNECT_GARMIN_PUSH_TYPES`. The policy in force must cover the data kind (sleep and HRV from
   2026-12-08, daily summaries and activities from 2026-12-23). Ingest checks the user's consent
   before storing each item, commits before answering and leaves publication to the outbox sweep.
+- **Overnight series** (Garmin sleep respiration and oxygen, D471, D472): each behind its own ingest switch, off.
+  A record's segments, workouts and other samples share `connect.MaxRows` (600); each series the parser read has
+  `connect.MaxSeriesRows` (1440) of its own and drops whole when larger. `Records.Series` names the types read
+  (switch on), and the store replaces or deletes stored points of those types only, so a switch turned off never
+  deletes. While off, ingest logs one `garmin sleep series shape` line per non-empty series (count, median spacing,
+  unit class, no ids).
   The consumer screens and holds data outside scoring for at most 14 days from receipt (0120).
   Consent or permission withdrawal erases affected holds immediately. Link notices still take effect.
   Permission notices update the link and each write checks the current list under lock, including in batches.
@@ -243,7 +249,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, waitlistmail, wearables | 102 files (Postgres) |
 | `cmd/garmin-replay` | Command garmin-replay checks, replays and counts the effect of one account's Garmin rows that failed with parse (D468). | connect, connect/garmin, db, scoring, store | 1 file (Postgres) |
 | `cmd/garmin-shapes` | Command garmin-shapes replaces one account's retained delivery values with synthetic fixtures (D454). | connect, db, store | 1 file |
-| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 25 files (Postgres) |
+| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, logx, metrics, model, ratelimit, store | 26 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
 | `cmd/nutrition-import` | Command nutrition-import validates or loads a bounded USDA or Open Food Facts release. | db, nutrition, nutrition/importer, store | none |
@@ -263,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 8 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 5 files |
+| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 7 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |
 | `internal/controls` | is the account block, the minimum app build and the maintenance pauses as middleware on the user routes of api and ingest (D469). | auth, config, gate, httpx, metrics, model | 2 files |
 | `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 39 files (Postgres) |

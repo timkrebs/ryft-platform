@@ -20,9 +20,32 @@ const (
 	// MaxSpan is the longest stretch of time one record's rows may cover (a night and the evening before it): a
 	// record that spans more is refused as a bad record, and it bounds the replacement's scan.
 	MaxSpan = 36 * time.Hour
-	// MaxRows bounds the sleep segments and samples of one record.
+	// MaxRows bounds the sleep segments, workouts and samples of one record, apart from its overnight series.
 	MaxRows = 600
+	// MaxSeriesRows bounds each optional overnight series of one record (Records.Series: a sleep's respiration or
+	// oxygen points) on its own, outside MaxRows, so a long night never pushes out its segments or the other
+	// series. 1440 is one point a minute over 24 hours: a 16-hour sleep at that cadence is 960, and 24 hours leaves
+	// room for a record that covers a whole day without letting one record write without bound. The cadence is not
+	// confirmed (the owner's anonymized night has renumbered keys; D471, D472): the shape line measures it while
+	// the switches are off, and a denser series (one point a second) is dropped whole, never cut to a subset.
+	MaxSeriesRows = 1440
 )
+
+// The unit classes of a SeriesShape: every value in (0,1], every value in (1,100], or anything else.
+const (
+	UnitFraction = "fraction"
+	UnitPercent  = "percent"
+	UnitOther    = "other"
+)
+
+// SeriesShape is what an unread optional series looks like (D472's evidence while its switch is off): a count, the
+// median spacing and a unit class. Never a value, an offset or a date.
+type SeriesShape struct {
+	Series    string // closed: "respiration" or "spo2"
+	Points    int    // the series' entries, valid or not
+	SpacingS  int64  // the median gap in whole seconds between the sorted valid offsets; 0 under two
+	UnitClass string // UnitFraction, UnitPercent or UnitOther
+}
 
 // The kinds of an inbox item. Closed; others are counted bad_item.
 const (
@@ -137,6 +160,12 @@ type Records struct {
 	Day    string
 	// Dropped counts the points and intervals the mapping left out (D468). A count only, never values.
 	Dropped int
+	// Series are the optional overnight sample types the mapping read because their switch is on, whether the
+	// record carried them or not (D471, D472). Each is bounded by MaxSeriesRows, not MaxRows, and the store replaces
+	// or deletes stored points of these types only: a type whose switch is off is never touched.
+	Series []string
+	// Shapes describe the non-empty optional series a switch left unread, for the consumer's log (D472).
+	Shapes []SeriesShape
 }
 
 // OwnRoutes marks providers whose deliveries bypass the generic signed hook.

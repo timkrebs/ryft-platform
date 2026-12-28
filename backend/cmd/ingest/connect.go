@@ -26,6 +26,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
@@ -413,6 +414,13 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		// Points and intervals the mapping left out (D468): a count only.
 		c.log.InfoContext(ctx, "connect dropped", "provider", row.Provider, "kind", labelKind(row.Kind), "count", rec.Dropped)
 	}
+	if n == 1 && err == nil {
+		// D472's shape evidence for a series whose switch is off: counts and classes only, and without the request's
+		// fields (request id, user, route), so the line names no account, record, day or value.
+		for _, s := range rec.Shapes {
+			c.log.InfoContext(logx.WithoutFields(ctx), "garmin sleep series shape", "series", s.Series, "points", s.Points, "spacing_s", s.SpacingS, "unit_class", s.UnitClass)
+		}
+	}
 	if err != nil {
 		// The reason is a code from connect's fixed set, or "other" (D468); the inbox error stays parse.
 		c.log.InfoContext(ctx, "connect parse failed", "provider", row.Provider, "kind", labelKind(row.Kind), "reason", connect.ParseReason(err))
@@ -509,7 +517,9 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 		return nil
 	}
 	var out []store.DirectRecord
-	rows := 0
+	// The store's budget counts main's rows too (MaxBatchRows): a long night leaves no room, so others are not
+	// collected only to be skipped there.
+	rows := len(main.Sleep) + len(main.Samples)
 	for _, o := range others {
 		held := o.Provider == heldProvider
 		if held && (!c.garminApplies(o.Kind) || !c.garminEnabled(o.Kind) || max(c.minPolicy, c.routes[o.Kind].minPolicy) != main.MinPolicy) {
@@ -594,9 +604,25 @@ func (c *connectHook) screenRecord(row store.InboxItem, rec connect.Records, loc
 	outside := func(start, end time.Time) bool {
 		return start.After(now.Add(futureSlackDirect)) || end.Before(now.Add(-pastWindowDirect))
 	}
-	if len(rec.Sleep)+len(rec.Samples)+len(rec.Workouts) > connect.MaxRows {
+	// Segments, workouts and other samples share MaxRows; each overnight series the parser read has MaxSeriesRows of
+	// its own (D471, D472), as the parser bounds them.
+	rows, series := len(rec.Sleep)+len(rec.Workouts), map[string]int{}
+	for _, s := range rec.Samples {
+		if slices.Contains(rec.Series, s.Type) {
+			series[s.Type]++
+		} else {
+			rows++
+		}
+	}
+	if rows > connect.MaxRows {
 		return r, "parse"
 	}
+	for _, n := range series {
+		if n > connect.MaxSeriesRows {
+			return r, "parse"
+		}
+	}
+	r.Series = slices.Clone(rec.Series)
 	var lo, hi time.Time
 	widen := func(start, end time.Time) {
 		if lo.IsZero() || start.Before(lo) {
