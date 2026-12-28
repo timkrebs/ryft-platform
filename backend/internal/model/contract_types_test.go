@@ -60,6 +60,7 @@ var contractTypes = map[string]reflect.Type{
 	"SyncStatus":             reflect.TypeOf(SyncStatus{}),
 	"SyncSource":             reflect.TypeOf(SyncSource{}),
 	"ImportCoverage":         reflect.TypeOf(ImportCoverage{}),
+	"ScoreCoverage":          reflect.TypeOf(ScoreCoverage{}),
 	"DailyScore":             reflect.TypeOf(DailyScore{}),
 	"Driver":                 reflect.TypeOf(Driver{}),
 	"DriverUsual":            reflect.TypeOf(DriverUsual{}),

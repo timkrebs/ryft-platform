@@ -4255,6 +4255,7 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 
 `DailyScore.coverage` (`ScoreCoverage`) says how much data the numbers rest on:
 
+<!-- type: model.ScoreCoverage -->
 ```json
 { "sleep_hr_minutes": 170, "hrv_readings": 0, "sleep_source": "Garmin Connect",
   "hr_source_hours": { "Garmin Connect": 3 }, "night_complete": false, "status": "provisional",
@@ -4272,7 +4273,14 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 | `sleep_origin` | string? | Connections (D257). Where the winning night came from: `healthkit` or `direct` (closed, as `UserSource.origin`). `null` without a night. |
 | `hrv_metric` | string? | Connections (D257). The metric of `hrv_ms`, `hrv_baseline_ms` and `baseline_hrv_days`: `sdnn` or `rmssd`, a **closed** enum. It names the metric, not the path: `rmssd` comes from a direct connection today, but a `hrv_rmssd` sample from `POST /v1/sync` counts too, so read the night's path from `sleep_origin` and the sources, not from this. `null` without an HRV. Absent (a row scored before it, or a server before it) with an `hrv_ms`: read it as `sdnn`. |
 
-**`sleep_origin` and `hrv_metric` arrive with `coverage` itself:** the platform PR `connect/scoring` builds
+**D468 step 4, staged rollout.** Before full coverage is available, a scored day with a labelled
+HRV can return just the metric, e.g. `"coverage": {"hrv_metric":"rmssd"}`. The remaining coverage
+fields are unavailable in this form. Do not infer completion, sample count or source. With no
+HRV the partial object is absent. Legacy scores with HRV and no metric retain SDNN semantics.
+Swift clients can decode this projection as `struct MetricCoverage: Codable { let hrvMetric: HRVMetric? }`
+with the shared snake-case decoder. The full shape below remains the target.
+
+**Full coverage:** the platform PR `connect/scoring` builds
 `coverage` (until then the server does not send it, and `null` reads as final, nothing known, as above), with
 these two keys in it. Rows scored before stay without them until rescored. The rules behind them (D257, `SCORING.md`):
 
@@ -8559,12 +8567,12 @@ enum InsightSeverity: String, Codable { case warn, notice, info }
 enum ScoreStatus: String, Codable { case provisional, final }   // closed in v1
 
 struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignore unknown ones
-    let sleepHrMinutes: Int
-    let hrvReadings: Int
+    let sleepHrMinutes: Int?
+    let hrvReadings: Int?
     let sleepSource: String?
-    let hrSourceHours: [String: Int]   // keys are source names, open
-    let nightComplete: Bool
-    let status: ScoreStatus
+    let hrSourceHours: [String: Int]?  // keys are source names, open
+    let nightComplete: Bool?
+    let status: ScoreStatus?
     let sleepOrigin: SourceOrigin?     // Connections: null without a night; absent before connect/scoring
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
@@ -10865,6 +10873,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-28 | D468 step 4 (draft). Metric-only projection of DailyScore.coverage before full coverage. HRV trends and baselines use one metric. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
 | 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |

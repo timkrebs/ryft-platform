@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hr_source_hours": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "nullable": true,
+      "type": "object"
+    },
+    "hrv_metric": {
+      "type": "string"
+    },
+    "hrv_readings": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "night_complete": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "sleep_hr_minutes": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "sleep_origin": {
+      "nullable": true,
+      "type": "string"
+    },
+    "sleep_source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "ScoreCoverage",
+  "type": "object"
+}
