@@ -41,7 +41,8 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
     CONNECT_GARMIN_PUSH_TYPES in ingest only, with both link notices for data and privacy 2026-12-23
     or later for daily summaries and activities (D452–D453); CONNECT_GARMIN_APPLY (D468 step 3) in ingest
-    only, on or off, read from config.env;
+    only, on or off, read from config.env; CONNECT_GARMIN_SLEEP_RESPIRATION (D471) and CONNECT_GARMIN_SLEEP_OXYGEN
+    (D472) likewise in ingest only, on or off, read from config.env, and either on only with CONNECT_GARMIN_APPLY=on;
   - the minimum app build (D469): APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD from config.env in api and ingest
     only, each empty or a build (digits and up to three dots, at most 24 characters), and with both set the
     hard not above the soft (the soft hint covers every build the hard refuses);
@@ -127,7 +128,9 @@ CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
 PUSH_TYPES = "CONNECT_GARMIN_PUSH_TYPES"
 # D468 step 3: ingest only, on or off, read from config.env (check_connect, and the template row below).
 APPLY = "CONNECT_GARMIN_APPLY"
-CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None}
+# D471/D472: the overnight breathing and oxygen samples, like APPLY, and either on only with APPLY on.
+SLEEP_SAMPLES = ("CONNECT_GARMIN_SLEEP_RESPIRATION", "CONNECT_GARMIN_SLEEP_OXYGEN")
+CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None, **{k: None for k in SLEEP_SAMPLES}}
 CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
 # Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
@@ -282,6 +285,9 @@ def fakes(committed):
     v[PUSH_TYPES] = m.group(1) if m else ""
     m = re.search(rf"^{APPLY}=(.*)$", committed, re.M)
     v[APPLY] = m.group(1) if m else ""
+    for name in SLEEP_SAMPLES:
+        m = re.search(rf"^{name}=(.*)$", committed, re.M)
+        v[name] = m.group(1) if m else ""
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
@@ -371,6 +377,12 @@ def check_connect(cfg, pins):
     # D468 step 3: on or off only (unknown is off in ingest, but never committed); check_env keeps it in ingest alone.
     if cfg.get(APPLY) not in ("on", "off"):
         fail("config.env", f"{APPLY} must be on or off")
+    # D471/D472: ingest reads either switch as off unless APPLY is on; never commit one that cannot take effect.
+    for name in SLEEP_SAMPLES:
+        if cfg.get(name) not in ("on", "off"):
+            fail("config.env", f"{name} must be on or off")
+        elif cfg[name] == "on" and cfg.get(APPLY) != "on":
+            fail("config.env", f"{name}=on requires {APPLY}=on (D471, D472)")
     # D453: validate even while dark. check_env requires the same plain value in ingest alone.
     raw_types = cfg.get(PUSH_TYPES, "")
     routes = raw_types.split(",") if raw_types else []
@@ -936,9 +948,10 @@ def main(argv):
                 if not any(line.strip() == row for line in source.splitlines()):
                     fail(f"{n}.yaml", f"{PREVIEW} must read config.env via {row}")
             if n == "ingest":
-                row = f'- {{ name: {APPLY}, value: "${{{APPLY}}}" }}'
-                if not any(line.strip() == row for line in source.splitlines()):
-                    fail("ingest.yaml", f"{APPLY} must read config.env via {row}")
+                for name in (APPLY, *SLEEP_SAMPLES):
+                    row = f'- {{ name: {name}, value: "${{{name}}}" }}'
+                    if not any(line.strip() == row for line in source.splitlines()):
+                        fail("ingest.yaml", f"{name} must read config.env via {row}")
         check_waitlist(pins, yq, d / "api.yaml", tmp)
     # design §4: a role's pin in migrate equals the service's own, or the next deploy sets the role back.
     for s in SERVICES:
