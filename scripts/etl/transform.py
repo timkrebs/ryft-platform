@@ -17,12 +17,45 @@ from pathlib import Path
 from typing import NamedTuple
 
 from categorizer import Category, classify, normalize
+from off_market import MARKET_TAGS, variant_key
 
-OFF_MARKETS = {
-    "en:germany": "DE", "en:austria": "AT", "en:switzerland": "CH",
-    "en:european-union": "EU",
-}
+OFF_MARKETS = MARKET_TAGS
 ALCOHOL = {"en:alcoholic-beverages", "en:wines", "en:beers", "en:spirits"}
+# Drinks whose `100g` values OFF stores per 100 ml when the pack is a volume (OFF's convention for liquids). Only the
+# ml path uses this list; the refusal below keeps its narrower test (alcohol or a sugary drink), so no row that was
+# accepted before is refused now. Tea leaves and coffee beans are not here (they are sold by mass).
+DRINK_TAGS = frozenset({"en:beverages", "en:milks", "en:dairy-drinks", "en:plant-based-milk-alternatives",
+                        "en:plant-based-beverages", "en:oat-based-drinks", "en:waters", "en:fruit-juices",
+                        "en:juices-and-nectars", "en:sodas"})
+# OFF's import rules (D474): a row with one of these reasons is contradictory or has an unclear basis. It goes to the
+# review queue (nutrition.import_review, 0129) with its minimal fields and never to the catalog. The other reasons
+# (no valid barcode, no name, a missing macro, outside the markets) are counted only.
+REVIEW_REASONS = frozenset({
+    "atwater_deviation", "macro_mass_exceeds_105_g", "energy_exceeds_950_kcal", "conflicting_macros",
+    "unverified_100g_basis", "sugars_exceed_carbohydrates", "saturated_fat_exceeds_fat", "energy_kj_kcal_mismatch",
+})
+KJ_PER_KCAL = 4.184
+# EU 1169/2011 Annex XIV gives kJ/kcal per component between 4.0 (fibre) and 4.33 (organic acids); 6 % of 4.184 is
+# 3.93 to 4.44, and 8 kJ covers the rounding of both values on a label near zero.
+KJ_KCAL_FRACTION = 0.06
+KJ_KCAL_FLOOR = 8
+# A label rounds a value from 10 g up to whole grams and below that to 0.1 g (EU guidance on tolerances), so two
+# rounded values can differ by up to 1 g, or 0.2 g below 10 g, without a contradiction.
+LABEL_TOLERANCE_G = (1.0, 0.2)
+PACK_UNITS = {"g": ("g", 1), "kg": ("g", 1000), "mg": ("g", 0.001), "ml": ("ml", 1), "cl": ("ml", 10),
+              "dl": ("ml", 100), "l": ("ml", 1000)}
+PACK_LIMIT = 1_000_000  # nutrition.foods.package_quantity CHECK (0129)
+LABEL_MEASURE = re.compile(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|ml|cl|dl|l)\b", re.IGNORECASE)
+DENSITY_RANGE = (0.2, 3.0)  # g/ml a food can plausibly have; outside it the label pair is a typo, not evidence
+# The state of a product from whole words of its name (normalized: lowercase, no accents). The first match wins. A
+# form is never merged with another: two forms are two foods, whatever their barcodes.
+OFF_FORMS = tuple((re.compile(rf"(?<!\w)(?:{words})(?!\w)"), form) for words, form in (
+    ("roh|raw|uncooked", "raw"), ("gekocht|gegart|cooked|boiled", "cooked"), ("getrocknet|dried", "dried"),
+    ("zubereitet|verzehrfertig|prepared|ready to eat", "prepared"), ("tiefgekuhlt|tiefgefroren|frozen", "frozen"),
+    ("gebraten|fried", "fried"), ("gebacken|baked", "baked")))
+OFF_TRANSFORM_VERSION = "off2"  # off2 (D474): review reasons, forms, pack size, variant, the ml basis for drinks
+OFF_REVIEW_NUTRIENTS = ("energy-kcal", "energy-kj", "proteins", "carbohydrates", "sugars", "fat", "saturated-fat",
+                        "fiber", "salt")
 VOLUME = {"ml", "cl", "dl", "l", "fl oz"}
 MASS = {"g", "mg", "kg", "oz", "lb"}
 LANG = re.compile(r"^[a-z]{2,8}(?:-[a-z0-9]{2,8})*$")
@@ -369,13 +402,19 @@ class Food:
     aliases: tuple[tuple[str, str], ...] = ()
     attribution: str | None = None
     density_g_ml: float | None = None
+    # The pack as sold, in g or ml (0129). OFF only; absent when the label gives no unambiguous quantity.
+    package_quantity: float | None = None
+    package_unit: str | None = None
+    variant: str | None = None  # off_market.variant_key of the name (fat level, sugar-free)
 
     @property
     def checksum(self) -> bytes:
         data = asdict(self)
         data.pop("version")
+        # An empty optional field is left out, so a field added later does not change the checksum of the rows that
+        # do not use it (BLS and USDA have no pack size: their checksums are unchanged by 0129's fields).
         for key in ("portions", "is_canonical_staple", "canonical_group_key", "food_form", "subtitles",
-                    "aliases", "attribution", "density_g_ml"):
+                    "aliases", "attribution", "density_g_ml", "package_quantity", "package_unit", "variant"):
             if not data[key]:
                 data.pop(key)
         return sha256(dumps(data, sort_keys=True, default=str, allow_nan=False).encode()).digest()
@@ -387,7 +426,17 @@ class Food:
 
 
 class Reject(ValueError):
-    """A row that failed a quality rule, containing only its stable reason code."""
+    """A row that failed a quality rule. Its message is the stable reason code only. A reason in REVIEW_REASONS
+    carries the row's `external_id` and its minimal `fields` for the review queue (no account data: catalog rows)."""
+
+    def __init__(self, reason: str, fields: dict | None = None, external_id: str | None = None) -> None:
+        super().__init__(reason)
+        self.fields = fields
+        self.external_id = external_id
+
+    @property
+    def reason(self) -> str:
+        return str(self.args[0])
 
 
 def number(x: object) -> float | None:
@@ -716,11 +765,29 @@ def usda_measures(rows: list[dict] | None, overrides: dict | None = None,
     return tuple(sorted(portions, key=lambda portion: portion.sort_order))
 
 
-def gtin(code: str) -> str | None:
-    if not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", code) or not code.strip("0"):
-        return None
+GTIN_LENGTHS = (8, 12, 13, 14)
+
+
+def gtin_check(code: object) -> tuple[str | None, str]:
+    """A GTIN-8, UPC-12, EAN-13 or GTIN-14 as text: (the 14-digit normal form, "ok"), or (None, the reason).
+
+    The rules and their order are nutrition.CheckGTIN's in Go, pinned by tests/gtin_cases.json for both: only ASCII
+    digits (whitespace is not trimmed: `non_digit`), one of the four lengths (`length`), not all zeros
+    (`all_zeros`), and the GS1 check digit (`check_digit`). Leading zeros are kept; the normal form pads to 14."""
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9]*", code):
+        return None, "non_digit"
+    if len(code) not in GTIN_LENGTHS:
+        return None, "length"
+    if not code.strip("0"):
+        return None, "all_zeros"
     total = sum(int(n) * (1 if pos % 2 == 0 else 3) for pos, n in enumerate(reversed(code)))
-    return code.zfill(14) if total % 10 == 0 else None
+    if total % 10:
+        return None, "check_digit"
+    return code.zfill(14), "ok"
+
+
+def gtin(code: str) -> str | None:
+    return gtin_check(code)[0]
 
 
 def clean(value: str | None, limit: int) -> str:
@@ -788,7 +855,123 @@ def off_names(names: list[dict] | None, lang: str | None) -> list[tuple[str, str
     return sorted(pairs, key=lambda pair: (preference.get(pair[0], len(preference)), pair))
 
 
+def off_version(pipeline: str, revision: str) -> str:
+    """The dataset version of an OFF release: pipeline, the OFF transform version, the immutable revision (the
+    Hugging Face commit, or `local-<sha256>` of a local Parquet). The revision is its last segment (food_sources.revision)."""
+    version = f"{pipeline}:off:{OFF_TRANSFORM_VERSION}:{revision}"
+    if len(version) > DATASET_VERSION_LIMIT:
+        raise ValueError(f"dataset version over {DATASET_VERSION_LIMIT} characters: {version}")
+    return version
+
+
+def off_basis(row: dict, tags: list[str], category: Category) -> str:
+    """The reference unit of an OFF row's `100g` values: "g", "ml", or a Reject (`unverified_100g_basis`).
+
+    `nutrition_data_per` "100ml" is per 100 ml, unless the pack is sold by mass (a contradiction). "100g" is per
+    100 g, except for a drink sold by volume, whose `_100g` values OFF stores per 100 ml. A volume pack or a volume
+    serving that is not such a drink, and a known drink without a mass pack, leave the basis unclear. Nothing here
+    converts between g and ml: the values stay as the label gives them, only their unit is decided."""
+    if row.get("no_nutrition_data"):
+        raise Reject("unverified_100g_basis")
+    per = (row.get("nutrition_data_per") or "").replace(" ", "").lower()
+    unit = (row.get("product_quantity_unit") or "").strip().lower()
+    volume_portion = bool(re.search(r"\b(?:ml|cl|dl|liters?|litres?|fl\.?\s*oz)\b|\d\s*l\b", (row.get("serving_size") or "").lower()))
+    known_drink = bool(ALCOHOL.intersection(tags) or category.profile.get("sugary_drink"))
+    if per == "100ml":
+        if unit in MASS:
+            raise Reject("unverified_100g_basis")
+        return "ml"
+    if per != "100g":
+        raise Reject("unverified_100g_basis")
+    volume = unit in VOLUME or unit not in MASS and volume_portion
+    if volume and (known_drink or DRINK_TAGS.intersection(tags)):
+        return "ml"
+    if unit in VOLUME or unit not in MASS and (volume_portion or known_drink):
+        raise Reject("unverified_100g_basis")
+    return "g"
+
+
+def label_tolerance(*values: float) -> float:
+    return LABEL_TOLERANCE_G[0] if max(values) >= 10 else LABEL_TOLERANCE_G[1]
+
+
+def off_contradiction(amounts: dict[str, Nutrient]) -> str | None:
+    """A label that contradicts itself, as a review reason, or None. OFF only: BLS and USDA are curated datasets
+    (and BLS's kJ come from the EU per-component factors, C-22), so their accepted counts stay as pinned."""
+    carb = amounts.get("carbohydrates") or amounts.get("carbohydrates_total")
+    sugar = amounts.get("total_sugar")
+    if carb is not None and sugar is not None and sugar.amount > carb.amount + label_tolerance(sugar.amount, carb.amount):
+        return "sugars_exceed_carbohydrates"
+    fat, saturated = amounts.get("fat"), amounts.get("saturated_fat")
+    if fat is not None and saturated is not None and saturated.amount > fat.amount + label_tolerance(saturated.amount, fat.amount):
+        return "saturated_fat_exceeds_fat"
+    kcal, kj = amounts.get("energy_kcal"), amounts.get("energy_kj")
+    if kcal is not None and kj is not None and not kcal.method.endswith("kcal_from_kj"):
+        expected = kcal.amount * KJ_PER_KCAL
+        if abs(kj.amount - expected) > max(expected * KJ_KCAL_FRACTION, KJ_KCAL_FLOOR):
+            return "energy_kj_kcal_mismatch"
+    return None
+
+
+def name_form(name: str) -> str | None:
+    """raw, cooked, dried, prepared, frozen, fried or baked from whole words of a product name, else None."""
+    key = normalize(name)
+    return next((form for pattern, form in OFF_FORMS if pattern.search(key)), None)
+
+
+def off_package(quantity: object, unit: object) -> tuple[float | None, str | None]:
+    """The pack as sold from product_quantity and its unit, in g or ml (kg, mg, cl, dl and l converted), or
+    (None, None) when either is missing, not a number or out of range. Mass stays mass and volume stays volume."""
+    found = PACK_UNITS.get(str(unit or "").strip().lower())
+    value = number(str(quantity).strip().replace(",", ".")) if quantity is not None else None
+    if found is None or value is None:
+        return None, None
+    amount = round(value * found[1], 6)
+    return (amount, found[0]) if 0 < amount <= PACK_LIMIT else (None, None)
+
+
+def evidenced_density(text: object) -> float | None:
+    """g/ml only where the label states both a mass and a volume of the same pack (`1 l (1030 g)`, `500 ml / 515 g`):
+    exactly one of each, the ratio within DENSITY_RANGE. Anything else is no evidence and gives None."""
+    mass, volume = [], []
+    for value, unit in LABEL_MEASURE.findall(str(text or "")):
+        amount = number(value.replace(",", "."))
+        base, factor = PACK_UNITS[unit.lower()]
+        if amount:
+            (mass if base == "g" else volume).append(amount * factor)
+    if len(mass) != 1 or len(volume) != 1:
+        return None
+    density = round(mass[0] / volume[0], 4)
+    return density if DENSITY_RANGE[0] <= density <= DENSITY_RANGE[1] else None
+
+
+def off_review_fields(row: dict) -> dict:
+    """The minimal fields of a rejected OFF row for the review queue: the name and brand as published, the basis
+    columns and the label's key values per 100 g/ml. No account data: OFF rows are public catalog data."""
+    values = {}
+    for entry in row.get("nutriments") or ():
+        key = entry.get("name") if isinstance(entry, dict) else None
+        if key in OFF_REVIEW_NUTRIENTS and key not in values and (value := number(entry.get("100g"))) is not None:
+            values[key] = value
+    names = off_names(row.get("product_name"), row.get("lang"))
+    return {"name": names[0][1] if names else None,
+            "brand": clean((row.get("brands") or "").split(",", 1)[0], 160) or None,
+            "nutrition_data_per": clean(row.get("nutrition_data_per"), 20) or None,
+            "product_quantity_unit": clean(row.get("product_quantity_unit"), 20) or None,
+            "nutriments_100g": dict(sorted(values.items()))}
+
+
 def off_food(row: dict, version: str) -> Food:
+    """One OFF row as a catalog food, or a Reject. A review reason carries the row's code and minimal fields."""
+    try:
+        return off_row_food(row, version)
+    except Reject as rejected:
+        if rejected.reason in REVIEW_REASONS and rejected.fields is None:
+            rejected.fields, rejected.external_id = off_review_fields(row), row.get("code")
+        raise
+
+
+def off_row_food(row: dict, version: str) -> Food:
     code = row["code"]
     barcode = gtin(code)
     if barcode is None:
@@ -802,14 +985,8 @@ def off_food(row: dict, version: str) -> Food:
     name = names[0][1]
     tags = row["categories_tags"] or []
     category = classify(name, tags, provider="off")
-    unit = (row.get("product_quantity_unit") or "").strip().lower()
-    volume_portion = bool(re.search(r"\b(?:ml|cl|dl|liters?|litres?|fl\.?\s*oz)\b|\d\s*l\b", (row.get("serving_size") or "").lower()))
-    known_drink = bool(ALCOHOL.intersection(tags) or category.profile.get("sugary_drink"))
-    liquid = (unit in VOLUME or unit not in MASS and volume_portion) and known_drink
-    if row.get("no_nutrition_data") or row["nutrition_data_per"] != "100g" or (
-        not liquid and (unit in VOLUME or unit not in MASS and (volume_portion or known_drink))
-    ):
-        raise Reject("unverified_100g_basis")
+    basis = off_basis(row, tags, category)
+    liquid = basis == "ml"
 
     amounts: dict[str, Nutrient] = {}
     raw: dict[str, float] = {}
@@ -829,7 +1006,7 @@ def off_food(row: dict, version: str) -> Food:
     if "added-sugar" in raw and "added-sugars" in raw and raw["added-sugar"] != raw["added-sugars"]:
         raw.pop("added-sugar")
         raw.pop("added-sugars")
-    basis = "ml" if liquid else "g"
+    # A nutrient the label does not give stays absent (no row, never 0): only keys with a number are in `raw`.
     for key, (nutrient, unit) in OFF_NUTRIENTS.items():
         val = raw.get(key)
         if val is not None and nutrient not in amounts:
@@ -847,13 +1024,18 @@ def off_food(row: dict, version: str) -> Food:
         if derived := store_amount("energy_kcal", amounts["energy_kj"].amount / 4.184, "off:kcal_from_kj"):
             amounts["energy_kcal"] = derived
     warnings = validate(name, amounts, (abv is not None and 0 < abv <= 100) or bool(ALCOHOL.intersection(tags)))
+    if contradiction := off_contradiction(amounts):
+        raise Reject(contradiction)
     modified = row.get("last_modified_t")
     updated = datetime.fromtimestamp(modified, timezone.utc) if modified and 0 < modified < 7258118400 else None
     omega_mg = raw["omega-3-fat"] * MG_PER_G if "omega_3" in amounts else None
     brand = clean((row.get("brands") or "").split(",", 1)[0], 160)
+    package_quantity, package_unit = off_package(row.get("product_quantity"), row.get("product_quantity_unit"))
     return Food("off", code, version, name, brand, sorted(names), markets, barcode, updated,
                 sorted(amounts.values(), key=lambda n: n.code), category, omega_mg, warnings, basis,
-                off_serving(row.get("serving_size"), basis))
+                off_serving(row.get("serving_size"), basis), food_form=name_form(name),
+                density_g_ml=evidenced_density(row.get("quantity")), package_quantity=package_quantity,
+                package_unit=package_unit, variant=variant_key(name))
 
 
 def staple_applies(entry: dict, description: str) -> bool:
@@ -1188,7 +1370,15 @@ def bls_row_food(row: dict, version: str, curation: Curation, notes: BlsNotes | 
                                                  for key in curation.usda_labels.get(name, ())})):
         notes.twin_candidates[code] = {"name_de": name_de, "staples": staples}
     alcohol = amounts.get("alcohol")
-    warnings = validate(name_de, amounts, alcohol is not None and alcohol.amount > 0, bls=True)
+    try:
+        warnings = validate(name_de, amounts, alcohol is not None and alcohol.amount > 0, bls=True)
+    except Reject as rejected:
+        if rejected.reason in REVIEW_REASONS:
+            rejected.external_id = code
+            rejected.fields = {"name": name_de, "values_100g": {
+                key: amounts[key].amount for key in ("energy_kcal", "energy_kj", "protein", "carbohydrates", "fat", "fiber")
+                if key in amounts}}
+        raise
     names = [("de", name_de)]
     if len(normalize(name_en)) >= 2:
         names.append(("en", name_en))
@@ -1257,3 +1447,43 @@ def bls_input_digest(csv_path: Path) -> str:
                  BLS_TRANSFORM_VERSION.encode()):
         digest.update(sha256(part).digest())  # hash of hashes: no input can borrow bytes from its neighbour
     return digest.hexdigest()
+
+
+# Provenance (0129, D474): what RYFT changed against the source, per food_sources row. A closed vocabulary, documented
+# in README.md (Provenance and the public export); a code added here is added there.
+MODIFICATIONS = ("units_normalized", "energy_kcal_from_kj", "sodium_from_salt", "ethanol_from_abv", "curated_staple",
+                 "curated_aliases", "portion_labels", "bls_energy_rule", "form_from_name", "variant_from_name",
+                 "density_from_label")
+
+
+def modifications(food: Food) -> list[str]:
+    """Our modifications of one food, sorted. A function of the food's content, so it needs no checksum of its own."""
+    methods = {nutrient.method for nutrient in food.nutrients}
+    found = {"units_normalized"}  # every provider: amounts in the registry's units per 100 g or 100 ml
+    if any(method.endswith("kcal_from_kj") for method in methods):
+        found.add("energy_kcal_from_kj")
+    if "off:sodium_from_salt" in methods:
+        found.add("sodium_from_salt")
+    if "off:abv_to_ethanol" in methods:
+        found.add("ethanol_from_abv")
+    if food.is_canonical_staple:
+        found.add("curated_staple")
+    if food.aliases:
+        found.add("curated_aliases")
+    if food.provider == "usda" and food.portions:
+        found.add("portion_labels")
+    if food.provider == "bls":
+        found.add("bls_energy_rule")
+    if food.food_form and not food.is_canonical_staple:
+        found.add("form_from_name")
+    if food.variant:
+        found.add("variant_from_name")
+    if food.density_g_ml and food.provider == "off":
+        found.add("density_from_label")
+    return sorted(found)
+
+
+def source_revision(version: str) -> str:
+    """The source revision inside a dataset version: its last segment (the OFF commit, the USDA ZIP's or the BLS
+    input's digest, `staples3` for the staples-only BLS path). 0129 backfills older rows by the same rule."""
+    return version.rsplit(":", 1)[-1]

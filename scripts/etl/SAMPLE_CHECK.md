@@ -1,130 +1,174 @@
-# Stichprobe im Supermarkt: `sample_check.py`
+# Supermarket sample: `sample_check.py`
 
-Ein Offline-Werkzeug für die Feldstichprobe von 300 Packungen in deutschen Supermärkten. Du erfasst die Packungen in
-einer CSV-Datei, das Skript fragt den RYFT-Katalog nur lesend ab (Barcode, Suche, Detail; Markt `DE`, Sprache `de`)
-und schreibt einen JSON-Bericht und eine kurze Zusammenfassung. Nur Python-Standardbibliothek, kein `pip install`.
+An offline tool for the owner's field sample of German supermarket packs. You record the packs in a CSV file; the
+script validates it against the plan, reports coverage, and (in a real run) asks the RYFT catalog read-only (barcode,
+search, detail; market `DE`, language `de`). It writes a JSON report and a short summary. Python standard library only,
+no `pip install` (it imports `transform.gtin` from this folder for the GTIN rule).
 
-## Im Laden erfassen
+## The plan
 
-Pro Packung eine Zeile. Fotografiere bei Unsicherheit die Nährwerttabelle und den Barcode (die Fotos bleiben bei dir).
-
-- **Barcode** (GTIN/EAN) Ziffer für Ziffer, **mit führenden Nullen**. Tabellenprogramme schneiden Nullen gern ab:
-  die Spalte `gtin` als **Text** formatieren. Eine Zeile mit falscher Prüfziffer oder falscher Länge wird abgelehnt,
-  nie aufgefüllt oder geraten.
-- **Kette** und **Datum**.
-- **Produktname** und **Marke** wie auf der Packung. Lose Ware ohne Marke (z. B. loser Brokkoli mit Waagen-Etikett):
-  `brand` leer lassen.
-- **Variante** genau wie gedruckt: Fettstufe, „zuckerfrei“, „light“, Packungsgröße.
-- **Brennwert in kcal pro 100 g oder pro 100 ml** aus der Nährwerttabelle (nicht pro Portion, nicht kJ).
-
-Keine personenbezogenen Daten: keine Namen, keine Fotos von Personen, keine Kassenbons, keine Kundenkarten- oder
-Zahlungsdaten, keine Filialadressen über die Kette hinaus.
-
-## Spalten
-
-Erste Zeile ist genau dieser Kopf (Reihenfolge egal), UTF-8, Trennzeichen `,` (oder `--delimiter ";"` für eine
-deutsche Excel-Ausgabe). Leere Zeilen und Zeilen, die mit `#` beginnen, werden übersprungen.
-
-| Spalte | Inhalt | Regel |
+| Retailer | private label | brand |
 | --- | --- | --- |
-| `gtin` | Barcode als Text | 8, 12, 13 oder 14 Ziffern, GS1-Prüfziffer stimmt, nicht nur Nullen; führende Nullen zählen |
-| `chain` | Kette | z. B. `Rewe`, `Edeka`, `Aldi Süd`, `Aldi Nord`, `Lidl`, `Kaufland`, `dm`; bekannte Ketten werden unabhängig von Groß-/Kleinschreibung einheitlich geschrieben, andere bleiben wie geschrieben (der Dry-Run listet sie zur Kontrolle) |
-| `survey_date` | Erfassungsdatum | `YYYY-MM-DD`, nicht in der Zukunft |
-| `product_name` | Produktname | Pflicht, bis 200 Zeichen |
-| `brand` | Marke | leer für lose Ware ohne Marke; Marke + Name zusammen höchstens 100 Zeichen (Suchgrenze der API) |
-| `variant` | Variante wie gedruckt | darf leer sein; mit Komma in Anführungszeichen: `"3,5 % Fett, 500 g"` |
-| `kcal` | kcal laut Etikett | Zahl 0–900, Dezimalpunkt oder -komma, höchstens 2 Nachkommastellen |
-| `reference_amount` | Bezugsmenge | immer `100` |
-| `reference_unit` | Bezugseinheit | `g` oder `ml` |
+| REWE | 25 | 25 |
+| EDEKA | 25 | 25 |
+| Lidl | 25 | 25 |
+| Aldi Nord | 25 | 25 |
+| Aldi Süd | 25 | 25 |
+| Kaufland | 25 | 25 |
 
-Die Vorlage `sample_check.template.csv` enthält den Kopf und drei erfundene Beispielzeilen als `#`-Kommentar (sie
-werden nie gelesen). Eine abgelehnte Zeile stoppt den echten Lauf, bevor eine Anfrage gesendet wird: korrigieren oder
-löschen.
+Six retailers exactly, 12 cells, 300 products. A cell counts **unique GTINs**. These are **targets** (a plan). The tool
+prints and stores them apart from what was **measured** (recorded): never one mixed number such as `24/25` or a
+coverage percentage.
 
-Taucht dieselbe GTIN mehrfach auf (andere Kette, anderer Tag), zählt sie einmal. Unterscheiden sich dabei `kcal`,
-`reference_unit` oder `variant`, ist das ein **Erfassungskonflikt**: Er wird mit GTIN und Ketten gemeldet, nicht
-abgefragt und nicht als Katalogfehler gezählt. Für Suche und Bericht gilt die erste Zeile einer GTIN.
+## In the shop
 
-## Ausführen
+One row per pack, everything from the label. Take a photo of the nutrition table and the barcode when unsure (the
+photos stay with you).
 
-Die Datei mit echten Daten heißt `*.local.csv` und liegt außerhalb des Repositorys oder ist durch
-`scripts/etl/.gitignore` (`*.local.csv`, `*.local.json`) ausgeschlossen. Nie committen. Das Skript verweigert
-innerhalb eines Git-Repositorys jede Eingabe, die nicht auf `.local.csv` endet, und jeden Bericht, der nicht auf
-`.local.json` endet (Ausnahme: die mitgelieferte Vorlage mit `--dry-run`).
+- **Date** of recording, **retailer**.
+- **GTIN** (EAN) digit by digit, **with leading zeros**. Spreadsheets drop zeros: format the `gtin` column as
+  **text**. A row with a wrong check digit or length is rejected, never padded or guessed.
+- **Product type**: `private_label` (the retailer's own label, e.g. its house brands) or `brand`.
+- **Brand** and **product name** as printed (both required; a private label has a brand name too).
+- **Variant** exactly as printed: fat level, "zuckerfrei", "light", pack size.
+- **kcal per 100 g or per 100 ml** from the nutrition table (not per portion, not kJ), with the reference amount and
+  unit as printed.
+
+No personal data: no names, no photos of people, no receipts, no loyalty-card or payment data, no store address
+beyond the retailer.
+
+## Columns
+
+The first non-comment line is exactly this header (order free), UTF-8, delimiter `,` (or `--delimiter ";"` for a
+German Excel export). Blank lines and lines starting with `#` are skipped.
+
+| Column | Content | Rule (rejection reason) |
+| --- | --- | --- |
+| `date` | recording date | ISO `YYYY-MM-DD`, not in the future (`date_missing`, `date_invalid`) |
+| `retailer` | retailer | one of `REWE`, `EDEKA`, `Lidl`, `Aldi Nord`, `Aldi Süd`, `Kaufland`; case and extra spaces do not matter, any other value is rejected (`retailer_missing`, `retailer_unknown`) |
+| `gtin` | barcode as text | 8, 12, 13 or 14 digits, GS1 check digit as `transform.gtin` (the importer), not all zeros; leading zeros count (`gtin_missing`, `gtin_not_digits`, `gtin_length`, `gtin_all_zero`, `gtin_check_digit`) |
+| `product_type` | private label or brand | `private_label` or `brand` (`product_type_missing`, `product_type_invalid`) |
+| `brand` | brand as printed | required, up to 200 characters (`brand_missing`, `brand_too_long`) |
+| `product_name` | product name as printed | required, up to 200 characters; brand + name together at most 100 characters, the API's search limit (`product_name_missing`, `product_name_too_long`, `search_text_too_long`) |
+| `variant` | variant as printed | may be empty; with a comma, quote it: `"3,5 % Fett, 500 g"` (`variant_too_long`) |
+| `kcal` | kcal from the label | number 0-900, decimal point or comma, at most 2 decimals (`kcal_missing`, `kcal_invalid`) |
+| `reference_amount` | reference amount | `100` (the EU label basis) (`reference_amount_missing`, `reference_amount_not_100`) |
+| `reference_unit` | reference unit | `g` or `ml` (`reference_unit_missing`, `reference_unit_invalid`) |
+
+A row with the wrong number of fields is `column_count`. The template `sample_check.template.csv` holds the header and
+three invented example rows as `#` comments (never read). A rejected row stops the real run before any request is
+sent: fix or delete it.
+
+## Coverage
+
+The dry run and the real run print, per retailer and product type:
+
+```
+PLAN 6 retailers x 2 product types x 25 = 300 products (targets, not measurements)
+MEASURED 287 unique GTINs recorded
+COVERAGE EDEKA / brand: target 25 | measured 24 | short
+...
+COVERAGE INCOMPLETE
+```
+
+The status is `met` (exactly 25), `short` (fewer) or `over` (more). The report holds the same in `coverage.target`
+(the plan, independent of the data), `coverage.measured` (counts of unique GTINs) and `coverage.status`, plus
+`coverage.complete`. A short or over cell is reported, not refused; `--require-full-plan` makes it exit `2` before any
+request.
+
+## Duplicate GTINs
+
+A GTIN recorded more than once (the same pack twice at one retailer, or the same brand product at two retailers) is
+listed **separately**: `DUPLICATE <gtin> lines … (retailers): counted once in <retailer> / <product type> (line n)`
+in the output and in `duplicates` in the report (lines, retailers, where it was counted, conflicting fields). It counts
+**once**, in the cell of the row where it was first recorded, in coverage and in the accuracy numbers; the later rows
+count nowhere. If `kcal`, `reference_unit`, `product_type`, `brand` or `variant` differ between its rows, the entry
+names those fields and the GTIN is **not** sent to the catalog (a recording conflict, not a catalog error).
+
+## Running
+
+Real data lives in `*.local.csv`, outside the repository or excluded by `scripts/etl/.gitignore` (`*.local.csv`,
+`*.local.json`). Never commit it. Inside a git repository the script refuses any input not ending in `.local.csv` and
+any report not ending in `.local.json` (except the shipped template with `--dry-run`).
 
 ```bash
 cd scripts/etl
-cp sample_check.template.csv ~/ryft-stichprobe/stichprobe-2027-01.local.csv   # ausfüllen
+cp sample_check.template.csv ~/ryft-sample/sample-2027-01.local.csv   # fill in
 
-# 1. Nur prüfen, keine Netzwerkanfrage, kein Token nötig:
-python3 sample_check.py ~/ryft-stichprobe/stichprobe-2027-01.local.csv --dry-run
+# 1. Validate and see coverage; no network request, no token needed:
+python3 sample_check.py ~/ryft-sample/sample-2027-01.local.csv --dry-run
 
-# 2. Abfragen (Token nur über die Umgebung, nie als Argument):
+# 2. Compare against the catalog (the token only through the environment, never as an argument):
 read -rs RYFT_SAMPLE_TOKEN && export RYFT_SAMPLE_TOKEN
-python3 sample_check.py ~/ryft-stichprobe/stichprobe-2027-01.local.csv \
-  --api-url https://<API-Host> --out ~/ryft-stichprobe/bericht-2027-01.local.json
+python3 sample_check.py ~/ryft-sample/sample-2027-01.local.csv \
+  --api-url https://<API host> --out ~/ryft-sample/report-2027-01.local.json
 unset RYFT_SAMPLE_TOKEN
 ```
 
-- `--api-url`: nur `https`; `http` nur für `localhost`, `127.0.0.1` und `[::1]` (lokaler Stack). Weiterleitungen werden
-  abgelehnt, damit das Token nie an eine andere Adresse geht.
-- `RYFT_SAMPLE_TOKEN`: das Bearer-Token eines Testkontos mit freigeschaltetem Nutrition-Katalog. Es wird nur im
-  `Authorization`-Header gesendet, nie ausgegeben, nie in Fehlermeldungen oder im Bericht. Ein **frisches Konto ohne
-  Tagebuch und Favoriten** nehmen: die Suche ordnet Favoriten und zuletzt genutzte Lebensmittel nach vorn, das würde
-  die Top-5-Prüfung verfälschen.
-- `--kcal-tolerance-pct` (Standard `5`): siehe Toleranz.
-- Höflich zur API: höchstens 5 Anfragen pro Sekunde; bei `429`/`503` bis zu 4 Versuche, `Retry-After` wird
-  eingehalten (über 60 s bricht der Lauf ab, statt kürzer zu warten). Pro GTIN 1 Barcode-, bis zu 1 Detail- und
-  1 Suchanfrage, bei loser Ware bis zu 5 Detailanfragen: 300 Packungen dauern einige Minuten.
-- Exit-Code `0` Bericht geschrieben, `2` Eingabe- oder Konfigurationsfehler (nichts gesendet), `3` API-Fehler
-  (kein Bericht).
+- `--api-url`: `https` only; `http` only for `localhost`, `127.0.0.1` and `[::1]` (local stack). Redirects are refused
+  so the token never goes to another address.
+- `RYFT_SAMPLE_TOKEN`: the bearer token of a test account with the nutrition catalog enabled. It is only sent in the
+  `Authorization` header, never printed, never in error messages or the report. Use a **fresh account without diary
+  or favourites**: search ranks favourites and recently used foods first, which would skew the top-5 check.
+- `--require-full-plan`: exit `2` unless all 12 cells are `met`.
+- `--kcal-tolerance-pct` (default `5`): see tolerance.
+- Polite to the API: at most 5 requests per second; on `429`/`503` up to 4 attempts, `Retry-After` honoured (above
+  60 s the run stops instead of waiting less). Per unique GTIN 1 barcode, up to 1 detail and up to 1 search request:
+  300 packs take a few minutes.
+- Exit code `0` report written (dry run: valid), `2` input or configuration error (nothing sent), `3` API error (no
+  report).
 
-## Klassen
+## Classes
 
-Pro GTIN genau eine:
+Exactly one per checked GTIN:
 
-- **`correct`**: genau ein Treffer, und sein Brennwert pro 100 g bzw. 100 ml (gleiche Bezugsmenge und -einheit) liegt
-  innerhalb der Toleranz zum Etikett.
-- **`ambiguous`**: mehr als ein Treffer (`conflicted`, ggf. `truncated`).
-- **`unknown`**: kein Treffer.
-- **`wrong`**: genau ein Treffer, aber der Brennwert liegt außerhalb der Toleranz (`kcal_out_of_tolerance`), die
-  Bezugseinheit weicht ab, z. B. g statt ml (`reference_unit_mismatch`), der Katalog hat den Wert nur für eine andere
-  Bezugsmenge (`reference_amount_differs`) oder gar keinen Brennwert (`no_energy`). **Jeder `wrong`-Treffer steht mit
-  GTIN, Katalog-ID, Etikett- und Katalogwert in `wrong` im Bericht und als `WRONG`-Zeile in der Ausgabe**, nie nur als
-  Zahl.
+- **`correct`**: exactly one match, and its energy per 100 g or 100 ml (same reference amount and unit) is within the
+  tolerance of the label.
+- **`ambiguous`**: more than one match (`conflicted`, possibly `truncated`).
+- **`unknown`**: no match.
+- **`wrong`**: exactly one match, but the energy is outside the tolerance (`kcal_out_of_tolerance`), the reference unit
+  differs, e.g. g instead of ml (`reference_unit_mismatch`), the catalog has the value only for another reference
+  amount (`reference_amount_differs`) or no energy at all (`no_energy`). **Every `wrong` match is listed with GTIN,
+  retailer, catalog ID, label and catalog value in `wrong` in the report and as a `WRONG` line in the output**, never
+  only as a count.
 
-**Toleranz:** |Katalog − Etikett| ≤ max(5 % des Etikettwerts, 2 kcal). Das ist eine Prüfheuristik für diese
-Stichprobe, **nicht die gesetzliche EU-Toleranz** für Nährwertangaben.
+**Tolerance:** |catalog − label| ≤ max(5 % of the label value, 2 kcal). A review heuristic for this sample, **not the
+EU legal tolerance** for nutrition declarations.
 
-**Energie-Quote:** von den GTINs mit genau einem Treffer, deren Katalog einen Wert bei gleicher Bezugsmenge und
--einheit hat, der Anteil innerhalb der Toleranz.
+**Energy share:** of the GTINs with exactly one match whose catalog food has a value at the same reference amount and
+unit, the share within the tolerance.
 
-**Name + Marke:** Das Skript sucht `Marke Produktname` (lose Ware: nur den Produktnamen). Markenware: Ist die
-Katalog-ID des Barcodes (bei genau einem Treffer) unter den ersten 5? Lose Ware: Ist unter den ersten 5 ein
-generisches Lebensmittel mit Brennwert innerhalb der Toleranz? Sonst `not_applicable`.
+**Name + brand:** with exactly one barcode match, the script searches `brand product_name` and checks whether that
+food is in the top 5 (`found` with its rank, or `not_found`); otherwise `not_applicable`. Split by product type in
+`name_search.private_label` and `name_search.brand`.
 
-Alles gibt es gesamt und je Kette, nach GTIN dedupliziert: gesamt zählt eine GTIN einmal, je Kette einmal pro Kette,
-in der sie erfasst wurde.
+Everything is given overall and per retailer, by unique GTIN, at the retailer where it was first recorded.
 
-## Ziele
+## Accuracy targets
 
-Die Ausgabe druckt sie als `TARGET … -> PASS/FAIL`, getrennt von den Messwerten; sie sind Ziele, keine Messung:
+Printed as `TARGET … -> PASS/FAIL`, apart from the measurements; they are targets, not measurements:
 
-- mindestens 95 % `correct` gesamt,
-- mindestens 90 % `correct` je Kette,
-- 0 stille Falschtreffer: kein `wrong` (ein einzelner Treffer ohne Konflikthinweis, den die App so zeigen würde, mit
-  falschem Brennwert).
+- at least 95 % `correct` overall,
+- at least 90 % `correct` per retailer,
+- 0 silent wrong matches: no `wrong` (a single match without a conflict hint, which the app would show as is, with a
+  wrong energy value).
 
-## Datenschutz
+## Privacy
 
-- Die Stichprobe enthält keine personenbezogenen Daten (siehe oben). Die CSV mit echten Daten und der Bericht bleiben
-  auf deinem Rechner (`*.local.csv`, `*.local.json`) und kommen nie ins Repository.
-- Der Bericht enthält GTINs, Ketten, Datum (erstes/letztes), Klassen, Gründe, kcal-Werte und Katalog-IDs. Er enthält
-  **nie** den gesendeten Suchtext (Produktname, Marke), das Token oder eine Konto-ID; die Ausgabe ebenso. Der Suchtext
-  wird nirgends protokolliert, auch nicht als Hash.
-- Fehlermeldungen nennen nur Methode, Route, HTTP-Status und die `code`/`request_id` der API.
+- The sample holds no personal data (see above). The CSV with real data and the report stay on your machine
+  (`*.local.csv`, `*.local.json`) and never go into the repository.
+- The report holds GTINs, retailers, product types, CSV line numbers, dates (first/last), classes, reasons, kcal
+  values and catalog IDs. It **never** holds the search text sent (product name, brand), the token or an account ID;
+  neither does the console output. The search text is not logged anywhere, not even as a hash.
+- Error messages name only method, route, HTTP status and the API's `code`/`request_id`.
 
 ## Tests
 
-`tests/test_sample_check.py` läuft mit den übrigen ETL-Tests (`python -m unittest discover -s tests`) gegen einen
-lokalen HTTP-Mock der drei Routen.
+`tests/test_sample_check.py` (standard library `unittest`, against a local HTTP mock of the three routes):
+
+```bash
+cd scripts/etl
+python3 -m unittest tests.test_sample_check
+```
+
+It also runs with the other ETL tests (`python3 -m unittest discover -s tests`).

@@ -84,6 +84,16 @@ def resolve_usda(client: httpx.Client) -> dict[str, list[Release]]:
     }
 
 
+OFF_REVISION = re.compile(r"[a-f0-9]{40}")
+
+
+def pinned_off(revision: str) -> Release:
+    """The OFF Parquet at one immutable Hugging Face revision (40 hex), without asking which is the latest."""
+    if not OFF_REVISION.fullmatch(revision or ""):
+        raise ValueError("an OFF revision is exactly 40 lowercase hex characters")
+    return Release(f"{OFF_REPO}/resolve/{revision}/food.parquet", revision)
+
+
 def resolve_off(client: httpx.Client, local: Path | None = None) -> Release:
     if local is not None:
         return Release(str(local.resolve()), f"local-{file_sha256(local)}")

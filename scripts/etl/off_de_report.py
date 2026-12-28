@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import time
-import unicodedata
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
@@ -36,11 +35,12 @@ import httpx
 
 from categorizer import normalize
 from download import CLIENT_HEADERS, OFF_REPO, Release, resolve_off
-from extract import batches, connection, off_projection
-from transform import Reject, gtin, off_food
+from extract import OFF_OPTIONAL, batches, connection, off_projection
+# The selection and the heuristics are the import's (run_etl.py --market): one module, off_market.py.
+from off_market import (COUNTRY, FAT, GERMAN_PREFIX, PRIVATE_LABEL_KEYS, PRIVATE_LABELS, QUANTITY,  # noqa: F401
+                        SUGAR_FREE, fold, german_prefix, pack_size, private_label, variant_signature)
+from transform import Reject, gtin, off_food, off_version
 
-COUNTRY = "en:germany"
-GERMAN_PREFIX = ("400", "440")  # GS1 Germany; informational only, the filter is the country of sale
 REVISION = re.compile(r"[a-f0-9]{40}")
 GIB = 1024**3
 DISK_BYTES = 8 * GIB  # the database disk the projection is set against
@@ -51,44 +51,8 @@ API_ROLE = "ryft_api"
 # A fixed account for the latency probes, so a rerun on the same database reuses its row.
 PROBE_ACCOUNT = uuid.uuid5(uuid.NAMESPACE_URL, "https://ryftlab.de/etl/off-de-report")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-EXTRA_COLUMNS = ("product_quantity", "quantity")
-
-# German retailers' own brands. A HEURISTIC: an exact match on the folded brand (lowercase, no accents, letters and
-# digits only) against this list, for any of a row's comma-separated brands. It misses spellings that are not here and
-# cannot tell a retailer's brand from a manufacturer of the same name. Alnatura is a manufacturer and retailer whose
-# products are sold elsewhere too: deliberately NOT on the list. Extend it in a reviewed diff, never at run time.
-PRIVATE_LABELS = (
-    # REWE group (REWE, PENNY)
-    "ja!", "REWE", "REWE Bio", "REWE Beste Wahl", "REWE Feine Welt", "REWE to go", "Penny", "Naturgut",
-    # EDEKA group (EDEKA, Netto Marken-Discount)
-    "EDEKA", "EDEKA Bio", "EDEKA Herzstücke", "Gut & Günstig", "Gut&Günstig", "GUT&GÜNSTIG", "Netto",
-    "BioBio",
-    # Schwarz group (Lidl, Kaufland)
-    "Lidl", "Milbona", "Pilos", "Solevita", "Crownfield", "Favorina", "Freeway", "Alesto", "Chef Select", "Deluxe",
-    "Bio Organic", "Vemondo", "Lord Nelson", "Sondey", "Fin Carré", "Kania", "Combino", "Baresa", "Vitasia",
-    "Eridanous", "Nautica", "Dulano", "Realvalle", "Snack Day", "Trattoria Alfredo", "Italiamo", "Belbake",
-    "K-Classic", "K-Bio", "K-Favourites", "K-to-go", "K-Free",
-    # ALDI Nord and ALDI SÜD
-    "Aldi", "Milsani", "Gut Bio", "GutBio", "Lyttos", "Moser Roth", "Golden Bridge", "Rio d'Oro", "River",
-    "Cucina Nobile", "Asia Green Garden", "Choceur", "Knusperone", "Le Gusto", "Gartenkrone", "Biotrend",
-    "Just Veg!", "Mein Veggie Tag",
-    # Drugstores and others
-    "dm Bio", "dmBio", "Rossmann", "enerBiO", "Norma", "Globus",
-)
-
-
-def fold(value: str) -> str:
-    """Lowercase, without accents, letters and digits only: `Gut & Günstig` and `GUT&GÜNSTIG` give `gutgunstig`."""
-    decomposed = unicodedata.normalize("NFKD", value.casefold().replace("ß", "ss"))
-    return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
-
-
-PRIVATE_LABEL_KEYS = frozenset(fold(brand) for brand in PRIVATE_LABELS) - {""}
-
-# Variants by name or pack size (a heuristic as well). The fat and sugar patterns run on the lowercase name.
-FAT = re.compile(r"(\d+(?:[.,]\d+)?)\s*%\s*fett\w*|\b(light|fettarm\w*|halbfett\w*)\b")
-SUGAR_FREE = re.compile(r"\b(zuckerfrei\w*|ohne\s+zucker(?:zusatz)?|zero)\b")
-QUANTITY = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:kg|g|ml|cl|dl|l)\b")
+# Pack size columns the report reads; the import projects them too (extract.OFF_OPTIONAL), so only the rest is added.
+EXTRA_COLUMNS = tuple(name for name in ("product_quantity", "quantity") if name not in OFF_OPTIONAL)
 
 
 @dataclass
@@ -209,19 +173,7 @@ def share(part: int, whole: int) -> float:
     return round(part / whole, 4) if whole else 0.0
 
 
-def german_prefix(code: str | None) -> bool:
-    """A GS1 Germany prefix (400 to 440) on an EAN-13, an EAN-8, or a GTIN-14 with a leading 0. Mirrors PREFIX_SQL."""
-    if code is None or not re.fullmatch(r"[0-9]+", code):
-        return False
-    if len(code) in (8, 13):
-        prefix = code[:3]
-    elif len(code) == 14 and code[0] == "0":
-        prefix = code[1:4]
-    else:
-        return False
-    return GERMAN_PREFIX[0] <= prefix <= GERMAN_PREFIX[1]
-
-
+# Mirrors off_market.german_prefix.
 PREFIX_SQL = f"""(regexp_full_match(code, '[0-9]+') AND (CASE
     WHEN length(code) IN (8, 13) THEN substr(code, 1, 3)
     WHEN length(code) = 14 AND substr(code, 1, 1) = '0' THEN substr(code, 2, 3) END)
@@ -250,42 +202,6 @@ def barcode_problem(code: str) -> str:
     if not code.strip("0"):
         return "all_zeros"
     return "check_digit"
-
-
-def private_label(brands: str | None) -> str | None:
-    """The folded key of the first of a row's brands on PRIVATE_LABELS, or None."""
-    for part in (brands or "").split(","):
-        key = fold(part)
-        if key in PRIVATE_LABEL_KEYS:
-            return key
-    return None
-
-
-def pack_size(quantity, unit, text) -> str | None:
-    """`500g` from product_quantity and its unit, else the folded `quantity` text, else None."""
-    raw = str(quantity).strip().replace(",", ".") if quantity is not None else ""
-    try:
-        value = float(raw)
-    except ValueError:
-        value = None
-    if value is not None and math.isfinite(value) and value > 0:
-        return f"{value:g}{(unit or '').strip().lower()}"
-    folded = fold(text or "")
-    return folded or None
-
-
-def variant_signature(name: str, quantity=None, unit=None, text=None) -> tuple[str, tuple]:
-    """The name stem without fat, sugar and quantity markers, and the variant (fat, sugar-free, pack size).
-
-    Two accepted rows with the same normalized brand and stem but different signatures are variants of one product.
-    A pack size written in the name counts when product_quantity and quantity are both empty."""
-    lower = name.lower()
-    fat = tuple(sorted({(number or word).replace(",", ".") for number, word in FAT.findall(lower)}))
-    sugar = bool(SUGAR_FREE.search(lower))
-    in_name = [re.sub(r"\s+", "", found.replace(",", ".")) for found in QUANTITY.findall(lower)]
-    size = pack_size(quantity, unit, text) or (in_name[0] if in_name else None)
-    stem = normalize(QUANTITY.sub(" ", SUGAR_FREE.sub(" ", FAT.sub(" ", lower))))
-    return stem, (fat, sugar, size)
 
 
 def nearest_rank(samples: list[float], fraction: float) -> float:
@@ -412,7 +328,7 @@ def run_report(args: argparse.Namespace) -> dict:
     with TemporaryDirectory(prefix="ryft-off-de-", dir="/tmp") as directory, \
             connection(Path(directory), args.memory_mb) as db:
         code_type, rows = german_rows(db, pinned.location, limit, args.batch_size)
-        version = f"{PIPELINE_VERSION}:off:{pinned.version}"
+        version = off_version(PIPELINE_VERSION, pinned.version)
         for batch in rows:
             for row in batch:
                 tally.add(row, version)
@@ -564,7 +480,7 @@ def run_measure(args: argparse.Namespace) -> dict:
         pinned = Release(f"{OFF_REPO}/resolve/{report['revision']}/food.parquet", report["revision"])
     if pinned.version != report["revision"]:
         raise ValueError(f"the report read revision {report['revision']}, this run would read {pinned.version}")
-    version = f"{PIPELINE_VERSION}:off:{pinned.version}"
+    version = off_version(PIPELINE_VERSION, pinned.version)
 
     with psycopg.connect(dsn, autocommit=True, application_name="off-de-report") as admin, \
             psycopg.connect(dsn, autocommit=True, application_name="off-de-report-etl") as writer, \

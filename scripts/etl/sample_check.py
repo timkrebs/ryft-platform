@@ -1,14 +1,17 @@
 """Check a field survey of supermarket packs against the RYFT food catalog (read-only, offline tool).
 
-The owner fills in a CSV in the shop (see SAMPLE_CHECK.md and sample_check.template.csv), then runs:
+The plan: six retailers (REWE, EDEKA, Lidl, Aldi Nord, Aldi Süd, Kaufland), per retailer 25 private-label and 25 brand
+products, 300 in all. The owner fills in a CSV in the shop (see SAMPLE_CHECK.md and sample_check.template.csv), then:
 
-    RYFT_SAMPLE_TOKEN=... python sample_check.py survey.local.csv --api-url https://<api host> --out report.local.json
     python sample_check.py survey.local.csv --dry-run
+    RYFT_SAMPLE_TOKEN=... python sample_check.py survey.local.csv --api-url https://<api host> --out report.local.json
 
-Per GTIN (deduplicated) it asks `POST /v1/nutrition/foods/barcode`, `GET /v1/nutrition/foods/{id}` and
-`POST /v1/nutrition/foods/search` (market DE, language de) and classifies the barcode as correct, ambiguous, unknown
-or wrong. The report holds GTINs, chains, classes, reasons, kcal values and catalog food IDs; it never holds the
-search text, the token or an account ID. Standard library only.
+The dry run validates every row and reports coverage per retailer x product type: the plan's target and the measured
+count side by side, never merged into one number. Duplicate GTINs are listed separately and count once (where first
+recorded). The real run asks, per unique GTIN, `POST /v1/nutrition/foods/barcode`, `GET /v1/nutrition/foods/{id}` and
+`POST /v1/nutrition/foods/search` (market DE, language de) and classifies the barcode as correct, ambiguous, unknown or
+wrong. The report holds GTINs, retailers, classes, reasons, kcal values and catalog food IDs; it never holds the
+search text, the token or an account ID. Standard library only (plus `transform.gtin` from this folder).
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,14 +35,23 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+from transform import gtin as transform_gtin
+
 TOKEN_ENV = "RYFT_SAMPLE_TOKEN"
 MARKET = "DE"
 LANGUAGE = "de"
-COLUMNS = ("gtin", "chain", "survey_date", "product_name", "brand", "variant", "kcal", "reference_amount",
+COLUMNS = ("date", "retailer", "gtin", "product_type", "brand", "product_name", "variant", "kcal", "reference_amount",
            "reference_unit")
 REFERENCE_AMOUNT = Decimal(100)
 REFERENCE_UNITS = ("g", "ml")
 CLASSES = ("correct", "ambiguous", "unknown", "wrong")
+
+# The owner's plan. Targets are a plan; the report never mixes them with what was measured.
+RETAILERS = ("REWE", "EDEKA", "Lidl", "Aldi Nord", "Aldi Süd", "Kaufland")
+PRODUCT_TYPES = ("private_label", "brand")
+TARGET_PER_CELL = 25
+TARGET_TOTAL = len(RETAILERS) * len(PRODUCT_TYPES) * TARGET_PER_CELL  # 300
+_RETAILER_KEYS = {unicodedata.normalize("NFC", name).casefold(): name for name in RETAILERS}
 
 # A review heuristic for the survey, not the EU legal tolerance for declared energy.
 DEFAULT_TOLERANCE_PCT = Decimal(5)
@@ -48,10 +61,9 @@ TOP_N = 5
 # The API's search limits (backend: query up to 100 characters).
 MAX_QUERY_CHARS = 100
 MAX_NAME_CHARS = 200
-MAX_CHAIN_CHARS = 40
 MAX_ROWS = 5000
 
-# Targets: what the survey should show. Printed as targets, never as a measurement.
+# Accuracy targets: what the survey should show. Printed as targets, never as a measurement.
 TARGET_CORRECT_OVERALL_PCT = 95
 TARGET_CORRECT_PER_CHAIN_PCT = 90
 TARGET_SILENT_WRONG = 0
@@ -62,15 +74,9 @@ MAX_ATTEMPTS = 4
 MAX_RETRY_AFTER_S = 60
 TIMEOUT_S = 15
 MAX_RESPONSE_BYTES = 2 * 1024**2
-USER_AGENT = "RYFT-Sample-Check/1.0"
+USER_AGENT = "RYFT-Sample-Check/2.0"
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")  # the same set as off_de_report.py
 TEMPLATE = Path(__file__).resolve().with_name("sample_check.template.csv")
-
-# The spelling every report uses for the chains in the survey brief; other chains are kept as written.
-KNOWN_CHAINS = {name.casefold(): name for name in (
-    "Rewe", "Edeka", "Aldi Süd", "Aldi Nord", "Lidl", "Kaufland", "dm", "Rossmann", "Netto", "Penny", "Norma",
-    "Globus", "Marktkauf", "Tegut",
-)}
 
 KCAL_PATTERN = re.compile(r"^\d{1,4}(?:[.,]\d{1,2})?$")
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -88,19 +94,12 @@ class ApiError(Exception):
 # GTIN
 
 
-def gs1_valid(digits: str) -> bool:
-    """The GS1 check digit, the same rule as the API (backend/internal/nutrition.GTIN)."""
-    total = 0
-    for i, ch in enumerate(digits):
-        n = ord(ch) - ord("0")
-        if (len(digits) - i) % 2 == 0:
-            n *= 3
-        total += n
-    return total % 10 == 0
-
-
 def normalize_gtin(raw: str) -> tuple[str | None, str | None]:
-    """Returns (the 14-digit GTIN, None) or (None, a reason). Leading zeros count; nothing is padded from a guess."""
+    """Returns (the 14-digit GTIN, None) or (None, a reason). Leading zeros count; nothing is padded from a guess.
+
+    The verdict is `transform.gtin` (the importer's rule, the same as backend/internal/nutrition.GTIN); the checks
+    before it only name the reason.
+    """
     if raw == "":
         return None, "gtin_missing"
     if not raw.isascii() or not raw.isdigit():
@@ -109,9 +108,10 @@ def normalize_gtin(raw: str) -> tuple[str | None, str | None]:
         return None, "gtin_length"
     if raw.strip("0") == "":
         return None, "gtin_all_zero"
-    if not gs1_valid(raw):
+    gtin14 = transform_gtin(raw)
+    if gtin14 is None:
         return None, "gtin_check_digit"
-    return raw.rjust(14, "0"), None
+    return gtin14, None
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -123,20 +123,17 @@ class Row:
     line: int
     gtin: str  # as written (validated)
     gtin14: str
-    chain: str
+    retailer: str
     survey_date: str
-    product_name: str
+    product_type: str
     brand: str
+    product_name: str
     variant: str
     kcal: Decimal
     reference_unit: str
 
-    @property
-    def staple(self) -> bool:
-        return self.brand == ""
-
     def query(self) -> str:
-        return f"{self.brand} {self.product_name}" if self.brand else self.product_name
+        return f"{self.brand} {self.product_name}"
 
 
 @dataclass
@@ -169,39 +166,58 @@ def _parse_date(raw: str, today: date) -> str | None:
 
 def parse_row(line: int, values: dict[str, str], today: date) -> tuple[Row | None, str | None]:
     """One data row. Returns (row, None) or (None, the first reason it is rejected)."""
+    raw_date = values["date"].strip()
+    if raw_date == "":
+        return None, "date_missing"
+    survey_date = _parse_date(raw_date, today)
+    if survey_date is None:
+        return None, "date_invalid"
+    retailer_raw = _clean(values["retailer"])
+    if retailer_raw == "":
+        return None, "retailer_missing"
+    retailer = _RETAILER_KEYS.get(unicodedata.normalize("NFC", retailer_raw).casefold())
+    if retailer is None:
+        return None, "retailer_unknown"
     gtin_raw = values["gtin"].strip()
     gtin14, reason = normalize_gtin(gtin_raw)
     if reason:
         return None, reason
-    chain_raw = _clean(values["chain"])
-    if chain_raw == "":
-        return None, "chain_missing"
-    if len(chain_raw) > MAX_CHAIN_CHARS:
-        return None, "chain_too_long"
-    chain = KNOWN_CHAINS.get(chain_raw.casefold(), chain_raw)
-    survey_date = _parse_date(values["survey_date"].strip(), today)
-    if survey_date is None:
-        return None, "survey_date_invalid"
+    product_type = values["product_type"].strip()
+    if product_type == "":
+        return None, "product_type_missing"
+    if product_type not in PRODUCT_TYPES:
+        return None, "product_type_invalid"
+    brand = _clean(values["brand"])
+    if brand == "":
+        return None, "brand_missing"
+    if len(brand) > MAX_NAME_CHARS:
+        return None, "brand_too_long"
     product_name = _clean(values["product_name"])
     if product_name == "":
         return None, "product_name_missing"
     if len(product_name) > MAX_NAME_CHARS:
         return None, "product_name_too_long"
-    brand = _clean(values["brand"])
-    if len(brand) > MAX_NAME_CHARS:
-        return None, "brand_too_long"
     variant = _clean(values["variant"])
     if len(variant) > MAX_NAME_CHARS:
         return None, "variant_too_long"
-    kcal = _parse_kcal(values["kcal"].strip())
+    raw_kcal = values["kcal"].strip()
+    if raw_kcal == "":
+        return None, "kcal_missing"
+    kcal = _parse_kcal(raw_kcal)
     if kcal is None:
         return None, "kcal_invalid"
-    if values["reference_amount"].strip() != "100":
+    raw_amount = values["reference_amount"].strip()
+    if raw_amount == "":
+        return None, "reference_amount_missing"
+    if raw_amount != "100":
         return None, "reference_amount_not_100"
     reference_unit = values["reference_unit"].strip()
+    if reference_unit == "":
+        return None, "reference_unit_missing"
     if reference_unit not in REFERENCE_UNITS:
         return None, "reference_unit_invalid"
-    row = Row(line, gtin_raw, gtin14, chain, survey_date, product_name, brand, variant, kcal, reference_unit)
+    row = Row(line, gtin_raw, gtin14, retailer, survey_date, product_type, brand, product_name, variant, kcal,
+              reference_unit)
     if len(row.query()) > MAX_QUERY_CHARS:
         return None, "search_text_too_long"
     return row, None
@@ -250,10 +266,27 @@ def read_survey(path: Path, delimiter: str = ",", today: date | None = None) -> 
 
 @dataclass
 class Item:
-    """One deduplicated GTIN: the first row it was written in, and every chain it was surveyed in."""
+    """One unique GTIN. It counts where it was first recorded (`row`); later rows of it are `repeats`."""
     row: Row
-    chains: list[str]
+    repeats: list[Row]
     conflict_fields: list[str]
+
+    @property
+    def retailers(self) -> list[str]:
+        out: list[str] = []
+        for row in [self.row, *self.repeats]:
+            if row.retailer not in out:
+                out.append(row.retailer)
+        return out
+
+
+_CONFLICT_FIELDS = (
+    ("kcal", lambda r: r.kcal),
+    ("reference_unit", lambda r: r.reference_unit),
+    ("product_type", lambda r: r.product_type),
+    ("brand", lambda r: r.brand.casefold()),
+    ("variant", lambda r: r.variant.casefold()),
+)
 
 
 def dedupe(rows: list[Row]) -> list[Item]:
@@ -261,18 +294,61 @@ def dedupe(rows: list[Row]) -> list[Item]:
     for row in rows:
         item = by_gtin.get(row.gtin14)
         if item is None:
-            by_gtin[row.gtin14] = Item(row, [row.chain], [])
+            by_gtin[row.gtin14] = Item(row, [], [])
             continue
-        if row.chain not in item.chains:
-            item.chains.append(row.chain)
-        first = item.row
-        if row.kcal != first.kcal and "kcal" not in item.conflict_fields:
-            item.conflict_fields.append("kcal")
-        if row.reference_unit != first.reference_unit and "reference_unit" not in item.conflict_fields:
-            item.conflict_fields.append("reference_unit")
-        if row.variant.casefold() != first.variant.casefold() and "variant" not in item.conflict_fields:
-            item.conflict_fields.append("variant")
+        item.repeats.append(row)
+        for name, get in _CONFLICT_FIELDS:
+            if get(row) != get(item.row) and name not in item.conflict_fields:
+                item.conflict_fields.append(name)
     return list(by_gtin.values())
+
+
+def duplicates(items: list[Item]) -> list[dict]:
+    """Every GTIN recorded more than once, within or across retailers. Counted once, where first recorded."""
+    return [{"gtin": item.row.gtin14,
+             "lines": [item.row.line] + [r.line for r in item.repeats],
+             "retailers": item.retailers,
+             "counted_in": {"retailer": item.row.retailer, "product_type": item.row.product_type,
+                            "line": item.row.line},
+             "conflict_fields": list(item.conflict_fields)}
+            for item in items if item.repeats]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Coverage: the plan (targets) and what was recorded (measured), kept apart.
+
+
+def coverage(items: list[Item]) -> dict:
+    measured = {retailer: {kind: 0 for kind in PRODUCT_TYPES} for retailer in RETAILERS}
+    for item in items:
+        measured[item.row.retailer][item.row.product_type] += 1
+    status = {retailer: {kind: _cell_status(measured[retailer][kind]) for kind in PRODUCT_TYPES}
+              for retailer in RETAILERS}
+    return {
+        "target": {"per_cell": TARGET_PER_CELL, "total": TARGET_TOTAL,
+                   "cells": {retailer: {kind: TARGET_PER_CELL for kind in PRODUCT_TYPES} for retailer in RETAILERS}},
+        "measured": {"unique_gtins": len(items), "cells": measured},
+        "status": status,
+        "complete": all(s == "met" for cells in status.values() for s in cells.values()),
+    }
+
+
+def _cell_status(measured: int) -> str:
+    if measured < TARGET_PER_CELL:
+        return "short"
+    return "met" if measured == TARGET_PER_CELL else "over"
+
+
+def coverage_lines(cov: dict) -> list[str]:
+    lines = [f"PLAN {len(RETAILERS)} retailers x {len(PRODUCT_TYPES)} product types x {cov['target']['per_cell']} "
+             f"= {cov['target']['total']} products (targets, not measurements)",
+             f"MEASURED {cov['measured']['unique_gtins']} unique GTINs recorded"]
+    for retailer in RETAILERS:
+        for kind in PRODUCT_TYPES:
+            lines.append(f"COVERAGE {retailer} / {kind}: target {cov['target']['cells'][retailer][kind]} | "
+                         f"measured {cov['measured']['cells'][retailer][kind]} | {cov['status'][retailer][kind]}")
+    lines.append("COVERAGE " + ("complete" if cov["complete"] else "INCOMPLETE"))
+    return lines
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -520,8 +596,8 @@ def energy_check(detail: dict, label: Decimal, unit: str, pct: Decimal) -> tuple
 @dataclass
 class Result:
     gtin: str
-    chains: list[str]
-    staple: bool
+    retailer: str  # where the GTIN was first recorded: the one cell it counts in
+    product_type: str
     klass: str
     reason: str
     food_ids: list[str]
@@ -530,40 +606,33 @@ class Result:
     catalog_kcal: Decimal | None = None
     name_search: str = "not_applicable"  # found | not_found | not_applicable
     name_search_rank: int | None = None
+    retailers: list[str] = field(default_factory=list)  # every retailer it was recorded at (information only)
 
 
 def check_item(api: Api, item: Item, pct: Decimal) -> Result:
     row = item.row
     out = api.barcode(row.gtin)
     ids = [match["id"].lower() for match in out["matches"]]
-    result = Result(row.gtin14, list(item.chains), row.staple, "unknown", "no_match", ids, row.kcal,
-                    row.reference_unit)
+    result = Result(row.gtin14, row.retailer, row.product_type, "unknown", "no_match", ids, row.kcal,
+                    row.reference_unit, retailers=item.retailers)
     if out["conflicted"] or len(ids) > 1:
         result.klass, result.reason = "ambiguous", "truncated" if out.get("truncated") is True else "conflicted"
     elif len(ids) == 1:
         klass, reason, catalog = energy_check(api.detail(ids[0]), row.kcal, row.reference_unit, pct)
         result.klass, result.reason, result.catalog_kcal = klass, reason, catalog
-    _check_name_search(api, row, result, pct)
+    _check_name_search(api, row, result)
     return result
 
 
-def _check_name_search(api: Api, row: Row, result: Result, pct: Decimal) -> None:
-    """Branded: the barcode's single food is among the top 5. Staple: a generic top-5 food has the label's kcal."""
-    single = result.food_ids[0] if len(result.food_ids) == 1 and result.klass != "ambiguous" else None
-    if not row.staple and single is None:
+def _check_name_search(api: Api, row: Row, result: Result) -> None:
+    """With exactly one barcode match: is that food among the top 5 for `brand product_name`?"""
+    if len(result.food_ids) != 1 or result.klass == "ambiguous":
         return
+    single = result.food_ids[0]
     foods = api.search(row.query())
     result.name_search = "not_found"
     for rank, food in enumerate(foods, start=1):
-        food_id = food["id"].lower()
-        if row.staple:
-            if food.get("type") != "generic":
-                continue
-            klass, _, _ = energy_check(api.detail(food_id), row.kcal, row.reference_unit, pct)
-            hit = klass == "correct"
-        else:
-            hit = food_id == single
-        if hit:
+        if food["id"].lower() == single:
             result.name_search, result.name_search_rank = "found", rank
             return
 
@@ -592,14 +661,13 @@ def summarize(results: list[Result]) -> dict:
             "checked": asked,
             "found": found,
             "found_share_pct": _share(found, asked),
-            "branded": _name_split(results, staple=False),
-            "staples": _name_split(results, staple=True),
+            **{kind: _name_split(results, kind) for kind in PRODUCT_TYPES},
         },
     }
 
 
-def _name_split(results: list[Result], *, staple: bool) -> dict:
-    part = [r for r in results if r.staple == staple and r.name_search != "not_applicable"]
+def _name_split(results: list[Result], product_type: str) -> dict:
+    part = [r for r in results if r.product_type == product_type and r.name_search != "not_applicable"]
     found = sum(1 for r in part if r.name_search == "found")
     return {"checked": len(part), "found": found, "found_share_pct": _share(found, len(part))}
 
@@ -608,16 +676,16 @@ def _meets(numerator: int, denominator: int, pct: int) -> bool:
     return denominator > 0 and numerator * 100 >= pct * denominator
 
 
-def targets(results: list[Result], chains: list[str]) -> list[dict]:
+def targets(results: list[Result], retailers: list[str]) -> list[dict]:
     out = []
     correct = sum(1 for r in results if r.klass == "correct")
     out.append({"target": f"correct overall >= {TARGET_CORRECT_OVERALL_PCT} %", "scope": "overall",
                 "measured_pct": _share(correct, len(results)),
                 "pass": _meets(correct, len(results), TARGET_CORRECT_OVERALL_PCT)})
-    for chain in chains:
-        part = [r for r in results if chain in r.chains]
+    for retailer in retailers:
+        part = [r for r in results if r.retailer == retailer]
         hits = sum(1 for r in part if r.klass == "correct")
-        out.append({"target": f"correct per chain >= {TARGET_CORRECT_PER_CHAIN_PCT} %", "scope": chain,
+        out.append({"target": f"correct per retailer >= {TARGET_CORRECT_PER_CHAIN_PCT} %", "scope": retailer,
                     "measured_pct": _share(hits, len(part)),
                     "pass": _meets(hits, len(part), TARGET_CORRECT_PER_CHAIN_PCT)})
     wrong = sum(1 for r in results if r.klass == "wrong")
@@ -634,12 +702,12 @@ def _number(value: Decimal | None):
 
 def build_report(survey: Survey, items: list[Item], results: list[Result], api_url: str, pct: Decimal,
                  requests: int) -> dict:
-    # Chains with at least one checked GTIN; a GTIN that is only a survey conflict is listed under `conflicts`.
-    chains = sorted({chain for r in results for chain in r.chains}, key=str.casefold)
+    # Retailers with at least one checked GTIN, in plan order; a GTIN counts at the retailer it was first recorded.
+    checked_retailers = [retailer for retailer in RETAILERS if any(r.retailer == retailer for r in results)]
     dates = sorted(row.survey_date for row in survey.rows)
     parts = urllib.parse.urlsplit(api_url)
     return {
-        "schema": "ryft.sample_check.v1",
+        "schema": "ryft.sample_check.v2",
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "api": f"{parts.scheme}://{parts.netloc}",
         "market": MARKET,
@@ -655,67 +723,74 @@ def build_report(survey: Survey, items: list[Item], results: list[Result], api_u
             "unique_gtins": len(items),
             "first_date": dates[0] if dates else None,
             "last_date": dates[-1] if dates else None,
-            "conflicts": [{"gtin": item.row.gtin14, "chains": item.chains, "fields": item.conflict_fields}
-                          for item in items if item.conflict_fields],
         },
+        "coverage": coverage(items),
+        "duplicates": duplicates(items),
         "overall": summarize(results),
-        "chains": {chain: summarize([r for r in results if chain in r.chains]) for chain in chains},
-        "targets": targets(results, chains),
+        "retailers": {retailer: summarize([r for r in results if r.retailer == retailer])
+                      for retailer in checked_retailers},
+        "targets": targets(results, checked_retailers),
         "wrong": [_result_json(r) for r in results if r.klass == "wrong"],
         "items": [_result_json(r) for r in results],
     }
 
 
 def _result_json(r: Result) -> dict:
-    return {"gtin": r.gtin, "chains": r.chains, "staple": r.staple, "class": r.klass, "reason": r.reason,
-            "food_ids": r.food_ids, "label_kcal": _number(r.label_kcal), "catalog_kcal": _number(r.catalog_kcal),
-            "reference": f"100 {r.reference_unit}", "name_search": r.name_search,
-            "name_search_rank": r.name_search_rank}
+    return {"gtin": r.gtin, "retailer": r.retailer, "product_type": r.product_type, "retailers": r.retailers,
+            "class": r.klass, "reason": r.reason, "food_ids": r.food_ids, "label_kcal": _number(r.label_kcal),
+            "catalog_kcal": _number(r.catalog_kcal), "reference": f"100 {r.reference_unit}",
+            "name_search": r.name_search, "name_search_rank": r.name_search_rank}
 
 
 def _pct(value) -> str:
     return "n/a" if value is None else f"{value:.1f} %"
 
 
+def duplicate_lines(dups: list[dict]) -> list[str]:
+    lines = []
+    for dup in dups:
+        text = (f"DUPLICATE {dup['gtin']} lines {', '.join(str(n) for n in dup['lines'])} "
+                f"({', '.join(dup['retailers'])}): counted once in {dup['counted_in']['retailer']} / "
+                f"{dup['counted_in']['product_type']} (line {dup['counted_in']['line']})")
+        if dup["conflict_fields"]:
+            text += f"; {', '.join(dup['conflict_fields'])} differ, not checked against the catalog"
+        lines.append(text)
+    return lines
+
+
 def text_summary(report: dict) -> str:
     s, o = report["survey"], report["overall"]
+    conflicts = sum(1 for d in report["duplicates"] if d["conflict_fields"])
     lines = [
-        f"Survey: {s['valid_rows']} rows, {s['unique_gtins']} GTINs, {len(s['conflicts'])} survey conflicts "
-        f"(not counted), {len(s['rejected_rows'])} rejected rows.",
+        f"Survey: {s['valid_rows']} rows, {s['unique_gtins']} GTINs, {len(report['duplicates'])} duplicate GTINs "
+        f"({conflicts} with conflicting values, not checked), {len(s['rejected_rows'])} rejected rows.",
+        *coverage_lines(report["coverage"]),
         "Measured overall: " + ", ".join(f"{k} {v}" for k, v in o["classes"].items())
         + f"; correct {_pct(o['correct_share_pct'])}; energy share {_pct(o['energy_share_pct'])} "
         f"of {o['energy_comparable']}; name search {_pct(o['name_search']['found_share_pct'])} "
         f"of {o['name_search']['checked']}.",
     ]
-    for chain, part in report["chains"].items():
-        lines.append(f"Measured {chain}: {part['gtins']} GTINs, correct {_pct(part['correct_share_pct'])}, "
+    for retailer, part in report["retailers"].items():
+        lines.append(f"Measured {retailer}: {part['gtins']} GTINs, correct {_pct(part['correct_share_pct'])}, "
                      f"wrong {part['classes']['wrong']}, name search {_pct(part['name_search']['found_share_pct'])}.")
     for target in report["targets"]:
         measured = _pct(target["measured_pct"]) if "measured_pct" in target else str(target["measured"])
         lines.append(f"TARGET {target['target']} [{target['scope']}]: measured {measured} -> "
                      f"{'PASS' if target['pass'] else 'FAIL'}")
     for wrong in report["wrong"]:
-        lines.append(f"WRONG {wrong['gtin']} ({', '.join(wrong['chains'])}): {wrong['reason']}, label "
-                     f"{wrong['label_kcal']} kcal/{wrong['reference']}, catalog {wrong['catalog_kcal']}, "
+        lines.append(f"WRONG {wrong['gtin']} ({wrong['retailer']} / {wrong['product_type']}): {wrong['reason']}, "
+                     f"label {wrong['label_kcal']} kcal/{wrong['reference']}, catalog {wrong['catalog_kcal']}, "
                      f"food {wrong['food_ids'][0]}")
-    for conflict in s["conflicts"]:
-        lines.append(f"SURVEY CONFLICT {conflict['gtin']} ({', '.join(conflict['chains'])}): "
-                     f"{', '.join(conflict['fields'])} differ between rows")
+    lines.extend(duplicate_lines(report["duplicates"]))
     return "\n".join(lines)
 
 
 def _dry_run_summary(survey: Survey, items: list[Item]) -> str:
-    chains = sorted({chain for item in items for chain in item.chains}, key=str.casefold)
-    unknown = [chain for chain in chains if chain.casefold() not in KNOWN_CHAINS]
-    conflicts = [item for item in items if item.conflict_fields]
+    dups = duplicates(items)
     lines = [f"Dry run: {survey.lines} data rows, {len(survey.rows)} valid, {len(survey.rejected)} rejected, "
-             f"{len(items)} GTINs, {len(conflicts)} survey conflicts. No request was sent.",
-             f"Chains: {', '.join(chains) if chains else '-'}"]
-    if unknown:
-        lines.append(f"Chains not in the known list (check the spelling): {', '.join(unknown)}")
-    for item in conflicts:
-        lines.append(f"SURVEY CONFLICT {item.row.gtin14} ({', '.join(item.chains)}): "
-                     f"{', '.join(item.conflict_fields)} differ between rows")
+             f"{len(items)} GTINs, {len(dups)} duplicate GTINs. No request was sent.",
+             *coverage_lines(coverage(items)),
+             *duplicate_lines(dups)]
     return "\n".join(lines)
 
 
@@ -749,6 +824,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--api-url", help="the API base URL (https; http only for localhost or 127.0.0.1)")
     parser.add_argument("--out", type=Path, help="where to write the JSON report")
     parser.add_argument("--dry-run", action="store_true", help="validate the CSV only, send no request")
+    parser.add_argument("--require-full-plan", action="store_true",
+                        help=f"exit 2 (before any request) unless every retailer x product type cell has exactly "
+                             f"{TARGET_PER_CELL} unique GTINs")
     parser.add_argument("--kcal-tolerance-pct", type=_tolerance, default=DEFAULT_TOLERANCE_PCT,
                         help="relative tolerance in percent of the label (default 5; at least 2 kcal); "
                              "a review heuristic, not the EU legal tolerance")
@@ -773,11 +851,18 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, sl
     items = dedupe(survey.rows)
     for rejected in survey.rejected:
         print(f"REJECTED line {rejected['line']}: {rejected['reason']}", file=sys.stderr)
+    incomplete = args.require_full_plan and not coverage(items)["complete"]
     if args.dry_run:
         print(_dry_run_summary(survey, items))
-        return 2 if survey.rejected else 0
+        if incomplete:
+            print("sample_check: the plan is not met (--require-full-plan)", file=sys.stderr)
+        return 2 if survey.rejected or incomplete else 0
     if survey.rejected:
         print("sample_check: fix or delete the rejected rows first (nothing was sent)", file=sys.stderr)
+        return 2
+    if incomplete:
+        print("\n".join(coverage_lines(coverage(items))))
+        print("sample_check: the plan is not met (--require-full-plan; nothing was sent)", file=sys.stderr)
         return 2
     if not args.api_url or not args.out:
         print("sample_check: --api-url and --out are required without --dry-run", file=sys.stderr)

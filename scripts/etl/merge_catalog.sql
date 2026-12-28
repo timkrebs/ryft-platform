@@ -23,9 +23,11 @@ CREATE TEMP TABLE etl_delta ON COMMIT DROP AS
 SELECT * FROM etl_merge WHERE outcome IN ('inserted', 'updated');
 
 INSERT INTO nutrition.foods (id, canonical_name, brand, food_type, quality, markets, completeness,
-    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml)
+    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml,
+    package_quantity, package_unit, variant)
 SELECT food_id, name, brand, food_type, quality, markets, completeness,
-    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml
+    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml,
+    package_quantity, package_unit, variant
 FROM etl_delta WHERE outcome='inserted';
 
 -- A row explicitly associated with another canonical food keeps that food's operator-owned attributes.
@@ -33,18 +35,33 @@ UPDATE nutrition.foods f
 SET canonical_name=d.name, brand=d.brand, quality=d.quality, markets=d.markets,
     completeness=d.completeness, is_canonical_staple=d.is_canonical_staple,
     canonical_group_key=d.canonical_group_key, food_form=d.food_form, subtitles=d.subtitles,
-    density_g_ml=coalesce(f.density_g_ml,d.density_g_ml),updated_at=now()
+    density_g_ml=coalesce(f.density_g_ml,d.density_g_ml),
+    package_quantity=d.package_quantity, package_unit=d.package_unit, variant=d.variant, updated_at=now()
 FROM etl_delta d WHERE d.outcome='updated' AND d.food_id=d.stable_id AND f.id=d.food_id;
 
+-- Provenance (0129): the revision the content was taken from, licence, attribution and our modifications.
 INSERT INTO nutrition.food_sources (
-    id,food_id,provider,external_id,dataset_version,source_url,license_identifier,source_updated_at,checksum,attribution
+    id,food_id,provider,external_id,dataset_version,source_url,license_identifier,source_updated_at,checksum,attribution,
+    revision,modifications
 )
-SELECT source_id,food_id,provider,external_id,version,source_url,license,source_updated_at,checksum,attribution
+SELECT source_id,food_id,provider,external_id,version,source_url,license,source_updated_at,checksum,attribution,
+    revision,modifications
 FROM etl_delta WHERE true
 ON CONFLICT (provider, external_id) DO UPDATE SET dataset_version=excluded.dataset_version,
     source_url=excluded.source_url, license_identifier=excluded.license_identifier,
     source_updated_at=coalesce(excluded.source_updated_at,nutrition.food_sources.source_updated_at),
-    checksum=excluded.checksum,attribution=excluded.attribution,imported_at=now();
+    checksum=excluded.checksum,attribution=excluded.attribution,revision=excluded.revision,
+    modifications=excluded.modifications,imported_at=now();
+
+-- An unchanged row keeps its dataset version, so its revision stays the one its content came from: a row written
+-- before 0129 gets it from that version (its last segment, as transform.source_revision). Attribution and the
+-- modifications follow the current code. Only rows that differ are written, so a rerun writes none.
+UPDATE nutrition.food_sources s
+SET revision=coalesce(s.revision, regexp_replace(s.dataset_version, '^.*:', '')),
+    attribution=m.attribution, modifications=m.modifications
+FROM etl_merge m
+WHERE m.outcome='unchanged' AND s.id=m.source_id
+  AND (s.revision IS NULL OR s.attribution IS DISTINCT FROM m.attribution OR s.modifications <> m.modifications);
 
 DELETE FROM nutrition.food_names n USING etl_delta d WHERE n.food_id=d.food_id AND n.source_id=d.source_id;
 DELETE FROM nutrition.nutrient_values n USING etl_delta d WHERE n.food_id=d.food_id AND n.source_id=d.source_id;
@@ -138,6 +155,10 @@ UNION ALL
 SELECT d.food_id, d.source_id, 'ryft_nutrition', '1', p.key, d.confidence, p.value::numeric, 'python_etl'
 FROM etl_delta d CROSS JOIN LATERAL jsonb_each_text(d.score_profile) p WHERE true
 ON CONFLICT DO NOTHING;
+
+-- Same GTIN, different products (0129): every GTIN this batch wrote is checked against all public foods. Two or
+-- more active foods on one GTIN mark all their barcode rows `conflict` (never merged; the lookup lists each).
+SELECT nutrition.etl_refresh_barcode_conflicts(ARRAY(SELECT DISTINCT gtin FROM etl_delta WHERE gtin IS NOT NULL));
 
 SELECT outcome, count(*) FROM etl_merge GROUP BY outcome
 UNION ALL

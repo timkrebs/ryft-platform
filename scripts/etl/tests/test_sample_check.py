@@ -5,8 +5,11 @@ All GTINs, names and values here are invented. The `20` prefix is GS1's in-store
 
 from __future__ import annotations
 
+import csv
 import io
 import json
+import re
+import sys
 import threading
 import traceback
 import unittest
@@ -19,21 +22,46 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-import sample_check
-from sample_check import (Api, ApiError, Result, SurveyError, dedupe, energy_check, normalize_gtin, read_survey,
-                          targets, validate_api_url, within_tolerance)
+ETL_DIR = Path(__file__).resolve().parent.parent
+if str(ETL_DIR) not in sys.path:  # also runnable from outside scripts/etl
+    sys.path.insert(0, str(ETL_DIR))
+
+import sample_check  # noqa: E402
+import transform  # noqa: E402
+from sample_check import (PRODUCT_TYPES, RETAILERS, Api, ApiError, Result, SurveyError, coverage,  # noqa: E402
+                          coverage_lines, dedupe, duplicates, energy_check, normalize_gtin, read_survey, targets,
+                          validate_api_url, within_tolerance)
 
 TODAY = date(2026, 12, 28)
 # Built at runtime from harmless words so no secret scanner reads it as a credential.
 TOKEN = "-".join(("tok", "fixture", "do", "not", "print"))
-HEADER = "gtin,chain,survey_date,product_name,brand,variant,kcal,reference_amount,reference_unit"
-ETL_DIR = Path(__file__).resolve().parent.parent
+HEADER = "date,retailer,gtin,product_type,brand,product_name,variant,kcal,reference_amount,reference_unit"
 
 
 def with_check(body: str) -> str:
     """Appends the GS1 check digit (weights 3, 1, 3, ... from the right of the body)."""
     total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(body)))
     return body + str((10 - total % 10) % 10)
+
+
+def row(gtin: str, retailer: str = "REWE", kind: str = "brand", brand: str = "Musterhof", name: str = "X",
+        variant: str = "", kcal: str = "68", amount: str = "100", unit: str = "g", day: str = "2026-12-20") -> str:
+    """One CSV data line in the header's order (fields with a comma are quoted)."""
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="").writerow([day, retailer, gtin, kind, brand, name, variant, kcal, amount, unit])
+    return buf.getvalue()
+
+
+def plan_rows(drop: tuple[str, str] | None = None, extra: tuple[str, str] | None = None) -> list[str]:
+    """The full plan, 25 unique GTINs per retailer x product type; `drop` removes one row, `extra` adds one."""
+    out, n = [], 0
+    for retailer in RETAILERS:
+        for kind in PRODUCT_TYPES:
+            count = 25 - (drop == (retailer, kind)) + (extra == (retailer, kind))
+            for _ in range(count):
+                n += 1
+                out.append(row(with_check(f"2{n:011d}"), retailer, kind))
+    return out
 
 
 def fid(n: int) -> str:
@@ -164,7 +192,7 @@ class GTINTest(unittest.TestCase):
         self.assertEqual(with_check("001234567890"), G_LEADING_ZERO)
         self.assertEqual(with_check("2000000"), "20000004")
 
-    def test_normalize(self):
+    def test_invalid_gtin(self):
         cases = {
             G_CORRECT: ("02000000000015", None),
             G_LEADING_ZERO: ("00012345678905", None),
@@ -180,78 +208,220 @@ class GTINTest(unittest.TestCase):
         for raw, want in cases.items():
             with self.subTest(raw=raw):
                 self.assertEqual(normalize_gtin(raw), want)
+                # The verdict is the importer's: whatever transform.gtin accepts, and only that, is valid here.
+                self.assertEqual(normalize_gtin(raw)[0], transform.gtin(raw))
+
+    def test_the_check_digit_comes_from_transform(self):
+        with patch.object(sample_check, "transform_gtin", return_value=None) as rule:
+            self.assertEqual(normalize_gtin(G_CORRECT), (None, "gtin_check_digit"))
+        rule.assert_called_once_with(G_CORRECT)
 
 
 class SurveyTest(Base):
     def test_rows_are_rejected_with_a_reason(self):
         path = self.csv(
-            f"{G_LEADING_ZERO},rewe,2026-12-20,Testmilch,Musterhof,\"1,5 % Fett, 1 l\",47,100,ml",  # line 2: valid
-            "2000000000016,Rewe,2026-12-20,X,Y,,47,100,g",  # bad check digit
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,,abc,100,g",
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,,47,250,g",
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,,47,100,l",
-            f"{G_CORRECT},Rewe,20.12.2026,X,Y,,47,100,g",
-            f"{G_CORRECT},Rewe,2026-12-29,X,Y,,47,100,g",  # after today
-            f"{G_CORRECT},Rewe,2026-12-20,,Y,,47,100,g",
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,47,100,g",  # a column short
-            f"{G_CORRECT},,2026-12-20,X,Y,,47,100,g",
-            f"{G_CORRECT},Rewe,2026-12-20,{'N' * 95},Marke,,47,100,g",  # the search text would pass 100 chars
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,,901,100,g",
+            row(G_LEADING_ZERO, retailer="rewe", name="Testmilch", variant="1,5 % Fett, 1 l", kcal="47",
+                unit="ml"),  # line 2: valid
+            row("2000000000016"),  # bad check digit
+            row("12345678905"),
+            row(G_CORRECT, kcal="abc"),
+            row(G_CORRECT, kcal=""),
+            row(G_CORRECT, amount=""),
+            row(G_CORRECT, amount="250"),
+            row(G_CORRECT, unit=""),
+            row(G_CORRECT, unit="l"),
+            row(G_CORRECT, day="20.12.2026"),
+            row(G_CORRECT, day="2026-12-29"),  # after today
+            row(G_CORRECT, day=""),
+            row(G_CORRECT, name=""),
+            row(G_CORRECT, brand=""),
+            row(G_CORRECT, kind=""),
+            row(G_CORRECT, kind="Eigenmarke"),
+            row(G_CORRECT, name="N" * 95),  # "Musterhof " + 95 chars: the search text would pass 100 chars
+            row(G_CORRECT, kcal="901"),
+            f"2026-12-20,REWE,{G_CORRECT},brand,Y,X,68,100,g",  # a column short
             "",
             "# a comment line",
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,,\"52,5\",100,g",  # valid, decimal comma
+            row(G_CORRECT, kcal="52,5"),  # line 23: valid, decimal comma
         )
         survey = read_survey(path, today=TODAY)
         self.assertEqual(survey.rejected, [
             {"line": 3, "reason": "gtin_check_digit"},
-            {"line": 4, "reason": "kcal_invalid"},
-            {"line": 5, "reason": "reference_amount_not_100"},
-            {"line": 6, "reason": "reference_unit_invalid"},
-            {"line": 7, "reason": "survey_date_invalid"},
-            {"line": 8, "reason": "survey_date_invalid"},
-            {"line": 9, "reason": "product_name_missing"},
-            {"line": 10, "reason": "column_count"},
-            {"line": 11, "reason": "chain_missing"},
-            {"line": 12, "reason": "search_text_too_long"},
-            {"line": 13, "reason": "kcal_invalid"},
+            {"line": 4, "reason": "gtin_length"},
+            {"line": 5, "reason": "kcal_invalid"},
+            {"line": 6, "reason": "kcal_missing"},
+            {"line": 7, "reason": "reference_amount_missing"},
+            {"line": 8, "reason": "reference_amount_not_100"},
+            {"line": 9, "reason": "reference_unit_missing"},
+            {"line": 10, "reason": "reference_unit_invalid"},
+            {"line": 11, "reason": "date_invalid"},
+            {"line": 12, "reason": "date_invalid"},
+            {"line": 13, "reason": "date_missing"},
+            {"line": 14, "reason": "product_name_missing"},
+            {"line": 15, "reason": "brand_missing"},
+            {"line": 16, "reason": "product_type_missing"},
+            {"line": 17, "reason": "product_type_invalid"},
+            {"line": 18, "reason": "search_text_too_long"},
+            {"line": 19, "reason": "kcal_invalid"},
+            {"line": 20, "reason": "column_count"},
         ])
         self.assertEqual(len(survey.rows), 2)
         first, last = survey.rows
-        self.assertEqual((first.gtin, first.gtin14, first.chain), (G_LEADING_ZERO, "00012345678905", "Rewe"))
-        self.assertEqual((first.variant, first.kcal, first.reference_unit), ("1,5 % Fett, 1 l", Decimal(47), "ml"))
-        self.assertEqual((last.line, last.kcal), (16, Decimal("52.5")))
+        self.assertEqual((first.gtin, first.gtin14, first.retailer, first.product_type),
+                         (G_LEADING_ZERO, "00012345678905", "REWE", "brand"))
+        self.assertEqual((first.survey_date, first.variant, first.kcal, first.reference_unit),
+                         ("2026-12-20", "1,5 % Fett, 1 l", Decimal(47), "ml"))
+        self.assertEqual((last.line, last.kcal), (23, Decimal("52.5")))
+
+    def test_unknown_retailer_is_rejected(self):
+        written = ["rewe", "EDEKA", "lidl", "ALDI NORD", "aldi  süd", "Aldi Su\u0308d", "Kaufland",
+                   "Netto", "Aldi", "", "Rewe City", "dm"]
+        survey = read_survey(self.csv(*(row(G_CORRECT, retailer=r) for r in written)), today=TODAY)
+        self.assertEqual([r.retailer for r in survey.rows],
+                         ["REWE", "EDEKA", "Lidl", "Aldi Nord", "Aldi Süd", "Aldi Süd", "Kaufland"])
+        self.assertEqual(survey.rejected, [
+            {"line": 9, "reason": "retailer_unknown"},
+            {"line": 10, "reason": "retailer_unknown"},
+            {"line": 11, "reason": "retailer_missing"},
+            {"line": 12, "reason": "retailer_unknown"},
+            {"line": 13, "reason": "retailer_unknown"},
+        ])
 
     def test_header_must_be_exact(self):
-        path = self.dir / "bad.local.csv"
-        path.write_text("gtin,chain,date\n", encoding="utf-8")
-        with self.assertRaises(SurveyError):
-            read_survey(path, today=TODAY)
+        for header in ("gtin,chain,date", HEADER.replace("retailer", "chain"), HEADER + ",extra"):
+            with self.subTest(header=header):
+                path = self.dir / "bad.local.csv"
+                path.write_text(header + "\n", encoding="utf-8")
+                with self.assertRaises(SurveyError):
+                    read_survey(path, today=TODAY)
 
     def test_semicolon_delimiter(self):
         path = self.dir / "semi.local.csv"
-        path.write_text(HEADER.replace(",", ";") + f"\n{G_CORRECT};Lidl;2026-12-20;X;;;35,5;100;g\n",
-                        encoding="utf-8")
+        path.write_text(HEADER.replace(",", ";") + f"\n2026-12-20;Lidl;{G_CORRECT};private_label;Testmarke;X;;35,5;"
+                        "100;g\n", encoding="utf-8")
         survey = read_survey(path, ";", today=TODAY)
-        self.assertEqual((survey.rejected, survey.rows[0].kcal, survey.rows[0].staple), ([], Decimal("35.5"), True))
+        self.assertEqual((survey.rejected, survey.rows[0].kcal, survey.rows[0].product_type),
+                         ([], Decimal("35.5"), "private_label"))
 
     def test_template_has_only_examples_in_comments(self):
-        survey = read_survey(ETL_DIR / "sample_check.template.csv", today=TODAY)
+        template = ETL_DIR / "sample_check.template.csv"
+        survey = read_survey(template, today=TODAY)
         self.assertEqual((survey.lines, survey.rows, survey.rejected), (0, [], []))
+        # Uncommented, the examples are valid rows under the template's own header.
+        lines = template.read_text(encoding="utf-8").splitlines()
+        examples = [line.removeprefix("# EXAMPLE ") for line in lines if re.match(r"# EXAMPLE \d", line)]
+        self.assertEqual(lines[0], HEADER)
+        self.assertEqual(len(examples), 3)
+        path = self.dir / "examples.local.csv"
+        path.write_text("\n".join([lines[0], *examples]) + "\n", encoding="utf-8")
+        parsed = read_survey(path, today=TODAY)
+        self.assertEqual((len(parsed.rows), parsed.rejected), (3, []))
 
-    def test_dedupe_and_survey_conflict(self):
-        g2 = with_check("200000000002")
+
+class DuplicateTest(Base):
+    def test_duplicate_gtin_is_reported_separately(self):
+        g1, g2, g3, g4 = (with_check(f"2000000001{n:02d}") for n in range(4))
         path = self.csv(
-            f"{G_CORRECT},Rewe,2026-12-20,X,Y,500 g,68,100,g",
-            f"{G_CORRECT},REWE,2026-12-21,X,Y,500  G,68.0,100,g",  # the same pack again: no conflict
-            f"{G_CORRECT},Lidl,2026-12-21,X,Y,500 g,68,100,g",
-            f"{g2},Rewe,2026-12-20,X,Y,500 g,100,100,g",
-            f"{g2},Edeka,2026-12-20,X,Y,1 kg,110,100,g",
+            row(g1, "REWE", "brand"),  # line 2
+            row(g1, "REWE", "brand", day="2026-12-21"),  # the same pack again, same retailer
+            row(g2, "REWE", "brand"),  # line 4
+            row(g2, "Lidl", "brand"),  # across retailers
+            row(g3, "EDEKA", "private_label", kcal="100"),  # line 6
+            row(g3, "EDEKA", "private_label", kcal="110"),  # a conflicting value
+            row(g4, "Kaufland", "brand"),
         )
         items = dedupe(read_survey(path, today=TODAY).rows)
-        self.assertEqual([(i.row.gtin14, i.chains, i.conflict_fields) for i in items], [
-            ("0" + G_CORRECT, ["Rewe", "Lidl"], []),
-            ("0" + g2, ["Rewe", "Edeka"], ["kcal", "variant"]),
+        self.assertEqual(duplicates(items), [
+            {"gtin": "0" + g1, "lines": [2, 3], "retailers": ["REWE"],
+             "counted_in": {"retailer": "REWE", "product_type": "brand", "line": 2}, "conflict_fields": []},
+            {"gtin": "0" + g2, "lines": [4, 5], "retailers": ["REWE", "Lidl"],
+             "counted_in": {"retailer": "REWE", "product_type": "brand", "line": 4}, "conflict_fields": []},
+            {"gtin": "0" + g3, "lines": [6, 7], "retailers": ["EDEKA"],
+             "counted_in": {"retailer": "EDEKA", "product_type": "private_label", "line": 6},
+             "conflict_fields": ["kcal"]},
         ])
+        # Coverage counts each GTIN once, where it was first recorded: 7 rows, 4 GTINs, 4 in the cells.
+        cells = coverage(items)["measured"]["cells"]
+        self.assertEqual((cells["REWE"]["brand"], cells["Lidl"]["brand"], cells["EDEKA"]["private_label"],
+                          cells["Kaufland"]["brand"]), (2, 0, 1, 1))
+        self.assertEqual(sum(n for per in cells.values() for n in per.values()), 4)
+
+        code, stdout, stderr = self.run_main(str(path), "--dry-run")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("7 valid, 0 rejected, 4 GTINs, 3 duplicate GTINs", stdout)
+        self.assertIn(f"DUPLICATE 0{g2} lines 4, 5 (REWE, Lidl): counted once in REWE / brand (line 4)\n", stdout)
+        self.assertIn(f"DUPLICATE 0{g3} lines 6, 7 (EDEKA): counted once in EDEKA / private_label (line 6); "
+                      "kcal differ, not checked against the catalog", stdout)
+        self.assertIn("COVERAGE REWE / brand: target 25 | measured 2 | short", stdout)
+
+    def test_product_type_and_brand_differences_are_conflicts(self):
+        path = self.csv(row(G_CORRECT, kind="brand", brand="A"), row(G_CORRECT, kind="private_label", brand="B"))
+        (item,) = dedupe(read_survey(path, today=TODAY).rows)
+        self.assertEqual(item.conflict_fields, ["product_type", "brand"])
+
+
+class PlanTest(Base):
+    def test_targets_validation(self):
+        self.assertEqual(RETAILERS, ("REWE", "EDEKA", "Lidl", "Aldi Nord", "Aldi Süd", "Kaufland"))
+        self.assertEqual(PRODUCT_TYPES, ("private_label", "brand"))
+        self.assertEqual((sample_check.TARGET_PER_CELL, sample_check.TARGET_TOTAL), (25, 300))
+
+        full = dedupe(read_survey(self.csv(*plan_rows()), today=TODAY).rows)
+        cov = coverage(full)
+        self.assertTrue(cov["complete"])
+        self.assertEqual(cov["measured"]["unique_gtins"], 300)
+        self.assertEqual({s for per in cov["status"].values() for s in per.values()}, {"met"})
+
+        over = coverage(dedupe(read_survey(self.csv(*plan_rows(extra=("Lidl", "private_label"))),
+                                           today=TODAY).rows))
+        self.assertEqual((over["status"]["Lidl"]["private_label"], over["complete"]), ("over", False))
+
+        empty = coverage([])
+        self.assertFalse(empty["complete"])
+        self.assertEqual(empty["status"], {r: {k: "short" for k in PRODUCT_TYPES} for r in RETAILERS})
+
+    def test_a_chain_with_too_few_rows(self):
+        path = self.csv(*plan_rows(drop=("EDEKA", "brand")))
+        code, stdout, stderr = self.run_main(str(path), "--dry-run")
+        self.assertEqual(code, 0, stderr)  # a partial survey is reported, not refused, by default
+        self.assertIn("COVERAGE EDEKA / brand: target 25 | measured 24 | short", stdout)
+        self.assertIn("COVERAGE EDEKA / private_label: target 25 | measured 25 | met", stdout)
+        self.assertIn("COVERAGE INCOMPLETE", stdout)
+
+        code, _, stderr = self.run_main(str(path), "--dry-run", "--require-full-plan")
+        self.assertEqual(code, 2)
+        self.assertIn("the plan is not met", stderr)
+        # Without --dry-run the gate holds before any client is built.
+        with patch.object(sample_check, "Api", side_effect=AssertionError("client built")):
+            code, _, stderr = self.run_main(str(path), "--require-full-plan", "--api-url", "https://api.example.test",
+                                            "--out", str(self.dir / "r.local.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("nothing was sent", stderr)
+
+        code, stdout, _ = self.run_main(str(self.csv(*plan_rows())), "--dry-run", "--require-full-plan")
+        self.assertEqual(code, 0)
+        self.assertIn("COVERAGE complete", stdout)
+
+    def test_targets_and_measurements_are_kept_apart(self):
+        items = dedupe(read_survey(self.csv(row(G_CORRECT, "Lidl", "private_label")), today=TODAY).rows)
+        cov = coverage(items)
+        # The target is the plan: it does not move with what was recorded.
+        self.assertEqual(cov["target"], coverage([])["target"])
+        self.assertEqual(cov["target"]["cells"]["Lidl"]["private_label"], 25)
+        self.assertEqual(cov["measured"]["cells"]["Lidl"]["private_label"], 1)
+        self.assertEqual(set(cov), {"target", "measured", "status", "complete"})
+        self.assertNotIn("target", json.dumps(cov["measured"]))
+        lines = coverage_lines(cov)
+        self.assertEqual(lines[0], "PLAN 6 retailers x 2 product types x 25 = 300 products "
+                                   "(targets, not measurements)")
+        self.assertEqual(lines[1], "MEASURED 1 unique GTINs recorded")
+        cell = re.compile(r"COVERAGE (.+) / (private_label|brand): target 25 \| measured (\d+) \| (met|short|over)")
+        self.assertEqual(sum(1 for line in lines if cell.fullmatch(line)), 12)
+        for line in lines:
+            with self.subTest(line=line):
+                # Never one mixed number: no "1/25", no coverage percentage.
+                self.assertIsNone(re.search(r"\d\s*/\s*\d", line))
+                self.assertNotIn("%", line)
 
 
 class RulesTest(unittest.TestCase):
@@ -275,11 +445,11 @@ class RulesTest(unittest.TestCase):
             with self.subTest(want=want):
                 self.assertEqual(energy_check(food, Decimal(68), unit, Decimal(5)), want)
 
-    def test_targets_are_met_at_the_boundary(self):
-        results = [Result(f"{n:014d}", ["Rewe"], False, "correct", "", [fid(n)], Decimal(1), "g") for n in range(19)]
-        results.append(Result("0" * 13 + "9", ["Rewe"], False, "unknown", "no_match", [], Decimal(1), "g"))
-        got = targets(results, ["Rewe"])
-        self.assertEqual([(t["scope"], t["pass"]) for t in got], [("overall", True), ("Rewe", True), ("overall", True)])
+    def test_accuracy_targets_are_met_at_the_boundary(self):
+        results = [Result(f"{n:014d}", "REWE", "brand", "correct", "", [fid(n)], Decimal(1), "g") for n in range(19)]
+        results.append(Result("0" * 13 + "9", "REWE", "brand", "unknown", "no_match", [], Decimal(1), "g"))
+        got = targets(results, ["REWE"])
+        self.assertEqual([(t["scope"], t["pass"]) for t in got], [("overall", True), ("REWE", True), ("overall", True)])
         self.assertEqual(got[0]["measured_pct"], 95.0)
         self.assertTrue(all(t["target"] for t in got))
 
@@ -295,36 +465,34 @@ class RulesTest(unittest.TestCase):
 
 
 class RunTest(Base):
-    """A full run over each class, dedupe, a survey conflict and two chains."""
+    """A full run over each class, a duplicate across retailers, a conflicting duplicate and two retailers."""
 
-    def test_classes_per_chain_and_report(self):
-        g_wrong, g_ambiguous, g_unknown, g_ml, g_staple, g_conflict = (
-            with_check(f"20000000001{n}") for n in range(6))
+    def test_classes_per_retailer_and_report(self):
+        g_wrong, g_ambiguous, g_unknown, g_ml, g_conflict = (with_check(f"20000000001{n}") for n in range(5))
         mock = self.mock()
-        a, b, c1, c2, e, other, generic = fid(0xA), fid(0xB), fid(0xC1), fid(0xC2), fid(0xE), fid(0xF), fid(0x5)
+        a, b, c1, c2, e, other = fid(0xA), fid(0xB), fid(0xC1), fid(0xC2), fid(0xE), fid(0xF)
         mock.match(G_CORRECT, a)
         mock.match(g_wrong, b)
         mock.match(g_ambiguous, c1, c2)
         mock.match(g_ml, e)
         mock.details.update({a: detail(a, 68.4), b: detail(b, 120), e: detail(e, 47, unit="g"),
-                             other: detail(other, 68), generic: detail(generic, 34, food_type="generic")})
+                             other: detail(other, 68)})
         mock.searches["Musterhof Testjoghurt Natur"] = [summary(other), summary(a)]
-        mock.searches["Brokkolitest lose"] = [summary(other), summary(generic, "generic")]
         path = self.csv(
-            f"{G_CORRECT},Rewe,2026-12-20,Testjoghurt Natur,Musterhof,\"3,5 % Fett, 500 g\",68,100,g",
-            f"{G_CORRECT},LIDL,2026-12-21,Testjoghurt Natur,Musterhof,\"3,5 % Fett, 500 g\",68,100,g",
-            f"{g_wrong},Rewe,2026-12-20,Testquark,Musterhof,250 g,68,100,g",
-            f"{g_ambiguous},Rewe,2026-12-20,Testsaft,Musterhof,1 l,45,100,ml",
-            f"{g_unknown},Lidl,2026-12-21,Testriegel,Musterhof,40 g,450,100,g",
-            f"{g_ml},Lidl,2026-12-21,Testmilch,Musterhof,1 l,47,100,ml",
-            f"{g_staple},Rewe,2026-12-20,Brokkolitest lose,,,35,100,g",
-            f"{g_conflict},Rewe,2026-12-20,Testkaese,Musterhof,200 g,350,100,g",
-            f"{g_conflict},Edeka,2026-12-22,Testkaese,Musterhof,200 g,380,100,g",
+            row(G_CORRECT, "REWE", "brand", name="Testjoghurt Natur", variant="3,5 % Fett, 500 g"),  # line 2
+            row(G_CORRECT, "LIDL", "brand", name="Testjoghurt Natur", variant="3,5 % Fett, 500 g", day="2026-12-21"),
+            row(g_wrong, "REWE", "private_label", name="Testquark", variant="250 g"),
+            row(g_ambiguous, "REWE", "brand", name="Testsaft", variant="1 l", kcal="45", unit="ml"),
+            row(g_unknown, "Lidl", "private_label", name="Testriegel", kcal="450"),
+            row(g_ml, "Lidl", "brand", name="Testmilch", kcal="47", unit="ml"),
+            row(g_conflict, "REWE", "brand", name="Testkaese", kcal="350"),  # line 8
+            row(g_conflict, "EDEKA", "brand", name="Testkaese", kcal="380", day="2026-12-22"),
         )
         out_path = self.dir / "report.local.json"
         code, stdout, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(out_path))
         self.assertEqual(code, 0, stderr)
         report = json.loads(out_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema"], "ryft.sample_check.v2")
         by_gtin = {item["gtin"]: item for item in report["items"]}
 
         self.assertEqual({g: (i["class"], i["reason"]) for g, i in by_gtin.items()}, {
@@ -333,52 +501,68 @@ class RunTest(Base):
             "0" + g_ambiguous: ("ambiguous", "conflicted"),
             "0" + g_unknown: ("unknown", "no_match"),
             "0" + g_ml: ("wrong", "reference_unit_mismatch"),
-            "0" + g_staple: ("unknown", "no_match"),
         })
+        self.assertEqual((by_gtin["0" + G_CORRECT]["retailer"], by_gtin["0" + G_CORRECT]["retailers"]),
+                         ("REWE", ["REWE", "Lidl"]))
         # Every wrong match is listed by GTIN, with its food ID: none is only counted.
         self.assertEqual([(w["gtin"], w["food_ids"], w["catalog_kcal"]) for w in report["wrong"]],
                          [("0" + g_wrong, [b], 120), ("0" + g_ml, [e], 47)])
-        self.assertIn(f"WRONG 0{g_wrong}", stdout)
-        self.assertIn(f"WRONG 0{g_ml}", stdout)
+        self.assertIn(f"WRONG 0{g_wrong} (REWE / private_label)", stdout)
+        self.assertIn(f"WRONG 0{g_ml} (Lidl / brand)", stdout)
 
         overall = report["overall"]
-        self.assertEqual(overall["classes"], {"correct": 1, "ambiguous": 1, "unknown": 2, "wrong": 2})
-        self.assertEqual((overall["gtins"], overall["correct_share_pct"]), (6, 16.7))
+        self.assertEqual(overall["classes"], {"correct": 1, "ambiguous": 1, "unknown": 1, "wrong": 2})
+        self.assertEqual((overall["gtins"], overall["correct_share_pct"]), (5, 20.0))
         self.assertEqual((overall["energy_comparable"], overall["energy_share_pct"]), (2, 50.0))
-        # Name search: the correct one at rank 2, the staple through a generic food, two branded misses.
+        # Name search only with a single barcode match: found at rank 2, two misses.
         self.assertEqual((by_gtin["0" + G_CORRECT]["name_search"], by_gtin["0" + G_CORRECT]["name_search_rank"]),
                          ("found", 2))
-        self.assertEqual((by_gtin["0" + g_staple]["name_search"], by_gtin["0" + g_staple]["name_search_rank"]),
-                         ("found", 2))
         self.assertEqual(by_gtin["0" + g_ambiguous]["name_search"], "not_applicable")
-        self.assertEqual(overall["name_search"]["branded"], {"checked": 3, "found": 1, "found_share_pct": 33.3})
-        self.assertEqual(overall["name_search"]["staples"], {"checked": 1, "found": 1, "found_share_pct": 100.0})
+        self.assertEqual(by_gtin["0" + g_unknown]["name_search"], "not_applicable")
+        self.assertEqual(overall["name_search"]["brand"], {"checked": 2, "found": 1, "found_share_pct": 50.0})
+        self.assertEqual(overall["name_search"]["private_label"], {"checked": 1, "found": 0, "found_share_pct": 0.0})
 
-        # Per chain: a GTIN counts once per chain it was surveyed in; the conflict-only chain has no numbers.
-        self.assertEqual(sorted(report["chains"]), ["Lidl", "Rewe"])
-        self.assertEqual((report["chains"]["Rewe"]["gtins"], report["chains"]["Rewe"]["correct_share_pct"]), (4, 25.0))
-        self.assertEqual((report["chains"]["Lidl"]["gtins"], report["chains"]["Lidl"]["correct_share_pct"]), (3, 33.3))
-        self.assertEqual(report["survey"]["conflicts"],
-                         [{"gtin": "0" + g_conflict, "chains": ["Rewe", "Edeka"], "fields": ["kcal"]}])
-        self.assertEqual((report["survey"]["unique_gtins"], report["survey"]["valid_rows"]), (7, 9))
-        # The survey conflict is never sent to the catalog; every other GTIN once.
+        # Per retailer: a GTIN counts once, where it was first recorded.
+        self.assertEqual(list(report["retailers"]), ["REWE", "Lidl"])
+        self.assertEqual((report["retailers"]["REWE"]["gtins"], report["retailers"]["REWE"]["correct_share_pct"]),
+                         (3, 33.3))
+        self.assertEqual((report["retailers"]["Lidl"]["gtins"], report["retailers"]["Lidl"]["correct_share_pct"]),
+                         (2, 0.0))
+
+        # Duplicates in their own section; the conflicting one is never sent to the catalog.
+        self.assertEqual(report["duplicates"], [
+            {"gtin": "0" + G_CORRECT, "lines": [2, 3], "retailers": ["REWE", "Lidl"],
+             "counted_in": {"retailer": "REWE", "product_type": "brand", "line": 2}, "conflict_fields": []},
+            {"gtin": "0" + g_conflict, "lines": [8, 9], "retailers": ["REWE", "EDEKA"],
+             "counted_in": {"retailer": "REWE", "product_type": "brand", "line": 8}, "conflict_fields": ["kcal"]},
+        ])
+        self.assertEqual((report["survey"]["unique_gtins"], report["survey"]["valid_rows"]), (6, 8))
         barcodes = [body["barcode"] for body in mock.posted("/v1/nutrition/foods/barcode")]
-        self.assertEqual(sorted(barcodes), sorted([G_CORRECT, g_wrong, g_ambiguous, g_unknown, g_ml, g_staple]))
+        self.assertEqual(sorted(barcodes), sorted([G_CORRECT, g_wrong, g_ambiguous, g_unknown, g_ml]))
         for body in mock.posted("/v1/nutrition/foods/search"):
             self.assertEqual((body["language"], body["market"], body["limit"]), ("de", "DE", 5))
         self.assertIn({"query": "Musterhof Testjoghurt Natur", "language": "de", "market": "DE", "limit": 5},
                       mock.posted("/v1/nutrition/foods/search"))
 
-        # Targets are labelled as targets; this run misses all three.
+        # Coverage: the plan and the measurement side by side, in separate fields.
+        cov = report["coverage"]
+        self.assertEqual((cov["target"]["total"], cov["target"]["cells"]["REWE"]["brand"]), (300, 25))
+        self.assertEqual(cov["measured"]["cells"]["REWE"], {"private_label": 1, "brand": 3})
+        self.assertEqual(cov["measured"]["cells"]["Lidl"], {"private_label": 1, "brand": 1})
+        self.assertEqual(cov["measured"]["cells"]["EDEKA"], {"private_label": 0, "brand": 0})
+        self.assertFalse(cov["complete"])
+        self.assertIn("COVERAGE REWE / brand: target 25 | measured 3 | short", stdout)
+
+        # Accuracy targets are labelled as targets; this run misses all of them.
         self.assertEqual([(t["scope"], t["pass"]) for t in report["targets"]],
-                         [("overall", False), ("Lidl", False), ("Rewe", False), ("overall", False)])
+                         [("overall", False), ("REWE", False), ("Lidl", False), ("overall", False)])
         self.assertEqual(report["targets"][-1]["measured"], 2)
-        self.assertIn("TARGET correct overall >= 95 % [overall]: measured 16.7 % -> FAIL", stdout)
+        self.assertIn("TARGET correct overall >= 95 % [overall]: measured 20.0 % -> FAIL", stdout)
         self.assertIn("TARGET silent wrong matches = 0 [overall]: measured 2 -> FAIL", stdout)
 
         # No search text, no token, no account in the report or on the console.
         raw = out_path.read_text(encoding="utf-8")
-        for secret in ("Musterhof", "Testjoghurt", "Brokkolitest", "Testkaese", TOKEN, "Bearer"):
+        for secret in ("Musterhof", "Testjoghurt", "Testquark", "Testkaese", TOKEN, "Bearer"):
             with self.subTest(secret=secret):
                 self.assertNotIn(secret, raw)
                 self.assertNotIn(secret, stdout)
@@ -389,31 +573,30 @@ class RunTest(Base):
         food = fid(1)
         mock.match(G_LEADING_ZERO, food)
         mock.details[food] = detail(food, 47, unit="ml")
-        path = self.csv(f"{G_LEADING_ZERO},dm,2026-12-20,Testdrink,Musterhof,,47,100,ml")
+        path = self.csv(row(G_LEADING_ZERO, "Kaufland", name="Testdrink", kcal="47", unit="ml"))
         out_path = self.dir / "r.local.json"
         code, _, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(out_path))
         self.assertEqual(code, 0, stderr)
         self.assertEqual(mock.posted("/v1/nutrition/foods/barcode"), [{"barcode": G_LEADING_ZERO, "market": "DE"}])
         item = json.loads(out_path.read_text(encoding="utf-8"))["items"][0]
-        self.assertEqual((item["gtin"], item["class"], item["chains"]), ("00012345678905", "correct", ["dm"]))
+        self.assertEqual((item["gtin"], item["class"], item["retailer"]), ("00012345678905", "correct", "Kaufland"))
 
     def test_a_rejected_row_stops_the_run_before_any_request(self):
         mock = self.mock()
-        path = self.csv(f"{G_CORRECT},Rewe,2026-12-20,X,Y,,68,100,g", "2000000000016,Rewe,2026-12-20,X,Y,,68,100,g")
+        path = self.csv(row(G_CORRECT), row(G_CORRECT, retailer="Netto"))
         code, _, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(self.dir / "r.local.json"))
         self.assertEqual(code, 2)
-        self.assertIn("REJECTED line 3: gtin_check_digit", stderr)
+        self.assertIn("REJECTED line 3: retailer_unknown", stderr)
         self.assertEqual(mock.requests, [])
         self.assertFalse((self.dir / "r.local.json").exists())
 
     def test_files_inside_a_git_repository_must_be_local(self):
         repo = self.dir / "repo"
         (repo / ".git").mkdir(parents=True)
-        row = f"{G_CORRECT},Rewe,2026-12-20,X,Y,,68,100,g"
         plain = repo / "survey.csv"
-        plain.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
+        plain.write_text(f"{HEADER}\n{row(G_CORRECT)}\n", encoding="utf-8")
         local = repo / "survey.local.csv"
-        local.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
+        local.write_text(f"{HEADER}\n{row(G_CORRECT)}\n", encoding="utf-8")
         with patch.object(sample_check, "Api", side_effect=AssertionError("client built")):
             code, _, stderr = self.run_main(str(plain), "--dry-run")
             self.assertEqual(code, 2)
@@ -434,7 +617,7 @@ class RunTest(Base):
         self.assertIn("name it *.local.csv", stderr)
 
     def test_dry_run_touches_no_network(self):
-        path = self.csv(f"{G_CORRECT},Rewe,2026-12-20,X,Y,,68,100,g", f"{G_CORRECT},Kiosk,2026-12-20,X,Y,,68,100,g")
+        path = self.csv(row(G_CORRECT), row(with_check("200000000002"), "Aldi Nord", "private_label"))
         with patch("socket.socket.connect", side_effect=AssertionError("network")), \
                 patch("socket.create_connection", side_effect=AssertionError("network")), \
                 patch.object(sample_check, "Api", side_effect=AssertionError("client built")):
@@ -442,7 +625,7 @@ class RunTest(Base):
                                                  env={})
         self.assertEqual(code, 0, stderr)
         self.assertIn("No request was sent", stdout)
-        self.assertIn("Chains not in the known list (check the spelling): Kiosk", stdout)
+        self.assertIn("COVERAGE Aldi Nord / private_label: target 25 | measured 1 | short", stdout)
 
 
 class ClientTest(Base):
@@ -503,7 +686,7 @@ class ClientTest(Base):
         self.assertNotIn(TOKEN, text)
         self.assertNotIn(TOKEN, repr(Api(mock.url, TOKEN)))
 
-        path = self.csv(f"{G_CORRECT},Rewe,2026-12-20,X,Y,,68,100,g")
+        path = self.csv(row(G_CORRECT))
         code, stdout, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(self.dir / "r.local.json"))
         self.assertEqual(code, 3)
         self.assertIn("HTTP 401", stderr)
@@ -522,7 +705,7 @@ class ClientTest(Base):
         self.assertIn("RYFT_SAMPLE_TOKEN is not set", stderr)
 
     def test_plain_http_to_another_host_is_refused_before_any_request(self):
-        path = self.csv(f"{G_CORRECT},Rewe,2026-12-20,X,Y,,68,100,g")
+        path = self.csv(row(G_CORRECT))
         with patch.object(sample_check, "Api", side_effect=AssertionError("client built")):
             code, _, stderr = self.run_main(str(path), "--api-url", "http://api.example.test", "--out",
                                             str(self.dir / "r.local.json"))

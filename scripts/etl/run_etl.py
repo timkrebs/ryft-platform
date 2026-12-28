@@ -7,6 +7,7 @@ import argparse
 import json
 import shutil
 import sys
+import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -21,15 +22,19 @@ import httpx
 import psycopg
 from tqdm import tqdm
 
-from download import (CLIENT_HEADERS, SHA256_PATTERN, check_digest, extract_usda, file_sha256, resolve_off, resolve_usda,
-                      stage_usda)
+from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, check_digest, extract_usda, file_sha256, pinned_off,
+                      resolve_off, resolve_usda, stage_usda)
 from extract import connection, off_projection, off_rows, usda_rows
-from import_pg import connect, load_batch
+from import_pg import connect, load_batch, mark_seen, retire_unseen, write_reviews
+from off_market import MARKETS, AcceptedSplit, market_tag
 from transform import (BLS_CSV_PATH, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip, bls_csv_rows, bls_food,
-                       bls_input_digest, bls_row_food, load_curation, off_food, usda_food, usda_version,
-                       verify_bls_extract)
+                       bls_input_digest, bls_row_food, load_curation, off_food, off_version, source_revision, usda_food,
+                       usda_version, verify_bls_extract)
 
 PIPELINE_VERSION = "py-etl4"
+# A complete market run retires at most this share of the market's active OFF foods unless --max-retire-share says
+# otherwise; above it nothing is retired (nutrition.etl_retire_unseen refuses) and the run fails.
+MAX_RETIRE_SHARE = 0.2
 USDA_KINDS = ("foundation_food", "sr_legacy_food")
 KINDS_BY_SOURCE = {"all": USDA_KINDS, "usda": USDA_KINDS, "foundation": USDA_KINDS[:1], "sr-legacy": USDA_KINDS[1:]}
 DIGEST_FLAGS = {"foundation_food": "--foundation-sha256", "sr_legacy_food": "--sr-legacy-sha256"}
@@ -61,6 +66,19 @@ def sha256_hex(value: str) -> str:
     return value
 
 
+def off_revision(value: str) -> str:
+    if not OFF_REVISION.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected exactly 40 lowercase hex characters (a dataset revision)")
+    return value
+
+
+def share(value: str) -> float:
+    result = float(value)
+    if not 0 <= result <= 1:
+        raise argparse.ArgumentTypeError("expected a share from 0 to 1")
+    return result
+
+
 def arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("all", "off", "usda", "foundation", "sr-legacy", "bls"), default="all")
@@ -80,8 +98,28 @@ def arguments() -> argparse.Namespace:
     bls = parser.add_mutually_exclusive_group()
     bls.add_argument("--bls-csv", type=Path, help="BLS extract to import (default: data/bls_4_0.csv when present)")
     bls.add_argument("--no-bls-csv", action="store_true", help="import only the curated BLS staples, even if the extract exists")
+    parser.add_argument("--market", choices=sorted(MARKETS),
+                        help="OFF only: the rows sold in this market (countries_tags, not the barcode prefix); with "
+                             "--full and --write, OFF foods of the market the run did not see lose it")
+    parser.add_argument("--off-revision", type=off_revision,
+                        help="the OFF dataset revision (40 hex) the dry run printed; required for an OFF write")
+    parser.add_argument("--max-retire-share", type=share, default=MAX_RETIRE_SHARE,
+                        help=f"a complete market run retires at most this share of the market (default {MAX_RETIRE_SHARE})")
     parser.add_argument("--write", action="store_true", help="merge results into PostgreSQL")
     return parser.parse_args()
+
+
+def check_off_arguments(args: argparse.Namespace) -> None:
+    """Refused before anything runs: a market without OFF, two OFF sources at once, an OFF write that is not pinned.
+    A write binds to an immutable source: --off-revision, or a local Parquet (its version is its sha256)."""
+    off = args.source in ("all", "off")
+    if args.market is not None and args.source != "off":
+        raise ValueError("--market selects OFF rows: use it with --source off")
+    if args.off_revision is not None and args.off_parquet is not None:
+        raise ValueError("--off-revision and --off-parquet are exclusive")
+    if args.write and off and args.off_revision is None and args.off_parquet is None:
+        raise ValueError("refusing to write OFF without a pinned revision: pass --off-revision <the 40-hex revision "
+                         "from the dry run>")
 
 
 def refuse_staples_over_full_bls(conn) -> None:
@@ -105,6 +143,11 @@ class Tally:
     categories: Counter = field(default_factory=Counter)
     rejects: Counter = field(default_factory=Counter)
     warnings: Counter = field(default_factory=Counter)
+    # The rejected rows bound for the review queue (external ID, reason, minimal fields), until they are written.
+    reviews: list = field(default_factory=list)
+    review_queue: int = 0
+    restored: int = 0
+    accepted_hook: Callable[[dict, Food], None] | None = None
 
     def normalize(self, batch: list[dict], normalize_row, version: str) -> list[Food]:
         """The accepted foods of one batch of rows. No database."""
@@ -117,21 +160,64 @@ class Tally:
                 self.outcomes["skipped"] += 1  # a deliberate omission the summary explains, no quality reject
                 continue
             except Reject as invalid:
-                self.rejects[str(invalid)] += 1
+                self.rejects[invalid.reason] += 1
                 self.outcomes["rejected"] += 1
+                if invalid.fields is not None and invalid.external_id:
+                    self.reviews.append((str(invalid.external_id)[:200], invalid.reason, invalid.fields))
+                    self.review_queue += 1
                 continue
             foods.append(food)
             self.outcomes["accepted"] += 1
             self.categories[food.category.name] += 1
             self.warnings.update(food.warnings)
+            if self.accepted_hook is not None:
+                self.accepted_hook(row, food)
         return foods
+
+    def take_reviews(self) -> list:
+        reviews, self.reviews = self.reviews, []
+        return reviews
 
     def result(self, label: str, version: str, summary: Callable[[], dict] | None) -> dict:
         for name in ("processed", "accepted", "rejected", "inserted", "updated", "unchanged", "conflict", "duplicates"):
             self.outcomes.setdefault(name, 0)
         return {"release": label, "version": version, "counts": dict(self.outcomes),
                 "categories": dict(self.categories), "reject_reasons": dict(self.rejects),
-                "warnings": dict(self.warnings), **(summary() if summary else {})}
+                "warnings": dict(self.warnings), "review_queue": self.review_queue,
+                **({"restored": self.restored} if self.restored else {}), **(summary() if summary else {})}
+
+
+@dataclass(frozen=True)
+class Scope:
+    """One run's identity and, for OFF, its market. `run` keys the review rows and the seen rows; `complete` is a run
+    without --limit (only such a run may retire anything)."""
+
+    run: uuid.UUID
+    market: str | None = None
+    complete: bool = False
+
+
+def provider_of(foods_or_label: str) -> str:
+    return {"off": "off", "bls": "bls"}.get(foods_or_label, "usda")
+
+
+def sync_market(conn, scope: Scope | None, foods: list[Food]) -> int:
+    """A market run tells the catalog which of its OFF foods it saw (a complete run records them for the retirement)
+    and gets back what an earlier retirement took from a food that is here again. Without a market: nothing."""
+    if conn is None or scope is None or scope.market is None or not foods:
+        return 0
+    seen = [food.external_id for food in foods if food.provider == "off" and scope.market in food.markets]
+    return mark_seen(conn, scope.run if scope.complete else None, "off", scope.market, seen)
+
+
+def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str, scope: Scope | None) -> None:
+    """One batch: the merge, the review rows, the market. Each its own transaction under the import lock."""
+    reviews = tally.take_reviews()
+    if conn is None:
+        return
+    tally.outcomes.update(load_batch(conn, foods))
+    write_reviews(conn, provider_of(label), source_revision(version), (scope or Scope(uuid.uuid4())).run, reviews)
+    tally.restored += sync_market(conn, scope, foods)
 
 
 @dataclass
@@ -144,6 +230,7 @@ class Prepared:
     batches: list[list[Food]]
     tally: Tally
     summary: Callable[[], dict] | None = None
+    reviews: list = field(default_factory=list)
 
 
 def prepare(rows: Iterable[list[dict]], normalize_row, version: str, label: str, summary=None) -> Prepared:
@@ -156,29 +243,51 @@ def prepare(rows: Iterable[list[dict]], normalize_row, version: str, label: str,
         for batch in rows:
             batches.append(tally.normalize(batch, normalize_row, version))
             progress.update(len(batch))
-    return Prepared(label, version, batches, tally, summary)
+    return Prepared(label, version, batches, tally, summary, tally.take_reviews())
 
 
-def write(prepared: Prepared, conn) -> dict:
-    """Merge the prepared batches, one transaction each (`conn` None, a dry run, merges nothing), and report."""
+def write(prepared: Prepared, conn, scope: Scope | None = None) -> dict:
+    """Merge the prepared batches, one transaction each (`conn` None, a dry run, merges nothing), then the review
+    rows, and report."""
     if conn is not None:
         for foods in prepared.batches:
             prepared.tally.outcomes.update(load_batch(conn, foods))
+        write_reviews(conn, provider_of(prepared.label), source_revision(prepared.version),
+                      (scope or Scope(uuid.uuid4())).run, prepared.reviews)
     prepared.batches.clear()  # written (or a dry run): free the foods before OFF streams
+    prepared.reviews.clear()
     return prepared.tally.result(prepared.label, prepared.version, prepared.summary)
 
 
-def process(rows, normalize_row, version: str, conn, label: str, summary=None) -> dict:
+def process(rows, normalize_row, version: str, conn, label: str, summary=None, *, scope: Scope | None = None,
+            accepted_hook=None) -> dict:
     """Normalise and write batch by batch, for a source too large to hold (OFF). `summary`, when given, returns extra
-    counters for the report. It reads what normalize_row noted."""
-    tally = Tally()
+    counters for the report. It reads what normalize_row noted. `accepted_hook(row, food)` sees each accepted row."""
+    tally = Tally(accepted_hook=accepted_hook)
     with tqdm(desc=label, unit="rows", disable=not sys.stderr.isatty(), file=sys.stderr) as progress:
         for batch in rows:
             foods = tally.normalize(batch, normalize_row, version)
-            if conn is not None:
-                tally.outcomes.update(load_batch(conn, foods))
+            write_batch(conn, tally, foods, version, label, scope)
             progress.update(len(batch))
     return tally.result(label, version, summary)
+
+
+def retirement(conn, scope: Scope, result: dict, max_share: float) -> dict:
+    """The market step after OFF streamed. Only a complete (no --limit), written market run that accepted rows
+    retires; every other run says why it did not. A refusal by the database (the share guard) is reported and fails
+    the run, with nothing retired."""
+    if scope.market is None:
+        return {"skipped": "no --market"}
+    if not scope.complete:
+        return {"skipped": "partial run (--limit)"}
+    if conn is None:
+        return {"skipped": "dry run"}
+    if result["counts"]["accepted"] == 0:
+        return {"skipped": "no accepted row"}
+    try:
+        return retire_unseen(conn, scope.run, "off", scope.market, max_share)
+    except psycopg.errors.InvalidParameterValue as refused:
+        return {"refused": refused.diag.message_primary or "refused"}
 
 
 def pinned_digests(args: argparse.Namespace) -> dict[str, str | None]:
@@ -251,6 +360,8 @@ def run(args: argparse.Namespace) -> None:
     limit = None if args.full else args.limit
     kinds = KINDS_BY_SOURCE.get(args.source, ())
     pins = pinned_digests(args)
+    check_off_arguments(args)
+    scope = Scope(uuid.uuid4(), args.market, limit is None)
     local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
     mode = "write" if args.write else "dry-run"
     with ExitStack() as stack:
@@ -263,7 +374,12 @@ def run(args: argparse.Namespace) -> None:
         if args.source in ("all", "bls") and bls_csv is None:
             refuse_staples_over_full_bls(conn)  # before any source runs, so a refused run writes nothing
         client = stack.enter_context(httpx.Client(headers=CLIENT_HEADERS, timeout=45, follow_redirects=True, max_redirects=4))
-        off_release = resolve_off(client, args.off_parquet) if args.source in ("all", "off") else None
+        off_release = None
+        if args.source in ("all", "off"):
+            # A pinned revision is read as given; a dry run without one resolves the latest once and prints it, so
+            # the write can pin what the dry run checked.
+            off_release = (pinned_off(args.off_revision) if args.off_revision is not None
+                           else resolve_off(client, args.off_parquet))
         if args.source in ("all", "bls") and bls_csv is not None:
             # The extract must be the one its manifest describes, and the whole file is checked before the first batch.
             verify_bls_extract(bls_csv)
@@ -285,17 +401,27 @@ def run(args: argparse.Namespace) -> None:
         # batch), after earlier sources committed. Batches are idempotent: the rerun finds them `unchanged` and
         # completes the rest.
         for usda, prepared in zip(staged, usda_prepared, strict=True):
-            result = write(prepared, conn)
+            result = write(prepared, conn, scope)
             print(json.dumps({"mode": mode, "sha256": usda.digest,
                               "has_category_table": "food_category.csv" in usda.files,
                               **({"source_release": usda.source_release} if usda.source_release else {}), **result},
                              sort_keys=True), flush=True)
         if bls_prepared is not None:
-            print(json.dumps({"mode": mode, **write(bls_prepared, conn)}, sort_keys=True), flush=True)
+            print(json.dumps({"mode": mode, **write(bls_prepared, conn, scope)}, sort_keys=True), flush=True)
         if off_release is not None:
-            result = process(off_rows(off_db, off_source, limit, args.batch_size), off_food,
-                             f"{PIPELINE_VERSION}:off:{off_release.version}", conn, "off")
+            countries = [market_tag(args.market)] if args.market else None
+            split = AcceptedSplit()
+            result = process(off_rows(off_db, off_source, limit, args.batch_size, countries), off_food,
+                             off_version(PIPELINE_VERSION, off_release.version), conn, "off", split.summary,
+                             scope=scope, accepted_hook=split.add)
+            result.update(revision=off_release.version, market=args.market,
+                          scope="complete" if scope.complete else "partial",
+                          retirement=retirement(conn, scope, result, args.max_retire_share))
+            if conn is not None:
+                result["run_id"] = str(scope.run)
             print(json.dumps({"mode": mode, **result}, sort_keys=True), flush=True)
+            if "refused" in result["retirement"]:
+                raise ValueError(f"retirement refused, nothing retired: {result['retirement']['refused']}")
 
 
 def main() -> int:

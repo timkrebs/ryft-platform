@@ -1,0 +1,30 @@
+{
+  "about": "One table for both GTIN implementations: transform.gtin_check (Python, tests/test_gtin.py) and nutrition.CheckGTIN (Go, backend/internal/nutrition/catalog_gtin_test.go). input is the barcode as text; gtin14 is the normal form (null when invalid); reason is ok, non_digit, length, all_zeros or check_digit, checked in that order.",
+  "cases": [
+    {"input": "4006381333931", "valid": true, "gtin14": "04006381333931", "reason": "ok", "note": "EAN-13"},
+    {"input": "96385074", "valid": true, "gtin14": "00000096385074", "reason": "ok", "note": "GTIN-8"},
+    {"input": "00000017", "valid": true, "gtin14": "00000000000017", "reason": "ok", "note": "GTIN-8, leading zeros"},
+    {"input": "012345678905", "valid": true, "gtin14": "00012345678905", "reason": "ok", "note": "UPC-12, leading zero"},
+    {"input": "0012345678905", "valid": true, "gtin14": "00012345678905", "reason": "ok", "note": "EAN-13 of the same UPC: one GTIN, another code"},
+    {"input": "00012345678905", "valid": true, "gtin14": "00012345678905", "reason": "ok", "note": "GTIN-14 of the same UPC"},
+    {"input": "10012345678902", "valid": true, "gtin14": "10012345678902", "reason": "ok", "note": "GTIN-14 with indicator 1"},
+    {"input": "4006381333932", "valid": false, "gtin14": null, "reason": "check_digit", "note": "EAN-13, wrong check digit"},
+    {"input": "012345678904", "valid": false, "gtin14": null, "reason": "check_digit", "note": "UPC-12, wrong check digit"},
+    {"input": "96385075", "valid": false, "gtin14": null, "reason": "check_digit", "note": "GTIN-8, wrong check digit"},
+    {"input": "00000000", "valid": false, "gtin14": null, "reason": "all_zeros", "note": "all zeros, GTIN-8 length"},
+    {"input": "00000000000000", "valid": false, "gtin14": null, "reason": "all_zeros", "note": "all zeros, GTIN-14 length"},
+    {"input": "", "valid": false, "gtin14": null, "reason": "length", "note": "empty"},
+    {"input": "1234567", "valid": false, "gtin14": null, "reason": "length", "note": "7 digits"},
+    {"input": "123456789", "valid": false, "gtin14": null, "reason": "length", "note": "9 digits"},
+    {"input": "12345678901", "valid": false, "gtin14": null, "reason": "length", "note": "11 digits"},
+    {"input": "123456789012345", "valid": false, "gtin14": null, "reason": "length", "note": "15 digits"},
+    {"input": "01234567890x", "valid": false, "gtin14": null, "reason": "non_digit", "note": "a letter"},
+    {"input": "-0012345678905", "valid": false, "gtin14": null, "reason": "non_digit", "note": "a sign"},
+    {"input": "\uff14\uff10\uff10\uff16\uff13\uff18\uff11\uff13\uff13\uff13\uff19\uff13\uff11", "valid": false, "gtin14": null, "reason": "non_digit", "note": "full-width digits"},
+    {"input": " 012345678905", "valid": false, "gtin14": null, "reason": "non_digit", "note": "leading space: never trimmed"},
+    {"input": "012345678905 ", "valid": false, "gtin14": null, "reason": "non_digit", "note": "trailing space"},
+    {"input": "4006381 333931", "valid": false, "gtin14": null, "reason": "non_digit", "note": "inner space"},
+    {"input": "\t96385074", "valid": false, "gtin14": null, "reason": "non_digit", "note": "tab"},
+    {"input": "96385074\n", "valid": false, "gtin14": null, "reason": "non_digit", "note": "newline"}
+  ]
+}

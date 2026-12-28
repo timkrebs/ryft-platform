@@ -15,11 +15,16 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
 from categorizer import normalize
-from transform import Food, Portion
+from identity import IMPORT_LOCK, IMPORT_NAMESPACE, food_uuid  # noqa: F401 (IMPORT_NAMESPACE: the tests' import)
+from transform import Food, Portion, modifications, source_revision
 
-# Matches Go's importedFoodNamespace and nutritionImportLock.
-IMPORT_NAMESPACE = uuid.UUID("a7e40c6e-bfb4-47eb-ad64-aea61136db20")
-IMPORT_LOCK = 7419020
+# The provider's citation on every source row it writes (food_sources.attribution, 0055). BLS rows carry the
+# publisher's exact citation in the food itself (transform.BLS_ATTRIBUTION); these two are set here, so they are not
+# part of a food's checksum and adding them changed no stored row's outcome.
+ATTRIBUTIONS = {
+    "off": "Open Food Facts contributors (openfoodfacts.org): database under ODbL 1.0, contents under DbCL 1.0",
+    "usda": "U.S. Department of Agriculture, Agricultural Research Service: FoodData Central (fdc.nal.usda.gov), CC0 1.0",
+}
 MERGE_SQL = Path(__file__).with_name("merge_catalog.sql")
 SUPABASE_CA = "/etc/ryft/supabase-ca.crt"
 POSTGRES_PORT = 5432
@@ -35,7 +40,8 @@ CREATE TEMP TABLE etl_batch (
     gtin text, names jsonb NOT NULL, nutrients jsonb NOT NULL, category text NOT NULL,
     confidence numeric NOT NULL, score_profile jsonb NOT NULL, portions jsonb NOT NULL,
     is_canonical_staple boolean NOT NULL, canonical_group_key text, food_form text, subtitles jsonb NOT NULL,
-    attribution text, density_g_ml numeric
+    attribution text, density_g_ml numeric, revision text NOT NULL, modifications text[] NOT NULL,
+    package_quantity numeric, package_unit text, variant text
 ) ON COMMIT DROP
 """
 
@@ -117,7 +123,7 @@ def staging_row(food: Food, ordinal: int) -> tuple:
         for pairs, alias in ((food.names, False), (food.aliases, True))
         for lang, label in pairs
     ]
-    namespace = uuid.uuid5(IMPORT_NAMESPACE, f"{food.provider}:{food.external_id}")
+    namespace = food_uuid(food.provider, food.external_id)
     portions = []
     for portion in food.portions:
         data = asdict(portion)
@@ -136,7 +142,9 @@ def staging_row(food: Food, ordinal: int) -> tuple:
         "warnings" if food.warnings else "source_reported", normalize(food.brand), food.completeness, food.markets, food.gtin, Jsonb(names),
         Jsonb([{"code": n.code, "amount": n.amount, "method": n.method, "basis": food.reference_unit} for n in food.nutrients]), food.category.name,
         food.category.confidence, Jsonb(food.category.profile), Jsonb(portions), food.is_canonical_staple,
-        food.canonical_group_key, food.food_form, Jsonb(food.subtitles), food.attribution, food.density_g_ml,
+        food.canonical_group_key, food.food_form, Jsonb(food.subtitles),
+        food.attribution or ATTRIBUTIONS.get(food.provider), food.density_g_ml,
+        source_revision(food.version), modifications(food), food.package_quantity, food.package_unit, food.variant,
     )
 
 
@@ -153,3 +161,51 @@ def load_batch(conn: psycopg.Connection, foods: list[Food]) -> dict[str, int]:
         while cursor.nextset():
             pass
         return dict(cursor.fetchall())
+
+
+# The review queue and the market scope (0129). Each call is one transaction under the import lock, like a batch.
+REVIEW_SQL = """
+INSERT INTO nutrition.import_review (provider, external_id, revision, reason, fields, run_id)
+SELECT %(provider)s, r.external_id, %(revision)s, r.reason, r.fields, %(run)s
+FROM jsonb_to_recordset(%(items)s) r(external_id text, reason text, fields jsonb)
+ON CONFLICT (provider, external_id, reason)
+DO UPDATE SET revision=excluded.revision, fields=excluded.fields, run_id=excluded.run_id, last_seen_at=now()
+"""
+
+
+def write_reviews(conn: psycopg.Connection, provider: str, revision: str, run: uuid.UUID,
+                  items: list[tuple[str, str, dict]]) -> int:
+    """Upsert the rejected rows (external ID, reason, minimal fields) of one batch into the review queue. A rerun of
+    the same product and reason updates its one row (revision, fields, last_seen_at, run_id), so the queue holds one
+    row per product and reason, never one per run. Nothing to write, no call."""
+    if not items:
+        return 0
+    payload = [{"external_id": external_id, "reason": reason, "fields": fields} for external_id, reason, fields in items]
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+        cursor.execute(REVIEW_SQL, {"provider": provider, "revision": revision, "run": run, "items": Jsonb(payload)})
+        return cursor.rowcount
+
+
+def mark_seen(conn: psycopg.Connection, run: uuid.UUID | None, provider: str, market: str,
+              external_ids: list[str]) -> int:
+    """Tell the catalog that these accepted rows are in `market` in this run. With a run (a complete market run) they
+    are recorded as seen, so the retirement after the run spares them; without one (a partial run) nothing is
+    recorded. Either way a row an earlier run retired from the market gets it back. Returns the rows restored."""
+    if not external_ids:
+        return 0
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+        cursor.execute("SELECT nutrition.etl_mark_seen(%s, %s, %s, %s)", (run, provider, market, external_ids))
+        return int(cursor.fetchone()[0])
+
+
+def retire_unseen(conn: psycopg.Connection, run: uuid.UUID, provider: str, market: str, max_share: float) -> dict:
+    """After a complete, validated market run: the provider's public foods in `market` that the run did not see
+    lose the market (and its barcode rows); a food left without any market becomes inactive. The function refuses,
+    changing nothing, when more than `max_share` of the market's active foods would go (a broken source, not churn)."""
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+        cursor.execute("SELECT * FROM nutrition.etl_retire_unseen(%s, %s, %s, %s)", (run, provider, market, max_share))
+        names = [column.name for column in cursor.description]
+        return dict(zip(names, cursor.fetchone(), strict=True))
