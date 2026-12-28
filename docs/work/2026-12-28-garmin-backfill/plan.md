@@ -43,9 +43,18 @@ rotation means a dead grant (a disconnect in effect). So:
 Order: T0 → T1+T2 (one writer, backend) ∥ T3 ∥ T4 (disjoint files) → V → gate → PR (draft until the owner has
 secrets and limits).
 
+## Follow-up 1 (2026-12-29, head architect): limits private, ranking after purge, D475
+| # | Owner | What | Accept when |
+|---|---|---|---|
+| F1 | gitops-engineer | the three limits from Secret Manager, pinned by version number in `config.env` like the URL templates; `check_cloudrun.py` checks the pins | `make cloudrun-check` + script tests green; no limit value in git |
+| F2 | infra-engineer | containers `connect-garmin-backfill-max-days`, `-max-age-days`, `-spacing`, api-only; tf tests; monitoring test slots | `terraform validate`; CI terraform job green |
+| F3 | backend-engineer (+ database-engineer review of 0132) | D468 store ranking compares what the applied record carries (rank final/provisional + arrival version), not the inbox row; migration **0132** if a column is needed | test: purge, older final, then newer wins; provisional never over final; synthetic pilot report of affected days |
+| F4 | lead | `docs/decisions/D475-garmin-redelivery.md`, `proposed` | docs_fragments ok |
+
 ## Rollback
-The route refuses while any secret or limit is empty. Removing the env (or emptying a limit) closes it; nothing is
-stored, no migration. Requests already accepted by the provider deliver by push like any other night.
+The route refuses while any secret or limit is unpinned. Emptying all five `CONNECT_GARMIN_BACKFILL_*_VERSION` lines
+(the limits are all-or-none) closes it; the route stores only audit rows. Migration 0132 (follow-up 1) only adds two
+nullable columns that older images ignore. Requests already accepted by the provider deliver by push like any other night.
 
 ## Needs the owner
 Terraform plan/apply for the two containers; add secret versions (values from his agreement); set the three limits

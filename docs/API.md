@@ -8410,7 +8410,7 @@ both included, in the account's zone); `dry_run` (absent = `true`: only an expli
 
 <!-- type: model.GarminBackfillPost -->
 ```json
-{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-07", "dry_run": true }
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": true }
 ```
 
 **Answers:** `200` with `GarminBackfillAnswer` for every evaluated request, whatever its state; `400` for a body
@@ -8423,7 +8423,7 @@ or `null` (not reached):
 | --- | --- | --- |
 | 1 | `served`: Garmin is served and `connect.garmin` is on for the account (or it is the preview account) | `not_served` |
 | 2 | `cap_one`: `CONNECT_GARMIN_USER_CAP` is exactly 1 | `cap_not_one` |
-| 3 | `configured`: the type is `sleep` or `hrv`, its request is pinned and all three limits are set | `not_configured` |
+| 3 | `configured`: the type is `sleep` or `hrv`, its request is pinned and all three limits are set (`CONNECT_GARMIN_BACKFILL_MAX_DAYS`, `_MAX_AGE_DAYS`, `_SPACING`, each from its own Secret Manager secret pinned by version; docs/OPERATIONS.md) | `not_configured` |
 | 4 | `range`: `from` ≤ `to` ≤ yesterday; at most `max_days` days; `from` no earlier than `max_age_days` days ago and than the day the link was made (`history` is `none`) | `range_invalid`, `range_too_long`, `range_too_old`, `before_connection` |
 | 5 | `not_blocked`: the account is not blocked | `account_blocked` |
 | 6 | `not_paused`: `connections` (or `all`) is not paused | `paused` |
@@ -8457,15 +8457,18 @@ audit and, when they pass, write a claim row first (`details.state` `requested`,
 claim whose answer row is missing still counts for checks 11 and 12. `requested` is an audit state only, never
 an answer's `state`.
 
+The `limits` in the examples below (3, 111, 33) are invented: the real values live only in Secret Manager and in
+the answers.
+
 A dry run, ready:
 
 <!-- type: model.GarminBackfillAnswer -->
 ```json
-{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-07", "dry_run": true, "repeat": false, "state": "ready",
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": true, "repeat": false, "state": "ready",
   "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
     "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
     "spacing": true, "not_repeated": true },
-  "limits": { "max_days": 7, "max_age_days": 120, "spacing_seconds": 60 },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
   "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
   "stored_nights": 2, "earlier_requests": 0, "retry_after_seconds": null }
 ```
@@ -8474,11 +8477,11 @@ Accepted (the same body with `"dry_run": false`):
 
 <!-- type: model.GarminBackfillAnswer -->
 ```json
-{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-07", "dry_run": false, "repeat": false, "state": "accepted",
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": false, "repeat": false, "state": "accepted",
   "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
     "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
     "spacing": true, "not_repeated": true },
-  "limits": { "max_days": 7, "max_age_days": 120, "spacing_seconds": 60 },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
   "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
   "stored_nights": 2, "earlier_requests": 0, "retry_after_seconds": null }
 ```
@@ -8487,11 +8490,11 @@ Refused before the call (an expired access token: no call, no refresh; run again
 
 <!-- type: model.GarminBackfillAnswer -->
 ```json
-{ "type": "hrv", "from": "2026-11-01", "to": "2026-11-07", "dry_run": false, "repeat": false, "state": "token_expired",
+{ "type": "hrv", "from": "2026-11-01", "to": "2026-11-03", "dry_run": false, "repeat": false, "state": "token_expired",
   "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
     "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": false,
     "spacing": null, "not_repeated": null },
-  "limits": { "max_days": 7, "max_age_days": 120, "spacing_seconds": 60 },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
   "token": { "access_expires_at": "2026-12-28T09:00:00Z", "refresh_due_at": "2026-12-28T08:00:00Z" },
   "stored_nights": 0, "earlier_requests": null, "retry_after_seconds": null }
 ```
@@ -8500,12 +8503,12 @@ Refused by the provider (rate limited):
 
 <!-- type: model.GarminBackfillAnswer -->
 ```json
-{ "type": "sleep", "from": "2026-11-08", "to": "2026-11-14", "dry_run": false, "repeat": false,
+{ "type": "sleep", "from": "2026-11-04", "to": "2026-11-06", "dry_run": false, "repeat": false,
   "state": "provider_rate_limited",
   "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
     "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
     "spacing": true, "not_repeated": true },
-  "limits": { "max_days": 7, "max_age_days": 120, "spacing_seconds": 60 },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
   "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
   "stored_nights": 0, "earlier_requests": 0, "retry_after_seconds": 120 }
 ```

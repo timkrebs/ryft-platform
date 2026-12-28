@@ -135,57 +135,143 @@ func TestGarminRedeliveredSleepThroughTheInboxOnPostgres(t *testing.T) {
 	}
 }
 
-// The inbox row of a stored night purged (as PurgeInbox does once it is past its keep): the same final bytes again
-// are stored (nothing in the inbox to be a duplicate of) and replace the night in place, one record, never summed,
-// the day queued again. Pinned as the code ranks it: with the newer copy's inbox row gone, nothing outranks an older
-// final copy either, so it replaces the newer night (docs/OPERATIONS.md → Garmin → re-deliver older nights).
+// purgeInbox removes the account's inbox rows of a kind, as PurgeInbox does once they are past their keep.
+func (g *garminDB) purgeInbox(t *testing.T, kind string) {
+	t.Helper()
+	if _, err := g.pool.Exec(t.Context(), `DELETE FROM provider_inbox WHERE user_id=$1 AND provider='garmin' AND kind=$2`, g.user, kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// apply offers one copy, expects the inbox to store it, and consumes its event (twice, D100); it says whether the
+// copy was applied (an event) or dropped stale by the store's rank (no event, the row dropped stale).
+func (g *garminDB) apply(t *testing.T, kind string, payload []byte) (applied bool, ev model.InboxReceivedEvent) {
+	t.Helper()
+	out, e := g.offer(t, kind, payload)
+	if out != store.HookStored || e == nil {
+		t.Fatalf("not stored in the inbox: %s", out)
+	}
+	before := g.ingested()
+	g.consume(t, *e)
+	switch {
+	case g.ingested() == before+1:
+		return true, *e
+	case g.ingested() == before && g.count(t, `SELECT count(*) FROM provider_inbox WHERE user_id=$1 AND state='dropped' AND error='stale'`) > 0:
+		return false, *e
+	}
+	t.Fatalf("events %d -> %d", before, g.ingested())
+	return false, *e
+}
+
+// F3: the rank is what the applied rows carry (0132), not the inbox row, so a purge changes nothing of it. After the
+// stored night's inbox row is purged: an older final copy is stale and the newer night stays; a provisional copy is
+// stale (with and without the purge); the same bytes again replace the night in place (one record, never summed, the
+// day queued again); a newer final copy replaces it. A repeat of an applied event changes nothing.
 func TestGarminRedeliveredSleepAfterTheInboxPurgeOnPostgres(t *testing.T) {
 	g := newGarminDB(t)
 	g.rg.hook.apply = true
 	const night = "2023-11-15"
-	purge := func() {
-		t.Helper()
-		if _, err := g.pool.Exec(t.Context(), `DELETE FROM provider_inbox WHERE user_id=$1 AND provider='garmin' AND kind='sleep'`, g.user); err != nil {
-			t.Fatal(err)
-		}
-	}
 	const records = `SELECT count(DISTINCT record_id) FROM sleep_segments WHERE user_id=$1 AND origin='direct'`
 	endsAt := func(sec int) int {
 		return g.count(t, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND end_at = to_timestamp(`+strconv.Itoa(sec)+`)`)
 	}
-	// The newer final copy: one segment ends earlier, so the two copies are told apart in the rows.
-	newer := changed([]byte(strings.Replace(string(shape(t, "sleep")), `"endTimeInSeconds":1700018000`, `"endTimeInSeconds":1700017000`, 1)),
-		"validation", 1700300000)
-	out, ev := g.offer(t, connect.KindSleep, newer)
-	if out != store.HookStored || ev == nil {
-		t.Fatalf("first copy: %s", out)
+	// A copy is told apart in the rows by where one segment ends.
+	copyOf := func(validation string, at int64, end int, summary string) []byte {
+		raw := strings.NewReplacer(`"endTimeInSeconds":1700018000`, `"endTimeInSeconds":`+strconv.Itoa(end),
+			"ENHANCED_FINAL", validation, `"summary-2"`, `"`+summary+`"`).Replace(string(shape(t, "sleep")))
+		return changed([]byte(raw), "validation", at)
 	}
-	g.consume(t, *ev)
-	if g.count(t, nightRows) != 5 || endsAt(1700017000) != 1 || g.ingested() != 1 {
-		t.Fatalf("first copy: night %d", g.count(t, nightRows))
+	stays := func(what string, end, events, days int) {
+		t.Helper()
+		if g.count(t, nightRows) != 5 || g.count(t, records) != 1 || endsAt(end) != 1 || g.ingested() != events || countOf(g.rescored(t), night) != days {
+			t.Fatalf("%s: night %d, records %d, ends %d, events %d, days %v", what, g.count(t, nightRows), g.count(t, records), endsAt(end), g.ingested(), g.rescored(t))
+		}
 	}
+	stored := copyOf("ENHANCED_FINAL", 1700300000, 1700017000, "summary-2")
+	if ok, ev := g.apply(t, connect.KindSleep, stored); !ok {
+		t.Fatal("first copy not applied")
+	} else if err := g.rg.hook.consume(t.Context(), ev); err != nil {
+		t.Fatal(err) // a third repeat of the event: still nothing
+	}
+	stays("first copy", 1700017000, 1, 1)
 
-	purge()
-	out, ev = g.offer(t, connect.KindSleep, newer)
-	if out != store.HookStored || ev == nil {
-		t.Fatalf("same bytes after the purge: %s", out)
+	g.purgeInbox(t, connect.KindSleep)
+	if ok, _ := g.apply(t, connect.KindSleep, copyOf("ENHANCED_FINAL", 1700050000, 1700018000, "summary-2")); ok {
+		t.Fatal("an older final copy replaced the newer night after the purge")
 	}
-	g.consume(t, *ev)
-	if g.count(t, nightRows) != 5 || g.count(t, records) != 1 || endsAt(1700017000) != 1 || g.ingested() != 2 || countOf(g.rescored(t), night) != 2 {
-		t.Fatalf("same bytes after the purge: night %d, records %d, events %d, days %v", g.count(t, nightRows), g.count(t, records), g.ingested(), g.rescored(t))
-	}
+	stays("older final after the purge", 1700017000, 1, 1)
 
-	purge()
-	older := changed(shape(t, "sleep"), "validation", 1700050000)
-	out, ev = g.offer(t, connect.KindSleep, older)
-	if out != store.HookStored || ev == nil {
-		t.Fatalf("older final after the purge: %s", out)
+	// A provisional copy under another id with the inbox row there (the inbox cannot rank it: another record).
+	if ok, _ := g.apply(t, connect.KindSleep, copyOf("ENHANCED_TENTATIVE", 1700400000, 1700016000, "summary-9")); ok {
+		t.Fatal("a provisional copy replaced the final night")
 	}
-	g.consume(t, *ev)
-	if g.count(t, nightRows) != 5 || g.count(t, records) != 1 || endsAt(1700017000) != 0 || endsAt(1700018000) != 1 ||
-		g.ingested() != 3 || countOf(g.rescored(t), night) != 3 {
-		t.Fatalf("older final after the purge: night %d, records %d, events %d", g.count(t, nightRows), g.count(t, records), g.ingested())
+	g.purgeInbox(t, connect.KindSleep)
+	if ok, _ := g.apply(t, connect.KindSleep, copyOf("ENHANCED_TENTATIVE", 1700400000, 1700016000, "summary-2")); ok {
+		t.Fatal("a provisional copy replaced the final night after the purge")
 	}
+	stays("provisional copies", 1700017000, 1, 1)
+
+	g.purgeInbox(t, connect.KindSleep)
+	if ok, _ := g.apply(t, connect.KindSleep, stored); !ok {
+		t.Fatal("the same bytes after the purge were not applied")
+	}
+	stays("same bytes after the purge", 1700017000, 2, 2)
+
+	g.purgeInbox(t, connect.KindSleep)
+	if ok, _ := g.apply(t, connect.KindSleep, copyOf("ENHANCED_FINAL", 1700500000, 1700016000, "summary-2")); !ok {
+		t.Fatal("a newer final copy after the purge was not applied")
+	}
+	stays("newer final after the purge", 1700016000, 3, 3)
+}
+
+// F3 for HRV (version = change time, 0 without one): after the purge an older copy and a copy without a change time
+// are stale and the stored value stays; the same bytes replace it in place; a newer copy replaces it.
+func TestGarminRedeliveredHRVAfterTheInboxPurgeOnPostgres(t *testing.T) {
+	g := newGarminDB(t)
+	g.rg.hook.apply = true
+	at := func(changeTime int64, avg string) []byte {
+		raw := strings.Replace(string(shape(t, "hrv")), `"lastNightAvg":33.5`, `"lastNightAvg":`+avg, 1)
+		if changeTime == 0 {
+			return []byte(raw)
+		}
+		return changed([]byte(raw), "lastNightAvg", changeTime)
+	}
+	holds := func(what string, avg float64, events int) {
+		t.Helper()
+		if g.count(t, hrvRows) != 3 || g.count(t, `SELECT count(*) FROM samples WHERE user_id=$1 AND end_at > start_at AND value=`+strconv.FormatFloat(avg, 'f', 1, 64)) != 1 ||
+			g.count(t, `SELECT count(DISTINCT record_id) FROM samples WHERE user_id=$1 AND origin='direct'`) != 1 || g.ingested() != events {
+			t.Fatalf("%s: hrv %d, events %d", what, g.count(t, hrvRows), g.ingested())
+		}
+	}
+	stored := at(1700200000, "44.5")
+	if ok, _ := g.apply(t, connect.KindHRV, stored); !ok {
+		t.Fatal("first copy not applied")
+	}
+	holds("first copy", 44.5, 1)
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{{"older copy", at(1700100000, "21.5")}, {"copy without a change time", at(0, "30.5")}} {
+		g.purgeInbox(t, connect.KindHRV)
+		if ok, _ := g.apply(t, connect.KindHRV, c.raw); ok {
+			t.Fatalf("%s replaced the stored value after the purge", c.name)
+		}
+		holds(c.name, 44.5, 1)
+	}
+	g.purgeInbox(t, connect.KindHRV)
+	if ok, _ := g.apply(t, connect.KindHRV, stored); !ok {
+		t.Fatal("the same bytes after the purge were not applied")
+	}
+	holds("same bytes", 44.5, 2)
+	g.purgeInbox(t, connect.KindHRV)
+	ok, ev := g.apply(t, connect.KindHRV, at(1700300000, "50.5"))
+	if !ok {
+		t.Fatal("a newer copy after the purge was not applied")
+	}
+	if err := g.rg.hook.consume(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	holds("newer copy", 50.5, 3)
 }
 
 // Consent withdrawn, or the type no longer shared, after the provider accepted a re-delivery: the copies that then

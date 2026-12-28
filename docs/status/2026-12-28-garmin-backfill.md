@@ -1,16 +1,21 @@
-## Garmin re-delivery for the pilot account (2026-12-28)
+## Garmin re-delivery for the pilot account (2026-12-28, follow-up 2026-12-29; D475 proposed)
 
-- **PR.** #511 (draft), branch `connect/garmin-backfill` from 18195cef. Plan, design, review in
-  `docs/work/2026-12-28-garmin-backfill/`.
-- **Done.** Key-only admin route `POST /v1/admin/users/{id}/garmin/backfill`, the call in the api (sole token
-  holder; expired token refused, never refreshed; no connection write). Claim row and advisory lock before the
-  call. `cmd/garmin-backfill` client: dry run by default, `-request` chunk by chunk, stops on the first refusal.
-  Arrival through the inbox and D468, tested. Secrets `connect-garmin-backfill-{sleep,hrv}-url` (Terraform, not
-  applied); limits empty in `config.env`, so the route answers `not_configured`. No migration, no decision number.
-- **Open.** After the inbox row is purged (30 days), an older final copy replaces a newer night (D468 store ranking;
-  pinned, documented). Nights before the connection date are refused (`history: none`); going further back needs the
-  contract, the privacy text and a version. Postgres tests run first in CI.
-- **Recommended order.** HRV first (stored as RMSSD; it scores after #497). Sleep only after D471 and the breathing
-  and oxygen activation (#501): a re-delivered sleep keeps those series only if the switch is on at arrival.
-- **Deploy.** Merge → `deploy.yml` rolls the api only. Then the owner: `terraform plan`/`apply` in `infra/gcp` (4 to
-  add), secret versions, a config PR with the versions and limits, a dry run, `-request`, `garmin-inventory.sh` (#500).
+- **PR.** #511 (draft), branch `connect/garmin-backfill`. Plan, design, review and ranking report in
+  `docs/work/2026-12-28-garmin-backfill/`. Decision `docs/decisions/D475-garmin-redelivery.md`. Migration 0132.
+- **Done.** The key-only admin route `POST /v1/admin/users/{id}/garmin/backfill` runs the call in the api, the only
+  token holder. An expired token is refused, never refreshed, and nothing writes to the connection. A claim row and
+  an advisory lock come before the call. The `cmd/garmin-backfill` client dry-runs by default, sends with `-request`
+  chunk by chunk, and stops on the first refusal. All five settings (two URL templates, three limits) are Secret
+  Manager pins by version in `config.env`, api only, pilot only, all limits or none. Ranking by the applied record
+  (0132: `record_version`, `record_received_at` on `sleep_segments` and `samples`): an older arrival never replaces a
+  newer one, and a provisional never replaces a final, whether or not the inbox row was purged.
+- **Synthetic report.** In a 90-night pilot history, 60 of 180 stored records change: sleep on 15 nights (the newer
+  final stays, 460 instead of 420 min) and HRV on 45 nights (the stored copy stays, +6 ms or +3 ms).
+- **Open.** Rows applied before 0132 whose inbox row is already purged carry no version. They rank lowest, so the old
+  rule applies to them until a newer copy arrives. The `garmin-replay -effect` preview still predicts stale only by
+  finality (after #500). Nights before the connection date are refused.
+- **Order.** HRV first (RMSSD, scores after #497). Sleep only after D471 and the #501 activation.
+- **Deploy.** Merge → `deploy.yml`: the migrate job applies 0132 (10 s statement timeout; a failure rolls back and
+  blocks the roll), then the api and ingest roll. Then the owner: `terraform plan`/`apply` (10 to add), five secret
+  versions (values in the api's start-up range), a config PR with the five pins, a dry run, `-request`, and
+  `garmin-inventory.sh` (#500).

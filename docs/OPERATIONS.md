@@ -6358,11 +6358,20 @@ owner's agreement:
   fills them with **Unix seconds**, half-open: `{start}` is 00:00 of the first day in the account's
   zone, `{end}` is 00:00 of the day after the last day. The template must take Unix seconds. A type
   without its secret is `not_configured`. A malformed value stops the api at start (a deploy error).
-- Limits (api env from `deploy/run/config.env`, empty by default, all three or the route answers
-  `not_configured`; a non-integer stops the api at start):
-  `CONNECT_GARMIN_BACKFILL_MAX_DAYS` (days per request), `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS`
-  (oldest first day, at most 399: ingest drops records ending over 400 days ago),
-  `CONNECT_GARMIN_BACKFILL_SPACING` (seconds between two calls).
+- Limits (secrets, api only, pinned by version in `deploy/run/config.env` like the templates; the
+  values come from the owner's agreement and are never in git): `connect-garmin-backfill-max-days` →
+  `CONNECT_GARMIN_BACKFILL_MAX_DAYS` (days per request), `connect-garmin-backfill-max-age-days` →
+  `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS` (oldest first day, at most 399: ingest drops records ending
+  over 400 days ago), `connect-garmin-backfill-spacing` → `CONNECT_GARMIN_BACKFILL_SPACING` (seconds
+  between two calls). The pins are `CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION`,
+  `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION` and `CONNECT_GARMIN_BACKFILL_SPACING_VERSION`. All
+  three or the route answers `not_configured`. A value outside the api's start-up range stops the
+  **whole api** at start, not just the route, and CI cannot see secret values.
+- **Before pinning a limit version**, check the secret's value is a plain integer in our start-up range
+  (`internal/config/connect.go`; RYFT's bounds, not the provider's): `MAX_DAYS` 1–399,
+  `MAX_AGE_DAYS` 1–399, `SPACING` 1–86400 seconds. Check it without printing the value, for example
+  `gcloud secrets versions access <n> --secret=connect-garmin-backfill-spacing | awk '/^[0-9]+$/ && $0 >= 1 && $0 <= 86400 {print "ok"}'`
+  (399 for the two day limits); no `ok`, no pin.
 - Ingest's `CONNECT_GARMIN_PUSH_TYPES` must list the type, or the deliveries are refused.
 
 **Order.**
@@ -6408,15 +6417,23 @@ for the spacing and the repeat guard. Whatever arrives, the inbox makes a repeat
 - The same record with a different body replaces the stored one only when its version is not lower.
   A provisional copy of a final night is `stale`. The night's records are replaced, never summed, and
   its days are rescored.
-- A purged row or another id for the same night is stored as new. The store ranks it: a provisional
-  copy over a stored final is dropped `stale`, otherwise the later arrival replaces the night (in
-  place, never summed, its day rescored). **Once the stored night's inbox row is purged, an older
-  final copy also replaces a newer one**: the rank compares arrivals of rows still in the inbox, and
-  the change time is only compared against an inbox row. So re-deliver only nights whose stored copy
-  is missing or known bad (`stored_nights` in the dry run).
+- A purged row or another id for the same night is stored as new, then ranked by the store against
+  what the applied night itself carries (0132: its version and receipt on its rows, whether or not
+  its inbox row still exists). A provisional copy over a stored final, or an older copy (an earlier
+  change time; for HRV also a copy without a change time over one with), is dropped `stale` and the
+  stored night stays. A copy of the same version replaces it in place (never summed, its day
+  rescored), and so does a newer one. Exception: nights applied before 0132 that 0132 could not place
+  (their inbox row already purged, or its latest revision not applied) carry no version. They rank as
+  the lowest version of their state (HRV: 0) received before any real copy, so any copy with a change
+  time, or of equal version, replaces them; a provisional copy still never replaces a final one.
+  `docs/work/2026-12-28-garmin-backfill/ranking-report.md` shows the effect on a synthetic history.
 
-**Roll back.** Empty a limit or remove a pin (a config PR): the route answers `not_configured`.
-Nothing is stored but audit rows; requests already accepted still deliver as normal pushes.
+**Roll back.** Empty all five `CONNECT_GARMIN_BACKFILL_*_VERSION` lines in `deploy/run/config.env`
+(a config PR; the limits are all or none, a single empty one also closes the route): the route
+answers `not_configured`. Nothing is stored but audit rows; requests already accepted still deliver
+as normal pushes. Rolling the api or ingest image back past 0132 leaves the columns: an old ingest
+image keeps the old `record_version` on rows it upserts and ranks those rows as before 0132 (the
+inbox arrival rule), which is harmless; the new image ranks them again by what they carry.
 
 ### First connection (the owner's account)
 

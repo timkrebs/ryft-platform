@@ -1,3 +1,26 @@
+# Review round 2 (2026-12-29, follow-up 1 delta: limit secrets, ranking fix, 0132)
+
+database-engineer, code-reviewer, security-privacy-reviewer; read-only. Round 1's items were fixed in 68033d9a.
+
+| # | From | Finding | Decision |
+|---|---|---|---|
+| B1 | db, code | 0132's backfill UPDATEs run inside the file's transaction, under the ADD COLUMN ACCESS EXCLUSIVE lock, with no index on record_id/origin: long full-table lock on samples and sleep_segments during migrate | blocker. Keep 0132 (the only number given); restrict the backfill to indexable predicates (user_id of processed inbox rows; samples type IN the direct types), `SET LOCAL statement_timeout` so it fails instead of hanging |
+| S1 | db | NULL rows' received fallback `created_at` compares apply time with receipt time | use -infinity for NULL rows |
+| S2 | db, code | `else if` (direct.go:479-480) skips the sample ranking; an older copy can delete a newer night's breathing/oxygen series | restore `if !stale && len(types) > 0`; test |
+| S3 | code | no store test for pre-0132 NULL rows (the pilot's real case) | add |
+| S4 | sec | API.md example limits 7/120/60 and the config fixture 30/399/60 look real | use obviously invented values (1/2/3) in docs and fixtures |
+| S5 | sec | OPERATIONS and plan rollback still say "empty a limit"; now all-or-none pins | update both |
+| S6 | sec | an out-of-range limit value stops the whole api at start (not just the route), and CI can no longer see it | OPERATIONS step: check the value before pinning a version |
+| S7 | sec | backfill copies the latest processed inbox version even if that revision was dropped stale | verify against inbox states; test |
+| n1 | code | tie on version and receipt now depends on event order (was inbox id) | keep a deterministic tiebreak if cheap |
+| n2 | code | garmin-replay `-effect` preview still predicts stale only by finality | not fixed here: #500 changes garmin-replay; note |
+| n3 | code | the report's "before" rule is a model of the old SQL; same-summary-id copies only | accepted; stated in the report |
+| n4 | db | an old image's upsert keeps an old record_version after a rollback | accepted; rollback note |
+
+Re-verified (database-engineer): B1 and S7 closed. Its remaining should, statement_timeout 60 s → 10 s (per
+statement, two UPDATEs), was applied by the lead. S1–S6 and n1 were fixed with tests (backend-engineer); n2 is left
+for after #500; n3 and n4 are documented.
+
 # Review round 1 (2026-12-28)
 
 code-reviewer and security-privacy-reviewer, read-only, on the uncommitted worktree diff. No blockers.

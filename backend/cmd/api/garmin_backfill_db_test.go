@@ -55,7 +55,7 @@ func newBFPG(t *testing.T) *bfPG {
 	h := quietHandler()
 	h.st = st
 	cfg := config.Connect{Providers: []string{"garmin"}, GarminPreview: true, Caps: map[string]int{"garmin": 1},
-		GarminBackfill: config.GarminBackfill{Limits: true, MaxDays: 7, MaxAgeDays: 120, Spacing: time.Minute}}
+		GarminBackfill: config.GarminBackfill{Limits: true, MaxDays: 3, MaxAgeDays: 111, Spacing: 33 * time.Second}} // invented limits
 	h.conn = newConnectAPI(st, reg, cfg, key, config.Beta{PrivacyPolicyVersion: bfPolicy}, nil, h.log)
 
 	user := uuid.New()

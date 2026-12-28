@@ -132,7 +132,8 @@ func runWith(t *testing.T, f *fakeAPI, args ...string) runOut {
 
 func newFake(t *testing.T) *fakeAPI {
 	return &fakeAPI{t: t, user: uuid.New(), dry: model.BackfillReady,
-		limits: &model.GarminBackfillLimits{MaxDays: 7, MaxAgeDays: 120, SpacingSeconds: 60}}
+		limits: &model.GarminBackfillLimits{MaxDays: 5, MaxAgeDays: 111, SpacingSeconds: 33}} // invented limits
+
 }
 
 // The dry run (the default) only dry-runs: the plan per type, the checks, chunks, calls and the expected time.
@@ -142,8 +143,8 @@ func TestDryRunNeverRequests(t *testing.T) {
 	if r.code != 0 || len(f.requests()) != 0 || len(r.sleeps) != 0 {
 		t.Fatalf("exit %d, requests %d:\n%s", r.code, len(f.requests()), r.out)
 	}
-	for _, want := range []string{"hrv: 2 chunk(s) of at most 7 days, 2 call(s), expected time 2m0s", "sleep: 2 chunk(s)",
-		"1/2 2026-11-01..2026-11-07: ready (stored_nights=3)", "2/2 2026-11-08..2026-11-10: ready", "checks: served=-"} {
+	for _, want := range []string{"hrv: 2 chunk(s) of at most 5 days, 2 call(s), expected time 1m6s", "sleep: 2 chunk(s)",
+		"1/2 2026-11-01..2026-11-05: ready (stored_nights=3)", "2/2 2026-11-06..2026-11-10: ready", "checks: served=-"} {
 		if !strings.Contains(r.out, want) {
 			t.Errorf("missing %q:\n%s", want, r.out)
 		}
@@ -168,10 +169,10 @@ func TestRequestChunkByChunk(t *testing.T) {
 	f := newFake(t)
 	r := runWith(t, f, "-from", "2026-11-01", "-to", "2026-11-10", "-request")
 	reqs := f.requests()
-	if r.code != 0 || len(reqs) != 4 || reqs[0].Type != "hrv" || reqs[2].Type != "sleep" || reqs[1].From != "2026-11-08" || reqs[1].To != "2026-11-10" {
+	if r.code != 0 || len(reqs) != 4 || reqs[0].Type != "hrv" || reqs[2].Type != "sleep" || reqs[1].From != "2026-11-06" || reqs[1].To != "2026-11-10" {
 		t.Fatalf("exit %d, %d requests:\n%s", r.code, len(reqs), r.out)
 	}
-	if len(r.sleeps) != 3 || r.sleeps[0] != time.Minute+spacingMargin {
+	if len(r.sleeps) != 3 || r.sleeps[0] != 33*time.Second+spacingMargin {
 		t.Fatalf("sleeps %v", r.sleeps)
 	}
 	if reqs[0].Repeat {
@@ -190,7 +191,7 @@ func TestRequestStopsOnTheFirstRefusal(t *testing.T) {
 		f := newFake(t)
 		f.script = []string{model.BackfillAccepted, state}
 		r := runWith(t, f, "-from", "2026-11-01", "-to", "2026-11-21", "-request")
-		if r.code != 1 || len(f.requests()) != 2 || !strings.Contains(r.out, "2/3 2026-11-08..2026-11-14: "+state) || !strings.Contains(r.out, "stopped at 2/3") {
+		if r.code != 1 || len(f.requests()) != 2 || !strings.Contains(r.out, "2/5 2026-11-06..2026-11-10: "+state) || !strings.Contains(r.out, "stopped at 2/5") {
 			t.Errorf("%s: exit %d, %d requests:\n%s", state, r.code, len(f.requests()), r.out)
 		}
 	}

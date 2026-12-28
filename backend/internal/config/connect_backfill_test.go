@@ -21,15 +21,16 @@ func TestGarminBackfillConfig(t *testing.T) {
 		t.Fatalf("unset: %+v %v", c.GarminBackfill, err)
 	}
 
+	// Invented limits: the real ones are the owner's, in Secret Manager only.
 	connectEnv(t, map[string]string{"K_SERVICE": "ryft-api",
 		"CONNECT_GARMIN_BACKFILL_SLEEP_URL":    "GET https://provider.invalid/redeliver?a={start}&b={end}",
 		"CONNECT_GARMIN_BACKFILL_HRV_URL":      " POST https://provider.invalid/r/{start}/{end} ",
-		"CONNECT_GARMIN_BACKFILL_MAX_DAYS":     "30",
-		"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS": "399",
-		"CONNECT_GARMIN_BACKFILL_SPACING":      "60"})
+		"CONNECT_GARMIN_BACKFILL_MAX_DAYS":     "1",
+		"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS": "2",
+		"CONNECT_GARMIN_BACKFILL_SPACING":      "3"})
 	c, err = LoadConnect("api")
 	b := c.GarminBackfill
-	if err != nil || !b.Limits || b.MaxDays != 30 || b.MaxAgeDays != 399 || b.Spacing != time.Minute ||
+	if err != nil || !b.Limits || b.MaxDays != 1 || b.MaxAgeDays != 2 || b.Spacing != 3*time.Second ||
 		b.Templates["sleep"].Method != http.MethodGet || b.Templates["hrv"].Method != http.MethodPost {
 		t.Fatalf("valid: %+v %v", b, err)
 	}
@@ -47,7 +48,7 @@ func TestGarminBackfillConfig(t *testing.T) {
 	if c, err = LoadConnect("api"); err != nil || c.GarminBackfill.Limits {
 		t.Fatalf("two limits: %v", err)
 	}
-	t.Setenv("CONNECT_GARMIN_BACKFILL_SPACING", "60")
+	t.Setenv("CONNECT_GARMIN_BACKFILL_SPACING", "3")
 
 	reject := func(key, value string) {
 		t.Helper()

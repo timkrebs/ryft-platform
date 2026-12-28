@@ -106,12 +106,12 @@ spec:
             - { name: CONNECT_GARMIN_USER_ID_URL, valueFrom: { secretKeyRef: { name: connect-garmin-user-id-url, key: "1" } } }
             - { name: CONNECT_GARMIN_PERMISSIONS_URL, valueFrom: { secretKeyRef: { name: connect-garmin-permissions-url, key: "1" } } }
             - { name: CONNECT_GARMIN_REGISTRATION_URL, valueFrom: { secretKeyRef: { name: connect-garmin-registration-url, key: "1" } } }
-            # The owner-run re-delivery of older nights (pilot only): the three limits from config.env (empty: the
-            # route refuses), and each type's URL template pin, rendered only once config.env names its version
-            # (empty: no row). The values are the owner's, from his agreement. check_cloudrun.py holds the rules.
-            - { name: CONNECT_GARMIN_BACKFILL_MAX_DAYS, value: "${CONNECT_GARMIN_BACKFILL_MAX_DAYS}" }
-            - { name: CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS, value: "${CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS}" }
-            - { name: CONNECT_GARMIN_BACKFILL_SPACING, value: "${CONNECT_GARMIN_BACKFILL_SPACING}" }
+            # The owner-run re-delivery of older nights (pilot only): the three limits and each type's URL template,
+            # each a pin the renderer writes only once config.env names its version (empty: no row, the route
+            # refuses). The values are the owner's, from his agreement. check_cloudrun.py holds the rules.
+            ${CONNECT_GARMIN_BACKFILL_MAX_DAYS_ENV}
+            ${CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_ENV}
+            ${CONNECT_GARMIN_BACKFILL_SPACING_ENV}
             ${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}
             ${CONNECT_GARMIN_BACKFILL_HRV_URL_ENV}
             - { name: ADMIN_WEB_ORIGINS, value: "https://ryftlab.de" }

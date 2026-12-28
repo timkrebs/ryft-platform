@@ -176,7 +176,7 @@ func newBFRig(t *testing.T) *bfRig {
 	}
 	log := logx.NewWriter(rg.logs, "api", slog.LevelDebug)
 	cfg := config.Connect{Providers: []string{"garmin"}, GarminPreview: true, Caps: map[string]int{"garmin": 1},
-		GarminBackfill: config.GarminBackfill{Limits: true, MaxDays: 7, MaxAgeDays: 120, Spacing: time.Minute}}
+		GarminBackfill: config.GarminBackfill{Limits: true, MaxDays: 3, MaxAgeDays: 111, Spacing: 33 * time.Second}} // invented limits
 	rg.c = newConnectAPI(nil, reg, cfg, key, config.Beta{PrivacyPolicyVersion: bfPolicy}, nil, log)
 	rg.c.now = func() time.Time { return rg.now }
 	owner := uuid.New()
@@ -208,11 +208,11 @@ func (rg *bfRig) ask(kind, from, to string, dry *bool, repeat bool) model.Garmin
 func TestGarminBackfillDryRunNeverCalls(t *testing.T) {
 	rg := newBFRig(t)
 	for _, dry := range []*bool{nil, func() *bool { b := true; return &b }()} {
-		a := rg.ask("sleep", "2026-12-01", "2026-12-07", dry, false)
+		a := rg.ask("sleep", "2026-12-01", "2026-12-03", dry, false)
 		if a.State != model.BackfillReady || !a.DryRun || rg.prov.calls() != 0 || rg.st.rechecks != 0 {
 			t.Fatalf("dry run: %s, calls %d", a.State, rg.prov.calls())
 		}
-		if a.Limits == nil || a.Limits.MaxDays != 7 || a.Limits.SpacingSeconds != 60 || a.StoredNights == nil || *a.StoredNights != 2 ||
+		if a.Limits == nil || a.Limits.MaxDays != 3 || a.Limits.MaxAgeDays != 111 || a.Limits.SpacingSeconds != 33 || a.StoredNights == nil || *a.StoredNights != 2 ||
 			a.EarlierRequests == nil || *a.EarlierRequests != 0 || a.Token == nil || a.Token.AccessExpiresAt == nil {
 			t.Fatalf("dry run answer: %+v", a)
 		}
@@ -231,7 +231,7 @@ func TestGarminBackfillDryRunNeverCalls(t *testing.T) {
 // zone, in Unix seconds, also across the clock change; the method and template of the type; the bearer.
 func TestGarminBackfillCallsOnceWithTheZonesDays(t *testing.T) {
 	for _, tc := range []struct{ kind, from, to string }{
-		{"sleep", "2026-12-01", "2026-12-07"},
+		{"sleep", "2026-12-01", "2026-12-03"},
 		{"hrv", "2026-10-24", "2026-10-26"}, // 2026-10-25 has 25 hours in Berlin
 	} {
 		rg := newBFRig(t)
@@ -438,7 +438,7 @@ func TestGarminBackfillRepeatAndSpacing(t *testing.T) {
 		}
 	}
 	rg.st.earlier = []store.BackfillRequest{{Type: "sleep", From: "2026-11-01", To: "2026-11-02", State: model.BackfillAccepted, Age: 15 * time.Second}}
-	if a := rg.ask("hrv", "2026-12-01", "2026-12-02", no(), false); a.State != model.BackfillTooSoon || a.RetryAfterSeconds == nil || *a.RetryAfterSeconds != 45 {
+	if a := rg.ask("hrv", "2026-12-01", "2026-12-02", no(), false); a.State != model.BackfillTooSoon || a.RetryAfterSeconds == nil || *a.RetryAfterSeconds != 18 {
 		t.Fatalf("spacing: %+v", a)
 	}
 }
