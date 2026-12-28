@@ -95,6 +95,10 @@ fresh() {
   baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
   baseline config.env '^CONNECT_GARMIN_APPLY=' 'CONNECT_GARMIN_APPLY=off'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
+  # The Garmin re-delivery starts unconfigured: no version, no limit, whatever the owner's later PR commits.
+  for k in SLEEP_URL_VERSION HRV_URL_VERSION MAX_DAYS MAX_AGE_DAYS SPACING; do
+    baseline config.env "^CONNECT_GARMIN_BACKFILL_$k=" "CONNECT_GARMIN_BACKFILL_$k="
+  done
   # The smoke identity (D286) starts at the bootstrap's placeholders, whether the real ids are committed or
   # not: the lint passes FILL_ME_IN (a render refuses it, cloudrun_render_test pins that).
   baseline config.env '^SMOKE_USER_ID=' 'SMOKE_USER_ID=FILL_ME_IN'
@@ -290,6 +294,8 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
     APP_MIN_BUILD_SOFT=1.4 APP_MIN_BUILD_HARD=1.2 \
     CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_GARMIN_APPLY=off CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+  printf '%s\n' CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION= CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION= \
+    CONNECT_GARMIN_BACKFILL_MAX_DAYS= CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS= CONNECT_GARMIN_BACKFILL_SPACING=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -1158,6 +1164,82 @@ edit api.yaml 'name: MEAL_PHOTO_MODEL_CALLS,' '${MEAL_PHOTO_MODEL_CALLS}' 'off'
 bad "meal-photo call switch set in the template" "MEAL_PHOTO_MODEL_CALLS='off', want 'on'"
 pinkey api.yaml anthropic-api-key 'key: "2"'
 ok "the rotated Anthropic key pinned on api"
+
+# The Garmin re-delivery of older nights: api only, pilot only (garmin served, cap 1); each type's URL template pin
+# exactly while config.env names its version, at that number, and only with its push route in ingest; the limits
+# from config.env, empty or positive whole numbers, the oldest start at most 399 days. The numbers here are
+# synthetic, never the owner's values.
+bf_version() { baseline config.env "^CONNECT_GARMIN_BACKFILL_$1_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_$1_URL_VERSION=$2"; }
+bf_limit() { baseline config.env "^CONNECT_GARMIN_BACKFILL_$1=" "CONNECT_GARMIN_BACKFILL_$1=$2"; }
+bf_row() { printf -- '- { name: CONNECT_GARMIN_BACKFILL_%s_URL, valueFrom: { secretKeyRef: { name: connect-garmin-backfill-%s-url, key: "%s" } } }' \
+  "$1" "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" "$2"; }
+pilot() { providers garmin; gsecret; gid; cap 1; gurls; }
+pilot
+ok "the pilot without a re-delivery version or limit (no pin rendered)"
+pilot; bf_version SLEEP 3; bf_version HRV 4; bf_limit MAX_DAYS 11; bf_limit MAX_AGE_DAYS 399; bf_limit SPACING 13
+ok "re-delivery pins and limits for the pilot, the oldest start at 399"
+pilot; bf_version HRV 4
+ok "one type's pin alone"
+pilot; cap 2; bf_version SLEEP 3
+bad "re-delivery beyond the pilot" "the re-delivery is pilot only, CONNECT_GARMIN_USER_CAP=1"
+bf_version HRV 4
+bad "re-delivery pin while garmin is off" "pinned while garmin is not in CONNECT_PROVIDERS"
+pilot; push_types hrv,deregistrations,permissions; bf_version SLEEP 3
+bad "sleep pin without the sleeps route" "without sleeps in ingest's CONNECT_GARMIN_PUSH_TYPES"
+pilot; push_types sleeps,deregistrations,permissions; bf_version HRV 4
+bad "hrv pin without the hrv route" "without hrv in ingest's CONNECT_GARMIN_PUSH_TYPES"
+pilot; bf_version HRV 4
+edit api.yaml '${CONNECT_GARMIN_BACKFILL_HRV_URL_ENV}' '${CONNECT_GARMIN_BACKFILL_HRV_URL_ENV}' "$(bf_row HRV 5)"
+bad "a pin at another version than config.env's" "CONNECT_GARMIN_BACKFILL_HRV_URL pins version '5', want CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION='4'"
+pilot
+edit api.yaml '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}' '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}' "$(bf_row SLEEP 1)"
+bad "a literal pin with no version in config.env" "CONNECT_GARMIN_BACKFILL_SLEEP_URL must be absent while CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION is empty"
+pilot
+edit api.yaml '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}' '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}' "$(bf_row SLEEP latest)"
+bad "a re-delivery pin at latest" "pins connect-garmin-backfill-sleep-url at 'latest': a version number, never latest"
+pilot; bf_version SLEEP 3
+drop api.yaml '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}'
+bad "a version without its slot" "CONNECT_GARMIN_BACKFILL_SLEEP_URL is missing with CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION=3"
+pilot
+add ingest.yaml 'name: CONNECT_PROVIDERS,' "$(bf_row HRV 1)"
+bad "ingest with a re-delivery pin" "ingest.yaml: CONNECT_GARMIN_BACKFILL_HRV_URL is set: the Garmin re-delivery runs in the api alone"
+add ingest.yaml 'name: LOG_LEVEL,' '${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}'
+bad "the pin slot in ingest" "CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV} is api's alone"
+add notify.yaml 'name: LOG_LEVEL,' "$(bf_row SLEEP 1)"
+bad "notify with a re-delivery pin" "notify.yaml: CONNECT_GARMIN_BACKFILL_SLEEP_URL is set: the Garmin re-delivery runs in the api alone"
+add scoring.yaml 'name: LOG_LEVEL,' '- { name: CONNECT_GARMIN_BACKFILL_SPACING, value: "${CONNECT_GARMIN_BACKFILL_SPACING}" }'
+bad "scoring with a re-delivery limit" "scoring.yaml: CONNECT_GARMIN_BACKFILL_SPACING is set: the Garmin re-delivery runs in the api alone"
+add ingest.yaml 'name: LOG_LEVEL,' '- { name: CONNECT_GARMIN_BACKFILL_MAX_DAYS, value: "${CONNECT_GARMIN_BACKFILL_MAX_DAYS}" }'
+bad "ingest with a re-delivery limit" "ingest.yaml: CONNECT_GARMIN_BACKFILL_MAX_DAYS is set: the Garmin re-delivery runs in the api alone"
+# Each limit at the api's start-up bounds (internal/config/connect.go): the top passes, one above fails.
+bf_limit MAX_DAYS 399; bf_limit MAX_AGE_DAYS 399; bf_limit SPACING 86400
+ok "every limit at its upper bound"
+bf_limit MAX_DAYS 1; bf_limit MAX_AGE_DAYS 1; bf_limit SPACING 1
+ok "every limit at its lower bound"
+bf_limit MAX_AGE_DAYS 400
+bad "an oldest start past ingest's window" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS=400: from 1 to 399"
+bf_limit MAX_DAYS 400
+bad "a chunk longer than the api accepts" "CONNECT_GARMIN_BACKFILL_MAX_DAYS=400: from 1 to 399"
+bf_limit SPACING 86401
+bad "a spacing over a day" "CONNECT_GARMIN_BACKFILL_SPACING=86401: from 1 to 86400"
+edit api.yaml 'name: CONNECT_GARMIN_BACKFILL_SPACING,' '${CONNECT_GARMIN_BACKFILL_SPACING}' '0'
+bad "a spacing of 0 written into the template" "CONNECT_GARMIN_BACKFILL_SPACING='0': empty (the route refuses) or a positive whole number"
+for v in 0 07 1.5 -1 x; do
+  bf_limit MAX_DAYS "$v"
+  bad "a chunk limit of '$v'" "CONNECT_GARMIN_BACKFILL_MAX_DAYS='$v' does not have the shape empty, or a positive whole number"
+done
+bf_limit SPACING 0
+bad "a spacing of 0" "CONNECT_GARMIN_BACKFILL_SPACING='0' does not have the shape"
+bf_version HRV 0
+bad "a version of 0" "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION='0' does not have the shape"
+for k in MAX_DAYS MAX_AGE_DAYS SPACING; do
+  drop api.yaml "name: CONNECT_GARMIN_BACKFILL_$k,"
+  bad "api without the $k limit" "api.yaml env: CONNECT_GARMIN_BACKFILL_$k is missing"
+done
+edit api.yaml 'name: CONNECT_GARMIN_BACKFILL_SPACING,' '${CONNECT_GARMIN_BACKFILL_SPACING}' ''
+bad "a literal limit matching config.env" "CONNECT_GARMIN_BACKFILL_SPACING must read config.env"
+edit api.yaml 'name: CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS,' '${CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS}' 'x'
+bad "a non-number limit in the template" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS='x': empty (the route refuses) or a positive whole number"
 
 # What the renderer refuses fails the check too.
 edit config.env 'LOG_LEVEL=' 'info' 'verbose'

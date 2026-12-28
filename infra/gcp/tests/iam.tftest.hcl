@@ -80,9 +80,10 @@ run "secret_accessors_exactly" {
       "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
       "connect-garmin-push-segment", "connect-garmin-push-cidrs",
       "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+      "connect-garmin-backfill-sleep-url", "connect-garmin-backfill-hrv-url",
       "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), the seven Garmin api secrets (D456), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388), plus-sandbox-cutover (D418), the two Garmin delivery secrets (D453) and the four waitlist mail containers (D450); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), the seven Garmin api secrets (D456), the two Garmin backfill endpoints, appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388), plus-sandbox-cutover (D418), the two Garmin delivery secrets (D453) and the four waitlist mail containers (D450); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -117,6 +118,7 @@ run "secret_accessors_exactly" {
       for s in [
         "supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-id", "connect-garmin-client-secret", "appstore-key-p8", "anthropic-api-key",
         "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+        "connect-garmin-backfill-sleep-url", "connect-garmin-backfill-hrv-url",
         "waitlist-tenant-id", "waitlist-client-id", "waitlist-client-secret", "waitlist-sender-object-id",
       ] :
       google_secret_manager_secret_iam_binding.accessor[s].members == toset(["serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com"])

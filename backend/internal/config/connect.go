@@ -44,6 +44,105 @@ type Connect struct {
 	Caps         map[string]int
 	Clients      map[string]ConnectClient
 	DataKey      string
+
+	// GarminBackfill is the owner-run re-delivery of older Garmin nights (api only; docs/OPERATIONS.md → Garmin).
+	GarminBackfill GarminBackfill
+}
+
+// GarminBackfill configures POST /v1/admin/users/{id}/garmin/backfill. Templates holds the kinds whose request is
+// pinned (CONNECT_GARMIN_BACKFILL_SLEEP_URL, CONNECT_GARMIN_BACKFILL_HRV_URL from Secret Manager; an absent one leaves
+// that kind not_configured). The limits have no default: Limits is false until all three are set, and the route then
+// answers not_configured. Nothing here is ever logged or answered.
+type GarminBackfill struct {
+	Templates  map[string]BackfillTemplate // by connect kind ("sleep", "hrv")
+	Limits     bool                        // all three limits are set
+	MaxDays    int                         // CONNECT_GARMIN_BACKFILL_MAX_DAYS: the longest range of one request
+	MaxAgeDays int                         // CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS: the oldest first day, at most MaxBackfillAgeDays
+	Spacing    time.Duration               // CONNECT_GARMIN_BACKFILL_SPACING (seconds): between two calls to the provider
+}
+
+// BackfillTemplate is one pinned request: the method and the URL template whose {start} and {end} the api fills with
+// Unix seconds.
+type BackfillTemplate struct{ Method, URL string }
+
+// Fill is the request URL for the half-open range [start, end) in Unix seconds. Only digits are inserted.
+func (t BackfillTemplate) Fill(start, end int64) string {
+	return strings.NewReplacer(BackfillStart, strconv.FormatInt(start, 10), BackfillEnd, strconv.FormatInt(end, 10)).Replace(t.URL)
+}
+
+// The placeholders of a backfill template, and the bounds of its limits. MaxBackfillAgeDays stays under ingest's
+// window: records ending more than 400 days ago are dropped stale on arrival.
+const (
+	BackfillStart      = "{start}"
+	BackfillEnd        = "{end}"
+	MaxBackfillAgeDays = 399
+	maxBackfillSpacing = 24 * 60 * 60
+)
+
+// loadGarminBackfill reads the backfill pins and limits. A malformed pin or limit refuses the start (a broken pin is a
+// deploy error); the error names the variable only, never its value.
+func loadGarminBackfill() (GarminBackfill, error) {
+	b := GarminBackfill{Templates: map[string]BackfillTemplate{}}
+	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
+	for kind, key := range map[string]string{"sleep": "CONNECT_GARMIN_BACKFILL_SLEEP_URL", "hrv": "CONNECT_GARMIN_BACKFILL_HRV_URL"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		t, ok := parseBackfillTemplate(raw, cloud)
+		if !ok {
+			return GarminBackfill{}, errors.New(key)
+		}
+		b.Templates[kind] = t
+	}
+	set := 0
+	for _, l := range []struct {
+		key      string
+		dest     *int
+		min, max int
+	}{
+		{"CONNECT_GARMIN_BACKFILL_MAX_DAYS", &b.MaxDays, 1, MaxBackfillAgeDays},
+		{"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS", &b.MaxAgeDays, 1, MaxBackfillAgeDays},
+		{"CONNECT_GARMIN_BACKFILL_SPACING", nil, 1, maxBackfillSpacing},
+	} {
+		raw := strings.TrimSpace(os.Getenv(l.key))
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < l.min || n > l.max {
+			return GarminBackfill{}, fmt.Errorf("%s must be a whole number from %d to %d", l.key, l.min, l.max)
+		}
+		if l.dest != nil {
+			*l.dest = n
+		} else {
+			b.Spacing = time.Duration(n) * time.Second
+		}
+		set++
+	}
+	b.Limits = set == 3
+	return b, nil
+}
+
+// parseBackfillTemplate reads "<METHOD> <url-template>": GET or POST, then a URL with {start} and {end} exactly once
+// each, outside the host. With both replaced by digits it must be https (http only off Cloud Run, as the other
+// endpoints), with a host, no userinfo and no fragment.
+func parseBackfillTemplate(raw string, cloud bool) (BackfillTemplate, bool) {
+	method, tmpl, ok := strings.Cut(raw, " ")
+	tmpl = strings.TrimSpace(tmpl)
+	if !ok || (method != "GET" && method != "POST") || strings.ContainsAny(tmpl, " \t\r\n#") ||
+		strings.Count(tmpl, BackfillStart) != 1 || strings.Count(tmpl, BackfillEnd) != 1 {
+		return BackfillTemplate{}, false
+	}
+	t := BackfillTemplate{Method: method, URL: tmpl}
+	const a, b = 1111111111, 2222222222
+	u, err := url.Parse(t.Fill(a, b))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
+		strings.Contains(u.Host, strconv.Itoa(a)) || strings.Contains(u.Host, strconv.Itoa(b)) ||
+		(u.Scheme != "https" && (cloud || u.Scheme != "http")) {
+		return BackfillTemplate{}, false
+	}
+	return t, true
 }
 
 // ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's credentials
@@ -135,6 +234,10 @@ func LoadConnect(service string) (Connect, error) {
 	}
 	// The key is read whatever is served: the api pins it, and tokens queued earlier still have to be opened.
 	c.DataKey = os.Getenv("DATA_ENCRYPTION_KEY")
+	var err error
+	if c.GarminBackfill, err = loadGarminBackfill(); err != nil {
+		return c, err
+	}
 	if len(c.Providers) == 0 {
 		return c, nil
 	}

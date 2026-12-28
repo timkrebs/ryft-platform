@@ -69,6 +69,12 @@ type connectStore interface {
 	RefreshFailed(ctx context.Context, d store.RefreshDue, code string, attempts int, next time.Time) error
 	NeedsReauth(ctx context.Context, d store.RefreshDue, code string) error
 
+	// The owner's re-delivery (garmin_backfill.go): reads only.
+	BackfillLink(ctx context.Context, user uuid.UUID, provider string, gate model.ConnectGate) (store.BackfillLink, error)
+	StoredDirectNights(ctx context.Context, user uuid.UUID, provider, kind string, from, to time.Time) (int, error)
+	BackfillRequests(ctx context.Context, user uuid.UUID) ([]store.BackfillRequest, error)
+	ClaimBackfill(ctx context.Context, user uuid.UUID, decide func([]store.BackfillRequest) bool, claim store.AuditEntry) (bool, error)
+
 	PurgeConnect(ctx context.Context) (store.Purged, error)
 	ConnectionCounts(ctx context.Context) (map[string]map[string]int, error)
 	StaleConnections(ctx context.Context, provider string) (int, error)
@@ -138,9 +144,13 @@ func connectRegistry(cfg config.Connect) (*connect.Registry, error) {
 		switch name {
 		case "garmin":
 			cl := cfg.Clients[name]
+			backfill := map[string]garmin.BackfillEndpoint{}
+			for kind, t := range cfg.GarminBackfill.Templates {
+				backfill[kind] = garmin.BackfillEndpoint{Method: t.Method, URL: t.URL}
+			}
 			ps = append(ps, garmin.New(garmin.Config{ClientID: cl.ID, ClientSecret: cl.Secret, TokenAuth: cl.TokenAuth,
 				AuthorizeURL: cl.AuthorizeURL, TokenURL: cl.TokenURL, UserIDURL: cl.UserIDURL,
-				PermissionsURL: cl.PermissionsURL, RegistrationURL: cl.RegistrationURL}))
+				PermissionsURL: cl.PermissionsURL, RegistrationURL: cl.RegistrationURL, Backfill: backfill}))
 		case config.FakeName:
 			ps = append(ps, fake.New(cfg.FakePushSecret))
 		default:

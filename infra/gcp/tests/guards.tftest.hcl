@@ -70,12 +70,14 @@ run "no_key_and_no_secret_value_in_state" {
     error_message = "app-attest-token-key is a container only: its value is added with gcloud (OPERATIONS -> GCP -> App Attest), never as secret_data"
   }
 
-  # D456: both OAuth credentials and the five endpoints stay in protected containers. The owner adds the versions.
+  # D456: both OAuth credentials, the five endpoints and the two backfill endpoints stay in protected
+  # containers. The owner adds the versions.
   assert {
     condition = alltrue([
       for id in [
         "connect-garmin-client-id", "connect-garmin-client-secret",
         "connect-garmin-authorize-url", "connect-garmin-token-url", "connect-garmin-user-id-url", "connect-garmin-permissions-url", "connect-garmin-registration-url",
+        "connect-garmin-backfill-sleep-url", "connect-garmin-backfill-hrv-url",
       ] :
       contains(keys(google_secret_manager_secret.this), id) && !contains(keys(google_secret_manager_secret.retired), id)
     ])

@@ -39,6 +39,10 @@ locals {
     "connect-garmin-user-id-url"      = ["ryft-api"]
     "connect-garmin-permissions-url"  = ["ryft-api"]
     "connect-garmin-registration-url" = ["ryft-api"]
+    # The backfill request endpoints (docs/work/2026-12-28-garmin-backfill), read by api alone.
+    # Empty containers. The owner adds the versions; deploy/run pins them by number afterwards.
+    "connect-garmin-backfill-sleep-url" = ["ryft-api"]
+    "connect-garmin-backfill-hrv-url"   = ["ryft-api"]
     # D453: ingest's path segment (two version pins during rotation) and network list.
     # Empty containers. The owner adds versions and mirrors the ranges in garmin_push_cidrs.
     "connect-garmin-push-segment" = ["ryft-ingest"]

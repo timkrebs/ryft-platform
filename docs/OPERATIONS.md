@@ -6340,6 +6340,84 @@ change time), below the `rank<<40` versions this image stores. Every later sleep
 since would then be `stale` at the hook and dropped. A TickMissing on ingest's step `connect inbox` with
 `drain held` is the same: switch off first (`docs/OBSERVABILITY.md`, runbook line).
 
+#### Garmin: re-deliver older nights (owner-run)
+
+The owner asks Garmin to send his account's older sleep or HRV records again. The api makes the call
+(`POST /v1/admin/users/{id}/garmin/backfill`, key only; `docs/API.md` → Admin routes → Garmin
+re-delivery). `cmd/garmin-backfill` is the client. It is never automatic, it runs only while
+`CONNECT_GARMIN_USER_CAP=1`, and it never refreshes a token or changes the connection. The records
+arrive later by the normal push, through the inbox and D468's ranking.
+
+**Config.** The code knows no host, path or parameter of the provider. All of it comes from the
+owner's agreement:
+
+- Secrets (api only, pinned by version): `connect-garmin-backfill-sleep-url` →
+  `CONNECT_GARMIN_BACKFILL_SLEEP_URL`, `connect-garmin-backfill-hrv-url` →
+  `CONNECT_GARMIN_BACKFILL_HRV_URL`. Each value is `<METHOD> <url-template>`: `GET` or `POST`, a
+  space, then an `https` URL with `{start}` and `{end}` exactly once each, outside the host. The api
+  fills them with **Unix seconds**, half-open: `{start}` is 00:00 of the first day in the account's
+  zone, `{end}` is 00:00 of the day after the last day. The template must take Unix seconds. A type
+  without its secret is `not_configured`. A malformed value stops the api at start (a deploy error).
+- Limits (api env from `deploy/run/config.env`, empty by default, all three or the route answers
+  `not_configured`; a non-integer stops the api at start):
+  `CONNECT_GARMIN_BACKFILL_MAX_DAYS` (days per request), `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS`
+  (oldest first day, at most 399: ingest drops records ending over 400 days ago),
+  `CONNECT_GARMIN_BACKFILL_SPACING` (seconds between two calls).
+- Ingest's `CONNECT_GARMIN_PUSH_TYPES` must list the type, or the deliveries are refused.
+
+**Order.**
+
+1. HRV now. It is stored as RMSSD; it moves scores only after #497.
+2. Sleep with breathing and oxygen only after D471 and the activation (#501). A re-delivered night
+   keeps those series only if the switches are on when it arrives. Otherwise they are dropped after
+   processing, as today.
+3. Then run `garmin-inventory.sh` (#500) to see what arrived.
+
+**Run it.** From `backend/`, with the admin key in the environment (`scripts/lib/admin.sh` says how
+to read production's without showing it). A dry run first; it is the default and calls nothing:
+
+```bash
+go run ./cmd/garmin-backfill -user <uuid> -from 2026-10-01 -to 2026-12-20 -types hrv
+go run ./cmd/garmin-backfill -user <uuid> -from 2026-10-01 -to 2026-12-20 -types hrv -request
+```
+
+- The dry run prints per type the checks (link, consent, permission, token, spacing), the chunks
+  (`max_days` each, the last one partial), the calls and the expected time (calls × spacing). Exit
+  0 when every chunk is `ready`, else 1.
+- `-request` asks chunk by chunk, waits the spacing (plus 2 s) between calls and prints counts and
+  states. It stops at the first state other than `accepted` (exit 1). Fix the cause, then run the
+  remaining range again.
+- `unknown_outcome` means the request left and no answer came. Check `garmin-inventory.sh` before
+  asking again.
+- `token_expired`: the token is refreshed by the api's tick, never here. Run again after
+  `refresh_due_at` (the dry run prints the expiry).
+- `API_URL` defaults to `https://api.ryftlab.de`. The tool never prints the key, the account id, a
+  token or anything of the provider's.
+
+**Can a range be requested twice?** Yes, but the route refuses an overlap of an earlier request of the
+type that the provider took or may have taken (`accepted`, `unknown_outcome`, `provider_duplicate`, or a
+claim with no answer) with `already_requested` unless `-repeat` is given. Inside the spacing it answers
+`too_soon`. Both read the admin audit, so they hold across instances. Requests for one account are
+serialised: under a per-account database lock the route reads the audit and writes its claim row
+(`state` `requested`) before the call, so two concurrent requests make one call and the other is
+`too_soon`. If the answer's audit row is lost (a failed write after the call), the claim still counts
+for the spacing and the repeat guard. Whatever arrives, the inbox makes a repeat harmless:
+
+- The same record with an identical body, while its inbox row exists, is a `duplicate`: nothing new.
+  Rows stay 30 days after processing.
+- The same record with a different body replaces the stored one only when its version is not lower.
+  A provisional copy of a final night is `stale`. The night's records are replaced, never summed, and
+  its days are rescored.
+- A purged row or another id for the same night is stored as new. The store ranks it: a provisional
+  copy over a stored final is dropped `stale`, otherwise the later arrival replaces the night (in
+  place, never summed, its day rescored). **Once the stored night's inbox row is purged, an older
+  final copy also replaces a newer one**: the rank compares arrivals of rows still in the inbox, and
+  the change time is only compared against an inbox row. So re-deliver only nights whose stored copy
+  is missing or known bad (`stored_nights` in the dry run).
+
+**Roll back.** Empty a limit or remove a pin (a config PR): the route answers `not_configured`.
+Nothing is stored but audit rows; requests already accepted still deliver as normal pushes.
+
 ### First connection (the owner's account)
 
 D457: Garmin is served for one account, the owner's, with a cap of 1. D459: until privacy 2026-12-23 is

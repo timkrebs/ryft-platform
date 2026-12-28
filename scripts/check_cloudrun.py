@@ -42,6 +42,11 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     CONNECT_GARMIN_PUSH_TYPES in ingest only, with both link notices for data and privacy 2026-12-23
     or later for daily summaries and activities (D452–D453); CONNECT_GARMIN_APPLY (D468 step 3) in ingest
     only, on or off, read from config.env;
+  - the Garmin re-delivery of older nights (docs/work/2026-12-28-garmin-backfill), api only: its three limits read
+    from config.env, each empty or a positive whole number, the oldest start at most 399 days; each type's URL
+    template pin present exactly while config.env names its version (at that number), only with its type in
+    ingest's CONNECT_GARMIN_PUSH_TYPES (sleep: sleeps, hrv: hrv), and only while garmin is served with
+    CONNECT_GARMIN_USER_CAP=1 (pilot only); none of it in ingest, scoring, notify or migrate;
   - the minimum app build (D469): APP_MIN_BUILD_SOFT and APP_MIN_BUILD_HARD from config.env in api and ingest
     only, each empty or a build (digits and up to three dots, at most 24 characters), and with both set the
     hard not above the soft (the soft hint covers every build the hard refuses);
@@ -129,7 +134,30 @@ PUSH_TYPES = "CONNECT_GARMIN_PUSH_TYPES"
 APPLY = "CONNECT_GARMIN_APPLY"
 CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None}
 CALLBACK_BASE = "https://api.ryftlab.de"
-CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
+# The owner-run re-delivery of older nights, api only (check_backfill): three limits from config.env (empty: the
+# route refuses) and per type an optional URL template pin. Type -> (env, secret, config.env version key, the
+# push route ingest must take for it). The values are the owner's, from his agreement; none is written here.
+BACKFILL_MAX_DAYS, BACKFILL_MAX_AGE, BACKFILL_SPACING = (
+    "CONNECT_GARMIN_BACKFILL_MAX_DAYS", "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS", "CONNECT_GARMIN_BACKFILL_SPACING")
+BACKFILL_LIMITS = (BACKFILL_MAX_DAYS, BACKFILL_MAX_AGE, BACKFILL_SPACING)
+# The bounds the api refuses to start outside of (backend/internal/config/connect.go loadGarminBackfill: from 1 to
+# MaxBackfillAgeDays for the two day limits, to maxBackfillSpacing seconds for the spacing). Kept equal, or a merge
+# would deploy an api that does not boot. ingest drops a night that ended more than 400 days ago as stale, hence 399.
+BACKFILL_MAX_AGE_LIMIT = 399
+BACKFILL_BOUNDS = {BACKFILL_MAX_DAYS: (1, BACKFILL_MAX_AGE_LIMIT), BACKFILL_MAX_AGE: (1, BACKFILL_MAX_AGE_LIMIT),
+                   BACKFILL_SPACING: (1, 24 * 60 * 60)}
+BACKFILL_TYPES = {
+    "sleep": ("CONNECT_GARMIN_BACKFILL_SLEEP_URL", "connect-garmin-backfill-sleep-url",
+              "CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION", "sleeps"),
+    "hrv": ("CONNECT_GARMIN_BACKFILL_HRV_URL", "connect-garmin-backfill-hrv-url",
+            "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION", "hrv"),
+}
+BACKFILL_SECRETS = {env: secret for env, secret, _, _ in BACKFILL_TYPES.values()}
+BACKFILL_VERSIONS = tuple(version for _, _, version, _ in BACKFILL_TYPES.values())
+# The renderer's slots that expand to a whole list item (or nothing): Sentry's and the re-delivery's two.
+SLOTS = ("SENTRY_SECRET_ENV", "CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV", "CONNECT_GARMIN_BACKFILL_HRV_URL_ENV")
+CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE,
+               **{n: None for n in BACKFILL_LIMITS}}
 # Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
 MEAL_PHOTO_ENV = {"MEAL_PHOTO_PROVIDER": None, "MEAL_PHOTO_MODEL": None,
                   "MEAL_PHOTO_MODEL_CALLS": None, "MEAL_PHOTO_MONTHLY_CEILING_USD": None,
@@ -184,7 +212,7 @@ WAITLIST_MODE, WAITLIST_URL = "WAITLIST_MODE", "WAITLIST_TESTFLIGHT_URL"
 # Same full match as cmd/api/waitlist.go and internal/waitlistmail/client.go.
 TESTFLIGHT = re.compile(r"https://testflight\.apple\.com/join/[A-Za-z0-9]{1,64}")
 OPTIONAL_SECRET_ENV = {"api": {**WAITLIST_SECRETS, "POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
-                               **GARMIN_SECRETS, APPSTORE_KEY_ENV: APPSTORE_SECRET},
+                               **GARMIN_SECRETS, **BACKFILL_SECRETS, APPSTORE_KEY_ENV: APPSTORE_SECRET},
                        "ingest": {RING_ENV: RING, **PUSH_SECRETS}}
 # D388: only the serving services can read the dedicated server DSN.
 SENTRY_ENV, SENTRY_SECRET = "SENTRY_DSN", "sentry-dsn-server"
@@ -206,7 +234,8 @@ ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-passw
              "posthog-project-key": {"api"}, RING: set(RING_SERVICES), APPSTORE_SECRET: {"api"},
              ANTHROPIC_SECRET: {"api"}, SENTRY_SECRET: set(SERVICES),
              **{secret: {"ingest"} for secret in PUSH_SECRETS.values()},
-             **{secret: {"api"} for secret in (*GARMIN_SECRETS.values(), *WAITLIST_SECRETS.values())}}
+             **{secret: {"api"} for secret in (*GARMIN_SECRETS.values(), *BACKFILL_SECRETS.values(),
+                                               *WAITLIST_SECRETS.values())}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -285,6 +314,10 @@ def fakes(committed):
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
+    # The re-delivery's versions and limits likewise: check_backfill reads them, and none is a secret.
+    for name in (*BACKFILL_VERSIONS, *BACKFILL_LIMITS):
+        m = re.search(rf"^{name}=(.*)$", committed, re.M)
+        v[name] = m.group(1) if m else ""
     for name in ("PLUS_SANDBOX", "PLUS_SANDBOX_CUTOVER", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS"):
         matches = re.findall(rf"^{name}=(.*)$", committed, re.M)
         if name == "PLUS_SANDBOX" and matches not in (["allowlist"], ["beta"]):
@@ -427,6 +460,58 @@ def check_connect(cfg, pins):
         fail("config.env", f"garmin in CONNECT_PROVIDERS with CONNECT_GARMIN_USER_CAP={cap}: a cap above 0 and at most 1000 (D451)")
 
 
+def check_backfill(cfg, pins):
+    """The owner-run re-delivery of older Garmin nights, as rendered: api only; its limits empty (the route refuses)
+    or positive whole numbers, the oldest start at most BACKFILL_MAX_AGE_LIMIT days; each type's URL template pin
+    exactly while config.env names its version (a pin to a version that does not exist keeps the revision from
+    starting), only with the type in ingest's push routes (else its deliveries are refused at ingest), and only for
+    the pilot: garmin served and CONNECT_GARMIN_USER_CAP=1."""
+    names = (*BACKFILL_LIMITS, *BACKFILL_SECRETS)
+    for s in sorted(set(plains) | set(pins)):
+        if s == "api":
+            continue
+        for n in names:
+            if n in plains.get(s, {}) or n in pins.get(s, {}):
+                fail(f"{s}.yaml", f"{n} is set: the Garmin re-delivery runs in the api alone (it holds the tokens)")
+    api = plains.get("api")
+    if api is None:
+        return
+    for n, (lo, hi) in BACKFILL_BOUNDS.items():
+        v = api.get(n, "")
+        if v and not re.fullmatch(r"[1-9][0-9]*", v):
+            fail("api.yaml", f"{n}={v!r}: empty (the route refuses) or a positive whole number")
+        elif v and not lo <= int(v) <= hi:
+            fail("api.yaml", f"{n}={v}: from {lo} to {hi} (the api refuses to start outside it, "
+                 "internal/config/connect.go; for the days, ingest drops a night that ended more than 400 days ago "
+                 "as stale)")
+    mine = pins.get("api", {})
+    routes = set(filter(None, plains.get("ingest", {}).get(PUSH_TYPES, cfg.get(PUSH_TYPES, "")).split(",")))
+    pinned = []
+    for kind, (env, secret, version, route) in BACKFILL_TYPES.items():
+        want, pin = cfg.get(version, ""), mine.get(env)
+        if pin is None:
+            if want:
+                fail("api.yaml", f"{env} is missing with {version}={want}: the renderer writes its pin ({secret}) from "
+                     f"config.env, keep the ${{{env}_ENV}} slot in api.yaml")
+            continue
+        pinned.append(env)
+        if not want:
+            fail("api.yaml", f"{env} must be absent while {version} is empty (no version of {secret} yet: a pin to a "
+                 "missing version keeps the revision from starting); set the version in config.env")
+        elif pin[1] != want:
+            fail("api.yaml", f"{env} pins version {pin[1]!r}, want {version}={want!r}")
+        if route not in routes:
+            fail("api.yaml", f"{env} is pinned without {route} in ingest's {PUSH_TYPES}: the re-delivered {kind} "
+                 "would be refused at ingest; add the route in the same PR")
+    if pinned:
+        if "garmin" not in (provider_ids(cfg.get("CONNECT_PROVIDERS", "")) or ()):
+            fail("api.yaml", f"{', '.join(pinned)} pinned while garmin is not in CONNECT_PROVIDERS: the re-delivery "
+                 "is for the pilot account only")
+        if cfg.get("CONNECT_GARMIN_USER_CAP") != "1":
+            fail("api.yaml", f"{', '.join(pinned)} pinned with CONNECT_GARMIN_USER_CAP="
+                 f"{cfg.get('CONNECT_GARMIN_USER_CAP')}: the re-delivery is pilot only, CONNECT_GARMIN_USER_CAP=1")
+
+
 def check_waitlist(pins, yq, template, tmp):
     """D450: optional literal api rows. No credentials in a cleanup-only revision."""
     where = "api.yaml env"
@@ -451,8 +536,8 @@ def check_waitlist(pins, yq, template, tmp):
     # Mask substitutions and check that every waitlist row survives unchanged.
     if WAITLIST_MODE in plain and not errs:
         masked = Path(tmp) / "literal-api.yaml"
-        # Only the standalone Sentry slot can expand to an entire list item.
-        source = re.sub(r"(?m)^[ \t]*\$\{SENTRY_SECRET_ENV\}[ \t]*$", "", template.read_text(encoding="utf-8"))
+        # Only the standalone slots (SLOTS) can expand to an entire list item.
+        source = re.sub(r"(?m)^[ \t]*\$\{(?:" + "|".join(SLOTS) + r")\}[ \t]*$", "", template.read_text(encoding="utf-8"))
         masked.write_text(re.sub(r"\$\{[A-Z0-9_]+\}", "PLACEHOLDER", source), encoding="utf-8")
         rows = '[.spec.template.spec.containers[0].env[] | select(.name | test("^WAITLIST_"))]'
         if yq_json(yq, rows, masked) != yq_json(yq, rows, Path(tmp) / "out/api.yaml"):
@@ -935,6 +1020,12 @@ def main(argv):
                 row = '- { name: CONNECT_GARMIN_PREVIEW, value: "${CONNECT_GARMIN_PREVIEW}" }'
                 if not any(line.strip() == row for line in source.splitlines()):
                     fail(f"{n}.yaml", f"{PREVIEW} must read config.env via {row}")
+            if n == "api":
+                # The limits read config.env, so a literal can never stand in for the reviewed line.
+                for limit in BACKFILL_LIMITS:
+                    row = f'- {{ name: {limit}, value: "${{{limit}}}" }}'
+                    if not any(line.strip() == row for line in source.splitlines()):
+                        fail("api.yaml", f"{limit} must read config.env via {row}")
             if n == "ingest":
                 row = f'- {{ name: {APPLY}, value: "${{{APPLY}}}" }}'
                 if not any(line.strip() == row for line in source.splitlines()):
@@ -948,6 +1039,7 @@ def main(argv):
                  f"migrate.yaml: move both in one commit (scripts/rotate_db_password.sh {s} <version>)")
     check_app_attest(cfg["APP_ATTEST"], pins, base)
     check_connect(cfg, pins)
+    check_backfill(cfg, pins)
     check_cutoff()
     check_min_build()
     check_smoke()
@@ -967,7 +1059,8 @@ def report(based=False):
     print("check_cloudrun: api, ingest, scoring, notify and migrate render; limits, ingress (against the gate edge), "
           "accounts, h2c, probes, env, secret pins (by number, migrate = the services), accessors, P5, the "
           "connection switch (api = ingest, no fake, garmin only with seven api pins and cap), the smoke identity "
-          "(four rows, equal in api and ingest, nowhere else), the consent cutoff "
+          "(four rows, equal in api and ingest, nowhere else), the Garmin re-delivery (api only, pilot only, pins "
+          "with their versions and push routes, limits empty or whole, age at most 399), the consent cutoff "
           "(ingest only, not after the policy version), the minimum build (api and ingest only, hard not above "
           "soft) and App Attest's ring "
           f"under warn and on{order} hold")

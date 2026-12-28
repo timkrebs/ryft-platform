@@ -48,7 +48,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_DAYS=" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS=" "CONNECT_GARMIN_BACKFILL_SPACING=" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -320,6 +320,39 @@ setcfg CONNECT_GARMIN_APPLY ''
 bad "an empty apply switch" "CONNECT_GARMIN_APPLY is empty" "${R[@]}" --out "$out" "${D[@]}"
 setcfg CONNECT_GARMIN_APPLY -
 bad "no apply switch" "CONNECT_GARMIN_APPLY is missing" "${R[@]}" --out "$out" "${D[@]}"
+# The Garmin re-delivery (api only): an empty version renders no row naming its secret, a version renders the pin
+# at that number in api alone; the limits are empty by default and render as config.env holds them. The numbers
+# are synthetic, never the owner's values.
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "the re-delivery unconfigured does not render: $o"
+if grep -q 'connect-garmin-backfill\|CONNECT_GARMIN_BACKFILL_[A-Z]*_URL' "$out"/*.yaml; then fail "an empty version rendered a re-delivery pin"; fi
+for k in MAX_DAYS MAX_AGE_DAYS SPACING; do has api.yaml "name: CONNECT_GARMIN_BACKFILL_$k, value: \"\" }"; done
+rm -rf "$out"
+fresh
+setcfg CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION 3
+setcfg CONNECT_GARMIN_BACKFILL_MAX_DAYS 11
+setcfg CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS 17
+setcfg CONNECT_GARMIN_BACKFILL_SPACING 13
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "the re-delivery with a sleep version does not render: $o"
+has api.yaml '- { name: CONNECT_GARMIN_BACKFILL_SLEEP_URL, valueFrom: { secretKeyRef: { name: connect-garmin-backfill-sleep-url, key: "3" } } }'
+if grep -q 'connect-garmin-backfill-hrv-url' "$out/api.yaml"; then fail "the hrv pin rendered without its version"; fi
+has api.yaml 'name: CONNECT_GARMIN_BACKFILL_MAX_DAYS, value: "11" }'
+has api.yaml 'name: CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS, value: "17" }'
+has api.yaml 'name: CONNECT_GARMIN_BACKFILL_SPACING, value: "13" }'
+if grep -q 'CONNECT_GARMIN_BACKFILL\|connect-garmin-backfill' "$out/ingest.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then
+  fail "only api reads the re-delivery's env"
+fi
+rm -rf "$out"
+fresh
+for k in SLEEP_URL_VERSION HRV_URL_VERSION MAX_DAYS MAX_AGE_DAYS SPACING; do
+  for v in 0 07 1.5 x; do
+    setcfg "CONNECT_GARMIN_BACKFILL_$k" "$v"
+    bad "CONNECT_GARMIN_BACKFILL_$k=$v" "CONNECT_GARMIN_BACKFILL_$k='$v' does not have the shape empty, or a positive" "${R[@]}" --out "$out" "${D[@]}"
+  done
+  setcfg "CONNECT_GARMIN_BACKFILL_$k" -
+  bad "no CONNECT_GARMIN_BACKFILL_$k line" "CONNECT_GARMIN_BACKFILL_$k is missing" "${R[@]}" --lint
+done
+printf '            ${CONNECT_GARMIN_BACKFILL_HRV_URL_ENV}\n' >> "$tpl/notify.yaml"
+bad "the re-delivery slot outside api" "CONNECT_GARMIN_BACKFILL_HRV_URL_ENV} is api's alone" "${R[@]}" --out "$out" "${D[@]}"
 setcfg BETA_GATE -
 bad "no gate mode, linted" "BETA_GATE is missing" "${R[@]}" --lint
 # The minimum build (D469): each line required, its value empty or a build (digits and up to three dots,
