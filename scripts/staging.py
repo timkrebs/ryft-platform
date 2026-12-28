@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import uuid
 import secrets
 import subprocess
 from urllib.parse import urlsplit
@@ -113,6 +114,21 @@ def check_runtime(project, env, run):
     print("PASS: internal network, no published ports or default IPv4 route, temporary database")
 
 
+def check_smoke(output):
+    for marker in (b"API contract checks", b"isolation: user ", b"Train isolation:",
+                   b"morning push path:"):
+        require(marker in output, "missing smoke coverage")
+
+
+def check_logs(output):
+    # Synthetic canaries only. Never print the log line, even on failure.
+    device = str(uuid.uuid5(uuid.NAMESPACE_DNS, "synth.ryft.local")).encode()
+    compact = b"".join(output.lower().replace(b'\\', b'').split())
+    for marker in (device, b"synth.ryft.local", b"authorization:bearer", b'"samples":[',
+                   b'"unit":"bpm"', b'"source":"synth"', b'"stage":"inbed"'):
+        require(marker not in compact, "sensitive marker in service logs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("up", "check", "down", "test", "status"))
@@ -144,7 +160,10 @@ def main():
         # Never print generated values, bearer headers or response bodies.
         result = run("exec", "-T", "checks", "make", "smoke",
                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
-        require(b"API contract checks" in result.stdout, "smoke incomplete")
+        check_smoke(result.stdout)
+        check_logs(run("logs", "--no-color", "api", "ingest", "notify", "scoring",
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout)
+        print("PASS: user isolation, notification path and log canaries")
         print("PASS: synthetic sync, scoring and API contract")
     finally:
         if scratch:

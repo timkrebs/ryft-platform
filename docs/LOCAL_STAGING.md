@@ -47,4 +47,41 @@ It checks ingestion, scoring, API responses and notification metrics. The local
 keys are accessible to Docker administrators. Never import backups, real health
 data or production credentials. Keep this stack on a trusted development host.
 It does not reproduce Supabase JWT verification, Cloud IAM, the edge or live APNs.
-There is no Strix or OpenAI integration, scheduled scan or production deployment.
+## GitHub Actions
+
+Every pull request, push to main and manual CI run gets a disposable staging job on a
+fresh hosted runner. The job starts the emulator, services and a new tmpfs database,
+then runs the local synthetic fixtures. It has read-only repository access. Do not
+add external sources, database imports, caches of test data or production credentials.
+The check requires both multi-account tests and the unconfigured push path. It reads
+service logs in memory for the fixture device UUID, selected body fields and bearer
+markers. This complements the Go log allowlists and Postgres isolation tests. It cannot
+prove the absence of all sensitive data in arbitrary code changes.
+
+The job summary contains check outcomes only. A failed, cancelled or skipped staging
+job blocks `ci-ok`. The wrapper runs Compose teardown in a finally block. The hosted
+VM is disposable even on a hard cancellation. CI keeps its existing dependency checks,
+and deploy retains the five image checks before cloud authentication.
+
+## Optional OpenAI triage
+
+Disabled by default. Only a push to main with a failed staging, Go, smoke or dependency
+job is eligible. A separate runner checks out only the reporting script from that push.
+It passes four GitHub result enums to the Responses API with `store=false`. Example input:
+
+```json
+{"smoke":"success","staging":"failure","test":"success","vulns":"success"}
+```
+
+No artifacts, fixtures, logs, source code, commit messages or branch names enter the
+payload. The only allowed response selects a failed job. The summary text is local.
+The suggestion cannot change a check result. The request may incur API charges and
+provider abuse monitoring may still apply. The model has no staging or production access.
+
+Before enabling, review who may change workflows and access repository secrets.
+Use a dedicated restricted project key for Responses requests in the Actions secret
+`OPENAI_API_KEY` and set the repository variable `STAGING_OPENAI` to `on` only after
+review. Repository secrets can be referenced by other same-repository workflows.
+Keep it disabled if those workflows are untrusted. Remove the variable to disable
+requests and revoke the key when no longer needed. No Strix agent or external scan
+runs in this workflow.

@@ -26,6 +26,15 @@ class StagingTest(unittest.TestCase):
         self.assertNotEqual(self.stack["services"]["api"]["environment"]["API_KEY"],
                             staging.render()["services"]["api"]["environment"]["API_KEY"])
 
+    def test_missing_isolation_or_sensitive_logs(self):
+        for log in (b'{"samples":[{}]}', b'{"value":100,"unit":"bpm"}',
+                    b'Authorization: Bearer synthetic', b'synth.ryft.local'):
+            with self.assertRaises(ValueError):
+                staging.check_logs(log)
+        staging.check_logs(b'{"message":"ready"}')
+        with self.assertRaises(ValueError):
+            staging.check_smoke(b"API contract checks")
+
     def test_runtime_drift(self):
         for networks, ports in [(["default", "other"], {}), (["default"], {"8080/tcp": [{}]})]:
             with self.assertRaises(ValueError):
