@@ -1,0 +1,5 @@
+gtin,chain,survey_date,product_name,brand,variant,kcal,reference_amount,reference_unit
+# BEISPIEL (erfunden; Zeilen mit # werden nie gelesen; vor dem Ausfüllen löschen oder stehen lassen)
+# BEISPIEL 2000000000015,Rewe,2026-12-20,Beispieljoghurt Natur,Beispielmarke,"3,5 % Fett, 500 g",68,100,g
+# BEISPIEL 2000000000022,Lidl,2026-12-20,Beispielmilch,Beispielmarke,"1,5 % Fett, 1 l",47,100,ml
+# BEISPIEL 2000000000039,Edeka,2026-12-20,Brokkoli lose,,,35,100,g
