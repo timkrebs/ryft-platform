@@ -76,7 +76,7 @@ for (const viewport of viewports) {
 
         if (name === 'open' || name === 'sticker') {
           await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
-          await expect(page.getByRole('link', { name: 'About RYFT' })).toHaveAttribute('href', '/');
+          await expect(page.getByRole('link', { name: 'Go to the homepage' })).toHaveAttribute('href', '/');
         }
         if (name === 'open') {
           const testflight = page.getByRole('link', { name: /TestFlight/i });
@@ -128,7 +128,7 @@ for (const viewport of viewports) {
           page.waitForRequest(
             (request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/',
           ),
-          page.getByRole('link', { name: 'About RYFT' }).click(),
+          page.getByRole('link', { name: 'Go to the homepage' }).click(),
         ]);
         expect(await request.headerValue('referer')).toBeNull();
       });

@@ -171,3 +171,10 @@ for (const { path, locale } of PAGES) {
     for (const link of links) expect((await page.request.get(link)).status(), link).toBe(200);
   });
 }
+
+test('the document title is visible immediately even with motion enabled', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/privacy');
+  const title = page.locator('.dd-page h1');
+  expect(await title.evaluate((node) => getComputedStyle(node).animationName)).toBe('none');
+});
