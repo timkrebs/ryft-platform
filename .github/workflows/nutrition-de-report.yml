@@ -112,7 +112,7 @@ jobs:
       # Every German row, over HTTP range requests at one pinned revision (printed, and kept in report.json for the
       # next step). Bounded at 60 minutes.
       - name: Dry run, full German subset
-        if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/food-catalog-de-search'
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 60
         env:
           REVISION: ${{ inputs.revision }}
@@ -122,7 +122,7 @@ jobs:
           "$PYTHON" off_de_report.py "${args[@]}"
       # The same revision (from report.json), written into the throwaway database, then measured and probed.
       - name: Measured batch
-        if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/food-catalog-de-search'
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 30
         env:
           ROWS: ${{ inputs.limit || '20000' }}
