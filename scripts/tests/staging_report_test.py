@@ -1,4 +1,5 @@
 """No connection or credential needed for the CI reporting tests."""
+import io
 import json
 import sys
 import unittest
@@ -30,6 +31,20 @@ class ReportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.choose(self.results, output)
         self.assertEqual(report.choose(self.results, '{"focus":"staging"}'), report.HINTS["staging"])
+
+    def test_synthetic_dispatch(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "sentinel", "RESULT_TEST": "failure"}, clear=True), \
+                patch.object(report, "suggest", return_value=report.HINTS["staging"]) as suggest, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(report.self_test(), 0)
+            suggest.assert_called_once_with(self.results, "sentinel")
+            suggest.side_effect = ValueError("private response")
+            self.assertEqual(report.self_test(), 1)
+            self.assertNotIn("private response", out.getvalue())
+            self.assertNotIn("sentinel", out.getvalue())
+        with patch.dict("os.environ", {}, clear=True), patch.object(report, "suggest") as suggest, patch("sys.stdout"):
+            self.assertEqual(report.self_test(), 1)
+            suggest.assert_not_called()
 
     def test_transport(self):
         with patch.object(report.http.client, "HTTPSConnection") as constructor:

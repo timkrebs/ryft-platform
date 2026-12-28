@@ -64,7 +64,7 @@ def validate(stack):
     for name, service in services.items():
         require(set(service.get("networks", {})) == {"default"} and
                 not any(service.get(k) for k in ("ports", "network_mode", "privileged",
-                        "devices", "secrets", "volumes_from", "extra_hosts", "cap_add")), name)
+                        "devices", "configs", "secrets", "volumes_from", "extra_hosts", "cap_add")), name)
         mounts = service.get("volumes", [])
         if name == "postgres":
             require(len(mounts) == 1 and mounts[0]["type"] == "tmpfs" and
