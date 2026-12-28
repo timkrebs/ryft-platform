@@ -314,11 +314,15 @@ run "the_conditions" {
   }
 
   # 8: the templates own the scale limits. Strip the renderer's standalone secret-environment
-  # placeholder so the templates parse as YAML. Reading by local.services also checks map coverage.
+  # placeholders (Sentry, the two Garmin re-delivery templates) so the templates parse as YAML.
+  # Reading by local.services also checks map coverage.
   assert {
     condition = try(tomap(local.service_max_scale) == tomap({
       for service in local.services : service => tonumber(yamldecode(
-        replace(file("${path.module}/../../deploy/run/${service}.yaml"), "$${SENTRY_SECRET_ENV}", "")
+        replace(replace(replace(file("${path.module}/../../deploy/run/${service}.yaml"),
+          "$${SENTRY_SECRET_ENV}", ""),
+          "$${CONNECT_GARMIN_BACKFILL_SLEEP_URL_ENV}", ""),
+        "$${CONNECT_GARMIN_BACKFILL_HRV_URL_ENV}", "")
       ).spec.template.metadata.annotations["autoscaling.knative.dev/maxScale"])
     }), false)
     error_message = "condition 8: the scale map must match the maxScale annotation in every service template"

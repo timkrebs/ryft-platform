@@ -267,8 +267,9 @@ func TestGarminRedeliveredHRVThroughTheInboxOnPostgres(t *testing.T) {
 		g.count(t, `SELECT count(*) FROM samples WHERE user_id=$1 AND value IN (33.5, 21.5)`) != 0 || g.ingested() != 2 {
 		t.Fatalf("hrv %d events %d", g.count(t, hrvRows), g.ingested())
 	}
-	// The night's day, and only it, queued once per applied copy.
-	if days := g.rescored(t); countOf(days, "2023-11-15") != 2 || slices.ContainsFunc(days, func(d string) bool { return d != "2023-11-15" }) {
-		t.Fatalf("queued days %v, want 2023-11-15 twice", days)
+	// Per applied copy, the samples' start day (the evening of 2023-11-14) and the next day: an overnight HRV sample
+	// spills into the morning it scores (model.SampleSpillsToNextDay, store's direct apply, as on main). Nothing else.
+	if days := g.rescored(t); countOf(days, "2023-11-14") != 2 || countOf(days, "2023-11-15") != 2 || len(days) != 4 {
+		t.Fatalf("queued days %v, want 2023-11-14 and 2023-11-15 once per applied copy", days)
 	}
 }
