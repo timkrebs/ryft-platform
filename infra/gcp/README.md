@@ -191,7 +191,7 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
    ```
 
    To write the whole SR Legacy release without raising `row_limit` for every source, override the arguments once: `--args=--source,sr-legacy,--limit,10000,--write,--sr-legacy-sha256,<sha>`. The same goes for Foundation with `--foundation-sha256`.
-5. Set `schedule_enabled = true` in the reviewed configuration after the bounded validation. The schedule is 04:00 UTC on the first day of each month. Since D318 a scheduled run is a dry run: it prints each release's `sha256` and counts and writes nothing, so a release change shows up in the logs and the write stays a reviewed, explicit execution. Keep `row_limit` until database load, runtime and source volume have been measured for the intended scope. Use `full_import = true` when ready for unbounded provider scans. `schedule_enabled = false` pauses future launches, and the global stop line also pauses them.
+5. Set `schedule_enabled = true` in the reviewed configuration after the bounded validation. The schedule is 04:00 UTC on the first day of each month. Since D318 a scheduled run is a dry run: it prints each release's `sha256` and counts and writes nothing, so a release change shows up in the logs and the write stays a reviewed, explicit execution. Keep `row_limit`: the scheduled run stays bounded. `full_import = true` (default args `--source all --full`, an unbounded scan of every OFF market) is refused while `schedule_enabled = true` (a validation, D474); a complete run is an explicit execution per market (below). `schedule_enabled = false` pauses future launches, and the global stop line also pauses them. `failure_alert = true` adds the prepared policy RYFT · Nutrition ETL failed, a ninth alert condition above D441's cap: the owner's decision (`docs/OBSERVABILITY.md`, nutrition-etl).
 
    **OFF is written by hand (D323), one market at a time, as a catalog release (D474).** The schedule never writes OFF, so the OFF catalog only moves when the operator (the user) writes it. When: after a dry run whose `"release": "off"` line names a revision (`py-etl4:off:off2:<revision>`) newer than the active release's, and at least monthly while OFF is in use. The active release and its predecessor: `--args=--status,--market,DE` (one JSON line per release). The full procedure (dry run, stage, promote, rollback, resume, limits, abort conditions) is [OPERATIONS.md → Nutrition catalog: import, release, rollback](../../docs/OPERATIONS.md#nutrition-catalog-import-release-rollback); in short:
 
@@ -199,11 +199,12 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
    # 1. the complete DE dry run: note "revision", "input_sha256", "release_check" (must be "ok") and the counts
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=3600s \
      --args=--source,off,--market,DE,--full
-   # 2. stage and validate the release with both pins, without promoting it
-   gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=3600s \
+   # 2. stage and validate the release with both pins, without promoting it (5400 s: to be confirmed by the
+   #    catalog-at-size job)
+   gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=5400s \
      --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
-   # 3. after the owner's approval: promote it (one transaction). The market's FIRST promotion only: take a Supabase
-   #    backup (or note a PITR timestamp) just before and add ,--first-release-backup,<its ID or timestamp>
+   # 3. after the owner's approval: promote it (one transaction). The market's FIRST promotion only: take the
+   #    catalog-only dump just before (OPERATIONS.md, The first release) and add ,--first-release-backup,dump-sha256:<sha256>
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait \
      --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
    ```

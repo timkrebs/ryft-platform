@@ -7,8 +7,9 @@ import uuid
 from collections import Counter
 from types import SimpleNamespace
 
-from release import (MAX_REVIEW_SHARE, RETIRE_SHARE_CAP, ReadCursor, ReleaseRefused, check_backup_ref, check_release,
-                     promote, restore_tally, review_share, tally_state)
+from release import (LEASE_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, RETIRE_SHARE_CAP, ReadCursor, Release, ReleaseKey,
+                     ReleaseRefused, check_backup_ref, check_database_size, check_release, lease_blocks, promote,
+                     restore_tally, review_share, run_holder, tally_state)
 
 
 def rows(*codes):
@@ -134,6 +135,63 @@ class PromoteGuardTests(unittest.TestCase):
                 check_backup_ref(bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(ReleaseRefused, "backup reference"):
                 promote(None, uuid.uuid4(), None, 0.2, backup_ref=bad)
+
+    def test_a_catalog_dump_is_named_by_the_sha256_of_its_sums(self):
+        """RB5: the catalog-only dump (OPERATIONS.md, The first release) is a reference too, exactly dump-sha256:<hex>."""
+        good = "dump-sha256:" + "0123456789abcdef" * 4
+        self.assertEqual(check_backup_ref(good), good)
+        for bad in ("dump-sha256:" + "A" * 64, "dump-sha256:" + "a" * 63, "dump-sha256:" + "a" * 65, "dump-sha256:"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ReleaseRefused, "catalog dump reference"):
+                check_backup_ref(bad)
+
+
+def held(lease, *, live=True, holder=None):
+    return Release(uuid.uuid4(), ReleaseKey("off", "DE", "r", "a" * 64, "v"), "staging", lease=lease, lease_live=live,
+                   lease_holder=holder)
+
+
+class LeaseTests(unittest.TestCase):
+    """RB1: Cloud Run retries a failed task once (max_retries = 1). The retry is the same execution and task, so it
+    takes its dead attempt's live lease over at once; every other run waits for the lease (600 s) as before."""
+
+    def test_the_holder_is_the_execution_and_task(self):
+        self.assertEqual(run_holder({"CLOUD_RUN_EXECUTION": "nutrition-etl-job-x7k2p", "CLOUD_RUN_TASK_INDEX": "0"}),
+                         "nutrition-etl-job-x7k2p/0")
+        self.assertEqual(run_holder({"CLOUD_RUN_EXECUTION": "nutrition-etl-job-x7k2p"}), "nutrition-etl-job-x7k2p/0")
+        for env in ({}, {"CLOUD_RUN_EXECUTION": ""}, {"CLOUD_RUN_EXECUTION": "Bad Name"},
+                    {"CLOUD_RUN_EXECUTION": "a" * 64}, {"CLOUD_RUN_EXECUTION": "job-1", "CLOUD_RUN_TASK_INDEX": "x"}):
+            with self.subTest(env=env):
+                self.assertIsNone(run_holder(env))  # outside Cloud Run (or malformed): no takeover
+
+    def test_who_waits_for_a_lease(self):
+        mine, other = uuid.uuid4(), uuid.uuid4()
+        execution = "nutrition-etl-job-x7k2p/0"
+        for current, holder, blocks, why in (
+                (held(other, holder=execution), execution, False, "the retry of the same task takes it over"),
+                (held(other, holder=execution), "nutrition-etl-job-other/0", True, "another execution waits"),
+                (held(other, holder=execution), "nutrition-etl-job-x7k2p/1", True, "another task waits"),
+                (held(other, holder=execution), None, True, "a local run waits"),
+                (held(other, holder=None), None, True, "two local runs: the second waits"),
+                (held(other, holder=None), execution, True, "a lease without holder is nobody's to take"),
+                (held(other, live=False, holder="x/0"), None, False, "an expired lease is free"),
+                (held(mine, holder=None), None, False, "the run's own lease")):
+            with self.subTest(why=why):
+                self.assertEqual(lease_blocks(current, mine, holder), blocks)
+        self.assertEqual(LEASE_SECONDS, 600)  # the runbook's "wait for the lease (10 min) and rerun"
+
+
+class DiskTests(unittest.TestCase):
+    """RB2: a market write and a promote refuse to start above --max-db-bytes (default 5 GiB of the 8 GB disk)."""
+
+    def test_the_threshold(self):
+        self.assertEqual(MAX_DB_BYTES, 5 * 1024**3)
+        check_database_size(MAX_DB_BYTES, MAX_DB_BYTES)  # at the threshold: runs
+        check_database_size(350 * 1024**2, MAX_DB_BYTES)
+        with self.assertRaisesRegex(ReleaseRefused, rf"is {MAX_DB_BYTES + 1} bytes, above --max-db-bytes "
+                                                    rf"{MAX_DB_BYTES}.*nothing staged or promoted"):
+            check_database_size(MAX_DB_BYTES + 1, MAX_DB_BYTES)
+        with self.assertRaisesRegex(ReleaseRefused, "above --max-db-bytes 1000"):
+            check_database_size(1001, 1000)
 
 
 if __name__ == "__main__":

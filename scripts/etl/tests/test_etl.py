@@ -17,8 +17,10 @@ import httpx
 import psycopg
 
 from categorizer import classify, normalize
-from download import MissingUSDATables, Release, extract_usda, resolve_off, resolve_usda, stage_usda
-from extract import connection, off_rows, usda_rows
+from download import (LfsObject, MissingUSDATables, OffDownloadError, Release, extract_usda, fetch_off, file_sha256,
+                      off_parquet_lfs, pinned_off, resolve_off, resolve_usda, retry_delay, stage_usda)
+from extract import (HTTP_RETRIES, connection, describe_duckdb_error, http_settings, off_projection, off_rows,
+                     remote_access, usda_rows)
 from generate_embeddings import DIMENSIONS, pending_batch, vectors
 from import_pg import IMPORT_NAMESPACE, load_batch, source_portion_uuid, staging_row
 from transform import (QUALIFIERS, SIZES, STAPLES, UNITS, USDA_NUTRIENTS, ImportNotes, Nutrient, Portion, Reject,
@@ -150,6 +152,184 @@ class DuckDBTests(unittest.TestCase):
         version = tuple(int(part) for part in duckdb.__version__.split("."))
         self.assertGreaterEqual(version, (2, 0, 1),
                                 "CVE-2026-111497 requires DuckDB >= 2.0.1 as pinned in requirements.txt")
+
+    def test_http_settings_outlast_a_rate_limit_window(self):
+        settings = dict(http_settings(30))
+        self.assertEqual(settings["http_timeout"], 120)
+        self.assertEqual(dict(http_settings(30_000))["http_timeout"], 120_000)  # a DuckDB that counts milliseconds
+        self.assertEqual(dict(http_settings(None))["http_timeout"], 120)
+        self.assertIs(settings["force_download"], False)
+        self.assertIs(settings["auto_fallback_to_full_download"], False)
+        waited = sum(settings["http_retry_wait_ms"] * settings["http_retry_backoff"] ** n for n in range(HTTP_RETRIES))
+        self.assertGreater(waited / 1000, 300)  # past a 5-minute window, per request
+
+    def test_the_settings_reach_this_duckdb(self):
+        # Every name exists in the pinned DuckDB with httpfs loaded and takes its value.
+        with connection(Path(self.enterContext(TemporaryDirectory(dir="/tmp"))), 128) as db:
+            try:
+                remote_access(db)
+            except duckdb.IOException as error:  # INSTALL needs the extension repository (or the image's copy)
+                self.skipTest(f"httpfs not installable here: {type(error).__name__}")
+            for name, value in http_settings(None):
+                current = db.execute(f"SELECT current_setting('{name}')").fetchone()[0]
+                if isinstance(value, bool):
+                    self.assertEqual(str(current).lower() in ("true", "1"), value, name)
+                elif name != "http_timeout":  # its unit depends on the version (http_settings)
+                    self.assertEqual(float(current), float(value), name)
+
+    def test_off_projection_sets_up_remote_access(self):
+        class Recorder:
+            def __init__(self):
+                self.sql = []
+
+            def execute(self, sql, params=None):
+                self.sql.append(sql)
+                self.rows = ([(30,)] if "current_setting" in sql else
+                             [(name, kind) for name, kind in (("code", "VARCHAR"), ("countries_tags", "VARCHAR[]"),
+                              ("categories_tags", "VARCHAR[]"), ("product_name", "STRUCT(lang VARCHAR, text VARCHAR)[]"),
+                              ("nutriments", "STRUCT(name VARCHAR)[]"), ("nutrition_data_per", "VARCHAR"))])
+                return self
+
+            def fetchone(self):
+                return self.rows[0]
+
+            def fetchall(self):
+                return self.rows
+
+        db = Recorder()
+        off_projection(db, pinned_off("a" * 40).location)
+        self.assertEqual(db.sql[:2], ["INSTALL httpfs", "LOAD httpfs"])
+        for line in ("SET http_retries = 8", "SET http_retry_wait_ms = 2000", "SET http_retry_backoff = 2",
+                     "SET http_timeout = 120", "SET http_keep_alive = true", "SET force_download = false",
+                     "SET auto_fallback_to_full_download = false"):
+            self.assertIn(line, db.sql)
+        local = Recorder()
+        off_projection(local, "/tmp/food.parquet")
+        self.assertFalse([sql for sql in local.sql if sql.startswith(("INSTALL", "LOAD", "SET"))])
+
+    def test_describe_duckdb_error_names_class_and_status_without_secrets(self):
+        error = duckdb.HTTPException(
+            "HTTP Error: HTTP GET error on 'https://cas-bridge.xethub.hf.co/xet-bridge-us/abc/def?X-Amz-Signature=s3cr3t"
+            "&X-Amz-Credential=key' (HTTP 429)\nmore detail")
+        line = describe_duckdb_error(error)
+        self.assertTrue(line.startswith("DuckDB HTTPException: HTTP 429: HTTP Error: HTTP GET error on"), line)
+        self.assertIn("https://cas-bridge.xethub.hf.co/…", line)
+        for secret in ("s3cr3t", "X-Amz", "xet-bridge-us", "more detail"):
+            self.assertNotIn(secret, line)
+        error.status_code, error.reason = 503, "Service Unavailable"
+        self.assertIn("HTTP 503 Service Unavailable", describe_duckdb_error(error))
+        self.assertEqual(describe_duckdb_error(duckdb.OutOfMemoryException("Out of Memory Error: failed to allocate")),
+                         "DuckDB OutOfMemoryException: Out of Memory Error: failed to allocate")
+        self.assertEqual(describe_duckdb_error(duckdb.IOException("")), "DuckDB IOException")
+        self.assertLessEqual(len(describe_duckdb_error(duckdb.IOException("x" * 5000))), 330)
+
+
+class OffDownloadTests(unittest.TestCase):
+    """fetch_off: one download of the pinned file, resumed after a break, checked against the revision's LFS digest."""
+
+    BODY = bytes(range(256)) * 64  # 16 KiB
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory(dir="/tmp")))
+        self.release = pinned_off("b" * 40)
+        self.lfs = LfsObject(hashlib.sha256(self.BODY).hexdigest(), len(self.BODY))
+        self.slept = []
+        self.requests = []
+
+    def fetch(self, handler, lfs=None, attempts=4):
+        def record(request):
+            self.requests.append(request.headers.get("Range"))
+            return handler(request, len(self.requests))
+        with httpx.Client(transport=httpx.MockTransport(record)) as client:
+            return fetch_off(client, self.release, lfs or self.lfs, self.directory, attempts=attempts,
+                             sleep=self.slept.append)
+
+    def partial(self, request, body=None):
+        body = self.BODY if body is None else body
+        start = int(request.headers["Range"].removeprefix("bytes=").removesuffix("-"))
+        return httpx.Response(206, content=body[start:],
+                              headers={"Content-Range": f"bytes {start}-{len(body) - 1}/{len(body)}"})
+
+    def test_rate_limited_then_resumed_and_verified(self):
+        def handler(request, n):
+            if n == 1:
+                return httpx.Response(200, content=self.BODY[:5000])  # the body ends early
+            if n == 2:
+                return httpx.Response(429, headers={"Retry-After": "7"})
+            if n == 3:
+                return httpx.Response(503)
+            return self.partial(request)
+        release = self.fetch(handler, attempts=4)
+        self.assertEqual(self.requests, [None, "bytes=5000-", "bytes=5000-", "bytes=5000-"])
+        self.assertEqual(self.slept, [2.0, 7.0, 8.0])  # backoff, the server's Retry-After, backoff
+        self.assertEqual(release.version, "b" * 40)
+        self.assertEqual(file_sha256(Path(release.location)), self.lfs.sha256)
+        self.assertFalse(list(self.directory.glob("*.part")))
+        # A second run reuses the verified file: no request.
+        self.requests.clear()
+        self.assertEqual(self.fetch(lambda request, n: httpx.Response(500)).location, release.location)
+        self.assertEqual(self.requests, [])
+
+    def test_a_transport_error_keeps_the_bytes(self):
+        (self.directory / f"food-{'b' * 40}.parquet.part").write_bytes(self.BODY[:1000])
+
+        def handler(request, n):
+            if n == 1:
+                raise httpx.ReadTimeout("slow", request=request)
+            return self.partial(request)
+        self.fetch(handler)
+        self.assertEqual(self.requests, ["bytes=1000-", "bytes=1000-"])
+
+    def test_a_server_that_ignores_range_starts_over(self):
+        (self.directory / f"food-{'b' * 40}.parquet.part").write_bytes(b"x" * 1000)
+        release = self.fetch(lambda request, n: httpx.Response(200, content=self.BODY))
+        self.assertEqual(Path(release.location).read_bytes(), self.BODY)
+
+    def test_wrong_bytes_are_refused_and_removed(self):
+        other = bytes(reversed(self.BODY))
+        with self.assertRaisesRegex(OffDownloadError, "has sha256 .* the partial file was removed"):
+            self.fetch(lambda request, n: httpx.Response(200, content=other))
+        self.assertFalse(list(self.directory.iterdir()))
+
+    def test_unknown_size_still_hashes(self):
+        release = self.fetch(lambda request, n: httpx.Response(200, content=self.BODY),
+                             lfs=LfsObject(self.lfs.sha256, None))
+        self.assertEqual(file_sha256(Path(release.location)), self.lfs.sha256)
+
+    def test_gives_up_and_refuses(self):
+        with self.assertRaisesRegex(OffDownloadError, "after 3 attempts: HTTP 502"):
+            self.fetch(lambda request, n: httpx.Response(502), attempts=3)
+        self.assertEqual(len(self.slept), 2)
+        with self.assertRaisesRegex(OffDownloadError, "refused: HTTP 404"):
+            self.fetch(lambda request, n: httpx.Response(404))
+        with self.assertRaisesRegex(OffDownloadError, "another byte"):
+            (self.directory / f"food-{'b' * 40}.parquet.part").write_bytes(self.BODY[:10])
+            self.fetch(lambda request, n: httpx.Response(206, content=self.BODY,
+                                                         headers={"Content-Range": f"bytes 0-{len(self.BODY) - 1}/*"}))
+        with self.assertRaisesRegex(ValueError, "pinned revision"):
+            with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500))) as client:
+                fetch_off(client, Release("https://example.invalid/food.parquet", "latest"), self.lfs, self.directory)
+
+    def test_not_enough_disk_fails_before_a_request(self):
+        with self.assertRaisesRegex(OffDownloadError, "MiB free"):
+            self.fetch(lambda request, n: httpx.Response(200, content=self.BODY),
+                       lfs=LfsObject(self.lfs.sha256, 1 << 60))
+        self.assertEqual(self.requests, [])
+
+    def test_retry_delay(self):
+        self.assertEqual([retry_delay(n, None) for n in (1, 2, 3)], [2.0, 4.0, 8.0])
+        self.assertEqual(retry_delay(9, None), 300.0)
+        self.assertEqual(retry_delay(1, "30"), 30.0)
+        self.assertEqual(retry_delay(1, "86400"), 300.0)
+        self.assertEqual(retry_delay(2, "Wed, 21 Oct 2026 07:28:00 GMT"), 4.0)  # a date: the backoff
+
+    def test_lfs_size_from_the_tree(self):
+        tree = [{"path": "food.parquet", "lfs": {"oid": "d" * 64, "size": 7}}]
+        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=tree))) as client:
+            self.assertEqual(off_parquet_lfs(client, "c" * 40), LfsObject("d" * 64, 7))
+        tree[0]["lfs"]["size"] = "7"
+        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=tree))) as client:
+            self.assertEqual(off_parquet_lfs(client, "c" * 40), LfsObject("d" * 64, None))
 
 
 class PipelineTests(unittest.TestCase):

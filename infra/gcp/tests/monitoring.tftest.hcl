@@ -195,18 +195,19 @@ run "eight_conditions_at_most" {
 
   assert {
     condition = length(flatten([
-      for p in concat(google_monitoring_alert_policy.uptime, google_monitoring_alert_policy.notices, values(google_monitoring_alert_policy.promql)) : p.conditions
+      for p in concat(google_monitoring_alert_policy.uptime, google_monitoring_alert_policy.notices, values(google_monitoring_alert_policy.promql), google_monitoring_alert_policy.nutrition_etl_failed) : p.conditions
     ])) == 8
-    error_message = "eight conditions with every gate open, the cap set by D441"
+    error_message = "eight conditions with every gate open, the cap set by D441 (the nutrition ETL's prepared ninth is the owner's opt-in, tests/nutrition.tftest.hcl)"
   }
 
   assert {
     condition = (
-      length(regexall("(?m)^\\s*resource\\s+\"google_monitoring_alert_policy\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 3 &&
+      length(regexall("(?m)^\\s*resource\\s+\"google_monitoring_alert_policy\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 4 &&
+      length(regexall("(?m)^\\s*resource\\s+\"google_monitoring_alert_policy\"", file("${path.module}/alerts.tf"))) == 4 &&
       length(regexall("(?m)^\\s*resource\\s+\"google_monitoring_notification_channel\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0 &&
       length(regexall("(?m)^\\s*data\\s+\"google_monitoring_notification_channel\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 1
     )
-    error_message = "the alert policies are alerts.tf's three blocks; no channel is made here (the user's, by hand), and only the email's is looked up (the app's is an id, D237)"
+    error_message = "the alert policies are alerts.tf's four blocks (the fourth, nutrition_etl_failed, off unless opted in); no channel is made here (the user's, by hand), and only the email's is looked up (the app's is an id, D237)"
   }
 
   # Evaluated every minute at the most often, every 5 minutes but for the 5xx ratio.

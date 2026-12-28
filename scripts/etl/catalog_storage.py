@@ -110,9 +110,12 @@ def check_manifest(manifest: object, provider: str, market: str, revision: str, 
     wrong = sorted(key for key, value in expected.items() if manifest[key] != value)
     if wrong:
         raise IntegrityError(f"the manifest does not describe this extract ({', '.join(wrong)} differ)")
-    size, rows, columns = manifest["bytes"], manifest["rows"], manifest["columns"]
+    size, rows, columns, schema = manifest["bytes"], manifest["rows"], manifest["columns"], manifest["schema"]
+    # `columns` keeps the file's order; `schema` is a mapping, stored with sorted keys (manifest_bytes), so a fetched
+    # manifest lists them alphabetically: the two name the same columns, each once, in any order.
     if not (isinstance(size, int) and 0 < size <= MAX_OBJECT_BYTES and isinstance(rows, int) and rows >= 0
-            and isinstance(columns, list) and columns and columns == list(manifest["schema"])):
+            and isinstance(columns, list) and columns and all(isinstance(name, str) for name in columns)
+            and isinstance(schema, dict) and len(set(columns)) == len(columns) and set(columns) == set(schema)):
         raise IntegrityError("the manifest's size, rows or columns are not valid")
     return manifest
 

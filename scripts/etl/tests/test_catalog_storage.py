@@ -203,6 +203,24 @@ class BackendCases:
         self.assertEqual(digest, published["manifest_sha256"])
         self.assertEqual(digest, hashlib.sha256(catalog_storage.manifest_bytes(manifest)).hexdigest())
 
+    def test_columns_in_file_order_survive_the_sorted_manifest(self):
+        """A real extract's columns are not alphabetical (code, countries_tags, categories_tags, ...), and the stored
+        manifest sorts the schema's keys: the fetch must still accept it, and refuse columns the schema lacks."""
+        path = extract(self.work)
+        schema = {"code": "VARCHAR", "countries_tags": "VARCHAR[]", "categories_tags": "VARCHAR[]"}
+        manifest = build_manifest(path, provider="off", market="DE", revision=REVISION, source="test",
+                                  source_sha256=None, rows=3, schema=schema, tool_version="test")
+        publish(self.storage(), path, manifest)
+        _, fetched, _ = fetch(self.storage(), "off", "DE", REVISION, manifest["sha256"], self.out)
+        self.assertEqual(fetched["columns"], ["code", "countries_tags", "categories_tags"])
+        self.assertNotEqual(list(fetched["schema"]), fetched["columns"])  # what broke the strict comparison
+        _, manifest_name = object_names("off", "DE", REVISION, manifest["sha256"])
+        for columns in (["code", "countries_tags"], ["code", "code", "countries_tags", "categories_tags"]):
+            with self.subTest(columns=columns):
+                self.tamper(manifest_name, catalog_storage.manifest_bytes({**manifest, "columns": columns}))
+                with self.assertRaisesRegex(IntegrityError, "size, rows or columns"):
+                    fetch(self.storage(), "off", "DE", REVISION, manifest["sha256"], self.out)
+
     def test_a_tampered_object_is_refused_and_leaves_no_file(self):
         path = extract(self.work)
         manifest = manifest_for(path)

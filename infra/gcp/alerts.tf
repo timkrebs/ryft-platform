@@ -1,6 +1,8 @@
 # Cloud Monitoring's alert policies (D236, D244, D441): eight conditions, one policy each.
 # Seven use both channels. The notices policy uses email only (D281).
 # tests/monitoring.tftest.hcl pins the cap. See D236 and D244 for the cost per condition.
+# A ninth, RYFT · Nutrition ETL failed (D474), is prepared at the end of this file and off unless the owner sets
+# nutrition_etl.failure_alert: on, it is above D441's cap, which only the owner raises.
 #
 # Gated: nothing in this file exists until alert_app_channel is set (local.alerting, runbook step
 # 11.1). Then the email channel is read by its display name: none, or two with that name, fails the
@@ -293,5 +295,52 @@ resource "google_monitoring_alert_policy" "notices" {
       ${local.alert_look}.
     EOT
     )
+  }
+}
+
+# D474 (RB4), prepared, off by default: a line of ryft_nutrition_etl_failures (nutrition.tf) in the last 5 minutes,
+# that is a nutrition-etl-job attempt that failed or was killed. Shaped like condition 6 (a classic threshold over a
+# sparse DELTA counter, INACTIVE on missing data, the opening notified only, email only: an import is no outage). It
+# exists only with the job, the alerting gate and nutrition_etl.failure_alert = true, the owner's decision to go
+# above D441's cap of eight.
+resource "google_monitoring_alert_policy" "nutrition_etl_failed" {
+  count = local.alerting && local.nutrition_etl_failure_alert ? 1 : 0
+
+  project               = var.project_id
+  display_name          = "RYFT · Nutrition ETL failed"
+  combiner              = "OR"
+  severity              = "WARNING"
+  notification_channels = [data.google_monitoring_notification_channel.email[0].name]
+
+  conditions {
+    display_name = "A failed or killed nutrition-etl-job attempt in the last 5 minutes"
+
+    condition_threshold {
+      filter                  = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.nutrition_etl_failures[0].name}\" AND resource.type=\"cloud_run_job\""
+      comparison              = "COMPARISON_GT"
+      threshold_value         = 0
+      duration                = "60s"
+      evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  alert_strategy {
+    auto_close           = "1800s"
+    notification_prompts = ["OPENED"]
+  }
+
+  documentation {
+    mime_type = "text/markdown"
+    content   = "A nutrition-etl-job attempt failed (its `ETL failed:` line names the reason) or was killed (out of memory, the task timeout). Nothing reached the catalog unless a promote completed. First look: `gcloud run jobs executions list --job=nutrition-etl-job --project=${var.project_id} --region=${var.region} --limit=3`, the execution's log, then `--args=--status,--market,DE`; docs/OPERATIONS.md -> GCP -> Nutrition catalog: import, release, rollback (Abort conditions). ${local.alert_look}."
   }
 }

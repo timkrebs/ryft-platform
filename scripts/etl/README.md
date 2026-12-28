@@ -172,7 +172,7 @@ Der erste Python-Aufruf zählt ausstehende Einträge. Der zweite darf kostenpfli
 
 ## Cloud Run Job
 
-Für `ryftlab-prod` gilt die [Terraform-Rollout-Anleitung](../../infra/gcp/README.md#nutrition-on-cloud-run). Der folgende Standalone-Weg ist für separate Testprojekte vorgesehen.
+Für `ryftlab-prod` gilt die [Terraform-Rollout-Anleitung](../../infra/gcp/README.md#nutrition-on-cloud-run). **`deploy_job.sh` ist veraltet und nur für lokale bzw. separate Testprojekte gedacht (D474): kein zweiter Weg in die Produktion.** Es verweigert `ryftlab-prod`; der Produktionsjob gehört Terraform (`infra/gcp/nutrition.tf`), sein Image kommt aus `deploy.yml`.
 
 Artifact Registry, Cloud Build, Cloud Run, Cloud Scheduler und Secret Manager müssen im Zielprojekt eingerichtet sein. Für den Socket-Pfad kommt die Cloud SQL Admin API hinzu. Das Cloud-Build-Konto benötigt Schreibrechte im Artifact-Registry-Repository. Das Jobkonto benötigt Zugriff auf das konfigurierte Secret. Das Deploy-Konto muss die beiden Service Accounts verwenden sowie den Job und seinen Scheduler-Eintrag verwalten können. Das Skript weist dem Scheduler-Konto `roles/run.invoker` am Job zu. [Cloud Run Jobs zeitgesteuert starten](https://docs.cloud.google.com/run/docs/execute/jobs-on-schedule)
 
@@ -198,7 +198,7 @@ export PGPASSWORD_SECRET=nutrition-db-password:1
 bash deploy_job.sh --plan
 ```
 
-Nach Prüfung von Zielprojekt, Datenbank und Secret-Version mit `bash deploy_job.sh --apply` bereitstellen. Das Skript konfiguriert `nutrition-etl-job` mit zwei vCPUs, 4 GiB RAM, einem Task, einem Retry und 1800 Sekunden Timeout je Versuch. Cloud Scheduler startet den Job standardmäßig am ersten Tag jedes Monats um 04:00 UTC mit den Standardargumenten `--source all --full` ohne `--write` (D318): Der geplante Lauf ist ein Dry-Run, gibt je USDA-Art `sha256` und Zähler aus und schreibt nichts. Ein Schreiblauf ist immer ausdrücklich, je Quelle, mit `gcloud run jobs execute … --args=…` (ersetzt die Standardargumente) und den Digest-Flags des Dry-Runs (siehe „Schreiben nur gegen das geprüfte ZIP“); ohne `--foundation-sha256` bzw. `--sr-legacy-sha256` verweigert jeder USDA-Schreiblauf den Start, auch mit lokalem ZIP (D323). OFF wird damit nicht mehr monatlich geschrieben: Den OFF-Schreiblauf startet der Betreiber nach dem geplanten Dry-Run ausdrücklich, mit der Revision, die der Dry-Run unter `revision` ausgab (`--args=--source,off,--market,DE,--full,--off-revision,<sha>,--write`; ohne `--off-revision` verweigert der Lauf den Start, D474; siehe `infra/gcp/README.md`, Nutrition, Schritt 5). `SCHEDULE`, `SCHEDULE_TIME_ZONE` und `SCHEDULER_REGION` sind optional. `--plan` gibt die Kommandos aus, ohne GCP zu kontaktieren.
+Nach Prüfung von Zielprojekt, Datenbank und Secret-Version mit `bash deploy_job.sh --apply` bereitstellen. Das Skript konfiguriert `nutrition-etl-job` mit zwei vCPUs, 4 GiB RAM, einem Task, einem Retry und 1800 Sekunden Timeout je Versuch. Cloud Scheduler startet den Job standardmäßig am ersten Tag jedes Monats um 04:00 UTC mit den Standardargumenten `--source all --limit 10000` ohne `--write` (D318; begrenzt wie `nutrition.tf`, nie `--full`, D474): Der geplante Lauf ist ein Dry-Run, gibt je USDA-Art `sha256` und Zähler aus und schreibt nichts. Ein Schreiblauf ist immer ausdrücklich, je Quelle, mit `gcloud run jobs execute … --args=…` (ersetzt die Standardargumente) und den Digest-Flags des Dry-Runs (siehe „Schreiben nur gegen das geprüfte ZIP“); ohne `--foundation-sha256` bzw. `--sr-legacy-sha256` verweigert jeder USDA-Schreiblauf den Start, auch mit lokalem ZIP (D323). OFF wird damit nicht mehr monatlich geschrieben: Den OFF-Schreiblauf startet der Betreiber nach einem vollständigen Markt-Dry-Run ausdrücklich, als Katalog-Release mit der Revision und dem Input-Digest, die der Dry-Run unter `revision` und `input_sha256` ausgab (`--args=--source,off,--market,DE,--full,--off-revision,<sha>,--input-sha256,<input_sha256>,--write,--stage-only`; ohne `--off-revision` oder `--input-sha256` verweigert der Lauf den Start, D474; siehe `docs/OPERATIONS.md`, Nutrition catalog). `SCHEDULE`, `SCHEDULE_TIME_ZONE` und `SCHEDULER_REGION` sind optional. `--plan` gibt die Kommandos aus, ohne GCP zu kontaktieren.
 
 Der Job benötigt kein persistentes Volume. Der DuckDB-Speicherpuffer ist standardmäßig auf 768 MB begrenzt. Python-Prozess, HTTP-Puffer, `/tmp` und DuckDB-Spills benötigen zusätzlichen Container-Speicher. Ein vollständiger Import kann erhebliche Datenbank- und Netzwerkressourcen belegen. Cloud Build, Registry, Scheduler, Job und Datenbank können Kosten verursachen. Dauer und Ressourcenbedarf eines vollständigen Laufs sollten in Staging gemessen werden. [Cloud Run Preise](https://cloud.google.com/run/pricing) · [Cloud Scheduler Preise](https://cloud.google.com/scheduler/pricing)
 
@@ -254,7 +254,8 @@ when it ships (the new fields change the checksum). After that a rerun reports `
 
 ```bash
 python run_etl.py --source off --market DE --limit 5000            # bounded dry run, prints revision
-python run_etl.py --source off --market DE --off-revision <sha> --full --write
+python run_etl.py --source off --market DE --off-revision <sha> --full   # complete dry run, prints input_sha256
+python run_etl.py --source off --market DE --off-revision <sha> --input-sha256 <input_sha256> --full --write
 ```
 
 **The dry-run summary.** The `off` line adds `revision`, `market`, `scope` (`complete` without `--limit`, else

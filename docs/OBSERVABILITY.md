@@ -227,6 +227,9 @@ table with the commands is OPERATIONS → GCP → When an alert fires.
 | 7 | RYFT · Notify failing | At least 3 APNs refusals with status 403, 429 or 5xx in 30 minutes, or at least 3 Cloud Run 5xx responses from notify in 10 minutes. APNs 400 and 410 are excluded. | every 300 s, 0 s | critical |
 | 8 | RYFT · Instances at the limit | Sum of active Cloud Run instances by service at or above that service's `autoscaling.knative.dev/maxScale` pinned from its `deploy/run` template. | every 300 s, 900 s | warning |
 
+A ninth, **RYFT · Nutrition ETL failed** (D474), is prepared in `alerts.tf` and off unless the owner opts in above the
+cap (`nutrition_etl.failure_alert`; [nutrition-etl](#nutrition-etl-the-catalog-import-job)).
+
 The subscriptions are named from the topology (`pubsub.auto.tfvars.json`), so a new consumer is in
 4 and 5 without an edit. Incidents close when the query returns nothing, or 30 minutes after their
 data stops; policy 6's when its data stops. Policy 6's subject and text name the kind
@@ -692,6 +695,32 @@ miss and conflict outcomes. The one-shot import emits duration, reason counts an
 supports a catalog source count with `-stats`. Application telemetry omits query terms, barcodes, notes,
 photos and individual nutrient snapshots. Managed dashboards and hosted access-log retention are rollout
 checks. See [Nutrition security and privacy](architecture/nutrition/05-security-and-privacy.md).
+
+### nutrition-etl: the catalog import job
+
+The Cloud Run job `nutrition-etl-job` (D474, `infra/gcp/nutrition.tf`) serves no `/metrics` (a job, D224): what
+there is to watch is its executions, its own log lines and the database. The procedure is OPERATIONS → GCP →
+Nutrition catalog: import, release, rollback.
+
+| What | Where | Look for |
+| --- | --- | --- |
+| Executions | `gcloud run jobs executions list --job=nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --limit=3` | running, succeeded, failed; a retried task (`max_retries = 1`) |
+| Progress | `gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="nutrition-etl-job" AND jsonPayload.message="etl progress"' --project=ryftlab-prod --freshness=2h --limit=20` | `phase` `stage` every 25 batches (`batches_done`, `rows_read`, `accepted`, `rejected`, `elapsed_s`), `staged`, `promote` per step (`merge`, `mark_seen_rejected`, `retire`, `reviews`, `committed`), `disk` (`db_bytes` before, staged, promoted). DE: about 435,000 rows read, nine stage lines |
+| The outcome | the execution's last stdout line (JSON) and, on failure, the stderr line `ETL failed: <reason>` | `outcome`, `state`, `db_bytes`, `retirement`; the reason names the abort condition (OPERATIONS, Abort conditions) |
+| Releases | `J --args=--status,--market,DE` (OPERATIONS) | `state`, `rows_read`, `batches_done`, `lease_held`, `reason` |
+| The database | SQL editor: `SELECT state, wait_event_type, now() - xact_start AS xact, left(query, 60) FROM pg_stat_activity WHERE usename = 'nutrition_etl_login';` | one session; a staging transaction lasts seconds, the promote minutes; a long `idle in transaction` is a stuck run |
+| Disk | `SELECT pg_size_pretty(pg_database_size(current_database()));` and Supabase → Reports → Database | below the 5 GiB stop line (`--max-db-bytes`); the Free plan's 500 MB means no import at all (OPERATIONS, The disk stop line) |
+
+Nothing in these lines is product data: counts, phases, sizes, ids of releases and elapsed seconds only.
+
+**Failed executions.** `ryft_nutrition_etl_failures` (log-based, exists with the job, no labels) counts the job's
+`ETL failed:` and `Traceback` stderr lines and Cloud Run's ERROR lines in its system log (a kill: out of memory, the
+task timeout). Verify the system-log part on the first failed execution (Logs Explorer:
+`resource.type="cloud_run_job" resource.labels.job_name="nutrition-etl-job" severity>=ERROR`). The alert policy
+**RYFT · Nutrition ETL failed** (alerts.tf, email only, warning, shaped like policy 6) is prepared but off: it is a
+ninth condition, above D441's cap of eight, so it exists only once the owner sets `nutrition_etl.failure_alert =
+true` (with the alerting gate). Until then a failure shows in `executions list` and, for `--wait` runs, in the
+operator's terminal.
 
 ## RYFT Plus (D377–D378)
 

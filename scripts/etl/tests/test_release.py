@@ -144,6 +144,24 @@ class BatchErrorTests(unittest.TestCase):
             stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], [], ReadCursor(), {})
 
 
+class ProgressTests(unittest.TestCase):
+    """RB4: a staging run reports every PROGRESS_BATCHES batches and once at the end, counts and elapsed only."""
+
+    def test_a_line_every_n_batches_and_at_the_end(self):
+        lines = []
+        release = Release(uuid.uuid4(), key_for(), "staging")
+        batches = [[{"code": str(index)}] for index in range(run_etl.PROGRESS_BATCHES * 2 + 3)]
+        with mock.patch.object(run_etl, "stage_batch") as staged, \
+                mock.patch.object(run_etl, "off_food", side_effect=run_etl.Skip):
+            stage_market(None, release, uuid.uuid4(), iter(batches), "v", Tally(), report=lambda **f: lines.append(f))
+        self.assertEqual(staged.call_count, len(batches))
+        self.assertEqual([(line["phase"], line["batches_done"], line["rows_read"]) for line in lines],
+                         [("stage", 25, 25), ("stage", 50, 50), ("staged", 53, 53)])
+        for line in lines:
+            self.assertEqual(set(line), {"phase", "release_id", "batches_done", "rows_read", "accepted", "rejected",
+                                         "elapsed_s"})  # no code, name or value of a product
+
+
 class HuggingFaceDigestTests(unittest.TestCase):
     def client(self, payload, status=200):
         def handler(request):
@@ -274,6 +292,32 @@ class ReleasePostgresTests(unittest.TestCase):
                                          (MARKET,)).fetchone(), (1,))
         self.assertEqual(self.db.execute("SELECT max(imported_at) FROM nutrition.food_sources WHERE food_id = ANY(%s)",
                                          ([food_uuid("off", c) for c in self.codes],)).fetchone(), before)
+
+    def test_a_retry_of_the_same_task_takes_its_live_lease_over(self):
+        """RB1: Cloud Run retries a dead attempt (OOM, SIGKILL: no finally gave the lease back) as the same execution
+        and task. The retry resumes at once; another execution, another task or a local run still waits."""
+        rows = [self.row(f"Wiederholung Testprodukt {index}") for index in range(4)]
+        key = key_for()
+        attempt = "nutrition-etl-job-x7k2p/0"
+        lease = uuid.uuid4()
+        action, release = open_release(self.db, key, lease, holder=attempt)
+        self.assertEqual((action, release.lease_holder), ("new", attempt))
+        with self.assertRaises(Killed):  # the attempt dies; its lease stays live (no release_lease)
+            self.stage(release, lease, killed([rows[0:2], rows[2:4]], after=1), key)
+        for holder in ("nutrition-etl-job-other/0", "nutrition-etl-job-x7k2p/1", None):
+            with self.subTest(holder=holder), self.assertRaisesRegex(ReleaseLocked, "held by another run.*rerun"):
+                open_release(self.db, key, uuid.uuid4(), holder=holder)
+        retry = uuid.uuid4()
+        action, resumed = open_release(self.db, key, retry, holder=attempt)
+        self.assertEqual((action, resumed.id, resumed.rows_read, resumed.lease, resumed.lease_holder),
+                         ("resume", release.id, 2, retry, attempt))
+        with self.assertRaisesRegex(ReleaseLocked, "no longer this run's"):  # the dead attempt's lease is gone
+            stage_batch(self.db, release, lease, 1, [], [], ReadCursor(), {})
+        self.stage(resumed, retry, [rows[0:2], rows[2:4]], key)
+        self.assertEqual(self.progress(release.id), ("staging", 2, 4, 4, 4))
+        release_lease(self.db, release.id, retry)
+        self.assertEqual(self.db.execute("SELECT lease_id, lease_holder FROM nutrition.catalog_releases WHERE id=%s",
+                                         (release.id,)).fetchone(), (None, None))
 
     def test_a_resume_over_another_order_is_refused(self):
         rows = [self.row(f"Reihenfolge Testprodukt {index}") for index in range(4)]
@@ -556,6 +600,19 @@ class ReleaseCliTests(unittest.TestCase):
                 self.assertEqual((code, lines), (1, []), stderr)
                 self.assertIn(message, stderr)
                 self.assertEqual((self.releases(), self.foods()), (0, 0))
+
+    def test_a_full_database_is_refused_before_a_release_opens(self):
+        """RB2: the size is read and printed before staging; above --max-db-bytes nothing opens, stages or promotes."""
+        code, lines, stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write", "--input-sha256",
+                                          self.sha, "--max-db-bytes", "1")
+        self.assertEqual((code, lines), (1, []), stderr)
+        self.assertIn("above --max-db-bytes 1", stderr)
+        self.assertIn('"phase": "disk"', stderr)
+        self.assertEqual((self.releases(), self.foods()), (0, 0))
+        code, lines, stderr = run_cli("--promote", "--market", MARKET, "--off-revision", "e" * 40, "--input-sha256",
+                                      self.sha, "--max-db-bytes", "1", env=self.env)
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("above --max-db-bytes 1", stderr)
 
     def test_dry_run_write_replay_status_and_rollback(self):
         code, (dry,), stderr = self.market("--off-parquet", str(self.parquet), "--full")
