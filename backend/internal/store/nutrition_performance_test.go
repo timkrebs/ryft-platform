@@ -89,6 +89,12 @@ func TestNutritionCatalogPerformance(t *testing.T) {
 	// EXPLAIN reports a Function Scan to the API role. Inspect the function's
 	// inner query with the owner, the same scope, and the same parameters.
 	err = New(root).nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		// The function's SET clauses (0128: enable_seqscan=off), so the inner query plans as it does inside.
+		if _, err := tx.Exec(ctx, `SELECT set_config(split_part(c,'=',1), substr(c,strpos(c,'=')+1), true)
+			FROM pg_proc, unnest(proconfig) c
+			WHERE pg_proc.oid='nutrition.search_foods_v2(text,text,text,integer,integer,text)'::regprocedure`); err != nil {
+			return err
+		}
 		var sql string
 		if err := tx.QueryRow(ctx, `SELECT split_part(prosrc, '$query$', 2) FROM pg_proc
 			WHERE oid='nutrition.search_foods_v2(text,text,text,integer,integer,text)'::regprocedure`).Scan(&sql); err != nil {

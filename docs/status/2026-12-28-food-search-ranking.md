@@ -3,7 +3,9 @@
 - **PR.** Branch `feat/food-search-ranking`, on main. Its spelling-variant half depends on #505.
 - **Done.** Migration 0128 gives `search_foods_v2` a new body. Plain foods now rank before BLS dishes (X/Y), and
   exact names still come first. A name written without its spaces counts as the same name, served by the new index
-  `nutrition_names_compact`. The tsqueries are inlined so the narrow search uses the names indexes. D473 is proposed.
+  `nutrition_names_compact`. Each names arm is its own branch (UNION), and the function runs with `enable_seqscan=off`. Narrow
+  search p95 76.7 → 31.4 ms and broad 53.5 → 25.3 ms in CI on the BLS import. Plain-first: 12 → 14 of 18 through
+  the API, and the 4 left have no plain hit without #505. D473 is proposed.
   CI imports BLS into `ryft_bls_rank` and measures the 18 queries through the API, before (0061, in a rolled-back
   transaction) and after.
 - **Open.** After #505 merges, rebase this PR, rerun `scripts/pkgmap.sh` and fold the two BLS CI steps into one. D473

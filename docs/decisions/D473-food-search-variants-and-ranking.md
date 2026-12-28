@@ -13,9 +13,13 @@
    0061 order stays as it was. Favourites and recent use do not lift a dish above plain foods. This is a deliberate
    choice for the default search, and the owner can reverse it. A name written without its spaces counts as the same
    name (`haferflocken` = `Hafer Flocken`), and a new index on that compact name serves it.
-3. **The narrow search uses the names indexes.** The tsqueries are built from the parameters rather than read from a
-   joined CTE, and the alias arm's generic-only rule sits outside the names `OR`. Which foods qualify does not change,
-   apart from the new compact-name arm.
+3. **The narrow search uses the names indexes.** Each names arm is its own branch, joined by `UNION`. The tsqueries
+   are built from the parameters, and the function runs with `enable_seqscan=off`. On the BLS table the planner
+   still scanned `food_names` with the split alone, because it costs the trigram and tsquery tests like plain
+   comparisons. Which foods qualify does not change, apart from the new compact-name arm. Measured in CI on the BLS
+   import, p95: the narrow search took 76.7 ms on 0061, 81.7 ms on 0128 with seq scans allowed and 31.4 ms with them
+   off; the broad search 53.5 ms on 0061 and 25.3 ms on 0128. The setting can be reversed on its own with
+   `ALTER FUNCTION … RESET enable_seqscan`. A later redefinition of the function must repeat it.
 4. **No API cache for public candidate IDs.** Measured on the existing indexes, a barcode lookup takes 0.2 ms at p95
    and a broad search 5 ms. The one slow path was the query plan (item 3), and a cache would have hidden it.
 5. **A versioned DE extract in a storage bucket is a later option, not built.** One full OFF scan takes 39 minutes to

@@ -69,6 +69,9 @@
 --     nutrition_items_food_recent; food_favorites: its primary key), so the setting only
 --     takes the seq-scan alternative away. Rollback of this part alone: a new migration with
 --     ALTER FUNCTION nutrition.search_foods_v2(text,text,text,integer,integer,text) RESET enable_seqscan.
+--     A later CREATE OR REPLACE of this function replaces its SET clauses: repeat SET enable_seqscan=off
+--     there, or the setting is silently gone. Measured in CI (PR #507): narrow p95 76.7 ms on 0061,
+--     81.7 ms on this body with seq scans allowed, 31.4 ms with them off; broad "milch" 53.5 → 25.3 ms.
 --
 -- The index. The migrate runner applies each file in one transaction (internal/db.migrateTo,
 -- locked()), so CREATE INDEX CONCURRENTLY cannot run here. A plain CREATE INDEX IF NOT EXISTS
