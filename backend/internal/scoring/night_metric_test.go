@@ -54,6 +54,69 @@ func TestNightMetricSwitch(t *testing.T) {
 	}
 }
 
+// A missing night, then its RMSSD delivered late (the 5-minute points beside the summary): the late night is
+// RMSSD with a history of its own, the SDNN days after it are rescored in the same pass and keep their baseline,
+// and the HRV trend stays SDNN-only. ComputeDay is what ingest calls for the touched day.
+func TestNightMetricLateDeliveryAndMissingNight(t *testing.T) {
+	st, e, id := engineStore(t)
+	ctx := context.Background()
+	seedSignals(t, st, id, false, true)
+	day := func(k int) string { return time.Date(2026, 9, k, 0, 0, 0, 0, time.UTC).Format(time.DateOnly) }
+	var sdnn []model.Sample
+	for k := 1; k <= 16; k++ {
+		if k == 13 {
+			continue // the missing night
+		}
+		at := time.Date(2026, 9, k, 3, 0, 0, 0, time.UTC)
+		sdnn = append(sdnn, model.Sample{Type: model.SampleHRVSDNN, Value: 45, Start: at, End: at, Source: "watch", Unit: "ms"})
+	}
+	if _, err := st.UpsertSamples(ctx, id, sdnn); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ComputeRange(ctx, id, day(1), day(16)); err != nil {
+		t.Fatal(err)
+	}
+	before := scoresByDay(t, st, id, day(1), day(16))
+	if g := before[day(13)]; g.HRVms != nil || g.Coverage != nil || g.Recovery == nil {
+		t.Fatalf("missing night: hrv %v coverage %v recovery %v; want no HRV, no metric, a recovery from the rest", g.HRVms, g.Coverage, g.Recovery)
+	}
+	if g := before[day(14)]; g.HRVms == nil || g.Coverage != nil || g.HRVBaselineMS == nil || g.BaselineHRVDays == nil {
+		t.Fatal("an SDNN day reads without a metric (legacy representation) and with its baseline")
+	}
+	start := time.Date(2026, 9, 12, 23, 30, 0, 0, time.UTC)
+	point := start.Add(2 * time.Hour)
+	late := []model.Sample{
+		{Type: model.SampleHRVRMSSD, Value: 90, Start: start, End: start.Add(7 * time.Hour), Source: effectGarmin, Unit: "ms"},
+		{Type: model.SampleHRVRMSSD, Value: 10, Start: point, End: point, Source: effectGarmin, Unit: "ms"},
+	}
+	if _, err := st.UpsertSamples(ctx, id, late); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ComputeDay(ctx, id, day(13)); err != nil {
+		t.Fatal(err)
+	}
+	after := scoresByDay(t, st, id, day(1), day(16))
+	g := after[day(13)]
+	if g.HRVms == nil || *g.HRVms != 90 || g.Coverage == nil || g.Coverage.HRVMetric != model.HRVRMSSD || g.HRVBaselineMS != nil || calibOf(t, g).hrv != 0 {
+		t.Fatalf("late RMSSD night: hrv %v coverage %v baseline %v", g.HRVms, g.Coverage, g.HRVBaselineMS)
+	}
+	for k := 14; k <= 16; k++ {
+		b, a := before[day(k)], after[day(k)]
+		if a.Coverage != nil || *a.HRVms != *b.HRVms || *a.HRVBaselineMS != *b.HRVBaselineMS || *a.BaselineHRVDays != *b.BaselineHRVDays {
+			t.Fatalf("%s: the late RMSSD night leaked into the SDNN series", day(k))
+		}
+	}
+	pts, base, err := st.Trend(ctx, id, model.MetricHRV, day(1), day(16))
+	if err != nil || len(pts) != 15 || base == nil {
+		t.Fatalf("trend: %d points, base %v, %v; want the 15 SDNN days", len(pts), base, err)
+	}
+	for _, p := range pts {
+		if p.Day == day(13) {
+			t.Fatal("the RMSSD night in the SDNN trend")
+		}
+	}
+}
+
 func TestNightMetricChoice(t *testing.T) {
 	sd := []model.Sample{{Source: "watch", Value: 40}}
 	start := time.Unix(1000, 0)

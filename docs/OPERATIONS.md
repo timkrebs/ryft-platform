@@ -5146,6 +5146,20 @@ Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2
 recovery without a night, carried resting HR out of the baseline); until it has run, older days keep their recovery
 and the next sync's days are scored under the new rule against baselines the rescore has not moved yet.
 
+Model 2026.12.5 (D257, D468 step 4: overnight HRV per method, SDNN and RMSSD apart) needs the same one-off 455-day
+rescore for every account, with its own approval from the owner. Until it has run, older days keep their HRV, baseline
+and recovery under 2026.12.4, and new days choose their method against the stored, unlabelled (SDNN) history. Only
+accounts with direct Garmin HRV (`hrv_rmssd` rows) can move; every other account rescores to the same numbers
+(`TestOvernightMetricEffect`).
+
+**Rolling 2026.12.5 back to 2026.12.4.** The 2026.12.4 image reads the stored rows (an RMSSD `hrv_ms` reads back as
+stored; drivers and N2R read the `rmssd` label), but its upsert does not write `hrv_metric`, and its baseline counts
+every `hrv_ms` as SDNN. So, in this order: revert the PR and let `deploy.yml` roll the services; then, once the
+2026.12.4 revision serves (Supabase SQL editor of production, as postgres):
+`UPDATE public.daily_scores SET hrv_metric = NULL WHERE hrv_metric = 'rmssd';`; then the 455-day rescore above. A
+2026.12.4 rescore without the clear writes the SDNN value under the old `rmssd` label, and N2R then reads an SDNN as
+RMSSD. After clear and rescore every row equals a 2026.12.4 run from scratch (proved on main at 2026.12.4, PR #499).
+
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
 today with the base in use, then learns from them. An estimate the measured nights confirm is stored as the weekly

@@ -54,6 +54,9 @@ func watchMissing(k int) bool { return k%7 == 5 }
 type effectAccount struct {
 	sleep   []model.SleepSegment
 	samples []model.Sample
+	// legacy scores as model 2026.12.4 did: the night's HRV from SDNN only, one unlabelled HRV baseline
+	// (overnight_metric_test.go compares the two models on the same rows).
+	legacy bool
 }
 
 func (a *effectAccount) sleepEnding(from, to time.Time) []model.SleepSegment {
@@ -84,7 +87,11 @@ func (a *effectAccount) night(d time.Time, hist []store.History) overnight {
 	_, to := DaySleepWindow(d)
 	n := splitSleep(a.sleepEnding(from, to), d)
 	from, to = overnightWindow(n.sleep, d)
-	n.chooseHRV(a.between(model.SampleHRVSDNN, from, to), a.between(model.SampleHRVRMSSD, from, to), hist)
+	if a.legacy {
+		n.hrv = overnightMean(a.between(model.SampleHRVSDNN, from, to), n.sleepSource)
+	} else {
+		n.chooseHRV(a.between(model.SampleHRVSDNN, from, to), a.between(model.SampleHRVRMSSD, from, to), hist)
+	}
 	n.resp = overnightMean(a.between(model.SampleRespiratoryRate, from, to), n.sleepSource)
 	n.spo2 = overnightMean(a.between(model.SampleSpO2, from, to), n.sleepSource)
 	dayStart, dayEnd := localDay(d)
@@ -105,7 +112,11 @@ func (a *effectAccount) score() []store.ScoreRow {
 		day := d.Format(dayLayout)
 		hist := effectHistory(rows, day)
 		p := dayScore{day: day, loc: effectLoc, night: a.night(d, hist)}
-		p.base = metricBaselines(hist, p.night.sleep, d, p.night.hrvMetric)
+		if a.legacy {
+			p.base = baselines(hist, p.night.sleep, d)
+		} else {
+			p.base = metricBaselines(hist, p.night.sleep, d, p.night.hrvMetric)
+		}
 		p.sleep = sleepNeed(effectSleepBase, hist, p.base, p.night, d)
 		p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 		row := scoreRow(p)
