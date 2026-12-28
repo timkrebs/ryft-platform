@@ -124,7 +124,7 @@ func TestFailedSleepFixture(t *testing.T) {
 	}
 	// D: with both switches off the respiration series is described, never read; the empty oxygen map has no shape.
 	// The keys are renumbered and the values scrambled, so neither the spacing nor the unit class is evidence.
-	if len(r.Shapes) != 1 || r.Shapes[0].Series != "respiration" || r.Shapes[0].Points != 429 || r.Series != nil {
+	if len(r.Shapes) != 1 || r.Shapes[0].Series != "respiration" || r.Shapes[0].PointsBucket != "100-499" || r.Series != nil {
 		t.Fatalf("shapes %d series %v", len(r.Shapes), r.Series)
 	}
 	for name, s := range scores {

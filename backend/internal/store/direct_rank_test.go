@@ -575,6 +575,45 @@ func TestSleepCorrectionRemovesOldSignalSeries(t *testing.T) {
 	}
 }
 
+// Off → on with differing spans: A (on) stores points; B (off) replaces A's segments and keeps the points, now
+// under B's record id; C (on, starting later than A's points, without the series) removes them. Before the relabel
+// they stayed under A's id and outlived every correction.
+func TestUnreadSeriesFollowsTheNightAcrossCorrections(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	ctx := context.Background()
+	both := []string{model.SampleRespiratoryRate, model.SampleSpO2}
+	d := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
+	a := rankedNight(t, st, pool, u, "a", d, model.RecordFinal, model.SleepCore, model.SleepDeep)
+	a.Series = both
+	a.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d.Add(10 * time.Minute), End: d.Add(10 * time.Minute), Value: 16, Unit: "breaths/min"},
+		{Type: model.SampleSpO2, Start: d.Add(20 * time.Minute), End: d.Add(20 * time.Minute), Value: 96, Unit: "%"}}
+	b := rankedNight(t, st, pool, u, "b", d.Add(time.Hour), model.RecordFinal, model.SleepCore, model.SleepREM)
+	c := rankedNight(t, st, pool, u, "c", d.Add(3*time.Hour), model.RecordFinal, model.SleepCore)
+	c.Series = both
+	points := `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct'`
+	for i, step := range []struct {
+		r       DirectRecord
+		n       int
+		record  string
+		segment string
+	}{{a, 2, "sleep:a", "sleep:a"}, {b, 2, "sleep:b", "sleep:b"}, {c, 0, "", "sleep:c"}} {
+		if res, err := st.ApplyDirect(ctx, step.r); err != nil || res.Outcome != DirectApplied {
+			t.Fatal(i, res.Outcome, err)
+		}
+		if n := countRows(t, pool, points, u); n != step.n {
+			t.Fatalf("step %d: %d points, want %d", i, n, step.n)
+		}
+		if step.n > 0 && countRows(t, pool, points+` AND record_id=$2`, u, step.record) != step.n {
+			t.Fatalf("step %d: the points are not under %s", i, step.record)
+		}
+		if countRows(t, pool, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id<>$2`, u, step.segment) != 0 {
+			t.Fatalf("step %d: segments of another record left", i)
+		}
+	}
+}
+
 // B on the same record id (replaceRecord): a re-push with the series' switch off keeps the stored points and adds
 // none; with it on and the series omitted, the old points go.
 func TestSleepRepushKeepsAnUnreadSeries(t *testing.T) {

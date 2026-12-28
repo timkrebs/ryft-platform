@@ -124,19 +124,19 @@ func TestSleepSeriesShapeWhileOff(t *testing.T) {
 		want   connect.SeriesShape
 	}{
 		{"percent at 60 s", map[string]json.RawMessage{"0": n(`96`), "60": n(`95.5`), "120": n(`100`), "180": n(`97`)},
-			connect.SeriesShape{Points: 4, SpacingS: 60, UnitClass: connect.UnitPercent}},
+			connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitPercent}},
 		{"fraction, uneven", map[string]json.RawMessage{"0": n(`0.96`), "60": n(`1`), "180": n(`0.9`), "190": n(`0.91`)},
-			connect.SeriesShape{Points: 4, SpacingS: 60, UnitClass: connect.UnitFraction}},
+			connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitFraction}},
 		{"even gap count takes the lower middle", map[string]json.RawMessage{"0": n(`14`), "30": n(`14`), "90": n(`14`)},
-			connect.SeriesShape{Points: 3, SpacingS: 30, UnitClass: connect.UnitPercent}},
-		{"one point", map[string]json.RawMessage{"0": n(`14`)}, connect.SeriesShape{Points: 1, UnitClass: connect.UnitPercent}},
+			connect.SeriesShape{PointsBucket: "<100", SpacingS: 30, UnitClass: connect.UnitPercent}},
+		{"one point", map[string]json.RawMessage{"0": n(`14`)}, connect.SeriesShape{PointsBucket: "<100", UnitClass: connect.UnitPercent}},
 		{"bad keys count, not spaced", map[string]json.RawMessage{"0": n(`14`), "x": n(`14`), "01": n(`14`), "-5": n(`14`), "300": n(`14`), strconv.Itoa(nightLen): n(`14`)},
-			connect.SeriesShape{Points: 6, SpacingS: 300, UnitClass: connect.UnitPercent}},
-		{"a string is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`"96"`)}, connect.SeriesShape{Points: 2, SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"over 100 is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`101`)}, connect.SeriesShape{Points: 2, SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"zero is other", map[string]json.RawMessage{"0": n(`0`), "60": n(`0.5`)}, connect.SeriesShape{Points: 2, SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"null is other", map[string]json.RawMessage{"0": n(`null`)}, connect.SeriesShape{Points: 1, UnitClass: connect.UnitOther}},
-		{"over the bound still described", nil, connect.SeriesShape{Points: connect.MaxSeriesRows + 1, SpacingS: 1, UnitClass: connect.UnitPercent}},
+			connect.SeriesShape{PointsBucket: "<100", SpacingS: 300, UnitClass: connect.UnitPercent}},
+		{"a string is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`"96"`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
+		{"over 100 is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`101`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
+		{"zero is other", map[string]json.RawMessage{"0": n(`0`), "60": n(`0.5`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
+		{"null is other", map[string]json.RawMessage{"0": n(`null`)}, connect.SeriesShape{PointsBucket: "<100", UnitClass: connect.UnitOther}},
+		{"over the bound still described", nil, connect.SeriesShape{PointsBucket: ">1440", SpacingS: 1, UnitClass: connect.UnitPercent}},
 	} {
 		if tc.points == nil {
 			tc.points = map[string]json.RawMessage{}

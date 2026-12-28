@@ -66,6 +66,7 @@ type stubStore struct {
 	user       model.User
 	userErr    error
 	held       []store.DirectRecord
+	holdErr    error
 	applied    []store.DirectRecord
 	applyErr   error
 	alsoErr    bool // ApplyDirect fails while it is given other records, and works on its own
@@ -135,6 +136,9 @@ func (s *stubStore) GetUser(context.Context, uuid.UUID) (model.User, *time.Locat
 }
 func (s *stubStore) HoldDirect(_ context.Context, r store.DirectRecord) (store.DirectOutcome, error) {
 	s.held = append(s.held, r)
+	if s.holdErr != nil {
+		return "", s.holdErr
+	}
 	return store.DirectHeld, nil
 }
 func (s *stubStore) ApplyDirect(_ context.Context, r store.DirectRecord) (store.DirectResult, error) {

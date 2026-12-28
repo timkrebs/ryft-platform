@@ -6100,6 +6100,17 @@ replace the segment immediately and remove the compromised version from both slo
 **Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
 to Garmin in step with Section 6 of the privacy policy.
 
+**Overnight series (D471, D472, proposed).** `CONNECT_GARMIN_SLEEP_RESPIRATION` and `CONNECT_GARMIN_SLEEP_OXYGEN`
+stay `off` in `deploy/run/config.env`. Turning one on is its own PR, after a privacy version that names it and,
+for respiration, a model release. Turning one off deletes nothing.
+
+While they are off, read the evidence before that PR: the `garmin sleep series shape` lines
+(`docs/OBSERVABILITY.md` → Garmin direct) with
+`resource.type="cloud_run_revision" resource.labels.service_name="ingest" jsonPayload.message="garmin sleep series shape"`.
+The fields are `series`, `points_bucket`, `spacing_s` and `unit_class`. Go ahead only when:
+- `spacing_s` × the hours of the longest nights stays under the 1440 bound, with no `>1440` buckets;
+- `unit_class` reads `percent` for `spo2`.
+
 1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
    It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
    activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,

@@ -96,7 +96,7 @@ func seriesValue(v json.RawMessage) (float64, bool) {
 	return value, value > 0
 }
 
-// seriesShape describes an unread series without a value or an offset (D472): its entry count, the median gap
+// seriesShape describes an unread series without a value or an offset (D472): its bucketed entry count, the median gap
 // between its sorted valid offsets in whole seconds, and the class of its values (connect.UnitFraction when every
 // entry is a number in (0,1], connect.UnitPercent when every entry is one in (1,100], else connect.UnitOther).
 func seriesShape(name string, points map[string]json.RawMessage, window int64) connect.SeriesShape {
@@ -117,7 +117,7 @@ func seriesShape(name string, points map[string]json.RawMessage, window int64) c
 	case percent:
 		class = connect.UnitPercent
 	}
-	return connect.SeriesShape{Series: name, Points: len(points), SpacingS: medianGap(offsets), UnitClass: class}
+	return connect.SeriesShape{Series: name, PointsBucket: connect.PointsBucket(len(points)), SpacingS: medianGap(offsets), UnitClass: class}
 }
 
 // medianGap is the median of the gaps between the sorted offsets (the lower of the two middle ones for an even

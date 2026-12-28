@@ -82,8 +82,9 @@ flowchart LR
   A record's segments, workouts and other samples share `connect.MaxRows` (600); each series the parser read has
   `connect.MaxSeriesRows` (1440) of its own and drops whole when larger. `Records.Series` names the types read
   (switch on), and the store replaces or deletes stored points of those types only, so a switch turned off never
-  deletes. While off, ingest logs one `garmin sleep series shape` line per non-empty series (count, median spacing,
-  unit class, no ids).
+  deletes. Points kept while off move to the record that supersedes their night. While off, ingest logs one
+  `garmin sleep series shape` line per non-empty series and row revision (bucketed count, median spacing, unit
+  class, no ids; `docs/OBSERVABILITY.md`).
   The consumer screens and holds data outside scoring for at most 14 days from receipt (0120).
   Consent or permission withdrawal erases affected holds immediately. Link notices still take effect.
   Permission notices update the link and each write checks the current list under lock, including in batches.
@@ -267,7 +268,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/behavior` | owns the journal's arithmetic: the fixed ids of the built-in behaviors, what an entry may hold, and how a behavior changes the morning after. | model, train | 1 file |
 | `internal/coach` | assembles the daily brief shared by the API and notification producers. | flags, model, periodization, scoring, store | 8 files |
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 8 files |
-| `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
+| `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 5 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
 | `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 7 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |

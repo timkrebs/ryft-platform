@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -22,25 +23,41 @@ import (
 
 // D471, D472. Synthetic nights only: every id, value and offset is invented at runtime.
 
-// seriesNight is a Garmin sleep summary of hours from the fixture's start with one stage interval and both overnight
-// series at one point every cadence seconds (n points each; respiration 15, oxygen 96).
+// seriesNight is the synthetic sleep fixture stretched to hours, under another summary id, with one stage interval
+// and both overnight series at one point every cadence seconds (n points each; respiration 15, oxygen 96). Every
+// key and literal comes from the fixture.
 func seriesNight(t *testing.T, summary string, hours, cadence, resp, spo2 int) []byte {
 	t.Helper()
-	const start = 1700000000
+	return seriesNightAt(t, summary, 0, hours, cadence, resp, spo2)
+}
+
+// seriesNightAt is seriesNight moved by shift seconds.
+func seriesNightAt(t *testing.T, summary string, shift int64, hours, cadence, resp, spo2 int) []byte {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(shape(t, "sleep"), &m); err != nil {
+		t.Fatal(err)
+	}
+	start := int64(m["startTimeInSeconds"].(float64)) + shift
+	m["startTimeInSeconds"] = start
 	window := hours * 3600
 	series := func(n int, v float64) map[string]float64 {
-		m := map[string]float64{}
+		out := map[string]float64{}
 		for i := range n {
-			m[strconv.Itoa(i*cadence%window)] = v
+			out[strconv.Itoa(i*cadence%window)] = v
 		}
-		return m
+		return out
 	}
-	raw, err := json.Marshal(map[string]any{
-		"userId": "user-1", "summaryId": summary, "calendarDate": time.Unix(start+int64(window), 0).UTC().Format(time.DateOnly),
-		"startTimeInSeconds": start, "startTimeOffsetInSeconds": 3600, "durationInSeconds": window, "validation": "ENHANCED_FINAL",
-		"sleepLevelsMap":             map[string]any{"deep": []map[string]int{{"startTimeInSeconds": start, "endTimeInSeconds": start + 3600}}},
-		"timeOffsetSleepRespiration": series(resp, 15), "timeOffsetSleepSpo2": series(spo2, 96),
-	})
+	levels := m["sleepLevelsMap"].(map[string]any)
+	first := levels["deep"].([]any)[0].(map[string]any)
+	for k, v := range first {
+		first[k] = int64(v.(float64)) + shift
+	}
+	m["sleepLevelsMap"] = map[string]any{"deep": []any{first}}
+	m["summaryId"], m["durationInSeconds"] = summary, window
+	m["calendarDate"] = time.Unix(start+int64(window), 0).UTC().Format(time.DateOnly)
+	m["timeOffsetSleepRespiration"], m["timeOffsetSleepSpo2"] = series(resp, 15), series(spo2, 96)
+	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,33 +189,36 @@ func TestShapeLineHoldsNothingElse(t *testing.T) {
 			row.Payload = seriesNight(t, "summary-secret-7", 8, 60, 480, 240)
 			ctx, f := logx.NewContext(context.Background())
 			f.RequestID, f.UserID, f.Route, f.ClientRequestID = "req-secret-7", user.String(), "POST /secret-route", "client-secret-7"
-			for range 2 { // a second attempt logs no shape
-				rg.st.row = row
-				if err := rg.hook.consume(ctx, model.InboxReceivedEvent{InboxID: row.ID, UserID: row.UserID, Provider: row.Provider, Kind: row.Kind, Revision: row.Revision}); err != nil {
-					t.Fatal(err)
-				}
+			ev := model.InboxReceivedEvent{InboxID: row.ID, UserID: row.UserID, Provider: row.Provider, Kind: row.Kind, Revision: row.Revision}
+			// A failed first write is retried: the line comes with the write that holds or stores the row.
+			if tc.hold {
+				rg.st.holdErr = errors.New("transient")
+			} else {
+				rg.st.applyErr = errors.New("transient")
+			}
+			rg.st.row = row
+			if err := rg.hook.consume(ctx, ev); err == nil || len(shapeLines(t, rg)) != 0 {
+				t.Fatal("a failed write logged a shape")
+			}
+			rg.st.holdErr, rg.st.applyErr = nil, nil
+			if err := rg.hook.consume(ctx, ev); err != nil {
+				t.Fatal(err)
+			}
+			// The event again, the row no longer pending: nothing.
+			rg.st.row.State = "processed"
+			if err := rg.hook.consume(ctx, ev); err != nil {
+				t.Fatal(err)
 			}
 			var got []string
-			sc := bufio.NewScanner(strings.NewReader(rg.log.String()))
-			for sc.Scan() {
-				var line map[string]any
-				if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
-					t.Fatal(err)
-				}
-				if line["msg"] != "garmin sleep series shape" {
-					continue
-				}
-				if keys := slices.Sorted(maps.Keys(line)); !slices.Equal(keys, []string{"level", "msg", "points", "series", "service", "spacing_s", "time", "unit_class"}) {
-					t.Fatalf("keys %v", keys)
-				}
+			for _, line := range shapeLines(t, rg) {
 				series := line["series"].(string)
 				got = append(got, series)
-				want := map[string][3]any{"respiration": {480.0, 60.0, connect.UnitPercent}, "spo2": {240.0, 60.0, connect.UnitPercent}}[series]
-				if line["points"] != want[0] || line["spacing_s"] != want[1] || line["unit_class"] != want[2] || line["level"] != "INFO" {
+				want := map[string][3]any{"respiration": {"100-499", 60.0, connect.UnitPercent}, "spo2": {"100-499", 60.0, connect.UnitPercent}}[series]
+				if line["points_bucket"] != want[0] || line["spacing_s"] != want[1] || line["unit_class"] != want[2] || line["level"] != "INFO" {
 					t.Fatalf("line %v", line)
 				}
 			}
-			for _, secret := range []string{"secret", user.String(), "41", "2023-11-1", "1700000000", `"96"`, `"15"`} {
+			for _, secret := range []string{"secret", user.String(), "41", "2023-11-1", "1700000000", `"96"`, `"15"`, "480", "240"} {
 				for _, l := range strings.Split(rg.log.String(), "\n") {
 					if strings.Contains(l, "garmin sleep series shape") && strings.Contains(l, secret) {
 						t.Fatalf("the shape line holds %q", secret)
@@ -208,11 +228,83 @@ func TestShapeLineHoldsNothingElse(t *testing.T) {
 			if !slices.Equal(got, tc.wantLines) {
 				t.Fatalf("lines %v, want %v", got, tc.wantLines)
 			}
-			// The stub keeps the row pending: both attempts reach the store, only the first logs.
-			if tc.hold && len(rg.st.held) != 2 || !tc.hold && len(rg.st.applied) != 2 || rg.st.bumps != 2 {
-				t.Fatalf("held %d applied %d", len(rg.st.held), len(rg.st.applied))
-			}
 		})
+	}
+}
+
+// shapeLines are the log's shape lines; each must hold exactly the shape fields and the logger's own.
+func shapeLines(t *testing.T, rg *hookRig) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	sc := bufio.NewScanner(strings.NewReader(rg.log.String()))
+	for sc.Scan() {
+		var line map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line["msg"] != "garmin sleep series shape" {
+			continue
+		}
+		if keys := slices.Sorted(maps.Keys(line)); !slices.Equal(keys, []string{"level", "msg", "points_bucket", "series", "service", "spacing_s", "time", "unit_class"}) {
+			t.Fatalf("keys %v", keys)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// D472, once per row: a row stored with another in one transaction (alsoPending) logs its own shapes with that
+// transaction; one left out logs nothing until its own delivery; its own event afterwards finds it processed.
+func TestShapeLineOncePerBatchedRow(t *testing.T) {
+	rg := garminSeriesRig(t, false, false)
+	user := uuid.New()
+	row := garminRow(t, 1, user, connect.KindSleep, "pending")
+	row.Payload = seriesNight(t, "summary-2", 8, 60, 480, 0)
+	other := garminRow(t, 2, user, connect.KindSleep, "pending")
+	// another night, a day earlier: not a copy of main's, so it joins the batch
+	other.Payload = seriesNightAt(t, "summary-3", -24*3600, 8, 60, 0, 120)
+	rg.st.pending = []store.InboxItem{other}
+	if err := rg.consume(row); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.st.applied) != 1 || len(rg.st.applied[0].Also) != 1 {
+		t.Fatalf("batch %d", len(rg.st.applied[0].Also))
+	}
+	if got := shapeLines(t, rg); len(got) != 2 || got[0]["series"] != "respiration" || got[1]["series"] != "spo2" || got[1]["points_bucket"] != "100-499" {
+		t.Fatalf("lines %v", got)
+	}
+	other.State, other.Payload = "processed", nil
+	rg.st.pending = nil
+	if err := rg.consume(other); err != nil {
+		t.Fatal(err)
+	}
+	if len(shapeLines(t, rg)) != 2 {
+		t.Fatal("the batched row logged again on its own event")
+	}
+}
+
+// D472, once per row: a row held while the switch is off logs with the hold; its drain later does not log again.
+func TestShapeLineOncePerHeldRow(t *testing.T) {
+	rg := garminSeriesRig(t, false, false)
+	rg.hook.apply = false
+	row := garminRow(t, 1, uuid.New(), connect.KindSleep, "pending")
+	row.Payload = seriesNight(t, "summary-2", 8, 60, 480, 0)
+	if err := rg.consume(row); err != nil {
+		t.Fatal(err)
+	}
+	if len(rg.st.held) != 1 || len(shapeLines(t, rg)) != 1 {
+		t.Fatalf("held %d lines %d", len(rg.st.held), len(shapeLines(t, rg)))
+	}
+	rg.hook.apply = true
+	row.State = "held"
+	rg.st.heldRows = []store.InboxItem{row}
+	for range 2 {
+		if err := rg.hook.tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rg.st.appliedHeld) == 0 || len(shapeLines(t, rg)) != 1 {
+		t.Fatalf("drained %d lines %d", len(rg.st.appliedHeld), len(shapeLines(t, rg)))
 	}
 }
 
