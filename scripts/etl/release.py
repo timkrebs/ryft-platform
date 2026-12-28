@@ -344,6 +344,15 @@ SELECT count(*) FROM nutrition.catalog_release_rows
 WHERE release_id=%(id)s AND batch_no=%(batch)s
   AND (provider <> %(provider)s OR NOT (%(market)s = ANY(markets)) OR version <> %(version)s)
 """
+# PostgreSQL refuses COPY FROM into a table with row-level security (0A000) for a role the policies apply to, as the
+# ETL role (ryft_nutrition_etl) is: a batch is copied into a transaction-local table (as import_pg.load_batch does for
+# etl_batch; dropped at the commit or the rollback, so nothing outlives the batch's transaction) and inserted from
+# there, under the policy's WITH CHECK and every CHECK of 0130.
+STAGE_ROWS_TABLE_SQL = "CREATE TEMP TABLE etl_release_batch (LIKE nutrition.catalog_release_rows) ON COMMIT DROP"
+_STAGED_COLUMNS = ", ".join(("release_id", "batch_no") + ROW_COLUMNS)
+STAGE_ROWS_COPY_SQL = f"COPY etl_release_batch ({_STAGED_COLUMNS}) FROM STDIN"
+STAGE_ROWS_SQL = (f"INSERT INTO nutrition.catalog_release_rows ({_STAGED_COLUMNS}) "
+                  f"SELECT {_STAGED_COLUMNS} FROM etl_release_batch")
 STAGE_REVIEWS_SQL = """
 INSERT INTO nutrition.catalog_release_reviews (release_id, external_id, reason, fields)
 SELECT %(id)s, r.external_id, r.reason, r.fields
@@ -380,10 +389,11 @@ def stage_batch(conn, release: Release, lease: uuid.UUID, batch_no: int, foods: 
                 raise ReleaseLocked(f"release {release.id} is no longer this run's (lease lost or state changed); "
                                     "stopping")
             if foods:
-                columns = ", ".join(("release_id", "batch_no") + ROW_COLUMNS)
-                with cursor.copy(f"COPY nutrition.catalog_release_rows ({columns}) FROM STDIN") as copy:
+                cursor.execute(STAGE_ROWS_TABLE_SQL)
+                with cursor.copy(STAGE_ROWS_COPY_SQL) as copy:
                     for ordinal, food in enumerate(foods):
                         copy.write_row((release.id, batch_no, *staging_row(food, ordinal)))
+                cursor.execute(STAGE_ROWS_SQL)
                 cursor.execute(VALIDATE_BATCH_SQL, {"id": release.id, "batch": batch_no, "provider": key.provider,
                                                     "market": key.market, "version": key.dataset_version})
                 outside = cursor.fetchone()[0]
