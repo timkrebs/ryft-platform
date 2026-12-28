@@ -6348,25 +6348,33 @@ breathing and oxygen series off, only to place each delivery on its day.
 - `consent in force names Garmin:` yes when the newest unrevoked grant's version is 2026-12-23 or
   later and on the direct-connection list (`model.DirectConnectionPolicyVersions`); the version
   date, or `none`.
-- `permissions:` the link's permission names, sorted; a name the adapter does not know is `other`.
+- `permissions:` our own labels for what the link's permissions carry, sorted: `health` (sleep,
+  HRV and the daily data), `activity` (workouts), `other` for a name that carries nothing; never
+  the provider's strings, `none` without any.
 - Two tables, the window first, then the history (every day with a Garmin delivery or a sample of
   the three signals). A wake day is the local date whose night window (20:00 to 13:00,
-  `scoring.NightWindow`) holds the night's end or the sample; one outside every window counts on its
-  own date. Per day six rows: `hrv`, `respiration`, `spo2`, each for `direct` (origin direct, vendor
-  garmin) and `apple` (Apple Health, the HealthKit sync).
+  `scoring.NightWindow`) holds a delivery's night end (a sleep record's last segment, an HRV
+  record's last sample) or a sample's start; one outside every window counts on its own date. Per
+  day six rows: `hrv`, `respiration`, `spo2`, each for `direct` (origin direct, vendor garmin) and
+  `apple` (Apple Health, the HealthKit sync).
   - `deliv`: a Garmin delivery on that day. Respiration and SpO2 ride inside the sleep delivery,
     so their delivery is the night's sleep delivery. `n/a` for Apple Health.
   - `state`: `pending`, `processing` (pending, taken at least once), `held`, `failed`, `processed`,
     `dropped`; with several deliveries the one furthest along. `n/a` for Apple Health.
-  - `left`: held or failed only, whole hours until the purge deletes the row (held 14 days from
-    receipt, failed 7 days after it failed), rounded down.
-  - `stored`: samples of the signal from that source with that wake day. `window`: of them, inside
-    the night window.
+  - `left`: held or failed only, whole hours, rounded down, until the purge deletes the row: held
+    14 days from receipt, failed 7 days after it was processed (`-` for a failed row without a
+    processing time: no purge counts down). This is not the replay line's 2 hours, which is the
+    margin before the expiry (7 days from receipt) once a row is made pending again.
+  - `stored`: samples of the signal from that source with that wake day or inside its window.
+    `window`: samples inside the window scoring reads for the day (`scoring.OvernightOf`: an hour
+    before the night's start to two hours after its end; without a night, 20:00 to 13:00).
   - `value`: the day has a value from that source. The stored score (`daily_scores`) is not readable
     as `ryft_ingest`, so the tool computes it from the stored rows through scoring's own read
-    (`scoring.OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`): the path the
-    scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued for
-    scoring and not yet scored prints `no` with `queued`.
+    (`scoring.DayStart`, `OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`): the
+    path the scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued
+    and not yet scored prints `no` with `queued`; a day scoring closed without a score (no consent,
+    `score_queue.closed_reason`) prints `no` with `closed`. Scoring prunes queue rows a day after
+    they close, so an older closed day reads as scored.
   - `reason` when `value` is `no`, the first that applies, from this closed list:
 
     | reason | meaning |
@@ -6380,11 +6388,12 @@ breathing and oxygen series off, only to place each delivery on its day.
     | `dropped` | the delivery was dropped (consent, permission, link or stale) |
     | `switch_off` | respiration, SpO2: sleep applied, no series sample stored (series off) |
     | `no_samples` | no sample of the signal from this source (direct: HRV applied, none) |
-    | `outside_window` | samples stored, none inside the night window |
+    | `outside_window` | samples stored, none inside the window scoring reads |
     | `not_scored` | in the window, but not the type scoring reads (Garmin RMSSD before step 4) |
     | `queued` | this source gives the value, but the day waits for scoring |
-    | `other_source_won` | scoring's pick keeps another source (the night's source first) |
-    | `no_reading` | no positive reading in the slept night's span (an hour before to two after) |
+    | `closed` | this source would give it, but scoring closed the day without a score |
+    | `other_source_won` | scoring keeps another source (the night's first; another vendor too) |
+    | `no_reading` | no positive reading inside the window |
 
 - `earliest usable day, <signal>:` per source the first history day with a value, or `none`.
 - `deliveries without a day:` deliveries no day could be placed for, by kind and state: a payload

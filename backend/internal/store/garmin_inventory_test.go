@@ -31,15 +31,30 @@ func testInvWindow(d time.Time) (time.Time, time.Time) {
 
 var testInvNight = NightRule{Window: testInvWindow, Pick: slices.Clone[[]model.SleepSegment]}
 
-var testInvDay = DayRule{Span: testInvWindow, Overnight: testInvOvernight, Source: testInvSource, HRVType: model.SampleHRVSDNN}
+func testInvStart(day string, loc *time.Location) (time.Time, error) {
+	return time.ParseInLocation(time.DateOnly, day, loc)
+}
 
+var testInvDay = DayRule{Start: testInvStart, Span: testInvWindow, Overnight: testInvOvernight, Source: testInvSource, HRVType: model.SampleHRVSDNN}
+
+// testInvOvernight is scoring's shape: with a night, from an hour before its first start to two hours after its
+// last end; without one, the night window.
 func testInvOvernight(segs []model.SleepSegment, d time.Time) (time.Time, time.Time, *string) {
-	from, to := testInvWindow(d)
 	if len(segs) == 0 {
+		from, to := testInvWindow(d)
 		return from, to, nil
 	}
+	lo, hi := segs[0].Start, segs[0].End
+	for _, s := range segs {
+		if s.Start.Before(lo) {
+			lo = s.Start
+		}
+		if s.End.After(hi) {
+			hi = s.End
+		}
+	}
 	s := segs[0].Source
-	return from, to, &s
+	return lo.Add(-time.Hour), hi.Add(2 * time.Hour), &s
 }
 
 func testInvSource(xs []model.Sample, night *string) string {
@@ -188,9 +203,19 @@ func (r *invRig) inbox(t *testing.T, kind, record, state, code, payload string, 
 // sample stores one sample; direct ones carry the record key of their delivery.
 func (r *invRig) sample(t *testing.T, typ string, at time.Time, value float64, source, key string) {
 	t.Helper()
-	origin, vendor := "healthkit", ""
+	vendor := ""
 	if key != "" {
-		origin, vendor = "direct", "garmin"
+		vendor = "garmin"
+	}
+	r.vendorSample(t, typ, at, value, source, vendor, key)
+}
+
+// vendorSample stores a direct sample of vendor (healthkit without one).
+func (r *invRig) vendorSample(t *testing.T, typ string, at time.Time, value float64, source, vendor, key string) {
+	t.Helper()
+	origin := "healthkit"
+	if vendor != "" {
+		origin = "direct"
 	}
 	r.exec(t, `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source,origin,vendor,record_id)
 		VALUES ($1,$2,$3,$3,$4,'x',$5,$6,NULLIF($7,''),NULLIF($8,''))`, r.user, typ, at, value, source, origin, vendor, key)
@@ -327,6 +352,27 @@ func TestGarminInventoryStatesAndReasonsOnPostgres(t *testing.T) {
 	r.sample(t, model.SampleHRVSDNN, night("2026-12-27", 4), 52.5, "Apple Watch", "")
 	r.exec(t, `INSERT INTO score_queue (user_id, day, scored_at) VALUES ($1,'2026-12-26',NULL), ($1,'2026-12-27',now())`, r.user)
 
+	// Review round 2. The 9th: closed by scoring without a score (CloseQueue sets scored_at too): no value, and not
+	// the earliest usable day.
+	r.sample(t, model.SampleHRVSDNN, night("2026-12-09", 4), 50.5, "Apple Watch", "")
+	r.exec(t, `INSERT INTO score_queue (user_id, day, scored_at, closed_reason) VALUES ($1,'2026-12-09',now(),'no_consent')`, r.user)
+	// The 8th: an HRV record with a sample at 19:30 the evening before: the delivery is placed by the night's end
+	// (the 8th), not on the 7th as well.
+	r.inbox(t, "hrv", "rec-08", "processed", "", "", 1)
+	r.sample(t, model.SampleHRVRMSSD, time.Date(2026, 12, 7, 19, 30, 0, 0, time.UTC), 37.5, garminSource, "hrv:rec-08")
+	r.sample(t, model.SampleHRVRMSSD, night("2026-12-08", 4), 37.25, garminSource, "hrv:rec-08")
+	// The 6th: a night 23:30 to 05:00 and an Apple Health SDNN at 10:00, inside 20:00 to 13:00 but outside the
+	// window scoring reads (an hour before the night to two after).
+	r.segment(t, time.Date(2026, 12, 5, 23, 30, 0, 0, time.UTC), time.Date(2026, 12, 6, 5, 0, 0, 0, time.UTC), "Apple Watch", "")
+	r.sample(t, model.SampleHRVSDNN, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 49.5, "Apple Watch", "")
+	// The 5th: another direct vendor's SDNN outnumbers Apple Health's: other_source_won, not no_reading.
+	r.vendorSample(t, model.SampleHRVSDNN, night("2026-12-05", 3), 44.5, "ryft-direct-fake", "fake", "hrv:rec-fake")
+	r.vendorSample(t, model.SampleHRVSDNN, night("2026-12-05", 4), 44.25, "ryft-direct-fake", "fake", "hrv:rec-fake")
+	r.sample(t, model.SampleHRVSDNN, night("2026-12-05", 5), 45.5, "Apple Watch", "")
+	// The 4th: a failed row without processed_at has no purge countdown.
+	r.inbox(t, "hrv", "rec-04", "failed", "attempts", invHRVPayload("2026-12-04"), 20)
+	r.exec(t, `UPDATE provider_inbox SET processed_at=NULL WHERE record_id='rec-04'`)
+
 	snap := r.snapshot(t)
 	inv := r.read(t)
 	if r.snapshot(t) != snap {
@@ -364,6 +410,12 @@ func TestGarminInventoryStatesAndReasonsOnPostgres(t *testing.T) {
 		{"2026-12-25", respA, "false  -1 true true false no_reading"},
 		{"2026-12-26", hrvA, "false  -1 true true false queued"},
 		{"2026-12-27", hrvA, "false  -1 true true true "},
+		{"2026-12-09", hrvA, "false  -1 true true false closed"},
+		{"2026-12-08", hrvD, "true processed -1 true true false not_scored"},
+		{"2026-12-07", hrvD, "false  -1 true false false outside_window"},
+		{"2026-12-06", hrvA, "false  -1 true false false outside_window"},
+		{"2026-12-05", hrvA, "false  -1 true true false other_source_won"},
+		{"2026-12-04", hrvD, "true failed -1 false false false failed_other"},
 	} {
 		days := inv.History
 		if tc.day >= "2026-12-22" {
@@ -378,7 +430,7 @@ func TestGarminInventoryStatesAndReasonsOnPostgres(t *testing.T) {
 	for _, d := range inv.History {
 		history = append(history, d.Day)
 	}
-	want := []string{"2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-18",
+	want := []string{"2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-18",
 		"2026-12-19", "2026-12-20", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"}
 	if !slices.Equal(history, want) {
 		t.Fatalf("history %v", history)

@@ -10,9 +10,14 @@
   database error. `docs/OPERATIONS.md` → Garmin: the inventory (read only).
 - **Day value.** `daily_scores` is not readable as `ryft_ingest`; the value is computed from the
   stored rows through scoring's read, in a new file `internal/scoring/inventory.go`
-  (`OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`); scoring's existing files
-  are as on main. `OvernightSource` repeats `overnightMean`'s pick; `inventory_test.go` pins it and
-  the windows against the engine's functions. No number moves, no model version.
+  (`DayStart`, `OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`); scoring's
+  existing files are as on main. `OvernightSource` repeats `overnightMean`'s pick and a test pins
+  it; an engine test records `loadNight`'s read bounds (Berlin nights over both clock changes, one
+  from 23:30, a day without a night) and compares them. No number moves, no model version.
+- **Review round 2.** A day scoring closed unscored (`closed_reason`) is `closed`, not a value;
+  HRV deliveries are placed by the night's end; `window` is the window scoring reads; another
+  vendor winning is `other_source_won`; a failed row without a processing time has no countdown;
+  permissions print as our labels (`health`, `activity`, `other`).
 - **Not changed.** No migration, grant, decision, model version, API, deploy or config change.
 - **Checks.** `make lint`, `go vet ./...`, `go test ./...`, `make cloudrun-check`. The Postgres
   tests (states, reasons, hours left, both sources, a night outside the window, an empty, a blocked

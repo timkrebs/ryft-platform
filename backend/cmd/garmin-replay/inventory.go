@@ -24,7 +24,7 @@ import (
 
 // dayRule is scoring's own read of a day's overnight signals: the path of the stored value GET /v1/days/{day}
 // returns (daily_scores itself is not readable as ryft_ingest).
-var dayRule = store.DayRule{Span: scoring.OvernightSpan, Overnight: scoring.OvernightOf, Source: scoring.OvernightSource,
+var dayRule = store.DayRule{Start: scoring.DayStart, Span: scoring.OvernightSpan, Overnight: scoring.OvernightOf, Source: scoring.OvernightSource,
 	HRVType: scoring.InventoryHRVType}
 
 func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to string, stdout, stderr io.Writer) int {
@@ -39,11 +39,23 @@ func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to 
 	if err != nil {
 		return failed(stderr, err)
 	}
-	known := func(name string) bool {
-		return p.Covers(connect.KindSleep, []string{name}) || p.Covers(connect.KindActivity, []string{name})
-	}
-	writeInventory(stdout, inv, from, to, known)
+	writeInventory(stdout, inv, from, to, permissionLabel(p))
 	return 0
+}
+
+// permissionLabel is our own name for a permission, by what the adapter lets it carry: "health" (sleep, HRV, the
+// daily summaries' kinds), "activity" (workouts), "other" for a name that carries nothing. The provider's own
+// strings are never printed.
+func permissionLabel(p *garmin.Provider) func(string) string {
+	return func(name string) string {
+		switch {
+		case p.Covers(connect.KindSleep, []string{name}):
+			return "health"
+		case p.Covers(connect.KindActivity, []string{name}):
+			return "activity"
+		}
+		return "other"
+	}
 }
 
 func yesNo(b bool) string {
@@ -61,14 +73,11 @@ func date(s string) string {
 	return "other"
 }
 
-// permissionNames are the names sorted, an unknown one as "other" (once).
-func permissionNames(names []string, known func(string) bool) string {
+// permissionNames are the names' labels, each once, sorted.
+func permissionNames(names []string, label func(string) string) string {
 	set := map[string]bool{}
 	for _, n := range names {
-		if !known(n) {
-			n = "other"
-		}
-		set[n] = true
+		set[label(n)] = true
 	}
 	if len(set) == 0 {
 		return "none"
@@ -107,7 +116,7 @@ func writeDays(w io.Writer, days []store.InventoryDay) {
 	}
 }
 
-func writeInventory(w io.Writer, inv store.Inventory, from, to string, known func(string) bool) {
+func writeInventory(w io.Writer, inv store.Inventory, from, to string, label func(string) string) {
 	fmt.Fprintln(w, "inventory: read only, nothing written")
 	link := inv.Link == "connected" || inv.Link == "needs_reauth"
 	zone := inv.Zone
@@ -120,7 +129,7 @@ func writeInventory(w io.Writer, inv store.Inventory, from, to string, known fun
 		consent = date(inv.Consent)
 	}
 	fmt.Fprintf(w, "consent in force names Garmin: %s (version %s)\n", yesNo(inv.NamesGarmin), consent)
-	fmt.Fprintf(w, "permissions: %s\n", permissionNames(inv.Permissions, known))
+	fmt.Fprintf(w, "permissions: %s\n", permissionNames(inv.Permissions, label))
 	fmt.Fprintf(w, "window %s to %s: wake days in the account's zone; apple = Apple Health\n", from, to)
 	writeDays(w, inv.Window)
 	fmt.Fprintf(w, "history: every day with a delivery or a sample: %d\n", len(inv.History))

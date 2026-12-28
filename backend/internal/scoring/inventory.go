@@ -15,6 +15,12 @@ import (
 // compile or pass its tests and must adapt this constant.
 const InventoryHRVType = model.SampleHRVSDNN
 
+// DayStart is the start of a day the engine scores from (scoreSteps: DayBoundsIn's start).
+func DayStart(day string, loc *time.Location) (time.Time, error) {
+	start, _, err := DayBoundsIn(day, loc)
+	return start, err
+}
+
 // OvernightSpan is the sleep loadNight reads for the day that starts at d: the segments ending from the start of
 // yesterday's sleep window to the end of today's.
 func OvernightSpan(d time.Time) (from, to time.Time) {

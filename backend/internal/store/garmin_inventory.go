@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,17 +63,18 @@ const (
 	ReasonDropped        = "dropped"          // the delivery was dropped (consent, permission, link, stale)
 	ReasonSwitchOff      = "switch_off"       // respiration, SpO2: the sleep was applied, no series sample stored
 	ReasonNoSamples      = "no_samples"       // no sample of the signal from this source
-	ReasonOutsideWindow  = "outside_window"   // samples stored, none inside the night window
+	ReasonOutsideWindow  = "outside_window"   // samples stored, none inside the window scoring reads
 	ReasonNotScored      = "not_scored"       // in the window, but not of the type scoring reads (RMSSD before step 4)
 	ReasonQueued         = "queued"           // this source gives the value, but the day waits for scoring
-	ReasonOtherSourceWon = "other_source_won" // scoring's pick keeps another source
-	ReasonNoReading      = "no_reading"       // no positive reading in the slept night's span
+	ReasonClosed         = "closed"           // this source would give it, but scoring closed the day unscored
+	ReasonOtherSourceWon = "other_source_won" // scoring's pick keeps another source (another vendor's too)
+	ReasonNoReading      = "no_reading"       // no positive reading inside the window
 )
 
 // InventoryReasons is the closed list, in the order the checks run.
 var InventoryReasons = []string{ReasonNoDelivery, ReasonPending, ReasonHeld, ReasonFailedParse, ReasonExpired,
 	ReasonFailedOther, ReasonDropped, ReasonSwitchOff, ReasonNoSamples, ReasonOutsideWindow, ReasonNotScored,
-	ReasonQueued, ReasonOtherSourceWon, ReasonNoReading}
+	ReasonQueued, ReasonClosed, ReasonOtherSourceWon, ReasonNoReading}
 
 // InventoryConsentFrom is the first privacy version under which the Garmin link may carry data (D468 step 3's
 // publication): a consent in force names Garmin when its version is at least this one and on the direct
@@ -89,6 +91,7 @@ func NamesGarmin(version string) bool {
 // signals are averaged over and the night's source (scoring.OvernightOf), Source the source it averages
 // (scoring.OvernightSource) and HRVType the one HRV type it reads (scoring.InventoryHRVType).
 type DayRule struct {
+	Start     func(day string, loc *time.Location) (time.Time, error) // the engine's start of a day (scoring.DayBoundsIn)
 	Span      func(day time.Time) (from, to time.Time)
 	Overnight func(segs []model.SleepSegment, day time.Time) (from, to time.Time, sleepSource *string)
 	Source    func(xs []model.Sample, sleepSource *string) string
@@ -102,9 +105,9 @@ type InventoryKey struct{ Signal, Source string }
 type InventoryCell struct {
 	Delivery  bool   // direct only: a Garmin delivery placed on the day (the sleep delivery for respiration, SpO2)
 	State     string // its state (Delivery*), "" without one
-	HoursLeft int    // held: whole hours to the purge, failed: to the purge; -1 otherwise
-	Stored    bool   // samples of the signal from the source with this wake day
-	InWindow  bool   // of them, inside the night window (NightRule.Window)
+	HoursLeft int    // held: whole hours to the purge (receipt + 14 d), failed: to the purge (processed + 7 d); else -1
+	Stored    bool   // samples of the signal from the source with this wake day, or inside its window
+	InWindow  bool   // samples inside the window scoring reads for the day (DayRule.Overnight)
 	Value     bool   // the day's value comes from this source
 	Reason    string // one of InventoryReasons when there is no value, else ""
 }
@@ -189,7 +192,7 @@ func (a delivery) better(b delivery) bool {
 // invSample is a stored sample without its value: whether it is a reading (value > 0) is all scoring's pick needs.
 type invSample struct {
 	typ, source, class, key string // class: InventoryDirect, InventoryApple or "" (another direct vendor)
-	start                   time.Time
+	start, end              time.Time
 	positive                bool
 }
 
@@ -262,12 +265,16 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 	if inv.Replay, _, err = replayCounts(ctx, tx, replayRows, user); err != nil {
 		return inv, err
 	}
-	rows, err := tx.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD') FROM score_queue WHERE user_id=$1 AND scored_at IS NULL`, user)
+	// The scoring queue: a day queued and not yet scored, or closed without scoring (CloseQueue sets scored_at with
+	// closed_reason, e.g. no consent). Either way the day's stored value is not this read's.
+	rows, err := tx.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), CASE WHEN scored_at IS NULL THEN $2::text ELSE $3::text END
+		FROM score_queue WHERE user_id=$1 AND (scored_at IS NULL OR closed_reason IS NOT NULL)`, user, ReasonQueued, ReasonClosed)
 	if err != nil {
 		return inv, err
 	}
-	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	unscored := map[string]string{} // day → ReasonQueued or ReasonClosed
+	var qd, qr string
+	if _, err := pgx.ForEachRow(rows, []any{&qd, &qr}, func() error { unscored[qd] = qr; return nil }); err != nil {
 		return inv, err
 	}
 
@@ -291,7 +298,7 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 		return inv, err
 	}
 	types := []string{model.SampleHRVSDNN, model.SampleHRVRMSSD, model.SampleRespiratoryRate, model.SampleSpO2}
-	if rows, err = tx.Query(ctx, `SELECT type, start_at, source,
+	if rows, err = tx.Query(ctx, `SELECT type, start_at, end_at, source,
 		  CASE WHEN origin IS DISTINCT FROM 'direct' THEN $3::text WHEN vendor='garmin' THEN $2::text ELSE '' END,
 		  CASE WHEN origin='direct' AND vendor='garmin' THEN record_id END, value > 0
 		FROM samples WHERE user_id=$1 AND type = ANY($4::text[]) ORDER BY start_at`,
@@ -300,7 +307,7 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 	}
 	var samples []invSample
 	var x invSample
-	if _, err := pgx.ForEachRow(rows, []any{&x.typ, &x.start, &x.source, &x.class, &key, &x.positive}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&x.typ, &x.start, &x.end, &x.source, &x.class, &key, &x.positive}, func() error {
 		x.key = ""
 		if key != nil {
 			x.key = *key
@@ -311,7 +318,7 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 		return inv, err
 	}
 
-	b := inventoryBuild{loc: loc, rule: rule, cells: map[string]map[InventoryKey]*InventoryCell{}, scored: map[InventoryKey]map[string]bool{},
+	b := inventoryBuild{loc: loc, rule: rule, cells: map[string]map[InventoryKey]*InventoryCell{},
 		deliveries: map[string]map[string]delivery{}}
 	b.samples(samples)
 	if err := b.inbox(ctx, tx, user, segs, samples, parse, inv.Undated); err != nil {
@@ -321,16 +328,12 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 	for _, d := range window {
 		b.cell(d) // an empty day of the window still prints
 	}
-	values, err := b.values(slices.Sorted(maps.Keys(b.cells)), day, segs, samples)
+	reads, err := b.reads(slices.Sorted(maps.Keys(b.cells)), day, segs, samples)
 	if err != nil {
 		return inv, err
 	}
-	waiting := map[string]bool{}
-	for _, d := range queued {
-		waiting[d] = true
-	}
 	out := func(d string) InventoryDay {
-		return InventoryDay{Day: d, Cells: b.finish(d, values[d], waiting[d], day.HRVType)}
+		return InventoryDay{Day: d, Cells: b.finish(d, reads[d], unscored[d])}
 	}
 	for _, d := range window {
 		inv.Window = append(inv.Window, out(d))
@@ -353,8 +356,7 @@ type inventoryBuild struct {
 	loc        *time.Location
 	rule       NightRule
 	cells      map[string]map[InventoryKey]*InventoryCell
-	scored     map[InventoryKey]map[string]bool // "day type": a sample of that type inside the day's night window
-	deliveries map[string]map[string]delivery   // day → signal → the best delivery
+	deliveries map[string]map[string]delivery // day → signal → the best delivery
 }
 
 func (b *inventoryBuild) cell(d string) map[InventoryKey]*InventoryCell {
@@ -377,23 +379,16 @@ func (b *inventoryBuild) place(at time.Time) (string, bool) {
 	return at.In(b.loc).Format(time.DateOnly), false
 }
 
+// samples marks each sample stored on its wake day (by its start, as scoring reads samples); whether it is inside
+// the window scoring reads is decided per day in reads.
 func (b *inventoryBuild) samples(xs []invSample) {
 	for _, x := range xs {
 		sig := signalOf(x.typ)
 		if sig == "" || x.class == "" {
 			continue
 		}
-		d, in := b.place(x.start)
-		k := InventoryKey{sig, x.class}
-		c := b.cell(d)[k]
-		c.Stored = true
-		if in {
-			c.InWindow = true
-			if b.scored[k] == nil {
-				b.scored[k] = map[string]bool{}
-			}
-			b.scored[k][d+" "+x.typ] = true // finish checks it against the type scoring reads
-		}
+		d, _ := b.place(x.start)
+		b.cell(d)[InventoryKey{sig, x.class}].Stored = true
 	}
 }
 
@@ -403,7 +398,7 @@ func (b *inventoryBuild) inbox(ctx context.Context, tx pgx.Tx, user uuid.UUID, s
 	parse func(kind string, raw []byte) (connect.Records, error), undated map[string]int) error {
 	rows, err := tx.Query(ctx, `SELECT kind, record_id, state, COALESCE(error, ''), attempts, payload::text,
 		  (CASE WHEN state='held' THEN extract(epoch FROM received_at + $2::interval - now())
-		        WHEN state='failed' THEN extract(epoch FROM COALESCE(processed_at, received_at) + $3::interval - now()) END)::float8
+		        WHEN state='failed' THEN extract(epoch FROM processed_at + $3::interval - now()) END)::float8
 		FROM provider_inbox WHERE provider='garmin' AND user_id=$1 AND kind IN ('sleep','hrv') ORDER BY id`,
 		user, fmt.Sprintf("%d seconds", int(InboxKeepHeld.Seconds())), fmt.Sprintf("%d seconds", int(InboxKeepFailed.Seconds())))
 	if err != nil {
@@ -449,66 +444,73 @@ func (b *inventoryBuild) inbox(ctx context.Context, tx pgx.Tx, user uuid.UUID, s
 	return err
 }
 
-// deliveryDays are the wake days of one delivery: a night's end (the last segment's), an HRV record's samples.
+// deliveryDays is the wake day of one delivery: its night's end, the last end of its rows (the segments of a
+// sleep record, the samples of an HRV record), placed as a night's end; none when there is no row.
 func (b *inventoryBuild) deliveryDays(kind, record string, payload *string, segs []invSegment, samples []invSample,
 	parse func(kind string, raw []byte) (connect.Records, error)) map[string]bool {
 	days := map[string]bool{}
-	var ends, starts []time.Time
+	var end time.Time
+	later := func(t time.Time) {
+		if t.After(end) {
+			end = t
+		}
+	}
 	if payload != nil {
 		rec, err := parse(kind, []byte(*payload))
 		if err != nil {
 			return days // refused: undated
 		}
 		for _, s := range rec.Sleep {
-			ends = append(ends, s.End)
+			later(s.End)
 		}
 		for _, x := range rec.Samples {
-			starts = append(starts, x.Start)
+			later(x.End)
 		}
 	} else {
 		key := connect.RecordKey(kind, record)
 		for _, g := range segs {
 			if g.key == key {
-				ends = append(ends, g.seg.End)
+				later(g.seg.End)
 			}
 		}
 		for _, x := range samples {
 			if x.key == key && x.class == InventoryDirect {
-				starts = append(starts, x.start)
+				later(x.end)
 			}
 		}
 	}
-	if kind == connect.KindSleep {
-		if len(ends) > 0 {
-			d, _ := b.place(slices.MaxFunc(ends, func(a, c time.Time) int { return a.Compare(c) }))
-			days[d] = true
-		}
-		return days
-	}
-	for _, at := range starts {
-		d, _ := b.place(at)
+	if !end.IsZero() {
+		d, _ := b.place(end)
 		days[d] = true
 	}
 	return days
 }
 
-// values is, per day and signal, the class of the source scoring's read averages ("" for none): the sleep of
-// DayRule.Span, its night's window and source (DayRule.Overnight), the samples of the scored type starting in
-// that window, and DayRule.Source.
-func (b *inventoryBuild) values(days []string, rule DayRule, segs []invSegment, samples []invSample) (map[string]map[string]string, error) {
+// classOther is the winner's class when another direct vendor's source wins.
+const classOther = "other"
+
+// dayRead is scoring's read of one day: the window its overnight signals are averaged over, and per signal the
+// class of the source it averages.
+type dayRead struct {
+	won    map[string]string     // signal → InventoryDirect, InventoryApple, classOther, or "" for no reading
+	in     map[InventoryKey]bool // a sample of the signal from the source inside the window
+	scored map[InventoryKey]bool // of them, one of the type scoring reads
+}
+
+// reads is scoring's read per day: the sleep of DayRule.Span, its night's window and source (DayRule.Overnight),
+// the samples starting in that window, and DayRule.Source over those of the type it reads.
+func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, samples []invSample) (map[string]dayRead, error) {
 	classOf := map[string]string{}
-	byType := map[string][]invSample{}
 	for _, x := range samples {
 		if x.class != "" {
 			classOf[x.source] = x.class
 		}
-		byType[x.typ] = append(byType[x.typ], x) // in start order
 	}
 	scoredType := map[string]string{InventoryHRV: rule.HRVType, InventoryRespiration: model.SampleRespiratoryRate,
 		InventorySpO2: model.SampleSpO2}
-	out := map[string]map[string]string{}
+	out := map[string]dayRead{}
 	for _, d := range days {
-		start, err := time.ParseInLocation(time.DateOnly, d, b.loc)
+		start, err := rule.Start(d, b.loc)
 		if err != nil {
 			return nil, err
 		}
@@ -520,30 +522,41 @@ func (b *inventoryBuild) values(days []string, rule DayRule, segs []invSegment, 
 			}
 		}
 		from, to, src := rule.Overnight(night, start)
-		out[d] = map[string]string{}
-		for _, sig := range InventorySignals {
-			xs := byType[scoredType[sig]]
-			i := sort.Search(len(xs), func(i int) bool { return !xs[i].start.Before(from) })
-			var in []model.Sample
-			for ; i < len(xs) && xs[i].start.Before(to); i++ {
-				v := 0.0
-				if xs[i].positive {
-					v = 1 // a reading; its value is never read
-				}
-				in = append(in, model.Sample{Type: xs[i].typ, Start: xs[i].start, End: xs[i].start, Source: xs[i].source, Value: v})
+		r := dayRead{won: map[string]string{}, in: map[InventoryKey]bool{}, scored: map[InventoryKey]bool{}}
+		bySignal := map[string][]model.Sample{}
+		// samples is in start order: the ones starting in [from, to).
+		for i := sort.Search(len(samples), func(i int) bool { return !samples[i].start.Before(from) }); i < len(samples) && samples[i].start.Before(to); i++ {
+			x := samples[i]
+			sig := signalOf(x.typ)
+			if sig == "" {
+				continue
 			}
-			if won := rule.Source(in, src); won != "" {
-				out[d][sig] = classOf[won]
+			k := InventoryKey{sig, x.class}
+			r.in[k] = true
+			if x.typ != scoredType[sig] {
+				continue
+			}
+			r.scored[k] = true
+			v := 0.0
+			if x.positive {
+				v = 1 // a reading; its value is never read
+			}
+			bySignal[sig] = append(bySignal[sig], model.Sample{Type: x.typ, Start: x.start, End: x.end, Source: x.source, Value: v})
+		}
+		for _, sig := range InventorySignals {
+			if won := rule.Source(bySignal[sig], src); won != "" {
+				r.won[sig] = cmp.Or(classOf[won], classOther)
 			}
 		}
+		out[d] = r
 	}
 	return out, nil
 }
 
-// finish fills a day's cells' delivery, value and reason (InventoryReasons, in order).
-func (b *inventoryBuild) finish(d string, won map[string]string, queued bool, hrvType string) map[InventoryKey]InventoryCell {
+// finish fills a day's cells' delivery, window, value and reason (InventoryReasons, in order). unscored is
+// ReasonQueued or ReasonClosed for a day the scoring queue has not scored, else "".
+func (b *inventoryBuild) finish(d string, r dayRead, unscored string) map[InventoryKey]InventoryCell {
 	out := map[InventoryKey]InventoryCell{}
-	scoredType := map[string]string{InventoryHRV: hrvType, InventoryRespiration: model.SampleRespiratoryRate, InventorySpO2: model.SampleSpO2}
 	for k, c := range b.cell(d) {
 		cell := *c
 		dl, has := b.deliveries[d][k.Signal]
@@ -553,7 +566,9 @@ func (b *inventoryBuild) finish(d string, won map[string]string, queued bool, hr
 				cell.HoursLeft = dl.hours
 			}
 		}
-		winner := won[k.Signal]
+		cell.InWindow = r.in[k]
+		cell.Stored = cell.Stored || cell.InWindow
+		winner := r.won[k.Signal]
 		switch {
 		case !cell.Stored && k.Source == InventoryDirect:
 			cell.Reason = deliveryReason(k.Signal, dl, has)
@@ -561,10 +576,10 @@ func (b *inventoryBuild) finish(d string, won map[string]string, queued bool, hr
 			cell.Reason = ReasonNoSamples
 		case !cell.InWindow:
 			cell.Reason = ReasonOutsideWindow
-		case !b.scored[k][d+" "+scoredType[k.Signal]]:
+		case !r.scored[k]:
 			cell.Reason = ReasonNotScored
-		case winner == k.Source && queued:
-			cell.Reason = ReasonQueued
+		case winner == k.Source && unscored != "":
+			cell.Reason = unscored
 		case winner == k.Source:
 			cell.Value = true
 		case winner == "":
