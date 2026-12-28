@@ -152,6 +152,9 @@ HRV trends use the latest measured day's method within the range, with gaps for 
 The stored RMSSD label reaches the client through coverage.hrv_metric. SDNN retains the legacy
 representation. No conversion. Model 2026.12.5 ships it with the 455-day rescore (OPERATIONS.md →
 Rescoring); a rollback to 2026.12.4 clears the `rmssd` labels before its rescore (same section).
+The insight "Best HRV in 30 days" and a behavior's HRV effect compare only nights of the newest night's method
+(`TestBestHRV30dOneMethod`, `TestImpactsHRVOneMethod`); recovery needs no such care, as each method's night is
+scored against its own baseline.
 The rule is pinned in `overnight_metric_test.go` (selection, missing night, summary and points once, overlapping
 sources, start times, separate baselines, the effect against 2026.12.4) and `night_metric_test.go` (switch, late
 delivery, trend, PostgreSQL); the golden users have no RMSSD, so their files move only by `model_version`.

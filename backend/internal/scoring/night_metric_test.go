@@ -105,6 +105,9 @@ func TestNightMetricLateDeliveryAndMissingNight(t *testing.T) {
 		if a.Coverage != nil || *a.HRVms != *b.HRVms || *a.HRVBaselineMS != *b.HRVBaselineMS || *a.BaselineHRVDays != *b.BaselineHRVDays {
 			t.Fatalf("%s: the late RMSSD night leaked into the SDNN series", day(k))
 		}
+		if !a.ComputedAt.After(b.ComputedAt) {
+			t.Fatalf("%s was not rescored after the late night (computed_at %v, before %v)", day(k), a.ComputedAt, b.ComputedAt)
+		}
 	}
 	pts, base, err := st.Trend(ctx, id, model.MetricHRV, day(1), day(16))
 	if err != nil || len(pts) != 15 || base == nil {

@@ -5155,10 +5155,14 @@ accounts with direct Garmin HRV (`hrv_rmssd` rows) can move; every other account
 **Rolling 2026.12.5 back to 2026.12.4.** The 2026.12.4 image reads the stored rows (an RMSSD `hrv_ms` reads back as
 stored; drivers and N2R read the `rmssd` label), but its upsert does not write `hrv_metric`, and its baseline counts
 every `hrv_ms` as SDNN. So, in this order: revert the PR and let `deploy.yml` roll the services; then, once the
-2026.12.4 revision serves (Supabase SQL editor of production, as postgres):
+2026.12.5 revisions of scoring and api have no traffic left (`gcloud run services describe scoring --region=$R
+--project=$P --format='value(status.traffic)'`: 100 % on the new revision; a push still in flight to the old one
+could write a label again), in the Supabase SQL editor of production, as postgres:
 `UPDATE public.daily_scores SET hrv_metric = NULL WHERE hrv_metric = 'rmssd';`; then the 455-day rescore above. A
 2026.12.4 rescore without the clear writes the SDNN value under the old `rmssd` label, and N2R then reads an SDNN as
-RMSSD. After clear and rescore every row equals a 2026.12.4 run from scratch (proved on main at 2026.12.4, PR #499).
+RMSSD. After clear and rescore every `daily_scores` row equals a 2026.12.4 run from scratch (proved on main at
+2026.12.4, throwaway PR #499). N2R's stored `nutrition.daily_biometric_baselines` are not rebuilt by the rescore: the
+ones written under 2026.12.5 keep the RMSSD nights they read then, until N2R next writes them.
 
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
