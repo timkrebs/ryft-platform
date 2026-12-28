@@ -35,6 +35,15 @@ class StagingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             staging.check_smoke(b"API contract checks")
 
+    def test_input_files_are_pinned(self):
+        for field, value in (("source", str(staging.ROOT / "scripts/staging_report.py")),
+                             ("target", "/suite/scripts/replacement.py"), ("read_only", False)):
+            with self.subTest(field=field):
+                config = copy.deepcopy(self.stack)
+                config["services"]["checks"]["volumes"][0][field] = value
+                with self.assertRaises(ValueError):
+                    staging.validate(config)
+
     def test_runtime_drift(self):
         for networks, ports in [(["default", "other"], {}), (["default"], {"8080/tcp": [{}]})]:
             with self.assertRaises(ValueError):
@@ -53,7 +62,9 @@ class StagingTest(unittest.TestCase):
                     staging.validate(config)
         for service, key in [("api", "DATABASE_URL"), ("notify", "SENTRY_DSN"),
                              ("ingest", "CONSENT_ENFORCE"), ("checks", "API_URL"),
-                             ("api", "OPENAI_API_KEY"), ("api", "MEAL_PHOTO_MODEL_CALLS")]:
+                             ("checks", "STRIX_API_KEY"), ("api", "STAGING_OPENAI_API_KEY"),
+                             ("api", "CONNECT_PROVIDERS"), ("ingest", "CONNECT_FAKE"),
+                             ("checks", "CONNECT_SMOKE"), ("api", "OPENAI_API_KEY"), ("api", "MEAL_PHOTO_MODEL_CALLS")]:
             with self.subTest(service=service, key=key):
                 config = copy.deepcopy(self.stack)
                 config["services"][service]["environment"][key] = "unexpected"

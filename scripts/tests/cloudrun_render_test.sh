@@ -237,7 +237,9 @@ for mode in off ON 12345678-1234-4321-8765-123456789abc; do
   o=$(render "${R[@]}" --lint 2>&1) || rc=$?
   [ "$rc" = 1 ] || fail "invalid Sentry test switch was accepted"
   case $o in *"SENTRY_TEST_EVENT does not have the shape on or empty"*) ;; *) fail "missing Sentry test switch diagnostic" ;; esac
-  case $o in *"$mode"*) fail "Sentry test switch diagnostic echoed its value" ;; esac
+  # mktemp can put ON or off in the config path. Check the full diagnostic
+  # after removing only the known filename, including any echoed value.
+  case ${o//"$cfg"/} in *"$mode"*) fail "Sentry test switch diagnostic echoed its value" ;; esac
 done
 setcfg SENTRY_TEST_EVENT ""
 setcfg SENTRY_ENABLED -
