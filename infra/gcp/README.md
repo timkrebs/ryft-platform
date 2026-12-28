@@ -202,12 +202,13 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
    # 2. stage and validate the release with both pins, without promoting it
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=3600s \
      --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
-   # 3. after the owner's approval: promote it (one transaction)
+   # 3. after the owner's approval: promote it (one transaction). The market's FIRST promotion only: take a Supabase
+   #    backup (or note a PITR timestamp) just before and add ,--first-release-backup,<its ID or timestamp>
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait \
      --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
    ```
 
-   An OFF market write without `--off-revision` (or a local `--off-parquet`), without `--input-sha256` or without `--full` is refused before anything connects. A rerun of the same revision and input reports `"outcome": "unchanged"` and changes nothing. The first release under the `off2` transform reports every OFF row `updated` once (W3); after that only real changes do.
+   An OFF write without `--market` (and any `--source all` write) is refused: OFF is written only as a catalog release. An OFF market write without `--off-revision` (or a local `--off-parquet`), without `--input-sha256` or without `--full` is refused before anything connects. A rerun of the same revision and input reports `"outcome": "unchanged"` and changes nothing. The first release under the `off2` transform reports every OFF row `updated` once (W3); after that only real changes do.
 
 6. Enable `nutrition.enabled` for a tester at 0% rollout with the existing admin workflow. Read the existing flag and include its allow-list in the replacement request. The tester can then configure a profile and call the guidance endpoint with their own current consent. See the [feature flag commands](../../docs/OPERATIONS.md#feature-flags) and the [Nutrition API](../../docs/API.md#nutrition-to-recovery).
 

@@ -113,8 +113,9 @@ resource "google_secret_manager_secret_iam_binding" "nutrition_etl_db" {
   members   = ["serviceAccount:${local.nutrition_etl_sa["runtime"]}"]
 }
 
-# D474: Supabase Storage's S3 access key pair (scoped to Storage, not the database), as JSON
-# {"access_key_id": …, "secret_access_key": …}. The value is the owner's (OPERATIONS.md, Nutrition catalog).
+# D474: Supabase Storage's S3 access key pair, as JSON {"access_key_id": …, "secret_access_key": …}. No
+# database, no Auth, but project-wide within Storage (every bucket, bypassing Storage RLS): Storage on this
+# project holds no personal data. The value and its rotation are the owner's (OPERATIONS.md, Nutrition catalog).
 resource "google_secret_manager_secret" "nutrition_etl_storage" {
   count = local.nutrition_etl_storage != null ? 1 : 0
 

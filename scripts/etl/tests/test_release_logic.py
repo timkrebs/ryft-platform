@@ -3,10 +3,12 @@ staged one, the counters it carries over, and the checks a staged release must p
 database parts are in test_release.py (CI)."""
 
 import unittest
+import uuid
 from collections import Counter
 from types import SimpleNamespace
 
-from release import MAX_REVIEW_SHARE, ReadCursor, ReleaseRefused, check_release, restore_tally, review_share, tally_state
+from release import (MAX_REVIEW_SHARE, RETIRE_SHARE_CAP, ReadCursor, ReleaseRefused, check_backup_ref, check_release,
+                     promote, restore_tally, review_share, tally_state)
 
 
 def rows(*codes):
@@ -111,6 +113,27 @@ class CheckTests(unittest.TestCase):
         self.assertAlmostEqual(review_share(state), 0.596761, places=5)
         self.assertIsNone(check_release(state, 47_011, MAX_REVIEW_SHARE))
         self.assertEqual(review_share(self.state(0, 0, 0)), 0.0)
+
+
+class PromoteGuardTests(unittest.TestCase):
+    """What promote() refuses before it touches the database (it is never reached here: no connection)."""
+
+    def test_the_retire_share_is_capped_as_the_database_caps_it(self):
+        self.assertEqual(RETIRE_SHARE_CAP, 0.5)  # 0129's etl_retire_unseen
+        for share in (0.51, 1.0, -0.1, float("nan"), None):
+            with self.subTest(share=share), self.assertRaisesRegex(ReleaseRefused, "from 0 to 0.5"):
+                promote(None, uuid.uuid4(), None, share)
+
+    def test_a_backup_reference_is_an_id_or_a_timestamp(self):
+        for good in ("2026-12-28T21:00:00Z", "backup-123", "pitr:2026-12-28T21:00:00+01:00", "a" * 200):
+            with self.subTest(good=good):
+                self.assertEqual(check_backup_ref(good), good)
+        self.assertIsNone(check_backup_ref(None))
+        for bad in ("", "has space", "a" * 201, "-leading", "semi;colon", "new\nline"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ReleaseRefused, "backup reference"):
+                check_backup_ref(bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ReleaseRefused, "backup reference"):
+                promote(None, uuid.uuid4(), None, 0.2, backup_ref=bad)
 
 
 if __name__ == "__main__":

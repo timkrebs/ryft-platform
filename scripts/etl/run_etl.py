@@ -30,9 +30,10 @@ from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, Release, che
 from extract import connection, off_projection, off_rows, off_select, usda_rows
 from import_pg import connect, load_batch, mark_rejected, mark_seen, retire_unseen, write_reviews
 from off_market import MARKETS, AcceptedSplit, market_tag
-from release import (LEASE_RENEW_SECONDS, MAX_REVIEW_SHARE, PROVIDERS, BatchInvalid, ReadCursor, ReleaseKey,
-                     ReleaseRefused, check_release, fail_release, find_validated, open_release, promote, release_lease,
-                     renew, restore_tally, review_share, rollback, stage_batch, status, tally_state, validate_release)
+from release import (BACKUP_REF, LEASE_RENEW_SECONDS, MAX_REVIEW_SHARE, PROVIDERS, RETIRE_SHARE_CAP, BatchInvalid,
+                     ReadCursor, ReleaseKey, ReleaseRefused, check_release, fail_release, find_validated,
+                     first_release_refusal, is_first_promotion, open_release, promote, release_lease, renew,
+                     restore_tally, review_share, rollback, stage_batch, status, tally_state, validate_release)
 from transform import (BLS_CSV_PATH, OFF_TRANSFORM_VERSION, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip,
                        bls_csv_rows, bls_food,
                        bls_input_digest, bls_row_food, load_curation, off_food, off_version, source_revision, usda_food,
@@ -43,7 +44,7 @@ PIPELINE_VERSION = "py-etl4"
 # unless --max-retire-share says otherwise, never more than MAX_RETIRE_SHARE_CAP (the database caps it too); above it
 # nothing is retired (nutrition.etl_retire_unseen refuses) and the run fails.
 MAX_RETIRE_SHARE = 0.2
-MAX_RETIRE_SHARE_CAP = 0.5
+MAX_RETIRE_SHARE_CAP = RETIRE_SHARE_CAP  # 0.5, 0129's etl_retire_unseen cap
 USDA_KINDS = ("foundation_food", "sr_legacy_food")
 KINDS_BY_SOURCE = {"all": USDA_KINDS, "usda": USDA_KINDS, "foundation": USDA_KINDS[:1], "sr-legacy": USDA_KINDS[1:]}
 DIGEST_FLAGS = {"foundation_food": "--foundation-sha256", "sr_legacy_food": "--sr-legacy-sha256"}
@@ -88,6 +89,21 @@ def share(value: str) -> float:
     return result
 
 
+def fraction(value: str) -> float:
+    """The review share: a fraction of the rows read, 0 to 1 (not the retire share's cap)."""
+    result = float(value)
+    if not 0 <= result <= 1:
+        raise argparse.ArgumentTypeError("expected a share from 0 to 1")
+    return result
+
+
+def backup_ref(value: str) -> str:
+    if not BACKUP_REF.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected a Supabase backup ID or a PITR timestamp (1 to 200 letters, "
+                                         "digits or :._+/-)")
+    return value
+
+
 def arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("all", "off", "usda", "foundation", "sr-legacy", "bls"), default="all")
@@ -120,8 +136,11 @@ def arguments() -> argparse.Namespace:
     group.add_argument("--input-sha256", type=sha256_hex,
                          help="the input_sha256 the dry run printed (the Parquet's, or the storage extract's); "
                               "required for an OFF market write and for --promote and --from-storage")
-    group.add_argument("--max-review-share", type=share, default=MAX_REVIEW_SHARE,
+    group.add_argument("--max-review-share", type=fraction, default=MAX_REVIEW_SHARE,
                          help=f"a release whose review share is above this fails validation (default {MAX_REVIEW_SHARE})")
+    group.add_argument("--first-release-backup", type=backup_ref,
+                         help="the first promotion of a market only (nothing to roll back to yet): the Supabase backup "
+                              "ID or PITR timestamp taken just before; recorded with the release")
     group.add_argument("--stage-only", action="store_true",
                          help="stage and validate the release, do not promote it (production: the owner promotes)")
     group.add_argument("--new-release", action="store_true",
@@ -142,11 +161,17 @@ def arguments() -> argparse.Namespace:
 
 
 def check_off_arguments(args: argparse.Namespace) -> None:
-    """Refused before anything runs: a market without OFF, two OFF sources at once, an OFF write that is not pinned.
-    A write binds to an immutable source: --off-revision, or a local Parquet (its version is its sha256)."""
+    """Refused before anything runs: a market without OFF, two OFF sources at once, an OFF write without a market
+    (CB1: it would bypass the catalog release, its checks, its single promotion and its rollback) and an OFF write
+    that is not pinned. `--source all` includes OFF, so it never writes. A write binds to an immutable source:
+    --off-revision, or a local Parquet (its version is its sha256)."""
     off = args.source in ("all", "off")
     if args.market is not None and args.source != "off":
         raise ValueError("--market selects OFF rows: use it with --source off")
+    if args.write and off and args.market is None:
+        raise ValueError("refusing to write OFF without --market: an OFF write is a catalog release of one market "
+                         "(--source off --market <M> --full --write); write USDA and BLS on their own "
+                         "(--source usda, foundation, sr-legacy or bls), never with --source all")
     if args.off_revision is not None and args.off_parquet is not None:
         raise ValueError("--off-revision and --off-parquet are exclusive")
     if args.write and off and args.off_revision is None and args.off_parquet is None:
@@ -174,7 +199,13 @@ def check_release_arguments(args: argparse.Namespace) -> None:
         if args.promote and (args.off_revision is None or args.input_sha256 is None):
             raise ValueError("--promote names the release it approves: pass --off-revision and --input-sha256 of "
                              "the validated release")
+        if args.first_release_backup is not None and not args.promote:
+            raise ValueError("--first-release-backup belongs to a promotion (--promote, or a market write without "
+                             "--stage-only)")
         return
+    if args.first_release_backup is not None and not (market_write(args) and not args.stage_only):
+        raise ValueError("--first-release-backup belongs to a promotion (--promote, or a market write without "
+                         "--stage-only)")
     if market_write(args):
         if not args.full:
             raise ValueError("an OFF market write stages a complete release: pass --full (a --limit run is a dry run)")
@@ -514,7 +545,8 @@ def stage_market(conn, release, lease: uuid.UUID, rows: Iterable[list[dict]], ve
                  split: AcceptedSplit | None = None) -> None:
     """Stage an OFF market source into an open release, batch by batch (one transaction each, with the progress).
     A resumed release skips the rows already staged (ReadCursor checks their digest) and renews its lease meanwhile.
-    The catalog is not touched."""
+    The codes read but rejected are staged with their batch, for the promotion's etl_mark_rejected. The catalog is
+    not touched."""
     cursor = ReadCursor(release.rows_read, release.read_digest)
     batch_no = release.batches_done
     renewed = time.monotonic()
@@ -528,7 +560,8 @@ def stage_market(conn, release, lease: uuid.UUID, rows: Iterable[list[dict]], ve
                     renewed = time.monotonic()
                 continue
             foods = tally.normalize(fresh, off_food, version)
-            stage_batch(conn, release, lease, batch_no, foods, tally.take_reviews(), cursor, tally_state(tally, split))
+            stage_batch(conn, release, lease, batch_no, foods, tally.take_reviews(), cursor, tally_state(tally, split),
+                        rejected=tally.take_rejected())
             batch_no += 1
             renewed = time.monotonic()
     cursor.finish()
@@ -549,6 +582,9 @@ def write_release(args: argparse.Namespace) -> None:
         version = off_version(PIPELINE_VERSION, source.release.version)
         key = ReleaseKey(args.provider, args.market, source.release.version, source.input_sha256, version)
         conn = stack.enter_context(connect())  # nothing above wrote anything, or connected
+        if (not args.stage_only and args.first_release_backup is None
+                and is_first_promotion(conn, key.provider, key.market)):
+            raise first_release_refusal(f"{key.provider}/{key.market}")  # before an hour of staging, not after it
         action, release = open_release(conn, key, lease, new_release=args.new_release)
         line = {"mode": "write", "release": "off", "version": version, "revision": key.revision, "market": key.market,
                 "scope": "complete", "input_sha256": key.input_sha256, "release_id": str(release.id),
@@ -581,10 +617,12 @@ def write_release(args: argparse.Namespace) -> None:
                           retirement={"skipped": "--stage-only: promote after approval"})
             print(json.dumps(result, sort_keys=True, default=str), flush=True)
             return
-        promoted = promote(conn, release.id, lease, args.max_retire_share)
+        promoted = promote(conn, release.id, lease, args.max_retire_share, backup_ref=args.first_release_backup)
         result["counts"].update(promoted.get("merge", {}))
         result.update(state="active", outcome=promoted["outcome"], retirement=promoted.get("retirement", {}),
-                      restored=promoted.get("restored", 0), reviews_written=promoted.get("reviews", 0),
+                      restored=promoted.get("restored", 0), rejected_recorded=promoted.get("rejected_recorded", 0),
+                      first_release_backup=promoted.get("first_release_backup"),
+                      reviews_written=promoted.get("reviews", 0),
                       reviews_purged=promoted.get("reviews_purged", 0), superseded=promoted.get("superseded"),
                       purged_releases=promoted.get("purged_releases", 0))
         print(json.dumps(result, sort_keys=True, default=str), flush=True)
@@ -605,7 +643,8 @@ def run_action(args: argparse.Namespace) -> None:
             return
         key = ReleaseKey(args.provider, args.market, args.off_revision, args.input_sha256,
                          off_version(PIPELINE_VERSION, args.off_revision))
-        result = promote(conn, find_validated(conn, key).id, None, args.max_retire_share)
+        result = promote(conn, find_validated(conn, key).id, None, args.max_retire_share,
+                         backup_ref=args.first_release_backup)
         print(json.dumps({"mode": "promote", "release": args.provider, "market": args.market,
                           "revision": args.off_revision, "input_sha256": args.input_sha256, **result},
                          sort_keys=True, default=str), flush=True)
@@ -623,9 +662,9 @@ def run(args: argparse.Namespace) -> None:
         return
     limit = None if args.full else args.limit
     kinds = KINDS_BY_SOURCE.get(args.source, ())
-    pins = pinned_digests(args)
-    check_off_arguments(args)
+    check_off_arguments(args)  # first: an OFF write without a market is refused whatever digests it carries
     check_release_arguments(args)
+    pins = pinned_digests(args)
     scope = Scope(uuid.uuid4(), args.market, limit is None)
     local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
     mode = "write" if args.write else "dry-run"
@@ -664,10 +703,10 @@ def run(args: argparse.Namespace) -> None:
         # foods are held in memory until the write phase.
         usda_prepared = [prepare_usda(usda, limit, args.batch_size, args.memory_mb) for usda in staged]
         bls_prepared = prepare_bls(bls_csv, limit, args.batch_size, conn) if args.source in ("all", "bls") else None
-        # Write phase: the USDA kinds, BLS, then OFF. The residual risk is what no check can see before writing: a
-        # database error, or a failure while OFF streams (it is too large to hold, so it is read and written batch by
-        # batch), after earlier sources committed. Batches are idempotent: the rerun finds them `unchanged` and
-        # completes the rest.
+        # Write phase: the USDA kinds, then BLS; OFF is counted here and written only through a catalog release
+        # (write_release: check_off_arguments refuses an OFF write here, so `conn` is None whenever OFF runs). The
+        # residual risk is what no check can see before writing: a database error after an earlier source
+        # committed. Batches are idempotent: the rerun finds them `unchanged` and completes the rest.
         for usda, prepared in zip(staged, usda_prepared, strict=True):
             result = write(prepared, conn, scope)
             print(json.dumps({"mode": mode, "sha256": usda.digest,

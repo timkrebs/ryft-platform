@@ -116,17 +116,21 @@ run "prevent_destroy_and_delayed_destruction" {
     error_message = "google_secret_manager_secret.this (secrets.tf) needs lifecycle { prevent_destroy = true }: the data key's container is among them"
   }
 
-  # The Nutrition login has its own protected container and the same version restore window.
+  # The Nutrition login and the Nutrition storage key (D474) have their own protected containers and the
+  # same version restore window.
   assert {
     condition = (
-      length(regexall("(?m)^\\s*resource\\s+\"google_secret_manager_secret\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 3 &&
+      length(regexall("(?m)^\\s*resource\\s+\"google_secret_manager_secret\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 4 &&
+      length([
+        for c in split("\nresource \"", file("${path.module}/nutrition.tf")) : c
+        if startswith(c, "google_secret_manager_secret\" \"nutrition_etl_db\" {") || startswith(c, "google_secret_manager_secret\" \"nutrition_etl_storage\" {")
+      ]) == 2 &&
       alltrue([
         for c in split("\nresource \"", file("${path.module}/nutrition.tf")) :
         can(regex("(?m)lifecycle\\s*\\{[^}]*^[ \\t]*prevent_destroy\\s*=\\s*true$", c)) &&
         can(regex("(?m)^\\s*version_destroy_ttl\\s*=\\s*\"2592000s\"", c))
-        if startswith(c, "google_secret_manager_secret\" \"nutrition_etl_db\" {")
-      ]) &&
-      strcontains(file("${path.module}/nutrition.tf"), "resource \"google_secret_manager_secret\" \"nutrition_etl_db\"")
+        if startswith(c, "google_secret_manager_secret\" \"nutrition_etl_db\" {") || startswith(c, "google_secret_manager_secret\" \"nutrition_etl_storage\" {")
+      ])
     )
     error_message = "The existing and Nutrition secret containers have prevent_destroy and delayed version destruction. The retired block holds otlp-token alone."
   }

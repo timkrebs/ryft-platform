@@ -1,19 +1,23 @@
--- D474 (PR B): catalog releases. Additive only: three new tables and one function; nothing existing changes.
+-- D474 (PR B): catalog releases. Additive only: four new tables and one function; nothing existing changes.
 -- Rollback is a revert of the code; an older ETL image names none of these objects and writes as before.
 --
 -- 1. A release is one OFF market import: (provider, market, revision, input SHA-256, dataset version) with a state
 --    (staging -> validated -> active -> superseded | rolled_back, or failed). A run stages every batch into
---    nutrition.catalog_release_rows (and its review rows into catalog_release_reviews), each batch one transaction,
---    checked as it lands. The catalog is not touched until the promotion, which merges the staged rows, records the
---    market's seen rows, retires the unseen ones (0129's functions), writes the review rows and swaps the states in
---    ONE transaction (scripts/etl/release.py). A failed or aborted run therefore never releases half a catalog.
+--    nutrition.catalog_release_rows (its review rows into catalog_release_reviews, the codes it read but rejected
+--    into catalog_release_rejected), each batch one transaction, checked as it lands. The catalog is not touched
+--    until the promotion, which merges the staged rows, records the market's seen and rejected rows, retires the
+--    unseen ones (0129's etl_mark_seen, etl_mark_rejected and etl_retire_unseen), writes the review rows and swaps
+--    the states in ONE transaction (scripts/etl/release.py). A failed or aborted run therefore never releases half a
+--    catalog.
 -- 2. The lock: at most one open (staging or validated) release per (provider, market) and at most one active, both
 --    by partial unique indexes. A run holds its open release by a lease (lease_id, lease_until) that every batch
 --    renews in the batch's own transaction; no session-level advisory lock (scripts/check_session_state.sh).
 -- 3. Resume: rows_read and read_digest (SHA-256 over the source codes read so far) say where an aborted run stopped;
 --    a rerun with the same identity continues there after checking the digest of the rows it skips.
--- 4. Rollback: the active release's predecessor keeps its staged rows (the last checked version), so the ETL can
---    promote it again. Older releases' rows are purged at each promotion (rows_purged_at); the records stay.
+-- 4. Rollback: the active release's predecessor keeps its staged rows and rejected codes (the last checked version),
+--    so the ETL can promote it again. Older releases' rows are purged at each promotion (rows_purged_at); the records
+--    stay. A release's review rows are read once, by its own promotion (a rollback does not rewind the queue), and
+--    are deleted there.
 -- 5. Review queue retention (W4): nutrition.etl_purge_reviews deletes review rows not seen for a window (at least
 --    30 days; the ETL passes 90) and is the ETL role's only way to delete from the queue.
 --
@@ -106,15 +110,27 @@ CREATE TABLE IF NOT EXISTS nutrition.catalog_release_reviews (
     PRIMARY KEY (release_id, external_id, reason)
 );
 
+-- The source codes a release read in its market but rejected (contradictory or incomplete data). The promotion
+-- hands them to 0129's etl_mark_rejected, so their retirement says `rejected`, not `not_sold`; a rollback to the
+-- release hands them over again. Codes only, no row data.
+CREATE TABLE IF NOT EXISTS nutrition.catalog_release_rejected (
+    release_id uuid NOT NULL REFERENCES nutrition.catalog_releases(id) ON DELETE CASCADE,
+    external_id text NOT NULL CHECK (length(external_id) BETWEEN 1 AND 200),
+    PRIMARY KEY (release_id, external_id)
+);
+
 ALTER TABLE nutrition.catalog_releases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nutrition.catalog_release_rows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nutrition.catalog_release_reviews ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON nutrition.catalog_releases, nutrition.catalog_release_rows, nutrition.catalog_release_reviews FROM PUBLIC;
+ALTER TABLE nutrition.catalog_release_rejected ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON nutrition.catalog_releases, nutrition.catalog_release_rows, nutrition.catalog_release_reviews,
+    nutrition.catalog_release_rejected FROM PUBLIC;
 GRANT SELECT, INSERT ON nutrition.catalog_releases TO ryft_nutrition_etl;
 GRANT UPDATE (manifest_sha256, state, rows_read, batches_done, staged_rows, read_digest, tally, counts, reason,
               lease_id, lease_until, updated_at, validated_at, promoted_at, superseded_at, rows_purged_at)
     ON nutrition.catalog_releases TO ryft_nutrition_etl;
-GRANT SELECT, INSERT, DELETE ON nutrition.catalog_release_rows, nutrition.catalog_release_reviews TO ryft_nutrition_etl;
+GRANT SELECT, INSERT, DELETE ON nutrition.catalog_release_rows, nutrition.catalog_release_reviews,
+    nutrition.catalog_release_rejected TO ryft_nutrition_etl;
 DROP POLICY IF EXISTS etl_releases ON nutrition.catalog_releases;
 CREATE POLICY etl_releases ON nutrition.catalog_releases FOR ALL TO ryft_nutrition_etl USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS etl_release_rows ON nutrition.catalog_release_rows;
@@ -123,11 +139,17 @@ CREATE POLICY etl_release_rows ON nutrition.catalog_release_rows FOR ALL TO ryft
 DROP POLICY IF EXISTS etl_release_reviews ON nutrition.catalog_release_reviews;
 CREATE POLICY etl_release_reviews ON nutrition.catalog_release_reviews FOR ALL TO ryft_nutrition_etl
     USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS etl_release_rejected ON nutrition.catalog_release_rejected;
+CREATE POLICY etl_release_rejected ON nutrition.catalog_release_rejected FOR ALL TO ryft_nutrition_etl
+    USING (true) WITH CHECK (true);
 
 -- 5. Review rows of one provider not seen for p_days days (a reason that no longer holds, or a product gone). The
--- floor keeps a typo from emptying the queue: below 30 days the function refuses and deletes nothing.
+-- floor keeps a typo from emptying the queue: below 30 days the function refuses and deletes nothing. The scope is
+-- the provider, every market: import_review has no market column, and a review row's last_seen_at is renewed by
+-- any market's promotion that still reports it, so a DE promote also purges rows only an AT run had reported (once
+-- they are p_days old).
 CREATE OR REPLACE FUNCTION nutrition.etl_purge_reviews(p_provider text, p_days integer) RETURNS integer
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_deleted integer;

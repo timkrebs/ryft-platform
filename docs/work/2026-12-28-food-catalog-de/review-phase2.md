@@ -67,6 +67,11 @@ PR A fix round (ae796bc6): CA1–CA7, CA9, SA1–SA7 fixed with tests; CI red `T
 | SB5 | nit | manifest not a dict → AttributeError (:377) | IntegrityError | open |
 | SB6 | nit | comment on server sha256 verification unverified (:271) | soften | open |
 
+PR B fix round (a565c1c5): CB1–CB11 and SB1–SB6 fixed with tests where code (rows above read "open" as filed; all
+fixed in PR B's fix commit). CB2 by a required backup reference (`--first-release-backup`), not a baseline release.
+Integration with A's round: `nutrition.catalog_release_rejected`, `etl_mark_rejected` in promote and rollback.
+Terraform: `terraform test` 125 passed (iam and guards counts 3 → 4).
+
 ### PR B (wave 2) — implementer open risks
 | # | Risk | State |
 |---|---|---|

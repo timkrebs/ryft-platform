@@ -37,6 +37,7 @@ class StubS3(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), StubHandler)
         self.objects: dict[str, bytes] = {}
         self.log: list[tuple[str, str]] = []
+        self.redirect: tuple[int, str] | None = None  # (status, Location): answer every request with it
 
     @property
     def endpoint(self):
@@ -79,6 +80,13 @@ class StubHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         bucket, key, query = self._route()
         self.server.log.append((self.command, key or "?" + query.get("prefix", "")))
+        if self.server.redirect is not None:
+            status, location = self.server.redirect
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
         if not self._signed(body) or bucket != BUCKET:
             return self._reply(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
         objects = self.server.objects
@@ -242,6 +250,52 @@ class BackendCases:
         with self.assertRaises(StorageError):
             prune(self.storage(), "off", "DE", keep=0)
 
+    def test_a_refused_publish_leaves_no_orphan_object(self):
+        """CB3: the stored manifest is checked before the upload, so another extract of the same revision is refused
+        with nothing of it uploaded."""
+        path = extract(self.work)
+        manifest = manifest_for(path)
+        publish(self.storage(), path, manifest)
+        other = extract(self.work, b"PAR1 another extract of the same revision PAR1", name="other.parquet")
+        refused = manifest_for(other)
+        self.assertNotEqual(refused["object"], manifest["object"])
+        with self.assertRaisesRegex(IntegrityError, "refusing to replace"):
+            publish(self.storage(), other, refused)
+        self.assertFalse(self.storage().exists(refused["object"]))
+        self.assertTrue(self.storage().exists(manifest["object"]))
+
+    def test_a_stored_manifest_that_is_not_an_object_is_an_integrity_error(self):
+        """SB5: a list, a string or no JSON at all under the manifest's name refuses the publish, uploading nothing."""
+        path = extract(self.work)
+        manifest = manifest_for(path)
+        _, manifest_name = object_names("off", "DE", REVISION, manifest["sha256"])
+        for body in (b"[1, 2]", b'"a string"', b"not json"):
+            with self.subTest(body=body):
+                self.storage().put_bytes(manifest_name, body)
+                with self.assertRaises(IntegrityError):
+                    publish(self.storage(), path, manifest)
+                self.assertFalse(self.storage().exists(manifest["object"]))
+
+    def test_prune_deletes_only_the_object_its_manifest_names_exactly(self):
+        """SB4: an old manifest naming any other object, even one in its own folder, is left alone with it."""
+        start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        revisions = [str(index) * 40 for index in range(1, 4)]
+        manifests = []
+        for index, revision in enumerate(revisions):
+            path = extract(self.work, f"PAR1 {revision} PAR1".encode(), name=f"{index}.parquet")
+            manifests.append(manifest_for(path, revision=revision, created_at=start + timedelta(days=30 * index)))
+            publish(self.storage(), path, manifests[-1])
+        oldest = manifests[0]
+        stray = f"off/de/{revisions[0]}/keep-me.parquet"
+        self.storage().put_bytes(stray, b"not the extract")
+        _, manifest_name = object_names("off", "DE", revisions[0], oldest["sha256"])
+        for named in (stray, f"off/de/{revisions[1]}/{manifests[1]['sha256']}.parquet"):
+            with self.subTest(named=named):
+                self.storage().put_bytes(manifest_name, catalog_storage.manifest_bytes({**oldest, "object": named}))
+                self.assertEqual(prune(self.storage(), "off", "DE"), [])
+                for kept in (stray, oldest["object"], manifests[1]["object"], manifest_name):
+                    self.assertTrue(self.storage().exists(kept), kept)
+
 
 class LocalStorageTests(BackendCases, unittest.TestCase):
     def setUp(self):
@@ -303,6 +357,28 @@ class SupabaseStorageTests(BackendCases, unittest.TestCase):
         with self.assertRaises(IntegrityError):
             fetch(self.storage(), "off", "DE", REVISION, manifest["sha256"], self.out)
         self.assertNotIn(("GET", manifest["object"]), self.server.log)
+
+    def test_a_redirect_is_refused_and_never_followed(self):
+        """SB2: a 3xx is a StorageError; the signed request is never resent to the Location."""
+        path = extract(self.work)
+        manifest = manifest_for(path)
+        publish(self.storage(), path, manifest)
+        _, manifest_name = object_names("off", "DE", REVISION, manifest["sha256"])
+        elsewhere = f"http://127.0.0.1:{self.server.server_address[1]}/storage/v1/s3/{BUCKET}/elsewhere"
+        for status in (301, 302, 303, 307, 308, 300, 304):
+            with self.subTest(status=status):
+                self.server.redirect = (status, elsewhere)
+                self.server.log.clear()
+                with self.assertRaisesRegex(StorageError, f"HTTP {status}") as caught:
+                    fetch(self.storage(), "off", "DE", REVISION, manifest["sha256"], self.out)
+                self.assertNotIsInstance(caught.exception, IntegrityError)
+                self.assertEqual(self.server.log, [("GET", manifest_name)])  # one request, nothing to "elsewhere"
+                self.assertEqual(list(self.out.iterdir()), [])
+        self.server.log.clear()
+        with self.assertRaisesRegex(StorageError, "HTTP 302 \\(a redirect\\)"):
+            self.server.redirect = (302, elsewhere)
+            self.storage().exists(manifest["object"])
+        self.assertEqual(self.server.log, [("HEAD", manifest["object"])])
 
 
 if __name__ == "__main__":

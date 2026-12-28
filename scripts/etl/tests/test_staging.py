@@ -162,11 +162,11 @@ class RunTests(unittest.TestCase):
             run_etl.run(run_etl.arguments())
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
-    def all_sources(self, *extra, foundation=None, sr_legacy=None, parquet=None, bls_csv=None):
-        bls = ("--bls-csv", str(bls_csv)) if bls_csv else ("--no-bls-csv",)
-        return self.run_cli("--source", "all", *bls, "--off-parquet", str(parquet or self.parquet), "--write",
-                            "--foundation-sha256", foundation or self.digest, "--sr-legacy-sha256", sr_legacy or self.digest,
-                            *extra)
+    def usda_sources(self, *extra, foundation=None, sr_legacy=None):
+        """A write of both USDA kinds: the widest write left. `--source all` never writes since CB1 (D474): OFF is
+        written only as a catalog release, so OFF, BLS and USDA no longer share a write."""
+        return self.run_cli("--source", "usda", "--write", "--foundation-sha256", foundation or self.digest,
+                            "--sr-legacy-sha256", sr_legacy or self.digest, *extra)
 
     # Ticket 1: a write binds to the archive the dry run checked.
 
@@ -178,11 +178,22 @@ class RunTests(unittest.TestCase):
     def test_a_write_without_the_digest_is_refused_before_anything_happens(self):
         for argv, flag in ((("--source", "foundation"), "--foundation-sha256"),
                            (("--source", "sr-legacy"), "--sr-legacy-sha256"),
-                           (("--source", "usda", "--foundation-sha256", self.digest), "--sr-legacy-sha256"),
-                           (("--source", "all", "--sr-legacy-sha256", self.digest), "--foundation-sha256")):
+                           (("--source", "usda", "--foundation-sha256", self.digest), "--sr-legacy-sha256")):
             with self.subTest(argv=argv):
                 with self.assertRaisesRegex(ValueError, f"pass {flag} <sha256 from the dry run>"):
                     self.run_cli(*argv, "--write")
+        self.connect.assert_not_called()
+        self.load_batch.assert_not_called()
+        self.assertEqual(self.requests, [])
+
+    def test_an_all_source_write_is_refused_before_anything_happens(self):
+        """CB1: `--source all` includes OFF, and OFF is written only as a catalog release of one market."""
+        for argv in (("--source", "all", "--foundation-sha256", self.digest, "--sr-legacy-sha256", self.digest),
+                     ("--source", "all"),  # the market refusal comes before the digest one
+                     ("--source", "all", "--no-bls-csv", "--off-parquet", str(self.parquet), "--foundation-sha256",
+                      self.digest, "--sr-legacy-sha256", self.digest)):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "never with --source all"):
+                self.run_cli(*argv, "--write")
         self.connect.assert_not_called()
         self.load_batch.assert_not_called()
         self.assertEqual(self.requests, [])
@@ -240,30 +251,24 @@ class RunTests(unittest.TestCase):
     # Ticket 2: everything is staged before the first write.
 
     def test_a_staging_failure_commits_no_batch(self):
-        """Codex's request: a Foundation staging failure must leave OFF, SR Legacy and BLS unwritten."""
+        """Codex's request: a staging failure of one USDA kind must leave the other unwritten."""
         stale_digest = hashlib.sha256(STALE).hexdigest()  # the pin of the failing kind matches what is served: this is retry exhaustion
         for failing, pins in (("/foundation.zip", {"foundation": stale_digest}), ("/sr.zip", {"sr_legacy": stale_digest})):
             with self.subTest(failing=failing):
                 self.served = {"/foundation.zip": self.good, "/sr.zip": self.good, failing: STALE}
                 self.requests.clear()
-                off_rows = self.patch("run_etl.off_rows")
-                off_projection = self.patch("run_etl.off_projection")
                 with self.assertRaisesRegex(MissingUSDATables,
                                             "missing USDA CSV tables: food.csv, food_nutrient.csv; still incomplete after 3 attempts"):
-                    self.all_sources(**pins)
+                    self.usda_sources(**pins)
                 self.load_batch.assert_not_called()
-                off_rows.assert_not_called()
-                off_projection.assert_not_called()  # OFF is read only once every USDA kind is staged
                 self.assertEqual([request.url.path for request in self.requests].count(failing), 3)
 
     def test_a_digest_mismatch_of_the_second_kind_commits_no_batch(self):
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaisesRegex(ValueError, f"sr_legacy_food: the staged archive has sha256 {self.digest}.*rerun the dry run") as caught:
-            self.all_sources(sr_legacy="1" * 64)
+            self.usda_sources(sr_legacy="1" * 64)
         self.assertNotIsInstance(caught.exception, MissingUSDATables)
         self.assertEqual([request.url.path for request in self.requests], ["/foundation.zip", "/sr.zip"])  # no retry
         self.load_batch.assert_not_called()
-        off_rows.assert_not_called()
 
     def test_every_kind_is_staged_before_the_first_write_and_the_archive_is_dropped(self):
         events = []
@@ -277,19 +282,17 @@ class RunTests(unittest.TestCase):
 
         self.patch("run_etl.stage_kind", side_effect=stage)
         self.load_batch.side_effect = lambda conn, foods: events.append("write") or {}
-        lines = self.all_sources()
+        lines = self.usda_sources()
         self.assertEqual(events[:2], ["stage", "stage"])
         self.assertIn("write", events[2:])
         self.assertNotIn("stage", events[2:])
-        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
+        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
 
-    def test_a_usda_processing_error_in_an_all_source_write_never_reads_off(self):
-        """USDA and BLS are read in the staging phase, so a failure there happens before anything is written."""
-        off_rows = self.patch("run_etl.off_rows")
+    def test_a_usda_processing_error_writes_nothing(self):
+        """USDA rows are read in the staging phase, so a failure there happens before anything is written."""
         self.patch("run_etl.usda_rows", side_effect=ValueError("malformed CSV"))
         with self.assertRaisesRegex(ValueError, "malformed CSV"):
-            self.all_sources()
-        off_rows.assert_not_called()
+            self.usda_sources()
         self.load_batch.assert_not_called()
 
     # Ticket B: every selected source is validated in full before the first write.
@@ -301,38 +304,37 @@ class RunTests(unittest.TestCase):
             archive.writestr("release/food_nutrient.csv", "fdc_id,nutrient_id,amount\n12345,1008,48\n")
         return out.getvalue()
 
-    def test_an_off_parquet_missing_a_required_column_fails_before_any_write(self):
+    def test_an_off_parquet_missing_a_required_column_fails_the_dry_run_before_any_usda_row_is_read(self):
         broken = self.directory / "broken.parquet"
         with duckdb.connect() as db:
             db.execute("CREATE TABLE products AS SELECT '012345678905' AS code, ['en:germany'] AS countries_tags, "
                        "['en:non-alcoholic-foods'] AS categories_tags, "
                        "[{'lang':'en', 'text':'Oats'}] AS product_name, '100g' AS nutrition_data_per")  # no nutriments
             db.execute("COPY products TO ? (FORMAT PARQUET)", [str(broken)])
+        usda_rows = self.patch("run_etl.usda_rows")
         with self.assertRaisesRegex(ValueError, "OFF Parquet projection missing fields: nutriments"):
-            self.all_sources(parquet=broken)
-        self.load_batch.assert_not_called()  # the USDA kinds and BLS are not written either
+            self.run_cli("--source", "all", "--no-bls-csv", "--off-parquet", str(broken))
+        usda_rows.assert_not_called()  # the schema is checked before any USDA row is read
+        self.connect.assert_not_called()  # a dry run never connects
+        self.load_batch.assert_not_called()
 
     def test_an_sr_legacy_csv_that_cannot_be_read_fails_before_foundation_is_written(self):
         broken = self.sr_legacy_archive("fdc_id,food_category_id\n12345,9\n")  # no description column
         self.served["/sr.zip"] = broken
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaises(duckdb.Error):
-            self.all_sources(sr_legacy=hashlib.sha256(broken).hexdigest())
+            self.usda_sources(sr_legacy=hashlib.sha256(broken).hexdigest())
         self.assertEqual([request.url.path for request in self.requests], ["/foundation.zip", "/sr.zip"])  # both staged
         self.load_batch.assert_not_called()  # Foundation was fine, and still is not written
-        off_rows.assert_not_called()
 
     def test_a_malformed_bls_extract_row_fails_before_any_write(self):
         path = self.directory / "bls.csv"
         write_csv(path, [csv_row("B100000", "Brot"), csv_row("B100001", "Brot zwei", fat="x")])  # the digest fits
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaisesRegex(ValueError, "is not a number"):
-            self.all_sources(bls_csv=path)
+            self.run_cli("--source", "bls", "--bls-csv", str(path), "--write")
         self.load_batch.assert_not_called()
-        off_rows.assert_not_called()
 
-    def test_a_clean_write_goes_usda_then_bls_then_off(self):
-        # Pins the write order, which the old code had too; the three failure tests above are what prove D323's change.
+    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
+        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
         written = []
 
         def load(conn, foods):
@@ -341,10 +343,10 @@ class RunTests(unittest.TestCase):
             return {}
 
         self.load_batch.side_effect = load
-        lines = self.all_sources()
-        self.assertEqual(list(dict.fromkeys(written)), list(ORDER))  # each source once, in this order
+        lines = self.usda_sources()
+        self.assertEqual(list(dict.fromkeys(written)), list(ORDER[:2]))  # each kind once, in this order
         self.assertEqual(written, sorted(written, key=ORDER.index))  # and never interleaved
-        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
+        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
 
     # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
 

@@ -8,14 +8,18 @@ of the downloaded copy before the run reads a row.
     <provider>/<market>/<revision>/<sha256>.parquet
     <provider>/<market>/<revision>/manifest.json   (sha256, bytes, rows, columns and types, source, created_at, tool)
 
-The manifest is written after the data, so a manifest names only an object that is complete. Objects are never
-overwritten. `prune` keeps the newest KEEP_REVISIONS manifests per (provider, market) and deletes the older ones.
+The manifest is written after the data, so a manifest names only an object that is complete, and an existing
+manifest is checked before any upload, so a refused publish leaves no object behind. Objects are never overwritten.
+`prune` keeps the newest KEEP_REVISIONS manifests per (provider, market) and deletes the older ones.
 
 Backends (RYFT_ETL_STORAGE): `off` (default: no storage, the run reads upstream), `local` (a directory: tests and
 local runs) and `supabase` (Supabase Storage through its S3-compatible endpoint, signed with SigV4). The Supabase
-credential is an S3 access key pair: Supabase scopes those to Storage alone (no database, no Auth), which is the
-least privilege Storage offers; the project's service key is never used. It arrives as JSON in
+credential is an S3 access key pair. Its real scope: it reaches no database and no Auth, but within Storage it is
+project-wide, every bucket of the project, read and write, and it bypasses Storage's row-level security. That is
+why nothing personal may be kept in Supabase Storage on this project (D474), and why the key is rotated like a
+service credential (OPERATIONS.md). The project's service key is never used. The key pair arrives as JSON in
 RYFT_ETL_STORAGE_CREDENTIALS, from Secret Manager in the Cloud Run job. Nothing personal goes in: catalog rows only.
+Redirects are refused, never followed: a signed request is sent to the endpoint and nowhere else.
 """
 
 from __future__ import annotations
@@ -209,9 +213,23 @@ def signed_headers(method: str, url: str, headers: dict[str, str], payload_sha25
     return signed
 
 
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Every redirect the default handler would follow (301, 302, 303, 307, 308) is a StorageError: following one
+    would resend a signed request, its authorization header included, to a place the endpoint did not name (an
+    http URL, another host). The other 3xx reach _send as HTTPError and are refused there."""
+
+    def refuse(self, request, response, code, message, headers):
+        response.close()
+        raise StorageError(f"storage {request.get_method()} {urllib.parse.urlsplit(request.full_url).path} answered "
+                           f"HTTP {code} (a redirect); refusing to follow it")
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = refuse
+
+
 class S3Storage:
     """Supabase Storage (a private bucket) over its S3-compatible endpoint, path style:
-    <endpoint>/<bucket>/<object>. urllib only; no proxy from the environment; every request signed."""
+    <endpoint>/<bucket>/<object>. urllib only; no proxy from the environment; no redirect followed; every request
+    signed."""
 
     def __init__(self, endpoint: str, region: str, bucket: str, access_key_id: str, secret_access_key: str, *,
                  timeout: float = 120) -> None:
@@ -221,7 +239,7 @@ class S3Storage:
         self._access_key_id = access_key_id
         self._secret = secret_access_key
         self.timeout = timeout
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirects())
 
     def __repr__(self) -> str:
         return f"S3Storage({self.endpoint!r}, bucket={self.bucket!r})"
@@ -268,7 +286,9 @@ class S3Storage:
     def put_file(self, name: str, path: Path, sha256: str) -> None:
         size = path.stat().st_size
         with path.open("rb") as stream:
-            # The payload hash is signed: the server rejects a body whose sha256 differs (integrity on upload too).
+            # The payload hash is signed, so a server that verifies x-amz-content-sha256 refuses a body whose sha256
+            # differs. Whether Supabase Storage checks it is not verified here; the guarantee is fetch(), which checks
+            # the downloaded bytes against the name and the manifest before a run reads them.
             self._send("PUT", self._url(name), body=stream, size=size, payload_sha256=sha256,
                        content_type="application/octet-stream").close()
 
@@ -363,24 +383,39 @@ def from_env(env: dict[str, str] | None = None):
     return S3Storage(endpoint, region, bucket, key_id, secret)
 
 
+def _present_manifest(storage, name: str) -> dict | None:
+    """The manifest already stored under `name`, or None. Unreadable or not an object: IntegrityError."""
+    if not storage.exists(name):
+        return None
+    try:
+        present = json.loads(storage.get_bytes(name))
+    except ValueError:
+        raise IntegrityError(f"{name}: not JSON") from None
+    if not isinstance(present, dict):
+        raise IntegrityError(f"{name}: not a manifest object")
+    return present
+
+
 def publish(storage, path: Path, manifest: dict) -> dict:
-    """Upload an extract, then its manifest. An extract already there (same name = same sha256) is not uploaded
-    again; a manifest already there must be identical, else the publish is refused (objects are never replaced)."""
+    """Upload an extract, then its manifest. A manifest already there (one per revision) is checked FIRST: it must
+    be identical but for created_at, else the publish is refused before any byte is uploaded, so a refusal leaves no
+    orphan object. An extract already there (same name = same sha256) is not uploaded again. Objects are never
+    replaced."""
     data, manifest_name = object_names(manifest["provider"], manifest["market"], manifest["revision"],
                                        manifest["sha256"])
     if file_digest(path) != (manifest["sha256"], manifest["bytes"]):
         raise IntegrityError("the extract changed after its manifest was built")
+    present = _present_manifest(storage, manifest_name)
+    if present is not None and ({k: v for k, v in present.items() if k != "created_at"}
+                                != {k: v for k, v in manifest.items() if k != "created_at"}):
+        raise IntegrityError(f"{manifest_name} exists with other content; refusing to replace it")
     if not storage.exists(data):
         storage.put_file(data, path, manifest["sha256"])
-    body = manifest_bytes(manifest)
-    if storage.exists(manifest_name):
-        present = json.loads(storage.get_bytes(manifest_name))
-        if {k: v for k, v in present.items() if k != "created_at"} != {k: v for k, v in manifest.items()
-                                                                        if k != "created_at"}:
-            raise IntegrityError(f"{manifest_name} exists with other content; refusing to replace it")
-        body = manifest_bytes(present)
-    else:
+    if present is None:
+        body = manifest_bytes(manifest)
         storage.put_bytes(manifest_name, body)
+    else:
+        body = manifest_bytes(present)
     return {"object": data, "manifest": manifest_name, "manifest_sha256": hashlib.sha256(body).hexdigest()}
 
 
@@ -408,7 +443,9 @@ def fetch(storage, provider: str, market: str, revision: str, sha256: str, direc
 
 def prune(storage, provider: str, market: str, keep: int = KEEP_REVISIONS) -> list[str]:
     """Delete every extract of (provider, market) but the `keep` newest by manifest created_at. A revision folder
-    without a readable manifest (an upload that never finished) is left alone. Returns the revisions deleted."""
+    without a readable manifest (an upload that never finished) is left alone, and so is one whose manifest names
+    any object but exactly <provider>/<market>/<revision>/<its sha256>.parquet (never ours to delete). Returns the
+    revisions deleted."""
     if keep < 1:
         raise StorageError("prune keeps at least one extract")
     base = prefix(provider, market)
@@ -417,15 +454,16 @@ def prune(storage, provider: str, market: str, keep: int = KEEP_REVISIONS) -> li
         revision = folder[len(base):].strip("/")
         try:
             manifest = json.loads(storage.get_bytes(f"{folder}manifest.json"))
-            dated.append((str(manifest["created_at"]), revision, str(manifest["object"])))
+            data, manifest_name = object_names(provider, market, revision, str(manifest["sha256"]))
+            if manifest["object"] != data or manifest_name != f"{folder}manifest.json":
+                continue  # a manifest naming an object elsewhere is not ours to delete
+            dated.append((str(manifest["created_at"]), revision, data, manifest_name))
         except (StorageError, ValueError, KeyError, TypeError):
             continue
     dated.sort(reverse=True)
     deleted = []
-    for _, revision, data in dated[keep:]:
-        if not data.startswith(f"{base}{revision}/"):
-            continue  # a manifest naming an object elsewhere is not ours to delete
+    for _, revision, data, manifest_name in dated[keep:]:
         storage.delete(data)  # the data first: a manifest never names a deleted object for long
-        storage.delete(f"{base}{revision}/manifest.json")
+        storage.delete(manifest_name)
         deleted.append(revision)
     return deleted

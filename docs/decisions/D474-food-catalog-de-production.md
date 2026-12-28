@@ -35,33 +35,52 @@ on its own. Builds on D473 (#505, #507).
 ### Operations and storage (PR B, migration 0130)
 1. **A release is the unit of change.** `nutrition.catalog_releases` holds one row per (provider, market, revision,
    input SHA-256) with its state (`staging` → `validated` → `active` → `superseded`, or `failed`, `rolled_back`),
-   row counts, the read digest and the manifest digest. Batches land in `nutrition.catalog_release_rows` and are
-   checked as they land; a bad batch fails the release. Promotion is one transaction under a transaction-level
-   advisory lock: the merge, 0129's market retirement, the reviews, `active`, the previous one `superseded`. A failed
-   or stopped run never reaches the catalog.
+   row counts, the read digest and the manifest digest. Batches land in `nutrition.catalog_release_rows` (the codes
+   read but rejected in `catalog_release_rejected`) and are checked as they land; a bad batch (a check or a value
+   its type refuses) fails the release. Promotion is one transaction under a transaction-level advisory lock: the
+   merge, 0129's seen and rejected rows and market retirement, the reviews, `active`, the previous one `superseded`.
+   A failed or stopped run never reaches the catalog. **It is the only OFF write:** an OFF `--write` without
+   `--market`, and every `--source all --write`, is refused; USDA and BLS are written on their own.
 2. **One running release per provider and market, enforced by the database**: a partial unique index over the open
    states, plus a row lease (600 s, renewed per batch) so a dead run's release can be taken over after it expires.
    No session-level advisory lock (it would not survive the Supabase pooler). A held lease is refused with its expiry.
 3. **Resume by identity.** A rerun with the same revision and input SHA-256 continues after the last staged batch and
    checks a digest over the skipped rows' codes. Another input for an open release is refused; `--new-release`
-   abandons it explicitly. A replay of the active identity is `unchanged`, a no-op.
+   abandons it explicitly. A replay of the active identity is `unchanged`, a no-op. A replay of a superseded
+   identity is refused and points to `--rollback` (staged again it would mix two revisions); `--new-release` stages it
+   anyway, on purpose only.
 4. **Rollback is a promote of the kept release.** The active release and the newest superseded one keep their staged
-   rows (older ones are purged at each promote); `--rollback` re-merges the kept rows in one transaction, with the
-   newer-source conflict rule switched off for that transaction only (`ryft.etl_rollback`). One step back only; the
-   review queue is not rewound.
-5. **Guards before and at the promote.** The input digest is checked before any write; validation refuses a review
-   share above 0.7 (DE measured 0.597) and a staged count different from the accepted count; the promote keeps
-   0129's retire-share guard (0.2) and leaves the release `validated` when it trips. A market write must be complete
-   (`--full`) and pinned (`--off-revision`, `--input-sha256`); in production the owner approves the promote
-   (`--stage-only`, then `--promote`).
+   rows and rejected codes (older ones are purged at each promote); `--rollback` re-merges the kept rows in one
+   transaction, with the newer-source conflict rule switched off for that transaction only (`ryft.etl_rollback`).
+   One step back only; the review queue is not rewound, so a release's staged review rows are deleted at its own
+   promote. **The first release has no kept predecessor: its way back is a database backup.** A market's first
+   promotion is refused unless it names one taken just before (`--first-release-backup <Supabase backup ID or PITR
+   timestamp>`, recorded in the release's counts). We chose this over a baseline release (a snapshot of the market's
+   current OFF rows in the staged shape) because rebuilding the merge's input from the catalog tables is a second
+   transform that could drift from the real one, for a single use; a restore rewinds the whole database and is the
+   owner's call.
+5. **Guards before and at the promote.** The input digest is checked before any write: for a local file or a storage
+   extract it is the SHA-256 of the bytes read; for the upstream Parquet it is the one Hugging Face reports at the
+   pinned revision, so there the guarantee is the immutable revision. Validation refuses a review share above 0.7
+   (DE measured 0.597) and a staged count different from the accepted count; the promote keeps 0129's retire-share
+   guard (default 0.2, never above 0.5, rejected and not sold together) and leaves the release `validated` when it
+   trips. A market write must be complete (`--full`) and pinned (`--off-revision`, `--input-sha256`); in production
+   the owner approves the promote (`--stage-only`, then `--promote`).
 6. **Review-queue retention: 90 days** since last seen, purged at each promote by `nutrition.etl_purge_reviews`
-   (SECURITY DEFINER, ETL role only, refuses under 30 days). The rows are catalog data, not account data; 90 days
-   covers three monthly revisions.
+   (SECURITY DEFINER, ETL role only, refuses under 30 days), per provider across every market (the queue has no
+   market column). The rows are catalog data, not account data; 90 days covers three monthly revisions.
 7. **Extract storage is optional and off by default.** With `RYFT_ETL_STORAGE=supabase` the projected extract and its
-   manifest go to a private Supabase Storage bucket over its S3 endpoint (SigV4 on the stdlib, no new dependency),
-   with a Storage-only S3 key from Secret Manager (`nutrition-etl-storage`, pinned version). The manifest and the
-   file's SHA-256 are checked before any write, a manifest is never replaced, and two revisions are kept. Its
-   purpose is to fit the job's timeout and make the dry run and the write read the same bytes.
+   manifest go to a private Supabase Storage bucket over its S3 endpoint (SigV4 on the stdlib, no new dependency,
+   redirects refused), with an S3 key from Secret Manager (`nutrition-etl-storage`, pinned version). The manifest is
+   checked before any upload and before any read, the downloaded file's SHA-256 before any write, a manifest is
+   never replaced, prune deletes only the exact object a manifest names, and two revisions are kept. Its purpose is
+   to fit the job's timeout and make the dry run and the write read the same bytes.
+8. **No personal data in Supabase Storage on this project.** Supabase's S3 keys reach no database and no Auth, but
+   within Storage they are project-wide (every bucket, read and write) and bypass Storage's row-level security, and
+   there is no per-bucket key. So the ETL's key is as strong as Storage itself: Storage on this project holds
+   catalog extracts only, never account, health or meal data, and the key is rotated like a service credential
+   (new key, new secret version, pin moved, old key revoked, old version disabled; OPERATIONS.md). A feature that
+   wants to keep personal files in Supabase Storage needs its own decision first (another project, or no S3 key).
 
 ### Search and cache (PR C)
 (added by PR C)

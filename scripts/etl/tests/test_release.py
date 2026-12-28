@@ -6,10 +6,12 @@ the retention of staged rows and of the review queue, and the storage path throu
 migrated database). The market is CH (en:switzerland), which no other test populates."""
 
 import hashlib
+import io
 import os
 import sys
 import unittest
 import uuid
+from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -24,8 +26,9 @@ from download import off_parquet_sha256
 from identity import food_uuid
 from import_pg import mark_seen
 from off_market import AcceptedSplit
-from release import (BatchInvalid, ReleaseKey, ReleaseLocked, ReleaseRefused, fail_release, open_release, promote,
-                     release_lease, restore_tally, rollback, status, validate_release)
+from release import (BatchInvalid, ReadCursor, Release, ReleaseKey, ReleaseLocked, ReleaseRefused, fail_release,
+                     is_first_promotion, open_release, promote, release_lease, restore_tally, rollback, stage_batch,
+                     status, validate_release)
 from run_etl import Tally, check_release_arguments, stage_market
 from test_market import offline_env, random_ean, run_cli
 from test_quality import off_row
@@ -84,13 +87,32 @@ class ArgumentTests(unittest.TestCase):
                 (("--stage-only",), "belong to an OFF market write"),
                 (("--source", "off", "--market", "DE", "--from-storage"), "reads one extract"),
                 (("--source", "off", "--market", "DE", "--publish-extract"), "complete OFF market dry run"),
-                (("--source", "off", "--market", "DE", "--full", "--publish-extract"), "storage is off")):
+                (("--source", "off", "--market", "DE", "--full", "--publish-extract"), "storage is off"),
+                (("--rollback", "--market", "DE", "--first-release-backup", "b1"), "belongs to a promotion"),
+                (("--source", "off", "--market", "DE", "--off-revision", revision, "--full", "--write", "--stage-only",
+                  "--input-sha256", "b" * 64, "--first-release-backup", "b1"), "belongs to a promotion"),
+                (("--source", "off", "--market", "DE", "--full", "--first-release-backup", "b1"),
+                 "belongs to a promotion")):
             with self.subTest(argv=argv), mock.patch.dict(os.environ, {"RYFT_ETL_STORAGE": "off"}), \
                     self.assertRaisesRegex(ValueError, message):
                 check_release_arguments(self.args(*argv))
         check_release_arguments(self.args("--source", "off", "--market", "DE", "--off-revision", revision, "--full",
                                           "--write", "--input-sha256", "b" * 64))
+        check_release_arguments(self.args("--source", "off", "--market", "DE", "--off-revision", revision, "--full",
+                                          "--write", "--input-sha256", "b" * 64, "--first-release-backup", "b1"))
+        check_release_arguments(self.args("--promote", "--market", "DE", "--off-revision", revision,
+                                          "--input-sha256", "b" * 64, "--first-release-backup", "2026-12-28T21:00:00Z"))
         check_release_arguments(self.args("--rollback", "--market", "DE"))
+
+    def test_the_share_flags(self):
+        """The retire share stops at 0129's cap (0.5); the review share is a fraction of the rows (its default 0.7)."""
+        self.assertEqual(self.args("--max-review-share", "0.7").max_review_share, 0.7)
+        self.assertEqual(self.args().max_review_share, 0.7)
+        self.assertEqual(self.args("--max-retire-share", "0.5").max_retire_share, 0.5)
+        for argv in (("--max-review-share", "1.5"), ("--max-retire-share", "0.6"),
+                     ("--first-release-backup", "has space")):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args(*argv)
 
     def test_storage_is_off_by_default_on_the_cli(self):
         env = {key: value for key, value in offline_env().items() if not key.startswith("RYFT_ETL_STORAGE")}
@@ -98,6 +120,28 @@ class ArgumentTests(unittest.TestCase):
                                       "--input-sha256", "b" * 64, env=env)
         self.assertEqual((code, lines), (1, []))
         self.assertIn("storage is off", stderr)
+
+
+class BatchErrorTests(unittest.TestCase):
+    """CB7: a batch the database refuses for a check or for a value its type does not take fails the release (it
+    would fail the same way on every resume); no database needed for the mapping."""
+
+    def test_a_check_or_a_data_error_is_batch_invalid(self):
+        for error, code in ((psycopg.errors.NumericValueOutOfRange("numeric field overflow"), "22003"),
+                            (psycopg.errors.StringDataRightTruncation("value too long"), "22001"),
+                            (psycopg.errors.CheckViolation("check"), "23514")):
+            with self.subTest(code=code):
+                conn = mock.MagicMock()
+                conn.cursor.return_value.__enter__.return_value.execute.side_effect = error
+                release = Release(uuid.uuid4(), key_for(), "staging")
+                with self.assertRaisesRegex(BatchInvalid, rf"batch 3 failed a check \({code}\)"):
+                    stage_batch(conn, release, uuid.uuid4(), 3, [], [], ReadCursor(), {})
+
+    def test_another_database_error_is_not_batch_invalid(self):
+        conn = mock.MagicMock()
+        conn.cursor.return_value.__enter__.return_value.execute.side_effect = psycopg.errors.QueryCanceled("timeout")
+        with self.assertRaises(psycopg.errors.QueryCanceled):  # transient: the rerun resumes, the release stays
+            stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], [], ReadCursor(), {})
 
 
 class HuggingFaceDigestTests(unittest.TestCase):
@@ -170,9 +214,10 @@ class ReleasePostgresTests(unittest.TestCase):
             (MARKET, self.codes)).fetchall()]
         mark_seen(self.db, release_id, "off", MARKET, others)
 
-    def promote(self, release, share=1.0):
+    def promote(self, release, share=0.5):
+        """Promote as the owner would; the reference is only needed (and recorded) by a market's first promotion."""
         self.see_others(release.id)
-        return promote(self.db, release.id, None, share)
+        return promote(self.db, release.id, None, share, backup_ref="test-backup")
 
     def catalog(self):
         """Our foods in the catalog: id -> (name, status, markets)."""
@@ -213,7 +258,7 @@ class ReleasePostgresTests(unittest.TestCase):
         self.assertEqual(self.catalog(), {})  # validated is not promoted
 
         self.see_others(release.id)
-        result = promote(self.db, release.id, lease, 1.0)
+        result = promote(self.db, release.id, lease, 0.5, backup_ref="test-backup")
         self.assertEqual((result["outcome"], result["merge"].get("inserted"), result["reviews"]), ("promoted", 6, 1))
         self.assertEqual(len(self.catalog()), 6)
         self.assertEqual(self.db.execute("SELECT run_id FROM nutrition.import_review WHERE external_id=%s",
@@ -222,7 +267,7 @@ class ReleasePostgresTests(unittest.TestCase):
                                  ([food_uuid("off", c) for c in self.codes],)).fetchone()
 
         # Promote once: a repeated promote and a replay of the same identity change nothing.
-        self.assertEqual(promote(self.db, release.id, None, 1.0)["outcome"], "unchanged")
+        self.assertEqual(promote(self.db, release.id, None, 0.5)["outcome"], "unchanged")
         action, same = open_release(self.db, key, uuid.uuid4())
         self.assertEqual((action, same.id, same.state), ("unchanged", release.id, "active"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.catalog_releases WHERE market=%s",
@@ -292,14 +337,16 @@ class ReleasePostgresTests(unittest.TestCase):
         rows = [self.row(f"Bestand Testprodukt {index}") for index in range(4)]
         first = self.staged(key_for(), [rows])
         self.promote(first)
-        second = self.staged(key_for(), [rows[:1], [self.row("Neu Testprodukt")]])
+        second = self.staged(key_for(), [rows[:2], [self.row("Neu Testprodukt")]])
         before = self.catalog()
         with self.assertRaisesRegex(ReleaseRefused, "retirement refused, nothing promoted"):
-            self.promote(second, share=0.2)  # 3 of 5 would go
+            self.promote(second, share=0.2)  # 2 of 5 would go
         self.assertEqual(self.catalog(), before)  # the new food is not there either: one transaction
         self.assertEqual(self.progress(second.id)[0], "validated")
         self.assertEqual(self.progress(first.id)[0], "active")
-        self.assertEqual(self.promote(second, share=1.0)["outcome"], "promoted")  # the owner raises the guard
+        self.assertEqual(self.promote(second, share=0.5)["outcome"], "promoted")  # the owner raises the guard
+        with self.assertRaisesRegex(ReleaseRefused, "from 0 to 0.5"):  # never above the database's cap
+            promote(self.db, second.id, None, 0.6)
 
     def test_rollback_restores_the_previous_release(self):
         kept, changed, gone = (self.row("Bleibt Testprodukt", last_modified_t=1_700_000_000),
@@ -319,7 +366,7 @@ class ReleasePostgresTests(unittest.TestCase):
         self.assertEqual(self.catalog()[ids["changed"]][0], "Neu Benannt Testprodukt")
 
         self.see_others(previous.id)
-        back = rollback(self.db, "off", MARKET, 1.0)
+        back = rollback(self.db, "off", MARKET, 0.5)
         self.assertEqual((back["outcome"], back["release_id"], back["from_release"]),
                          ("rolled_back_to", str(previous.id), str(current.id)))
         # Older source dates are no conflict in a rollback: the earlier name is back.
@@ -334,9 +381,75 @@ class ReleasePostgresTests(unittest.TestCase):
         self.assertEqual(self.progress(current.id)[0::4], ("rolled_back", 0))  # its rows purged
         self.assertEqual(self.progress(previous.id)[4], 3)  # the active release keeps its rows
         with self.assertRaisesRegex(ReleaseRefused, "nothing to roll back to"):
-            rollback(self.db, "off", MARKET, 1.0)
+            rollback(self.db, "off", MARKET, 0.5)
         with self.assertRaisesRegex(ReleaseRefused, "is rolled_back"):  # a rolled-back identity needs the flag
             open_release(self.db, current.key, uuid.uuid4())
+
+    def test_a_superseded_identity_is_refused_and_points_to_the_rollback(self):
+        """CB5: staging a superseded revision again would mix it into the newer catalog."""
+        rows = [self.row("Ersetzt Testprodukt")]
+        first_key = key_for()
+        first = self.staged(first_key, [rows])
+        self.promote(first)
+        self.promote(self.staged(key_for(), [rows]))
+        self.assertEqual(self.progress(first.id)[0], "superseded")
+        with self.assertRaisesRegex(ReleaseRefused, "superseded by a newer release: to go back to it use --rollback"):
+            open_release(self.db, first_key, uuid.uuid4())
+        action, again = open_release(self.db, first_key, uuid.uuid4(), new_release=True)
+        self.assertEqual(action, "new")
+        self.assertNotEqual(again.id, first.id)
+        self.assertEqual(self.progress(first.id)[0], "superseded")  # the kept release stays the rollback target
+
+    def test_the_first_promotion_of_a_market_needs_a_backup_reference(self):
+        """CB2: before the first release there is no release to roll back to, so the way back is a backup."""
+        rows = [self.row("Erstes Testprodukt")]
+        release = self.staged(key_for(), [rows])
+        self.see_others(release.id)
+        self.assertTrue(is_first_promotion(self.db, "off", MARKET))
+        with self.assertRaisesRegex(ReleaseRefused, "first release of off/CH has no release to roll back to.*"
+                                                    "--first-release-backup"):
+            promote(self.db, release.id, None, 0.5)
+        self.assertEqual((self.progress(release.id)[0], self.catalog()), ("validated", {}))  # nothing promoted
+        result = promote(self.db, release.id, None, 0.5, backup_ref="2026-12-28T21:00:00Z")
+        self.assertEqual((result["outcome"], result["first_release_backup"]), ("promoted", "2026-12-28T21:00:00Z"))
+        self.assertEqual(status(self.db, "off", MARKET)[0]["counts"]["first_release_backup"], "2026-12-28T21:00:00Z")
+        self.assertFalse(is_first_promotion(self.db, "off", MARKET))
+        second = self.staged(key_for(), [rows])
+        self.see_others(second.id)
+        later = promote(self.db, second.id, None, 0.5)  # a later promotion has the kept release to roll back to
+        self.assertEqual(later["outcome"], "promoted")
+        self.assertNotIn("first_release_backup", later)
+
+    def test_a_rejected_row_leaves_the_market_as_rejected_through_the_release(self):
+        """PR A's etl_mark_rejected through a release: the rejected codes are staged with their batch and recorded at
+        the promotion, so the retirement tells them apart from foods no longer sold. A release's review rows are
+        read once, by its own promotion."""
+        sold, contradictory, gone = (self.row("Gut Testprodukt"), self.row("Widerspruch Testprodukt"),
+                                     self.row("Weg Testprodukt"))
+        keeps = [self.row(f"Bleibt Testprodukt {index}") for index in range(3)]
+        self.promote(self.staged(key_for(), [[sold, contradictory, gone, *keeps]]))
+        bad = self.row("Widerspruch Testprodukt", code=contradictory["code"], nutriments=BAD)
+        second = self.staged(key_for(), [[sold, bad], keeps])
+        self.assertEqual(self.db.execute("SELECT external_id FROM nutrition.catalog_release_rejected WHERE release_id=%s",
+                                         (second.id,)).fetchall(), [(contradictory["code"],)])
+        result = self.promote(second)
+        self.assertEqual(result["rejected_recorded"], 1)
+        self.assertEqual({key: result["retirement"][key] for key in ("unseen_foods", "rejected_foods", "not_sold_foods",
+                                                                      "max_share", "share_of")},
+                         {"unseen_foods": 2, "rejected_foods": 1, "not_sold_foods": 1, "max_share": 0.5,
+                          "share_of": "rejected + not_sold"})
+        self.db.execute("RESET ROLE")
+        reasons = dict(self.db.execute("""SELECT s.external_id, r.reason FROM nutrition.market_retirements r
+            JOIN nutrition.food_sources s ON s.id = r.source_id
+            WHERE s.provider='off' AND s.external_id = ANY(%s) AND r.market=%s""",
+                                       ([contradictory["code"], gone["code"]], MARKET)).fetchall())
+        self.db.execute("SET ROLE ryft_nutrition_etl")
+        self.assertEqual(reasons, {contradictory["code"]: "rejected", gone["code"]: "not_sold"})
+        self.assertEqual(result["reviews"], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.catalog_release_reviews WHERE release_id=%s",
+                                         (second.id,)).fetchone(), (0,))  # moved to the queue, not kept twice
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.catalog_release_rejected WHERE release_id=%s",
+                                         (second.id,)).fetchone(), (1,))  # kept with the rows: a rollback needs it
 
     def test_a_rollback_waits_for_a_running_release(self):
         rows = [self.row("Laeuft Testprodukt")]
@@ -344,7 +457,7 @@ class ReleasePostgresTests(unittest.TestCase):
         self.promote(self.staged(key_for(), [rows]))
         _, running = open_release(self.db, key_for(), uuid.uuid4())
         with self.assertRaisesRegex(ReleaseLocked, "roll back after it ends"):
-            rollback(self.db, "off", MARKET, 1.0)
+            rollback(self.db, "off", MARKET, 0.5)
         self.assertEqual(self.progress(running.id)[0], "staging")
 
     def test_only_the_active_and_the_previous_release_keep_their_rows(self):
@@ -392,6 +505,7 @@ class ReleasePostgresTests(unittest.TestCase):
         for statement in ("SELECT count(*) FROM nutrition.catalog_releases",
                           "SELECT count(*) FROM nutrition.catalog_release_rows",
                           "SELECT count(*) FROM nutrition.catalog_release_reviews",
+                          "SELECT count(*) FROM nutrition.catalog_release_rejected",
                           "SELECT nutrition.etl_purge_reviews('off', 90)"):
             with self.subTest(statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 self.db.execute(statement)
@@ -455,11 +569,20 @@ class ReleaseCliTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual((staged["state"], staged["outcome"], self.foods()), ("validated", "staged", 0))
 
+        # The market's first promotion: refused without the backup reference, before anything is read or written.
+        code, lines, stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",
+                                          "--input-sha256", self.sha)
+        self.assertEqual((code, lines), (1, []), stderr)
+        self.assertIn("--first-release-backup", stderr)
+        self.assertEqual(self.foods(), 0)
+
         code, (written,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",
-                                               "--input-sha256", self.sha)
+                                               "--input-sha256", self.sha, "--first-release-backup", "cli-backup")
         self.assertEqual(code, 0, stderr)
         self.assertEqual((written["state"], written["outcome"], written["release_id"], written["counts"]["inserted"],
-                          written["reviews_written"]), ("active", "promoted", staged["release_id"], 3, 1))
+                          written["reviews_written"], written["first_release_backup"]),
+                         ("active", "promoted", staged["release_id"], 3, 1, "cli-backup"))
+        self.assertEqual(written["rejected_recorded"], 0)  # the rejected row was never in the catalog
         self.assertEqual(self.foods(), 3)
 
         code, (again,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",
@@ -504,7 +627,7 @@ class ReleaseCliTests(unittest.TestCase):
         self.assertEqual(dry["storage"]["manifest_sha256"], staged["storage"]["manifest_sha256"])
         self.assertEqual(dry["counts"]["accepted"], staged["counts"]["accepted"])
         code, (promoted,), stderr = run_cli("--promote", "--market", MARKET, "--off-revision", revision,
-                                            "--input-sha256", self.sha, env=env)
+                                            "--input-sha256", self.sha, "--first-release-backup", "cli-backup", env=env)
         self.assertEqual(code, 0, stderr)
         self.assertEqual((promoted["outcome"], promoted["release_id"], self.foods()),
                          ("promoted", staged["release_id"], 3))
