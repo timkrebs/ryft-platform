@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -367,8 +368,11 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 			return err
 		}
 	}
-	if len(r.Samples) > 0 {
+	if len(r.Samples) > 0 || len(r.Sleep) > 0 {
 		types := make([]string, 0, 2)
+		if len(r.Sleep) > 0 {
+			types = append(types, model.SampleRespiratoryRate, model.SampleSpO2)
+		}
 		for _, x := range r.Samples {
 			if !slices.Contains(types, x.Type) {
 				types = append(types, x.Type)
@@ -446,13 +450,25 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.
 	}
 	var at time.Time
 	if len(r.Sleep) > 0 {
+		removed := map[string]bool{}
+		var oldKey string
 		if _, err := deleteRows(ctx, tx, "overlapping sleep",
 			`DELETE FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2 AND end_at >= $5 AND end_at <= $6
 			   AND record_id IN (SELECT record_id FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
 			     AND end_at > $3 AND end_at <= $6 AND start_at < $4 AND starts_with(record_id, $7::text))
-			 RETURNING end_at`,
-			[]any{r.UserID, r.Provider, lo, hi, from, to, prefix}, []any{&at}, func() { days.addTime(at) }); err != nil {
+			 RETURNING end_at, record_id`,
+			[]any{r.UserID, r.Provider, lo, hi, from, to, prefix}, []any{&at, &oldKey}, func() { days.addTime(at); removed[oldKey] = true }); err != nil {
 			return false, err
+		}
+		// A corrected night may omit a series entirely or move the start
+		// past the old point. Delete by the replaced record's identity.
+		if len(removed) > 0 {
+			if _, err := deleteRows(ctx, tx, "superseded sleep samples",
+				`DELETE FROM samples WHERE user_id=$1 AND origin='direct' AND vendor=$2 AND record_id=ANY($3)
+             AND type IN ('respiratory_rate','spo2') AND start_at >= $4 AND start_at <= $5 RETURNING start_at`,
+				[]any{r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to}, []any{&at}, func() { days.addTime(at); days.addTime(at.Add(24 * time.Hour)) }); err != nil {
+				return false, err
+			}
 		}
 	}
 	if len(types) > 0 {

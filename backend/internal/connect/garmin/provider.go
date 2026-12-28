@@ -18,8 +18,9 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// Config is the api's client. Ingest passes an empty Config and retains only the push half.
+// Config is the api's client. Ingest sets only the optional sleep series flags.
 type Config struct {
+	SleepRespiration, SleepOxygen                                      bool
 	ClientID, ClientSecret                                             string
 	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
 	TokenAuth                                                          string
