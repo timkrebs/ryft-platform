@@ -23,8 +23,9 @@ type Connect struct {
 	// GarminApply is CONNECT_GARMIN_APPLY=on (ingest only, D468 step 3): the consumer applies Garmin sleep and hrv
 	// deliveries instead of holding them, and the tick drains the held ones. Absent, empty and "off" are off; any
 	// other value is off too, with GarminApplyUnknown set so the start logs one warning (the value is not echoed).
-	GarminApply        bool
-	GarminApplyUnknown bool
+	GarminApply                               bool
+	GarminApplyUnknown                        bool
+	GarminSleepRespiration, GarminSleepOxygen bool
 	// Fake is CONNECT_FAKE=on: the fake provider may be served. Compose only; refused on Cloud Run.
 	Fake bool
 	// FakePushSecret signs and verifies the fake's pushes (CONNECT_FAKE_PUSH_SECRET, ingest and the smoke).
@@ -126,6 +127,8 @@ func LoadConnect(service string) (Connect, error) {
 			return c, err
 		}
 		c.GarminApply, c.GarminApplyUnknown = garminApply(os.Getenv("CONNECT_GARMIN_APPLY"))
+		c.GarminSleepRespiration = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_RESPIRATION") == "on"
+		c.GarminSleepOxygen = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_OXYGEN") == "on"
 	}
 	if service != "api" {
 		return c, nil
