@@ -84,40 +84,25 @@ type overnight struct {
 // hasNight: the day has a night of data from the user's device (HasNight).
 func (n overnight) hasNight() bool { return HasNight(n.sleep, n.hrv, n.resp) }
 
-// NightHRVType is the one sample type the night's HRV (hrv_ms, the HRV baseline, Recovery's HRV input) is read
+// nightHRVType is the one sample type the night's HRV (hrv_ms, the HRV baseline, Recovery's HRV input) is read
 // from. Only SDNN until D468 step 4 brings RMSSD in per metric (D257): a hrv_rmssd sample (a direct connection's)
 // is stored and moves no score. TestGarminRMSSDDoesNotMoveRecoveryWhileSDNNPath pins it.
-const NightHRVType = model.SampleHRVSDNN
-
-// OvernightSpan is the sleep loadNight reads for the day that starts at d: the segments ending from the start of
-// yesterday's sleep window to the end of today's. Yesterday's naps lower last night's need (D66), so both days'.
-func OvernightSpan(d time.Time) (from, to time.Time) {
-	from, _ = DaySleepWindow(scoringDayOffset(d, -1))
-	_, to = DaySleepWindow(d)
-	return from, to
-}
-
-// OvernightOf is loadNight's window for the overnight signals of the day that starts at d and the night's source
-// (nil without a night), from the segments OvernightSpan(d) holds, in start order. The garmin-replay inventory
-// reads a day's signals through it and OvernightSource, the same path as the stored score.
-func OvernightOf(segs []model.SleepSegment, d time.Time) (from, to time.Time, sleepSource *string) {
-	n := splitSleep(segs, d)
-	from, to = overnightWindow(n.sleep, d)
-	return from, to, n.sleepSource
-}
+const nightHRVType = model.SampleHRVSDNN
 
 // loadNight reads the sleep ending in yesterday's and today's sleep windows,
 // the HRV, respiratory rate and SpO2 around the night (overnightWindow), and
 // the day's last resting HR or its carry from yesterday.
 func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (overnight, error) {
-	from, to := OvernightSpan(d)
+	// Yesterday's naps lower last night's need (D66), so both days' sleep.
+	from, _ := DaySleepWindow(scoringDayOffset(d, -1))
+	_, to := DaySleepWindow(d)
 	segs, err := e.st.SleepEndingBetween(ctx, userID, from, to)
 	if err != nil {
 		return overnight{}, err
 	}
 	n := splitSleep(segs, d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = e.mean(ctx, userID, NightHRVType, from, to, n.sleepSource)
+	n.hrv = e.mean(ctx, userID, nightHRVType, from, to, n.sleepSource)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to, n.sleepSource)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to, n.sleepSource)
 	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)

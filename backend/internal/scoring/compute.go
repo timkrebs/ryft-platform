@@ -401,32 +401,11 @@ func (e *Engine) mean(ctx context.Context, userID uuid.UUID, typ string, from, t
 // reading: it neither ranks a source nor enters the mean, and a night with only
 // such readings has none (nil).
 func overnightMean(xs []model.Sample, sleepSource *string) *float64 {
-	_, chosen := overnightPick(xs, sleepSource)
-	if chosen.count == 0 {
-		return nil
+	type readings struct {
+		sum   float64
+		count int
 	}
-	mean := math.Round(chosen.sum/float64(chosen.count)*10) / 10
-	return &mean
-}
-
-// OvernightSource is the source overnightMean averages for one signal's samples (the night's source when it has a
-// reading, else the one with most readings, a tie to the name that sorts first), "" when none has a reading.
-func OvernightSource(xs []model.Sample, sleepSource *string) string {
-	source, chosen := overnightPick(xs, sleepSource)
-	if chosen.count == 0 {
-		return ""
-	}
-	return source
-}
-
-type overnightReadings struct {
-	sum   float64
-	count int
-}
-
-// overnightPick is overnightMean's choice of one source and its positive readings.
-func overnightPick(xs []model.Sample, sleepSource *string) (string, overnightReadings) {
-	bySource := make(map[string]overnightReadings)
+	bySource := make(map[string]readings)
 	for _, x := range xs {
 		if !(x.Value > 0) {
 			continue
@@ -436,16 +415,21 @@ func overnightPick(xs []model.Sample, sleepSource *string) (string, overnightRea
 		r.count++
 		bySource[x.Source] = r
 	}
-	best, chosen := "", overnightReadings{}
+	best, chosen := "", readings{}
 	for source, r := range bySource {
 		if sleepSource != nil && source == *sleepSource {
-			return source, r
+			chosen = r
+			break
 		}
 		if r.count > chosen.count || r.count == chosen.count && source < best {
 			best, chosen = source, r
 		}
 	}
-	return best, chosen
+	if chosen.count == 0 {
+		return nil
+	}
+	mean := math.Round(chosen.sum/float64(chosen.count)*10) / 10
+	return &mean
 }
 
 func (e *Engine) latestRestingHR(ctx context.Context, userID uuid.UUID, from, to time.Time) *float64 {

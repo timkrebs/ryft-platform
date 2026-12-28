@@ -87,7 +87,7 @@ func NamesGarmin(version string) bool {
 // DayRule is scoring's read of a day's overnight signals, passed in as NightRule is (internal/scoring imports
 // store): Span is the sleep it reads for the day starting at day (scoring.OvernightSpan), Overnight the window the
 // signals are averaged over and the night's source (scoring.OvernightOf), Source the source it averages
-// (scoring.OvernightSource) and HRVType the one HRV type it reads (scoring.NightHRVType).
+// (scoring.OvernightSource) and HRVType the one HRV type it reads (scoring.InventoryHRVType).
 type DayRule struct {
 	Span      func(day time.Time) (from, to time.Time)
 	Overnight func(segs []model.SleepSegment, day time.Time) (from, to time.Time, sleepSource *string)

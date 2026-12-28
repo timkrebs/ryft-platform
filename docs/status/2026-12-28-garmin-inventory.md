@@ -9,9 +9,10 @@
   readiness. One checked `READ ONLY` transaction as `ryft_ingest`; prints no value, id, payload or
   database error. `docs/OPERATIONS.md` → Garmin: the inventory (read only).
 - **Day value.** `daily_scores` is not readable as `ryft_ingest`; the value is computed from the
-  stored rows through scoring's own read, exported for it without a change in behaviour
-  (`scoring.OvernightSpan`, `OvernightOf`, `OvernightSource`, `NightHRVType`; `loadNight` and
-  `overnightMean` call them). No number moves, no model version.
+  stored rows through scoring's read, in a new file `internal/scoring/inventory.go`
+  (`OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`); scoring's existing files
+  are as on main. `OvernightSource` repeats `overnightMean`'s pick; `inventory_test.go` pins it and
+  the windows against the engine's functions. No number moves, no model version.
 - **Not changed.** No migration, grant, decision, model version, API, deploy or config change.
 - **Checks.** `make lint`, `go vet ./...`, `go test ./...`, `make cloudrun-check`. The Postgres
   tests (states, reasons, hours left, both sources, a night outside the window, an empty, a blocked
@@ -20,4 +21,8 @@
 - **Open.** The owner runs it once against production (the command in OPERATIONS) and reads the
   replay line; the expected answer is `no`. Consent names Garmin only once 2026-12-23 is on the
   direct-connection list.
+- **Open: #497.** `InventoryHRVType` is SDNN; `TestInventoryHRVTypeIsTheNights` asserts it equals
+  `nightHRVType`. #497 (connect/overnight-metric) deletes `nightHRVType`: whichever PR merges second
+  fails that test's compile and must adapt the constant (and, if `loadNight` changes its read, the
+  helpers in `inventory.go`).
 - **Deploy.** Nothing deploys: a command-line tool run from the owner's machine.

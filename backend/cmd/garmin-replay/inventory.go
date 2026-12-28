@@ -25,7 +25,7 @@ import (
 // dayRule is scoring's own read of a day's overnight signals: the path of the stored value GET /v1/days/{day}
 // returns (daily_scores itself is not readable as ryft_ingest).
 var dayRule = store.DayRule{Span: scoring.OvernightSpan, Overnight: scoring.OvernightOf, Source: scoring.OvernightSource,
-	HRVType: scoring.NightHRVType}
+	HRVType: scoring.InventoryHRVType}
 
 func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to string, stdout, stderr io.Writer) int {
 	p := garmin.New(garmin.Config{}) // the series off: a payload only places its delivery on a day

@@ -6364,7 +6364,7 @@ breathing and oxygen series off, only to place each delivery on its day.
     the night window.
   - `value`: the day has a value from that source. The stored score (`daily_scores`) is not readable
     as `ryft_ingest`, so the tool computes it from the stored rows through scoring's own read
-    (`scoring.OvernightSpan`, `OvernightOf`, `OvernightSource`, `NightHRVType`): the path the
+    (`scoring.OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`): the path the
     scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued for
     scoring and not yet scored prints `no` with `queued`.
   - `reason` when `value` is `no`, the first that applies, from this closed list:

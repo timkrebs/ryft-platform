@@ -84,7 +84,7 @@ func (a *effectAccount) night(d time.Time) overnight {
 	_, to := DaySleepWindow(d)
 	n := splitSleep(a.sleepEnding(from, to), d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = overnightMean(a.between(NightHRVType, from, to), n.sleepSource)
+	n.hrv = overnightMean(a.between(nightHRVType, from, to), n.sleepSource)
 	n.resp = overnightMean(a.between(model.SampleRespiratoryRate, from, to), n.sleepSource)
 	n.spo2 = overnightMean(a.between(model.SampleSpO2, from, to), n.sleepSource)
 	dayStart, dayEnd := localDay(d)
@@ -450,8 +450,8 @@ func TestGarminDirectNightIsOneSourceNeverSummed(t *testing.T) {
 // HRV is read from SDNN only, so Garmin's hrv_rmssd rows are stored and move nothing. Not recovery, not hrv_ms or
 // its baseline, not readiness, not the calibrating state, not on a night where the watch measured no SDNN either.
 func TestGarminRMSSDDoesNotMoveRecoveryWhileSDNNPath(t *testing.T) {
-	if NightHRVType != model.SampleHRVSDNN {
-		t.Fatalf("the night's HRV reads %s: step 4 changes this test, the model version and SCORING.md together", NightHRVType)
+	if nightHRVType != model.SampleHRVSDNN {
+		t.Fatalf("the night's HRV reads %s: step 4 changes this test, the model version and SCORING.md together", nightHRVType)
 	}
 	nights := hkAccount().withGarminNights(effectGarmin)
 	without, with := nights.score(), nights.withGarminHRV().score()

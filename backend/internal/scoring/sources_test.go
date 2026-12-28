@@ -1,7 +1,6 @@
 package scoring
 
 import (
-	"math"
 	"reflect"
 	"strconv"
 	"testing"
@@ -255,56 +254,6 @@ func TestOvernightMeanSkipsUnusableReadings(t *testing.T) {
 				t.Errorf("mean = %v, want %v", fmtPtr(got), fmtPtr(tc.want))
 			}
 		})
-	}
-}
-
-// OvernightSource names the source overnightMean averages (the garmin-replay inventory reads it): the mean of that
-// source's positive readings is the mean, and no reading is no source.
-func TestOvernightSourceIsTheMeansSource(t *testing.T) {
-	xs := []model.Sample{{Source: "watch", Value: 42}, {Source: "ring", Value: 70}, {Source: "ring", Value: 72},
-		{Source: "ring", Value: 0}, {Source: "phone", Value: 0}, {Source: "phone", Value: -1}, {Source: "phone", Value: -1}}
-	for _, tc := range []struct {
-		sleepSource *string
-		want        string
-	}{{nil, "ring"}, {ptrTo("watch"), "watch"}, {ptrTo("phone"), "ring"}, {ptrTo("ring"), "ring"}} {
-		got := OvernightSource(xs, tc.sleepSource)
-		var sum float64
-		var n int
-		for _, x := range xs {
-			if x.Source == got && x.Value > 0 {
-				sum += x.Value
-				n++
-			}
-		}
-		mean := overnightMean(xs, tc.sleepSource)
-		if got != tc.want || mean == nil || *mean != math.Round(sum/float64(n)*10)/10 {
-			t.Errorf("with a night source %v: source %q, want %q", tc.sleepSource != nil, got, tc.want)
-		}
-	}
-	if OvernightSource([]model.Sample{{Source: "watch", Value: 0}}, ptrTo("watch")) != "" || OvernightSource(nil, nil) != "" {
-		t.Error("a source without a reading")
-	}
-}
-
-// OvernightSpan and OvernightOf are loadNight's sleep read and window, step for step.
-func TestOvernightOfIsLoadNightsWindow(t *testing.T) {
-	loc := time.FixedZone("synthetic", 3600)
-	d := time.Date(2026, 12, 24, 0, 0, 0, 0, loc)
-	from, _ := DaySleepWindow(scoringDayOffset(d, -1))
-	_, to := DaySleepWindow(d)
-	if f, tt := OvernightSpan(d); !f.Equal(from) || !tt.Equal(to) {
-		t.Fatalf("span %v %v", f, tt)
-	}
-	segs := []model.SleepSegment{{Start: d.Add(-2 * time.Hour), End: d.Add(6 * time.Hour), Stage: model.SleepAsleep, Source: "watch"}}
-	n := splitSleep(segs, d)
-	wantFrom, wantTo := overnightWindow(n.sleep, d)
-	f, tt, src := OvernightOf(segs, d)
-	if !f.Equal(wantFrom) || !tt.Equal(wantTo) || src == nil || *src != "watch" {
-		t.Fatalf("window %v %v %v", f, tt, src)
-	}
-	nf, nt := NightWindow(d)
-	if f, tt, src := OvernightOf(nil, d); !f.Equal(nf) || !tt.Equal(nt) || src != nil {
-		t.Fatal("without a night: the night window, no source")
 	}
 }
 
