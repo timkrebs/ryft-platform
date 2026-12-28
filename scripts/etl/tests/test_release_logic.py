@@ -1,0 +1,117 @@
+"""The pure parts of catalog releases (D474): where a resumed run continues and how it proves the source is the
+staged one, the counters it carries over, and the checks a staged release must pass. Standard library only; the
+database parts are in test_release.py (CI)."""
+
+import unittest
+from collections import Counter
+from types import SimpleNamespace
+
+from release import MAX_REVIEW_SHARE, ReadCursor, ReleaseRefused, check_release, restore_tally, review_share, tally_state
+
+
+def rows(*codes):
+    return [{"code": code} for code in codes]
+
+
+def read(cursor, batches):
+    return [row["code"] for batch in batches for row in cursor.take(batch)]
+
+
+def counters():
+    tally = SimpleNamespace(outcomes=Counter(), categories=Counter(), rejects=Counter(), warnings=Counter(),
+                            review_queue=0)
+    split = SimpleNamespace(counts=Counter(), by_private_label=Counter())
+    return tally, split
+
+
+class ReadCursorTests(unittest.TestCase):
+    def test_a_fresh_run_takes_every_row_and_digests_them_in_order(self):
+        cursor = ReadCursor()
+        self.assertEqual(cursor.digest(), "")
+        self.assertEqual(read(cursor, [rows("1", "2"), rows("3")]), ["1", "2", "3"])
+        self.assertEqual(cursor.rows, 3)
+        other = ReadCursor()
+        read(other, [rows("1"), rows("2", "3")])
+        self.assertEqual(other.digest(), cursor.digest())  # the batch boundaries do not matter, the order does
+        reordered = ReadCursor()
+        read(reordered, [rows("2", "1", "3")])
+        self.assertNotEqual(reordered.digest(), cursor.digest())
+
+    def test_a_resumed_run_skips_the_staged_rows_across_other_batch_sizes(self):
+        first = ReadCursor()
+        read(first, [rows("1", "2"), rows("3")])  # the aborted run staged 3 rows
+        resumed = ReadCursor(first.rows, first.digest())
+        self.assertTrue(resumed.skipping)
+        self.assertEqual(read(resumed, [rows("1"), rows("2", "3", "4"), rows("5")]), ["4", "5"])
+        self.assertFalse(resumed.skipping)
+        resumed.finish()
+        whole = ReadCursor()
+        read(whole, [rows("1", "2", "3", "4", "5")])
+        self.assertEqual(resumed.digest(), whole.digest())  # the stored digest goes on as if nothing had stopped
+
+    def test_another_source_is_refused_at_the_resume_point(self):
+        first = ReadCursor()
+        read(first, [rows("1", "2", "3")])
+        resumed = ReadCursor(first.rows, first.digest())
+        with self.assertRaisesRegex(ReleaseRefused, "differs from the staged one after 3 rows"):
+            read(resumed, [rows("1", "3", "2", "4")])
+
+    def test_a_source_shorter_than_the_staged_rows_is_refused(self):
+        first = ReadCursor()
+        read(first, [rows("1", "2", "3")])
+        resumed = ReadCursor(first.rows, first.digest())
+        self.assertEqual(read(resumed, [rows("1", "2")]), [])
+        with self.assertRaisesRegex(ReleaseRefused, "ended after 2 rows"):
+            resumed.finish()
+
+    def test_a_resume_point_needs_both_parts(self):
+        for skip, digest in ((3, ""), (0, "a" * 64), (-1, "")):
+            with self.subTest(skip=skip), self.assertRaises(ValueError):
+                ReadCursor(skip, digest)
+
+
+class TallyTests(unittest.TestCase):
+    def test_the_counters_survive_a_resume(self):
+        tally, split = counters()
+        tally.outcomes.update(processed=10, accepted=6, rejected=4)
+        tally.rejects.update(atwater_deviation=3, missing_or_invalid_macro=1)
+        tally.categories.update(dairy=6)
+        tally.warnings.update(low_energy=1)
+        tally.review_queue = 3
+        split.counts.update(private_label=2, brand=4)
+        split.by_private_label.update(milbona=2)
+        state = tally_state(tally, split)
+        again, again_split = counters()
+        restore_tally(state, again, again_split)
+        self.assertEqual(vars(again), vars(tally))
+        self.assertEqual(vars(again_split), vars(split))
+        empty, empty_split = counters()
+        restore_tally({}, empty, empty_split)  # a new release starts at zero
+        self.assertEqual((sum(empty.outcomes.values()), empty.review_queue), (0, 0))
+
+
+class CheckTests(unittest.TestCase):
+    def state(self, processed, accepted, review_queue):
+        return {"outcomes": {"processed": processed, "accepted": accepted}, "review_queue": review_queue}
+
+    def test_a_complete_release_passes(self):
+        self.assertIsNone(check_release(self.state(100, 40, 59), 40, MAX_REVIEW_SHARE))
+
+    def test_the_checks(self):
+        for state, staged, reason in (
+                (self.state(100, 0, 10), 0, "no accepted row"),
+                (self.state(100, 40, 10), 39, "39 rows staged for 40 accepted"),
+                (self.state(100, 20, 71), 20, "review share 0.710 is above 0.7")):
+            with self.subTest(reason=reason):
+                self.assertEqual(check_release(state, staged, MAX_REVIEW_SHARE), reason)
+
+    def test_the_default_review_share_passes_the_measured_de_run(self):
+        # report.md, OFF DE at revision 027bc8b2: 435,010 rows; review reasons 258,070 + 1,479 + 27 + 21.
+        state = self.state(435_010, 47_011, 258_070 + 1_479 + 27 + 21)
+        self.assertAlmostEqual(review_share(state), 0.596761, places=5)
+        self.assertIsNone(check_release(state, 47_011, MAX_REVIEW_SHARE))
+        self.assertEqual(review_share(self.state(0, 0, 0)), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

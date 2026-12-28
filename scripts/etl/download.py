@@ -106,6 +106,24 @@ def resolve_off(client: httpx.Client, local: Path | None = None) -> Release:
     return Release(f"{OFF_REPO}/resolve/{revision}/food.parquet", revision)
 
 
+def off_parquet_sha256(client: httpx.Client, revision: str) -> str:
+    """The SHA-256 Hugging Face records for food.parquet at one revision (the LFS object ID in the repository tree):
+    the input digest of a release read from that revision. DuckDB reads the file in ranges, so these bytes are not
+    hashed here; the revision is immutable and names them, and the storage extract (catalog_storage) is the path
+    whose bytes are hashed before a run reads them."""
+    if not OFF_REVISION.fullmatch(revision or ""):
+        raise ValueError("an OFF revision is exactly 40 lowercase hex characters")
+    response = client.get(f"{OFF_METADATA}/tree/{revision}")
+    response.raise_for_status()
+    entries = response.json()
+    for entry in entries if isinstance(entries, list) else ():
+        lfs = entry.get("lfs") if isinstance(entry, dict) and entry.get("path") == "food.parquet" else None
+        oid = lfs.get("oid") if isinstance(lfs, dict) else None
+        if isinstance(oid, str) and SHA256_PATTERN.fullmatch(oid):
+            return oid
+    raise ValueError(f"Hugging Face did not report the sha256 of food.parquet at revision {revision}")
+
+
 def file_sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()

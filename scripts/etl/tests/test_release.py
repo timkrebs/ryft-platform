@@ -1,0 +1,520 @@
+"""Catalog releases (D474, migration 0130), the ticket's simulations: a broken file is refused before any write, an
+aborted import leaves the catalog unchanged and resumes to one promotion, the same release played in again is a
+no-op, a failed check fails the release, a refused retirement promotes nothing, the way back (rollback), the lock,
+the retention of staged rows and of the review queue, and the storage path through the CLI. Needs the requirements
+(DuckDB, psycopg, httpx): CI's ETL step runs it, the PostgreSQL part with RYFT_ETL_TEST_DATABASE_URL (a disposable
+migrated database). The market is CH (en:switzerland), which no other test populates."""
+
+import hashlib
+import os
+import sys
+import unittest
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import duckdb
+import httpx
+import psycopg
+
+import catalog_storage
+import run_etl
+from download import off_parquet_sha256
+from identity import food_uuid
+from import_pg import mark_seen
+from off_market import AcceptedSplit
+from release import (BatchInvalid, ReleaseKey, ReleaseLocked, ReleaseRefused, fail_release, open_release, promote,
+                     release_lease, restore_tally, rollback, status, validate_release)
+from run_etl import Tally, check_release_arguments, stage_market
+from test_market import offline_env, random_ean, run_cli
+from test_quality import off_row
+from transform import off_version
+
+MARKET = "CH"
+TAG = "en:switzerland"
+BAD = {"energy-kcal": 900, "proteins": 10, "carbohydrates": 10, "fat": 10}  # atwater_deviation: a review row
+
+
+class Killed(Exception):
+    """The run is killed between two batches."""
+
+
+def killed(batches, after):
+    for index, batch in enumerate(batches):
+        if index == after:
+            raise Killed
+        yield batch
+
+
+def key_for(pipeline="py-etl-test"):
+    revision = uuid.uuid4().hex + "0" * 8
+    return ReleaseKey("off", MARKET, revision, hashlib.sha256(revision.encode()).hexdigest(),
+                      off_version(pipeline, revision))
+
+
+def write_parquet(path: Path, products) -> Path:
+    with duckdb.connect() as db:
+        db.execute("""CREATE TABLE products (code VARCHAR, countries_tags VARCHAR[], categories_tags VARCHAR[],
+            product_name STRUCT(lang VARCHAR, "text" VARCHAR)[], nutriments STRUCT(name VARCHAR, "100g" DOUBLE)[],
+            nutrition_data_per VARCHAR, brands VARCHAR, lang VARCHAR, product_quantity_unit VARCHAR)""")
+        for product in products:
+            db.execute("INSERT INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       [product[name] for name in ("code", "countries_tags", "categories_tags", "product_name",
+                                                   "nutriments", "nutrition_data_per", "brands", "lang",
+                                                   "product_quantity_unit")])
+        db.execute("COPY products TO ? (FORMAT PARQUET)", [str(path)])
+    return path
+
+
+class ArgumentTests(unittest.TestCase):
+    def args(self, *argv):
+        with mock.patch.object(sys, "argv", ["run_etl.py", *argv]):
+            return run_etl.arguments()
+
+    def test_refusals_before_anything_runs(self):
+        revision = "a" * 40
+        for argv, message in (
+                (("--source", "off", "--market", "DE", "--off-revision", revision, "--write"), "pass --full"),
+                (("--source", "off", "--market", "DE", "--off-revision", revision, "--full", "--write"),
+                 "--input-sha256"),
+                (("--status",), "need --market"),
+                (("--promote", "--market", "DE"), "names the release it approves"),
+                (("--rollback", "--market", "DE", "--write"), "run on their own"),
+                (("--stage-only",), "belong to an OFF market write"),
+                (("--source", "off", "--market", "DE", "--from-storage"), "reads one extract"),
+                (("--source", "off", "--market", "DE", "--publish-extract"), "complete OFF market dry run"),
+                (("--source", "off", "--market", "DE", "--full", "--publish-extract"), "storage is off")):
+            with self.subTest(argv=argv), mock.patch.dict(os.environ, {"RYFT_ETL_STORAGE": "off"}), \
+                    self.assertRaisesRegex(ValueError, message):
+                check_release_arguments(self.args(*argv))
+        check_release_arguments(self.args("--source", "off", "--market", "DE", "--off-revision", revision, "--full",
+                                          "--write", "--input-sha256", "b" * 64))
+        check_release_arguments(self.args("--rollback", "--market", "DE"))
+
+    def test_storage_is_off_by_default_on_the_cli(self):
+        env = {key: value for key, value in offline_env().items() if not key.startswith("RYFT_ETL_STORAGE")}
+        code, lines, stderr = run_cli("--source", "off", "--market", "DE", "--from-storage", "--off-revision", "a" * 40,
+                                      "--input-sha256", "b" * 64, env=env)
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("storage is off", stderr)
+
+
+class HuggingFaceDigestTests(unittest.TestCase):
+    def client(self, payload, status=200):
+        def handler(request):
+            self.assertEqual(request.url.path, f"/api/datasets/openfoodfacts/product-database/tree/{'c' * 40}")
+            return httpx.Response(status, json=payload)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_the_lfs_sha256_of_food_parquet_at_the_revision(self):
+        tree = [{"type": "file", "path": "README.md", "oid": "1" * 40},
+                {"type": "file", "path": "food.parquet", "oid": "2" * 40, "lfs": {"oid": "d" * 64, "size": 7}}]
+        self.assertEqual(off_parquet_sha256(self.client(tree), "c" * 40), "d" * 64)
+        for payload in ([{"path": "food.parquet"}], [{"path": "food.parquet", "lfs": {"oid": "short"}}], {}):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "did not report"):
+                off_parquet_sha256(self.client(payload), "c" * 40)
+        with self.assertRaises(ValueError):
+            off_parquet_sha256(self.client(tree), "main")
+
+
+@unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
+class ReleasePostgresTests(unittest.TestCase):
+    """Own fixture foods only (random codes) in CH. Other CH foods, if any, are marked seen before a promotion."""
+
+    def setUp(self):
+        self.db = self.enterContext(psycopg.connect(os.environ["RYFT_ETL_TEST_DATABASE_URL"], autocommit=True))
+        self.codes = []
+        self.addCleanup(self.wipe)
+        self.wipe_releases()
+        self.db.execute("SET ROLE ryft_nutrition_etl")
+
+    def wipe_releases(self):
+        self.db.execute("RESET ROLE")
+        self.db.execute("DELETE FROM nutrition.catalog_releases WHERE provider='off' AND market=%s", (MARKET,))
+
+    def wipe(self):
+        self.wipe_releases()
+        self.db.execute("DELETE FROM nutrition.import_review WHERE provider='off' AND external_id = ANY(%s)", (self.codes,))
+        self.db.execute("DELETE FROM nutrition.foods WHERE id = ANY(%s)", ([food_uuid("off", c) for c in self.codes],))
+
+    def row(self, name, *, countries=(TAG,), code=None, **extra):
+        code = code or random_ean()
+        if code not in self.codes:
+            self.codes.append(code)
+        return off_row(name, code=code, countries=countries, **extra)
+
+    def stage(self, release, lease, batches, key):
+        split = AcceptedSplit()
+        tally = Tally(accepted_hook=split.add)
+        restore_tally(release.tally, tally, split)
+        stage_market(self.db, release, lease, iter(batches), key.dataset_version, tally, split)
+        return tally
+
+    def staged(self, key, batches, max_review_share=0.7):
+        """A release staged and validated in one go, under a lease of its own (given back)."""
+        lease = uuid.uuid4()
+        action, release = open_release(self.db, key, lease)
+        self.assertEqual(action, "new")
+        self.stage(release, lease, batches, key)
+        reason, _ = validate_release(self.db, release, lease, max_review_share)
+        self.assertIsNone(reason)
+        release_lease(self.db, release.id, lease)
+        return release
+
+    def see_others(self, release_id):
+        """Every other active OFF food of CH in this database counts as seen by the release (never ours to retire)."""
+        others = [external_id for (external_id,) in self.db.execute(
+            """SELECT s.external_id FROM nutrition.food_sources s JOIN nutrition.foods f ON f.id=s.food_id
+               WHERE s.provider='off' AND f.status='active' AND %s = ANY(f.markets) AND NOT (s.external_id = ANY(%s))""",
+            (MARKET, self.codes)).fetchall()]
+        mark_seen(self.db, release_id, "off", MARKET, others)
+
+    def promote(self, release, share=1.0):
+        self.see_others(release.id)
+        return promote(self.db, release.id, None, share)
+
+    def catalog(self):
+        """Our foods in the catalog: id -> (name, status, markets)."""
+        rows = self.db.execute("SELECT id, canonical_name, status, markets FROM nutrition.foods WHERE id = ANY(%s)",
+                               ([food_uuid("off", code) for code in self.codes],)).fetchall()
+        return {food_id: (name, state, sorted(markets)) for food_id, name, state, markets in rows}
+
+    def progress(self, release_id):
+        return self.db.execute("""SELECT state, batches_done, rows_read, staged_rows,
+            (SELECT count(*) FROM nutrition.catalog_release_rows r WHERE r.release_id=c.id)
+            FROM nutrition.catalog_releases c WHERE id=%s""", (release_id,)).fetchone()
+
+    def test_an_aborted_import_changes_nothing_then_resumes_and_promotes_once(self):
+        good = [self.row(f"Abbruch Testprodukt {index}") for index in range(6)]
+        bad = self.row("Kekse Testprodukt", nutriments=BAD)
+        batches = [good[0:2], good[2:4] + [bad], good[4:6]]
+        key = key_for()
+        lease = uuid.uuid4()
+        action, release = open_release(self.db, key, lease)
+        self.assertEqual(action, "new")
+        with self.assertRaises(Killed):
+            self.stage(release, lease, killed(batches, after=2), key)
+        self.assertEqual(self.catalog(), {})  # two batches staged, the catalog unchanged
+        self.assertEqual(self.progress(release.id), ("staging", 2, 5, 4, 4))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.import_review WHERE external_id=%s",
+                                         (bad["code"],)).fetchone(), (0,))  # reviews wait for the promotion
+        with self.assertRaisesRegex(ReleaseLocked, "held by another run"):  # the killed run's lease is still live
+            open_release(self.db, key, uuid.uuid4())
+        release_lease(self.db, release.id, lease)  # what the run's finally does (SIGTERM ends it through it)
+
+        lease = uuid.uuid4()
+        action, resumed = open_release(self.db, key, lease)
+        self.assertEqual((action, resumed.id, resumed.rows_read, resumed.batches_done), ("resume", release.id, 5, 2))
+        tally = self.stage(resumed, lease, batches, key)  # the whole source again: 5 rows skipped, 2 staged
+        self.assertEqual((tally.outcomes["processed"], tally.outcomes["accepted"], tally.review_queue), (7, 6, 1))
+        self.assertEqual(self.progress(release.id), ("staging", 3, 7, 6, 6))
+        self.assertEqual(validate_release(self.db, resumed, lease, 0.7)[0], None)
+        self.assertEqual(self.catalog(), {})  # validated is not promoted
+
+        self.see_others(release.id)
+        result = promote(self.db, release.id, lease, 1.0)
+        self.assertEqual((result["outcome"], result["merge"].get("inserted"), result["reviews"]), ("promoted", 6, 1))
+        self.assertEqual(len(self.catalog()), 6)
+        self.assertEqual(self.db.execute("SELECT run_id FROM nutrition.import_review WHERE external_id=%s",
+                                         (bad["code"],)).fetchone(), (release.id,))
+        before = self.db.execute("SELECT max(imported_at) FROM nutrition.food_sources WHERE food_id = ANY(%s)",
+                                 ([food_uuid("off", c) for c in self.codes],)).fetchone()
+
+        # Promote once: a repeated promote and a replay of the same identity change nothing.
+        self.assertEqual(promote(self.db, release.id, None, 1.0)["outcome"], "unchanged")
+        action, same = open_release(self.db, key, uuid.uuid4())
+        self.assertEqual((action, same.id, same.state), ("unchanged", release.id, "active"))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.catalog_releases WHERE market=%s",
+                                         (MARKET,)).fetchone(), (1,))
+        self.assertEqual(self.db.execute("SELECT max(imported_at) FROM nutrition.food_sources WHERE food_id = ANY(%s)",
+                                         ([food_uuid("off", c) for c in self.codes],)).fetchone(), before)
+
+    def test_a_resume_over_another_order_is_refused(self):
+        rows = [self.row(f"Reihenfolge Testprodukt {index}") for index in range(4)]
+        key = key_for()
+        lease = uuid.uuid4()
+        _, release = open_release(self.db, key, lease)
+        with self.assertRaises(Killed):
+            self.stage(release, lease, killed([rows[0:2], rows[2:4]], after=1), key)
+        release_lease(self.db, release.id, lease)
+        lease = uuid.uuid4()
+        _, resumed = open_release(self.db, key, lease)
+        with self.assertRaisesRegex(ReleaseRefused, "differs from the staged one"):
+            self.stage(resumed, lease, [[rows[1], rows[0]], rows[2:4]], key)
+        self.assertEqual(self.progress(release.id), ("staging", 1, 2, 2, 2))
+        self.assertEqual(self.catalog(), {})
+
+    def test_another_input_is_refused_until_new_release_abandons_the_open_one(self):
+        rows = [self.row("Erste Eingabe Testprodukt"), self.row("Zweite Eingabe Testprodukt")]
+        first = key_for()
+        lease = uuid.uuid4()
+        _, open_one = open_release(self.db, first, lease)
+        with self.assertRaises(Killed):
+            self.stage(open_one, lease, killed([rows[:1], rows[1:]], after=1), first)
+        release_lease(self.db, open_one.id, lease)
+        second = key_for()
+        with self.assertRaisesRegex(ReleaseRefused, "open for off/CH with another input"):
+            open_release(self.db, second, uuid.uuid4())
+        action, fresh = open_release(self.db, second, uuid.uuid4(), new_release=True)
+        self.assertEqual(action, "new")
+        self.assertEqual(self.progress(open_one.id)[0], "failed")
+        self.assertEqual(self.progress(open_one.id)[4], 0)  # the abandoned rows are gone
+        self.assertEqual(self.progress(fresh.id)[0], "staging")
+
+    def test_a_batch_that_fails_its_check_fails_the_release(self):
+        key = key_for()
+        lease = uuid.uuid4()
+        _, release = open_release(self.db, key, lease)
+        outside = self.row("Oesterreich Testprodukt", countries=("en:austria",))  # accepted, but not CH
+        with self.assertRaisesRegex(BatchInvalid, "outside the release"):
+            self.stage(release, lease, [[self.row("Schweiz Testprodukt")], [outside]], key)
+        fail_release(self.db, release.id, lease, "batch failed")  # as write_release does
+        self.assertEqual(self.progress(release.id), ("failed", 1, 1, 1, 0))
+        self.assertEqual(self.catalog(), {})
+        with self.assertRaisesRegex(ReleaseRefused, "is failed"):
+            open_release(self.db, key, uuid.uuid4())
+        self.assertEqual(open_release(self.db, key, uuid.uuid4(), new_release=True)[0], "new")
+
+    def test_a_review_share_above_the_threshold_fails_validation(self):
+        key = key_for()
+        lease = uuid.uuid4()
+        _, release = open_release(self.db, key, lease)
+        self.stage(release, lease, [[self.row("Gut Testprodukt")] + [self.row(f"Kekse {i}", nutriments=BAD)
+                                                                    for i in range(3)]], key)
+        reason, _ = validate_release(self.db, release, lease, 0.7)
+        self.assertEqual(reason, "review share 0.750 is above 0.7")
+        fail_release(self.db, release.id, lease, reason)
+        self.assertEqual(self.progress(release.id)[0], "failed")
+        self.assertEqual(self.catalog(), {})
+
+    def test_a_refused_retirement_promotes_nothing_and_keeps_the_release_validated(self):
+        rows = [self.row(f"Bestand Testprodukt {index}") for index in range(4)]
+        first = self.staged(key_for(), [rows])
+        self.promote(first)
+        second = self.staged(key_for(), [rows[:1], [self.row("Neu Testprodukt")]])
+        before = self.catalog()
+        with self.assertRaisesRegex(ReleaseRefused, "retirement refused, nothing promoted"):
+            self.promote(second, share=0.2)  # 3 of 5 would go
+        self.assertEqual(self.catalog(), before)  # the new food is not there either: one transaction
+        self.assertEqual(self.progress(second.id)[0], "validated")
+        self.assertEqual(self.progress(first.id)[0], "active")
+        self.assertEqual(self.promote(second, share=1.0)["outcome"], "promoted")  # the owner raises the guard
+
+    def test_rollback_restores_the_previous_release(self):
+        kept, changed, gone = (self.row("Bleibt Testprodukt", last_modified_t=1_700_000_000),
+                               self.row("Alt Testprodukt", last_modified_t=1_700_000_000),
+                               self.row("Geht Testprodukt", last_modified_t=1_700_000_000))
+        previous = self.staged(key_for(), [[kept, changed, gone]])
+        self.promote(previous)
+        renamed = self.row("Neu Benannt Testprodukt", code=changed["code"], last_modified_t=1_750_000_000)
+        added = self.row("Dazu Testprodukt", last_modified_t=1_750_000_000)
+        current = self.staged(key_for(), [[kept, renamed, added]])
+        result = self.promote(current)
+        self.assertEqual(result["merge"], {"inserted": 1, "updated": 1, "unchanged": 1, "duplicates": 0})
+        self.assertEqual(result["retirement"]["unseen_foods"], 1)
+        ids = {name: food_uuid("off", row["code"]) for name, row in
+               (("kept", kept), ("changed", changed), ("gone", gone), ("added", added))}
+        self.assertEqual(self.catalog()[ids["gone"]], ("Geht Testprodukt", "inactive", []))
+        self.assertEqual(self.catalog()[ids["changed"]][0], "Neu Benannt Testprodukt")
+
+        self.see_others(previous.id)
+        back = rollback(self.db, "off", MARKET, 1.0)
+        self.assertEqual((back["outcome"], back["release_id"], back["from_release"]),
+                         ("rolled_back_to", str(previous.id), str(current.id)))
+        # Older source dates are no conflict in a rollback: the earlier name is back.
+        self.assertEqual(back["merge"], {"updated": 1, "unchanged": 2, "duplicates": 0})
+        self.assertEqual((back["restored"], back["retirement"]["unseen_foods"]), (1, 1))
+        catalog = self.catalog()
+        self.assertEqual(catalog[ids["changed"]], ("Alt Testprodukt", "active", [MARKET]))
+        self.assertEqual(catalog[ids["gone"]], ("Geht Testprodukt", "active", [MARKET]))
+        self.assertEqual(catalog[ids["added"]], ("Dazu Testprodukt", "inactive", []))
+        self.assertEqual(catalog[ids["kept"]], ("Bleibt Testprodukt", "active", [MARKET]))
+        self.assertEqual(self.progress(previous.id)[0], "active")
+        self.assertEqual(self.progress(current.id)[0::4], ("rolled_back", 0))  # its rows purged
+        self.assertEqual(self.progress(previous.id)[4], 3)  # the active release keeps its rows
+        with self.assertRaisesRegex(ReleaseRefused, "nothing to roll back to"):
+            rollback(self.db, "off", MARKET, 1.0)
+        with self.assertRaisesRegex(ReleaseRefused, "is rolled_back"):  # a rolled-back identity needs the flag
+            open_release(self.db, current.key, uuid.uuid4())
+
+    def test_a_rollback_waits_for_a_running_release(self):
+        rows = [self.row("Laeuft Testprodukt")]
+        self.promote(self.staged(key_for(), [rows]))
+        self.promote(self.staged(key_for(), [rows]))
+        _, running = open_release(self.db, key_for(), uuid.uuid4())
+        with self.assertRaisesRegex(ReleaseLocked, "roll back after it ends"):
+            rollback(self.db, "off", MARKET, 1.0)
+        self.assertEqual(self.progress(running.id)[0], "staging")
+
+    def test_only_the_active_and_the_previous_release_keep_their_rows(self):
+        rows = [self.row("Aufbewahrt Testprodukt")]
+        releases = []
+        for _ in range(3):
+            release = self.staged(key_for(), [rows])
+            self.promote(release)
+            releases.append(release)
+        listed = {row["release_id"]: row for row in status(self.db, "off", MARKET)}
+        self.assertEqual([(listed[str(r.id)]["state"], listed[str(r.id)]["rows_purged"]) for r in releases],
+                         [("superseded", True), ("superseded", False), ("active", False)])
+        self.assertEqual([self.progress(r.id)[4] for r in releases], [0, 1, 1])
+
+    def test_review_rows_not_seen_for_the_window_are_purged(self):
+        old, recent = random_ean(), random_ean()
+        self.codes += [old, recent]
+        self.db.execute("RESET ROLE")
+        for code, days in ((old, 100), (recent, 10)):
+            self.db.execute("""INSERT INTO nutrition.import_review (provider, external_id, revision, reason, fields,
+                run_id, first_seen_at, last_seen_at) VALUES ('off', %s, 'r', 'atwater_deviation', '{}',
+                gen_random_uuid(), now() - make_interval(days => %s), now() - make_interval(days => %s))""",
+                            (code, days, days))
+        self.db.execute("SET ROLE ryft_nutrition_etl")
+        result = self.promote(self.staged(key_for(), [[self.row("Fenster Testprodukt")]]))
+        self.assertGreaterEqual(result["reviews_purged"], 1)
+        remaining = {code for (code,) in self.db.execute(
+            "SELECT external_id FROM nutrition.import_review WHERE external_id = ANY(%s)", ([old, recent],))}
+        self.assertEqual(remaining, {recent})
+        with self.assertRaises(psycopg.errors.InvalidParameterValue):  # the floor: never under 30 days
+            self.db.execute("SELECT nutrition.etl_purge_reviews('off', 29)")
+
+    def test_the_lock_is_in_the_database_and_the_api_has_no_access(self):
+        insert = """INSERT INTO nutrition.catalog_releases (id, provider, market, revision, input_sha256, dataset_version)
+            VALUES (gen_random_uuid(), 'off', %s, %s, %s, 'v')"""
+        self.db.execute(insert, (MARKET, "r1", "a" * 64))
+        with self.assertRaises(psycopg.errors.UniqueViolation):  # one open release per (provider, market)
+            self.db.execute(insert, (MARKET, "r2", "b" * 64))
+        # A live lease on the open release: even --new-release waits for it (the release lock).
+        self.db.execute("UPDATE nutrition.catalog_releases SET lease_id=gen_random_uuid(), "
+                        "lease_until=now() + interval '5 minutes' WHERE market=%s", (MARKET,))
+        with self.assertRaisesRegex(ReleaseLocked, "held by another run"):
+            open_release(self.db, key_for(), uuid.uuid4(), new_release=True)
+        self.db.execute("SET ROLE ryft_api")
+        for statement in ("SELECT count(*) FROM nutrition.catalog_releases",
+                          "SELECT count(*) FROM nutrition.catalog_release_rows",
+                          "SELECT count(*) FROM nutrition.catalog_release_reviews",
+                          "SELECT nutrition.etl_purge_reviews('off', 90)"):
+            with self.subTest(statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.db.execute(statement)
+
+
+@unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
+class ReleaseCliTests(unittest.TestCase):
+    """run_etl.py end to end on a local Parquet (and the local storage backend): what an operator types."""
+
+    def setUp(self):
+        self.url = os.environ["RYFT_ETL_TEST_DATABASE_URL"]
+        self.db = self.enterContext(psycopg.connect(self.url, autocommit=True))
+        self.directory = Path(self.enterContext(TemporaryDirectory(dir="/tmp")))
+        self.codes = [random_ean() for _ in range(4)]
+        self.addCleanup(self.wipe)
+        self.wipe()
+        products = [off_row(f"CLI Testprodukt {index}", code=code, countries=(TAG,))
+                    for index, code in enumerate(self.codes[:3])]
+        products.append(off_row("CLI Kekse", code=self.codes[3], countries=(TAG,), nutriments=BAD))
+        self.parquet = write_parquet(self.directory / "ch.parquet", products)
+        self.sha = hashlib.sha256(self.parquet.read_bytes()).hexdigest()
+        self.env = {**offline_env(), "DATABASE_URL": self.url, "RYFT_ETL_STORAGE": "off"}
+
+    def wipe(self):
+        self.db.execute("DELETE FROM nutrition.catalog_releases WHERE provider='off' AND market=%s", (MARKET,))
+        self.db.execute("DELETE FROM nutrition.import_review WHERE provider='off' AND external_id = ANY(%s)", (self.codes,))
+        self.db.execute("DELETE FROM nutrition.foods WHERE id = ANY(%s)", ([food_uuid("off", c) for c in self.codes],))
+
+    def releases(self):
+        return self.db.execute("SELECT count(*) FROM nutrition.catalog_releases WHERE market=%s", (MARKET,)).fetchone()[0]
+
+    def foods(self):
+        return self.db.execute("SELECT count(*) FROM nutrition.foods WHERE id = ANY(%s)",
+                               ([food_uuid("off", c) for c in self.codes],)).fetchone()[0]
+
+    def market(self, *argv, env=None):
+        return run_cli("--source", "off", "--market", MARKET, "--memory-mb", "128", *argv, env=env or self.env)
+
+    def test_a_broken_file_is_refused_before_any_write(self):
+        truncated = self.directory / "truncated.parquet"
+        truncated.write_bytes(self.parquet.read_bytes()[: self.parquet.stat().st_size // 2])
+        digest = hashlib.sha256(truncated.read_bytes()).hexdigest()
+        for argv, message in (
+                (("--off-parquet", str(truncated), "--input-sha256", digest), "DuckDB"),
+                (("--off-parquet", str(self.parquet), "--input-sha256", "0" * 64), "pinned digest")):
+            with self.subTest(message=message):
+                code, lines, stderr = self.market("--full", "--write", *argv)
+                self.assertEqual((code, lines), (1, []), stderr)
+                self.assertIn(message, stderr)
+                self.assertEqual((self.releases(), self.foods()), (0, 0))
+
+    def test_dry_run_write_replay_status_and_rollback(self):
+        code, (dry,), stderr = self.market("--off-parquet", str(self.parquet), "--full")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((dry["mode"], dry["input_sha256"], dry["release_check"], dry["review_share"]),
+                         ("dry-run", self.sha, "ok", 0.25))
+        self.assertEqual((self.releases(), self.foods()), (0, 0))
+
+        code, (staged,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write", "--stage-only",
+                                              "--input-sha256", self.sha)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((staged["state"], staged["outcome"], self.foods()), ("validated", "staged", 0))
+
+        code, (written,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",
+                                               "--input-sha256", self.sha)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((written["state"], written["outcome"], written["release_id"], written["counts"]["inserted"],
+                          written["reviews_written"]), ("active", "promoted", staged["release_id"], 3, 1))
+        self.assertEqual(self.foods(), 3)
+
+        code, (again,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",
+                                             "--input-sha256", self.sha)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((again["outcome"], again["release_id"], self.releases()), ("unchanged", staged["release_id"], 1))
+
+        code, lines, stderr = run_cli("--status", "--market", MARKET, env=self.env)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual([(line["state"], line["revision"]) for line in lines], [("active", f"local-{self.sha}")])
+        code, lines, stderr = run_cli("--rollback", "--market", MARKET, env=self.env)
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("nothing to roll back to", stderr)
+
+    def test_the_storage_path_reads_the_same_bytes_in_dry_run_and_write(self):
+        bucket = self.directory / "bucket"
+        env = {**self.env, "RYFT_ETL_STORAGE": "local", "RYFT_ETL_STORAGE_DIR": str(bucket)}
+        code, (published,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--publish-extract",
+                                                 env=env)
+        self.assertEqual(code, 0, stderr)
+        extract_sha = published["input_sha256"]
+        self.assertEqual(published["storage"]["object"], f"off/ch/local-{self.sha}/{extract_sha}.parquet")
+        self.assertTrue((bucket / published["storage"]["object"]).is_file())
+        self.assertEqual(published["counts"]["accepted"], 3)  # counted from the published bytes
+        self.assertEqual(self.releases(), 0)
+
+        # An extract under an OFF revision (the production shape), published by the module the CLI uses.
+        revision = "e" * 40
+        with duckdb.connect() as db:
+            schema = {name: str(kind) for name, kind, *_ in
+                      db.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(self.parquet)]).fetchall()}
+        manifest = catalog_storage.build_manifest(self.parquet, provider="off", market=MARKET, revision=revision,
+                                                  source="test", source_sha256=None, rows=4, schema=schema,
+                                                  tool_version="test")
+        catalog_storage.publish(catalog_storage.LocalStorage(bucket), self.parquet, manifest)
+        pins = ("--from-storage", "--off-revision", revision, "--input-sha256", self.sha)
+        code, (dry,), stderr = self.market("--full", *pins, env=env)
+        self.assertEqual(code, 0, stderr)
+        code, (staged,), stderr = self.market("--full", "--write", "--stage-only", *pins, env=env)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((dry["input_sha256"], staged["input_sha256"]), (self.sha, self.sha))
+        self.assertEqual(dry["storage"]["manifest_sha256"], staged["storage"]["manifest_sha256"])
+        self.assertEqual(dry["counts"]["accepted"], staged["counts"]["accepted"])
+        code, (promoted,), stderr = run_cli("--promote", "--market", MARKET, "--off-revision", revision,
+                                            "--input-sha256", self.sha, env=env)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual((promoted["outcome"], promoted["release_id"], self.foods()),
+                         ("promoted", staged["release_id"], 3))
+
+        # A tampered object is refused before anything is read or written.
+        (bucket / manifest["object"]).write_bytes(b"x" * manifest["bytes"])
+        code, lines, stderr = self.market("--full", "--write", *pins, env=env)
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("do not match its sha256", stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

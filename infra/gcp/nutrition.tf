@@ -12,6 +12,14 @@ variable "nutrition_etl" {
       database                 = string
       user                     = string
     }))
+    # D474: the optional storage path for catalog extracts (Supabase Storage, a private bucket). `{}` creates only
+    # the secret container and its accessor; a secret_version (and the project's region) puts the credential and the
+    # storage settings on the job. Unset: no storage resources, the job reads OFF upstream as before.
+    storage = optional(object({
+      secret_version = optional(number)
+      region         = optional(string)
+      bucket         = optional(string, "catalog-extracts")
+    }))
   })
   default = null
 
@@ -38,6 +46,15 @@ variable "nutrition_etl" {
     )
     error_message = "Cloud SQL requires an existing instance connection name in this project and a database and user name."
   }
+
+  validation {
+    condition = try(var.nutrition_etl.storage.secret_version, null) == null ? true : (
+      try(var.nutrition_etl.storage.secret_version >= 1 && floor(var.nutrition_etl.storage.secret_version) == var.nutrition_etl.storage.secret_version, false) &&
+      can(regex("^[a-z]{2}-[a-z]+-[0-9]$", var.nutrition_etl.storage.region)) &&
+      can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.nutrition_etl.storage.bucket))
+    )
+    error_message = "Storage needs a positive integer secret_version, the Supabase project's region (for example eu-central-1) and a bucket name."
+  }
 }
 
 locals {
@@ -49,6 +66,14 @@ locals {
   nutrition_etl_job       = try(var.nutrition_etl.image_digest, null) != null
   nutrition_etl_cloud_sql = try(var.nutrition_etl.cloud_sql, null)
   nutrition_etl_sa        = { for k, a in google_service_account.nutrition_etl : k => "${a.account_id}@${a.project}.iam.gserviceaccount.com" }
+  nutrition_etl_storage   = try(var.nutrition_etl.storage, null)
+
+  # The job reads storage only with a pinned credential version; until then RYFT_ETL_STORAGE is unset (off).
+  nutrition_etl_storage_env = try(local.nutrition_etl_storage.secret_version, null) == null ? {} : {
+    RYFT_ETL_STORAGE        = "supabase"
+    RYFT_ETL_STORAGE_REGION = local.nutrition_etl_storage.region
+    RYFT_ETL_STORAGE_BUCKET = local.nutrition_etl_storage.bucket
+  }
 }
 
 resource "google_service_account" "nutrition_etl" {
@@ -84,6 +109,37 @@ resource "google_secret_manager_secret_iam_binding" "nutrition_etl_db" {
 
   project   = var.project_id
   secret_id = google_secret_manager_secret.nutrition_etl_db[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  members   = ["serviceAccount:${local.nutrition_etl_sa["runtime"]}"]
+}
+
+# D474: Supabase Storage's S3 access key pair (scoped to Storage, not the database), as JSON
+# {"access_key_id": …, "secret_access_key": …}. The value is the owner's (OPERATIONS.md, Nutrition catalog).
+resource "google_secret_manager_secret" "nutrition_etl_storage" {
+  count = local.nutrition_etl_storage != null ? 1 : 0
+
+  project             = var.project_id
+  secret_id           = "nutrition-etl-storage"
+  version_destroy_ttl = "2592000s"
+
+  replication {
+    user_managed {
+      replicas {
+        location = var.region
+      }
+    }
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_secret_manager_secret_iam_binding" "nutrition_etl_storage" {
+  count = local.nutrition_etl_storage != null ? 1 : 0
+
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.nutrition_etl_storage[0].secret_id
   role      = "roles/secretmanager.secretAccessor"
   members   = ["serviceAccount:${local.nutrition_etl_sa["runtime"]}"]
 }
@@ -159,6 +215,27 @@ resource "google_cloud_run_v2_job" "nutrition_etl" {
           }
         }
 
+        dynamic "env" {
+          for_each = local.nutrition_etl_storage_env
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+
+        dynamic "env" {
+          for_each = length(local.nutrition_etl_storage_env) > 0 ? ["RYFT_ETL_STORAGE_CREDENTIALS"] : []
+          content {
+            name = env.value
+            value_source {
+              secret_key_ref {
+                secret  = google_secret_manager_secret.nutrition_etl_storage[0].secret_id
+                version = tostring(local.nutrition_etl_storage.secret_version)
+              }
+            }
+          }
+        }
+
         dynamic "volume_mounts" {
           for_each = local.nutrition_etl_cloud_sql[*]
           content {
@@ -185,6 +262,7 @@ resource "google_cloud_run_v2_job" "nutrition_etl" {
     google_project_service.nutrition_cloud_sql,
     google_project_iam_member.nutrition_cloud_sql,
     google_secret_manager_secret_iam_binding.nutrition_etl_db,
+    google_secret_manager_secret_iam_binding.nutrition_etl_storage,
   ]
 }
 

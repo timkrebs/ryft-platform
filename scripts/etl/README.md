@@ -299,8 +299,14 @@ Contradictions go to the review queue with a reason code: `atwater_deviation`, `
 **Review queue.** `nutrition.import_review` holds one row per (provider, external ID, reason) with the revision, the
 run, first and last seen, and the label's minimal fields (name, brand, basis columns, key values per 100 g/ml). It
 holds catalog data only and no account data. The ETL writes it, and `ryft_api` has no privilege on it. A later
-revision with the same reason updates the row. Rows are purged by hand (`DELETE … WHERE last_seen_at < …`, as the
-database owner).
+revision with the same reason updates the row. Each OFF promote purges the provider's rows not seen for 90 days
+(`nutrition.etl_purge_reviews`, 0130; it refuses a window under 30 days).
+
+**Catalog releases (D474, 0130).** An OFF market write (`--source off --market <M> --full --off-revision <rev>
+--input-sha256 <sha> --write`) stages its rows by release in `nutrition.catalog_release_rows`, validates every batch,
+and promotes the release in one transaction (`release.py`). `--stage-only`, `--promote`, `--rollback`, `--status`,
+resume, the lock and the optional extract storage (`catalog_storage.py`, `RYFT_ETL_STORAGE`, off by default) are in
+[OPERATIONS.md → Nutrition catalog: import, release, rollback](../../docs/OPERATIONS.md#nutrition-catalog-import-release-rollback).
 
 **Provenance.** Each `food_sources` row records `provider`, `external_id`, `revision` (the OFF commit, the USDA
 ZIP's digest or the BLS input digest), `license_identifier`, `attribution` and `modifications`, our changes from a

@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import signal
 import sys
+import time
 import uuid
 import zipfile
 from collections import Counter
@@ -22,12 +24,17 @@ import httpx
 import psycopg
 from tqdm import tqdm
 
-from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, check_digest, extract_usda, file_sha256, pinned_off,
-                      resolve_off, resolve_usda, stage_usda)
-from extract import connection, off_projection, off_rows, usda_rows
+import catalog_storage
+from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, Release, check_digest, extract_usda, file_sha256,
+                      off_parquet_sha256, pinned_off, resolve_off, resolve_usda, stage_usda)
+from extract import connection, off_projection, off_rows, off_select, usda_rows
 from import_pg import connect, load_batch, mark_seen, retire_unseen, write_reviews
 from off_market import MARKETS, AcceptedSplit, market_tag
-from transform import (BLS_CSV_PATH, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip, bls_csv_rows, bls_food,
+from release import (LEASE_RENEW_SECONDS, MAX_REVIEW_SHARE, PROVIDERS, BatchInvalid, ReadCursor, ReleaseKey,
+                     ReleaseRefused, check_release, fail_release, find_validated, open_release, promote, release_lease,
+                     renew, restore_tally, review_share, rollback, stage_batch, status, tally_state, validate_release)
+from transform import (BLS_CSV_PATH, OFF_TRANSFORM_VERSION, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip,
+                       bls_csv_rows, bls_food,
                        bls_input_digest, bls_row_food, load_curation, off_food, off_version, source_revision, usda_food,
                        usda_version, verify_bls_extract)
 
@@ -106,6 +113,29 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--max-retire-share", type=share, default=MAX_RETIRE_SHARE,
                         help=f"a complete market run retires at most this share of the market (default {MAX_RETIRE_SHARE})")
     parser.add_argument("--write", action="store_true", help="merge results into PostgreSQL")
+    # Catalog releases (D474, migration 0130): an OFF market write stages, validates and promotes a release.
+    group = parser.add_argument_group("catalog releases (OFF market writes)")
+    group.add_argument("--input-sha256", type=sha256_hex,
+                         help="the input_sha256 the dry run printed (the Parquet's, or the storage extract's); "
+                              "required for an OFF market write and for --promote and --from-storage")
+    group.add_argument("--max-review-share", type=share, default=MAX_REVIEW_SHARE,
+                         help=f"a release whose review share is above this fails validation (default {MAX_REVIEW_SHARE})")
+    group.add_argument("--stage-only", action="store_true",
+                         help="stage and validate the release, do not promote it (production: the owner promotes)")
+    group.add_argument("--new-release", action="store_true",
+                         help="abandon an open release of another input, or stage a failed or rolled-back one again")
+    group.add_argument("--from-storage", action="store_true",
+                         help="read the market extract from storage (RYFT_ETL_STORAGE) by --off-revision and "
+                              "--input-sha256, after checking its manifest and sha256")
+    group.add_argument("--publish-extract", action="store_true",
+                         help="complete OFF market dry run: publish the rows read to storage, then count from there")
+    group.add_argument("--provider", choices=PROVIDERS, default="off", help="the release provider (default off)")
+    actions = group.add_mutually_exclusive_group()
+    actions.add_argument("--promote", action="store_true",
+                         help="promote the validated release of --market, --off-revision and --input-sha256")
+    actions.add_argument("--rollback", action="store_true",
+                         help="promote the previous release of --market again (its staged rows are kept)")
+    actions.add_argument("--status", action="store_true", help="print the newest releases of --market")
     return parser.parse_args()
 
 
@@ -120,6 +150,50 @@ def check_off_arguments(args: argparse.Namespace) -> None:
     if args.write and off and args.off_revision is None and args.off_parquet is None:
         raise ValueError("refusing to write OFF without a pinned revision: pass --off-revision <the 40-hex revision "
                          "from the dry run>")
+
+
+def market_write(args: argparse.Namespace) -> bool:
+    """An OFF write for one market: it goes through a catalog release (release.py), never batch by batch."""
+    return args.write and args.source == "off" and args.market is not None
+
+
+def release_action(args: argparse.Namespace) -> bool:
+    return args.promote or args.rollback or args.status
+
+
+def check_release_arguments(args: argparse.Namespace) -> None:
+    """Refused before anything runs. A market write is complete (--full) and pinned to its input (--input-sha256, the
+    digest its dry run printed); a promote names what it approves; storage flags fit only the runs they serve."""
+    if release_action(args):
+        if args.market is None:
+            raise ValueError("--promote, --rollback and --status need --market")
+        if args.write or args.from_storage or args.publish_extract or args.stage_only or args.new_release:
+            raise ValueError("--promote, --rollback and --status run on their own, without a write or storage flag")
+        if args.promote and (args.off_revision is None or args.input_sha256 is None):
+            raise ValueError("--promote names the release it approves: pass --off-revision and --input-sha256 of "
+                             "the validated release")
+        return
+    if market_write(args):
+        if not args.full:
+            raise ValueError("an OFF market write stages a complete release: pass --full (a --limit run is a dry run)")
+        if args.input_sha256 is None:
+            raise ValueError("refusing to write OFF without the input digest: pass --input-sha256 <the input_sha256 "
+                             "the dry run printed>")
+    elif args.stage_only or args.new_release:
+        raise ValueError("--stage-only and --new-release belong to an OFF market write (--source off --market <M> "
+                         "--full --write)")
+    if args.from_storage:
+        if args.source != "off" or args.market is None or args.off_revision is None or args.input_sha256 is None:
+            raise ValueError("--from-storage reads one extract: pass --source off, --market, --off-revision and "
+                             "--input-sha256")
+        if args.off_parquet is not None or args.publish_extract:
+            raise ValueError("--from-storage, --off-parquet and --publish-extract are exclusive")
+    if args.publish_extract and (args.write or args.source != "off" or args.market is None or not args.full):
+        raise ValueError("--publish-extract runs on a complete OFF market dry run (--source off --market <M> --full, "
+                         "no --write)")
+    if (args.from_storage or args.publish_extract) and catalog_storage.from_env() is None:
+        raise ValueError("storage is off: set RYFT_ETL_STORAGE (local or supabase) for --from-storage or "
+                         "--publish-extract")
 
 
 def refuse_staples_over_full_bls(conn) -> None:
@@ -356,11 +430,178 @@ def prepare_bls(csv_path: Path | None, limit: int | None, batch_size: int, conn)
                    partial(notes.summary, conn))
 
 
+@dataclass(frozen=True)
+class OffSource:
+    """What an OFF run reads: the location and revision, and for a market run the input digest (the local file's
+    sha256, the storage extract's, or the one Hugging Face records for the revision's Parquet)."""
+
+    release: Release
+    input_sha256: str | None = None
+    storage: dict | None = None
+
+
+def resolve_off_source(args: argparse.Namespace, client: httpx.Client, stack: ExitStack) -> OffSource:
+    """The OFF input, checked as far as it can be before a row is read. From storage: the manifest, then the
+    downloaded copy's sha256 and size (catalog_storage.fetch); the run reads exactly that copy."""
+    if args.from_storage:
+        directory = Path(stack.enter_context(TemporaryDirectory(prefix="ryft-extract-", dir="/tmp")))
+        path, manifest, manifest_digest = catalog_storage.fetch(catalog_storage.from_env(), "off", args.market,
+                                                                args.off_revision, args.input_sha256, directory)
+        return OffSource(Release(str(path), args.off_revision), args.input_sha256,
+                         {"object": manifest["object"], "manifest_sha256": manifest_digest, "rows": manifest["rows"]})
+    release = (pinned_off(args.off_revision) if args.off_revision is not None
+               else resolve_off(client, args.off_parquet))
+    if args.market is None:
+        return OffSource(release)
+    if args.off_parquet is not None:
+        return OffSource(release, release.version.removeprefix("local-"))
+    return OffSource(release, off_parquet_sha256(client, release.version))
+
+
+def publish_extract(args: argparse.Namespace, source: OffSource, db, projection, directory: Path):
+    """Write the market's rows (the projected columns, the import's prefilter) as one Parquet, publish it with its
+    manifest, prune old extracts, and read on from the published bytes. Returns the new source and projection."""
+    path = directory / "extract.parquet"
+    sql, params = off_select(projection, [market_tag(args.market)], None)
+    db.execute(f"COPY ({sql}) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)", [*params, str(path)])
+    schema = {name: str(kind) for name, kind, *_ in db.execute("DESCRIBE SELECT * FROM read_parquet(?)",
+                                                                [str(path)]).fetchall()}
+    rows = db.execute("SELECT count(*) FROM read_parquet(?)", [str(path)]).fetchone()[0]
+    revision = source.release.version
+    manifest = catalog_storage.build_manifest(
+        path, provider="off", market=args.market, revision=revision, source=source.release.location
+        if source.release.location.startswith("https://") else "local file", source_sha256=source.input_sha256,
+        rows=rows, schema=schema, tool_version=f"{PIPELINE_VERSION}:off:{OFF_TRANSFORM_VERSION}")
+    storage = catalog_storage.from_env()
+    published = catalog_storage.publish(storage, path, manifest)
+    pruned = catalog_storage.prune(storage, "off", args.market)
+    extract = OffSource(Release(str(path), revision), manifest["sha256"],
+                        {**published, "rows": rows, "bytes": manifest["bytes"], "pruned": pruned})
+    return extract, off_projection(db, str(path))
+
+
+def terminate(signum, _frame) -> None:
+    """SIGTERM (a Cloud Run task timeout or cancel) ends the run through its finally blocks: the open batch's
+    transaction rolls back and the release lease is given back, so the retry resumes at once."""
+    raise SystemExit(128 + signum)
+
+
+def stage_market(conn, release, lease: uuid.UUID, rows: Iterable[list[dict]], version: str, tally: Tally,
+                 split: AcceptedSplit | None = None) -> None:
+    """Stage an OFF market source into an open release, batch by batch (one transaction each, with the progress).
+    A resumed release skips the rows already staged (ReadCursor checks their digest) and renews its lease meanwhile.
+    The catalog is not touched."""
+    cursor = ReadCursor(release.rows_read, release.read_digest)
+    batch_no = release.batches_done
+    renewed = time.monotonic()
+    with tqdm(desc="off", unit="rows", disable=not sys.stderr.isatty(), file=sys.stderr) as progress:
+        for raw in rows:
+            fresh = cursor.take(raw)
+            progress.update(len(raw))
+            if not fresh:
+                if time.monotonic() - renewed > LEASE_RENEW_SECONDS:
+                    renew(conn, release, lease)
+                    renewed = time.monotonic()
+                continue
+            foods = tally.normalize(fresh, off_food, version)
+            stage_batch(conn, release, lease, batch_no, foods, tally.take_reviews(), cursor, tally_state(tally, split))
+            batch_no += 1
+            renewed = time.monotonic()
+    cursor.finish()
+
+
+def write_release(args: argparse.Namespace) -> None:
+    """An OFF market write (D474): check the input, open (or resume) the release, stage it, validate it and, unless
+    --stage-only, promote it in one transaction. A replay of the active release is `unchanged`; a validation failure
+    fails the release; a refused retirement leaves it validated. The catalog changes only in the promotion."""
+    lease = uuid.uuid4()
+    with ExitStack() as stack:
+        client = stack.enter_context(httpx.Client(headers=CLIENT_HEADERS, timeout=45, follow_redirects=True, max_redirects=4))
+        source = resolve_off_source(args, client, stack)
+        check_digest("off", source.input_sha256, args.input_sha256)  # before the file is opened as Parquet
+        off_directory = Path(stack.enter_context(TemporaryDirectory(prefix="ryft-off-", dir="/tmp")))
+        off_db = stack.enter_context(connection(off_directory, args.memory_mb))
+        projection = off_projection(off_db, source.release.location)  # a truncated or foreign file fails here
+        version = off_version(PIPELINE_VERSION, source.release.version)
+        key = ReleaseKey(args.provider, args.market, source.release.version, source.input_sha256, version)
+        conn = stack.enter_context(connect())  # nothing above wrote anything, or connected
+        action, release = open_release(conn, key, lease, new_release=args.new_release)
+        line = {"mode": "write", "release": "off", "version": version, "revision": key.revision, "market": key.market,
+                "scope": "complete", "input_sha256": key.input_sha256, "release_id": str(release.id),
+                "run_id": str(release.id), **({"storage": source.storage} if source.storage else {})}
+        if action == "unchanged":
+            print(json.dumps({**line, "outcome": "unchanged", "state": "active"}, sort_keys=True), flush=True)
+            return
+        stack.callback(release_lease, conn, release.id, lease)
+        previous = signal.signal(signal.SIGTERM, terminate)
+        stack.callback(signal.signal, signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+        split = AcceptedSplit()
+        tally = Tally(accepted_hook=split.add)
+        restore_tally(release.tally, tally, split)
+        if action in ("new", "resume"):
+            try:
+                stage_market(conn, release, lease, off_rows(off_db, projection, None, args.batch_size,
+                                                            [market_tag(args.market)]), version, tally, split)
+            except BatchInvalid as invalid:
+                fail_release(conn, release.id, lease, str(invalid))
+                raise
+            reason, _ = validate_release(conn, release, lease, args.max_review_share)
+            if reason is not None:
+                fail_release(conn, release.id, lease, reason)
+                raise ReleaseRefused(f"release {release.id} failed validation, nothing promoted: {reason}")
+        result = tally.result("off", version, split.summary)
+        result.update(line, review_share=review_share(tally_state(tally)),
+                      resumed_at_row=release.rows_read if action == "resume" else 0)
+        if args.stage_only:
+            result.update(state="validated", outcome="staged",
+                          retirement={"skipped": "--stage-only: promote after approval"})
+            print(json.dumps(result, sort_keys=True, default=str), flush=True)
+            return
+        promoted = promote(conn, release.id, lease, args.max_retire_share)
+        result["counts"].update(promoted.get("merge", {}))
+        result.update(state="active", outcome=promoted["outcome"], retirement=promoted.get("retirement", {}),
+                      restored=promoted.get("restored", 0), reviews_written=promoted.get("reviews", 0),
+                      reviews_purged=promoted.get("reviews_purged", 0), superseded=promoted.get("superseded"),
+                      purged_releases=promoted.get("purged_releases", 0))
+        print(json.dumps(result, sort_keys=True, default=str), flush=True)
+
+
+def run_action(args: argparse.Namespace) -> None:
+    """--status, --promote, --rollback: the database only, nothing read upstream."""
+    with connect() as conn:
+        if args.status:
+            for row in status(conn, args.provider, args.market):
+                print(json.dumps({"mode": "status", "market": args.market, **row}, sort_keys=True, default=str),
+                      flush=True)
+            return
+        if args.rollback:
+            result = rollback(conn, args.provider, args.market, args.max_retire_share)
+            print(json.dumps({"mode": "rollback", "release": args.provider, "market": args.market, **result},
+                             sort_keys=True, default=str), flush=True)
+            return
+        key = ReleaseKey(args.provider, args.market, args.off_revision, args.input_sha256,
+                         off_version(PIPELINE_VERSION, args.off_revision))
+        result = promote(conn, find_validated(conn, key).id, None, args.max_retire_share)
+        print(json.dumps({"mode": "promote", "release": args.provider, "market": args.market,
+                          "revision": args.off_revision, "input_sha256": args.input_sha256, **result},
+                         sort_keys=True, default=str), flush=True)
+
+
 def run(args: argparse.Namespace) -> None:
+    if release_action(args):
+        check_release_arguments(args)
+        run_action(args)
+        return
+    if market_write(args):
+        check_off_arguments(args)
+        check_release_arguments(args)
+        write_release(args)
+        return
     limit = None if args.full else args.limit
     kinds = KINDS_BY_SOURCE.get(args.source, ())
     pins = pinned_digests(args)
     check_off_arguments(args)
+    check_release_arguments(args)
     scope = Scope(uuid.uuid4(), args.market, limit is None)
     local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
     mode = "write" if args.write else "dry-run"
@@ -374,12 +615,12 @@ def run(args: argparse.Namespace) -> None:
         if args.source in ("all", "bls") and bls_csv is None:
             refuse_staples_over_full_bls(conn)  # before any source runs, so a refused run writes nothing
         client = stack.enter_context(httpx.Client(headers=CLIENT_HEADERS, timeout=45, follow_redirects=True, max_redirects=4))
-        off_release = None
+        off_release = off_input = None
         if args.source in ("all", "off"):
             # A pinned revision is read as given; a dry run without one resolves the latest once and prints it, so
-            # the write can pin what the dry run checked.
-            off_release = (pinned_off(args.off_revision) if args.off_revision is not None
-                           else resolve_off(client, args.off_parquet))
+            # the write can pin what the dry run checked. A market run also prints the input digest the write pins.
+            off_input = resolve_off_source(args, client, stack)
+            off_release = off_input.release
         if args.source in ("all", "bls") and bls_csv is not None:
             # The extract must be the one its manifest describes, and the whole file is checked before the first batch.
             verify_bls_extract(bls_csv)
@@ -392,6 +633,9 @@ def run(args: argparse.Namespace) -> None:
             off_directory = Path(stack.enter_context(TemporaryDirectory(prefix="ryft-off-", dir="/tmp")))
             off_db = stack.enter_context(connection(off_directory, args.memory_mb))
             off_source = off_projection(off_db, off_release.location)
+            if args.publish_extract:
+                off_input, off_source = publish_extract(args, off_input, off_db, off_source, off_directory)
+                off_release = off_input.release
         # USDA and BLS are local and small (a few thousand rows each): all their rows are read here, and the accepted
         # foods are held in memory until the write phase.
         usda_prepared = [prepare_usda(usda, limit, args.batch_size, args.memory_mb) for usda in staged]
@@ -417,6 +661,16 @@ def run(args: argparse.Namespace) -> None:
             result.update(revision=off_release.version, market=args.market,
                           scope="complete" if scope.complete else "partial",
                           retirement=retirement(conn, scope, result, args.max_retire_share))
+            if args.market is not None:
+                # What the write pins (--input-sha256) and how its release would fare in validation (complete runs).
+                result["input_sha256"] = off_input.input_sha256
+                state = {"outcomes": result["counts"], "review_queue": result["review_queue"]}
+                result["review_share"] = review_share(state)
+                if scope.complete:
+                    result["release_check"] = (check_release(state, result["counts"]["accepted"],
+                                                             args.max_review_share) or "ok")
+            if off_input.storage is not None:
+                result["storage"] = off_input.storage
             if conn is not None:
                 result["run_id"] = str(scope.run)
             print(json.dumps({"mode": mode, **result}, sort_keys=True), flush=True)

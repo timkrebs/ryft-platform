@@ -15,7 +15,7 @@ runbook is `docs/OPERATIONS.md` → **GCP**.
 | `secrets.tf` | the 13 secret containers in use (ticket B's 10, `posthog-project-key`, D231, App Attest's token ring `app-attest-token-key`, api and ingest, D247, and Garmin's OAuth client secret `connect-garmin-client-secret`, api alone, D257: empty until phase 2), `prevent_destroy`, 30-day delayed destruction, accessors on each secret; `retired`: `otlp-token` and its accessor without `prevent_destroy`, on their way out (OPERATIONS → GCP 11.6). **No values**: they never pass through state |
 | `pubsub.tf`, `pubsub.auto.tfvars.json` | topics (messages stored in `europe-west1` only; `enforce_in_transit` stays off, so the Scheduler's publish and an operator's `gcloud pubsub` through the global endpoint still work), push and hold subscriptions, publisher bindings per topic, the agents' bindings. The JSON is written by `go run ./cmd/pubsub-topology` (PR A); do not edit it by hand once that exists |
 | `scheduler.tf` | the job `ryft-tick` (every 15 minutes) |
-| `nutrition.tf` | optional monthly dry-run `nutrition-etl-job` (writes are explicit executions, D318), its dedicated runtime and scheduler identities, and a pinned database secret reference (D270) |
+| `nutrition.tf` | optional monthly dry-run `nutrition-etl-job` (writes are explicit executions, D318), its dedicated runtime and scheduler identities, a pinned database secret reference (D270), and the optional storage credential for catalog extracts (`nutrition_etl.storage`, secret `nutrition-etl-storage`, off unless set; D474) |
 | `registry.tf` | Artifact Registry `ryft`: the 5 newest versions of each image kept, every other version deleted after 30 days (tagged or not); scanning off |
 | `run.tf` | who invokes the four services (one authoritative `run.invoker` binding each), and the domain mappings `api.` and `ingest.ryftlab.de` (only with `serve = true`, and gone at `edge = "locked"`) |
 | `dns.tf` | the zone `ryftlab.de` (`prevent_destroy`, DNSSEC off) with every record the Route 53 zone held (deleted 2026-11-19, D246), CAA with `pki.goog` and `sectigo.com` (Framer, D461), Search Console's TXT, and `api.`'s and `ingest.`'s record sets (`google_dns_record_set.host`): CNAMEs to the mappings, A records at the edge's address from `edge = "live"` on |
@@ -193,21 +193,21 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
    To write the whole SR Legacy release without raising `row_limit` for every source, override the arguments once: `--args=--source,sr-legacy,--limit,10000,--write,--sr-legacy-sha256,<sha>`. The same goes for Foundation with `--foundation-sha256`.
 5. Set `schedule_enabled = true` in the reviewed configuration after the bounded validation. The schedule is 04:00 UTC on the first day of each month. Since D318 a scheduled run is a dry run: it prints each release's `sha256` and counts and writes nothing, so a release change shows up in the logs and the write stays a reviewed, explicit execution. Keep `row_limit` until database load, runtime and source volume have been measured for the intended scope. Use `full_import = true` when ready for unbounded provider scans. `schedule_enabled = false` pauses future launches, and the global stop line also pauses them.
 
-   **OFF is written by hand (D323).** The schedule no longer writes OFF, so the OFF catalog only moves when the operator (the user) writes it. When: after a scheduled dry run whose `"release": "off"` line names a revision (`py-etl4:off:<revision>`) newer than the last one imported, and at least monthly while OFF is in use. Check the last imported revision read-only in the Supabase SQL editor (only `inserted`/`updated` rows carry the new version, so the newest `last_write` is the last write that changed anything; the job's execution log is the record of a write that changed nothing):
-
-   ```sql
-   SELECT dataset_version, count(*) AS foods, max(imported_at) AS last_write
-   FROM nutrition.food_sources WHERE provider='off' GROUP BY 1 ORDER BY 3 DESC LIMIT 3;
-   ```
-
-   Then write OFF on its own, with the same size flag as the job's default (`--limit,<row_limit>`, or `--full` with `full_import = true`):
+   **OFF is written by hand (D323), one market at a time, as a catalog release (D474).** The schedule never writes OFF, so the OFF catalog only moves when the operator (the user) writes it. When: after a dry run whose `"release": "off"` line names a revision (`py-etl4:off:off2:<revision>`) newer than the active release's, and at least monthly while OFF is in use. The active release and its predecessor: `--args=--status,--market,DE` (one JSON line per release). The full procedure (dry run, stage, promote, rollback, resume, limits, abort conditions) is [OPERATIONS.md → Nutrition catalog: import, release, rollback](../../docs/OPERATIONS.md#nutrition-catalog-import-release-rollback); in short:
 
    ```bash
+   # 1. the complete DE dry run: note "revision", "input_sha256", "release_check" (must be "ok") and the counts
+   gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=3600s \
+     --args=--source,off,--market,DE,--full
+   # 2. stage and validate the release with both pins, without promoting it
+   gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait --task-timeout=3600s \
+     --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
+   # 3. after the owner's approval: promote it (one transaction)
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait \
-     --args=--source,off,--limit,<row_limit>,--write
+     --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
    ```
 
-   OFF has no digest pin: the write resolves Hugging Face's current revision, which can be newer than the dry run's. Compare the write line's `version` with the dry run's before trusting the counts. A rerun of the same revision reports `unchanged`.
+   An OFF market write without `--off-revision` (or a local `--off-parquet`), without `--input-sha256` or without `--full` is refused before anything connects. A rerun of the same revision and input reports `"outcome": "unchanged"` and changes nothing. The first release under the `off2` transform reports every OFF row `updated` once (W3); after that only real changes do.
 
 6. Enable `nutrition.enabled` for a tester at 0% rollout with the existing admin workflow. Read the existing flag and include its allow-list in the replacement request. The tester can then configure a profile and call the guidance endpoint with their own current consent. See the [feature flag commands](../../docs/OPERATIONS.md#feature-flags) and the [Nutrition API](../../docs/API.md#nutrition-to-recovery).
 

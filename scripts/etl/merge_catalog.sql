@@ -1,4 +1,7 @@
 -- The Go importer takes the same transaction lock. This snapshot contains at most one candidate per source ID.
+-- A rollback (release.py, D474) re-promotes the previous release's rows, whose source_updated_at is older than the
+-- rows it replaces; it sets ryft.etl_rollback for its own transaction only (set_config(..., true)), and only then
+-- an older source date is no conflict.
 CREATE TEMP TABLE etl_merge ON COMMIT DROP AS
 WITH candidates AS (
     SELECT DISTINCT ON (provider, external_id) * FROM etl_batch
@@ -11,7 +14,8 @@ SELECT c.*, coalesce(s.food_id, c.stable_id) AS food_id, coalesce(s.id, c.stable
         WHEN s.id IS NULL THEN 'inserted'
         WHEN s.checksum = c.checksum THEN 'unchanged'
         WHEN s.dataset_version = c.version
-            OR (s.source_updated_at IS NOT NULL AND (c.source_updated_at IS NULL OR c.source_updated_at < s.source_updated_at)) THEN 'conflict'
+            OR (s.source_updated_at IS NOT NULL AND (c.source_updated_at IS NULL OR c.source_updated_at < s.source_updated_at)
+                AND current_setting('ryft.etl_rollback', true) IS DISTINCT FROM 'on') THEN 'conflict'
         ELSE 'updated'
     END AS outcome
 FROM candidates c

@@ -170,6 +170,94 @@ run "nutrition_scheduler_follows_stop_line" {
   }
 }
 
+run "nutrition_storage_off_by_default" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      database_secret_version = 2
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_secret_manager_secret.nutrition_etl_storage) == 0 &&
+      length(google_secret_manager_secret_iam_binding.nutrition_etl_storage) == 0 &&
+      alltrue([for t in google_cloud_run_v2_job.nutrition_etl[0].template[0].template : alltrue([for c in t.containers :
+        length([for e in c.env : e.name if startswith(e.name, "RYFT_ETL_STORAGE")]) == 0
+      ])])
+    )
+    error_message = "Without storage the job has no storage secret, accessor or setting: it reads OFF upstream."
+  }
+}
+
+run "nutrition_storage_prepared" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+      database_secret_version = 2
+      storage                 = {}
+    }
+  }
+
+  assert {
+    condition = (
+      google_secret_manager_secret.nutrition_etl_storage[0].secret_id == "nutrition-etl-storage" &&
+      google_secret_manager_secret.nutrition_etl_storage[0].replication[0].user_managed[0].replicas[0].location == "europe-west1" &&
+      google_secret_manager_secret_iam_binding.nutrition_etl_storage[0].role == "roles/secretmanager.secretAccessor" &&
+      google_secret_manager_secret_iam_binding.nutrition_etl_storage[0].members == toset(["serviceAccount:ryft-nutrition-etl@ryftlab-prod.iam.gserviceaccount.com"]) &&
+      alltrue([for t in google_cloud_run_v2_job.nutrition_etl[0].template[0].template : alltrue([for c in t.containers :
+        length([for e in c.env : e.name if startswith(e.name, "RYFT_ETL_STORAGE")]) == 0
+      ])])
+    )
+    error_message = "storage = {} prepares only the secret container and the runtime's accessor; the job stays off storage."
+  }
+}
+
+run "nutrition_storage_on" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      database_secret_version = 2
+      storage                 = { secret_version = 3, region = "eu-central-1" }
+    }
+  }
+
+  assert {
+    condition = alltrue([for t in google_cloud_run_v2_job.nutrition_etl[0].template[0].template : alltrue([for c in t.containers : (
+      tomap({ for e in c.env : e.name => e.value if length(e.value_source) == 0 }) == tomap({
+        RYFT_ETL_STORAGE        = "supabase"
+        RYFT_ETL_STORAGE_REGION = "eu-central-1"
+        RYFT_ETL_STORAGE_BUCKET = "catalog-extracts"
+      }) &&
+      [for e in c.env : [e.name, e.value_source[0].secret_key_ref[0].secret, e.value_source[0].secret_key_ref[0].version] if length(e.value_source) > 0] == [
+        ["DATABASE_URL", "nutrition-etl-db", "2"],
+        ["RYFT_ETL_STORAGE_CREDENTIALS", "nutrition-etl-storage", "3"],
+      ]
+    )])])
+    error_message = "A pinned storage credential version turns storage on with the region and the default private bucket."
+  }
+}
+
+run "nutrition_storage_requires_its_pin_and_region" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+      database_secret_version = 2
+      storage                 = { secret_version = 1 }
+    }
+  }
+
+  expect_failures = [var.nutrition_etl]
+}
+
 run "nutrition_requires_both_pins" {
   command = plan
 

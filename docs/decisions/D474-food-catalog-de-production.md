@@ -24,7 +24,35 @@ on its own. Builds on D473 (#505, #507).
    public foods with redistributable licences, no custom foods, submissions, review rows or account data.
 
 ### Operations and storage (PR B, migration 0130)
-(added by PR B)
+1. **A release is the unit of change.** `nutrition.catalog_releases` holds one row per (provider, market, revision,
+   input SHA-256) with its state (`staging` → `validated` → `active` → `superseded`, or `failed`, `rolled_back`),
+   row counts, the read digest and the manifest digest. Batches land in `nutrition.catalog_release_rows` and are
+   checked as they land; a bad batch fails the release. Promotion is one transaction under a transaction-level
+   advisory lock: the merge, 0129's market retirement, the reviews, `active`, the previous one `superseded`. A failed
+   or stopped run never reaches the catalog.
+2. **One running release per provider and market, enforced by the database**: a partial unique index over the open
+   states, plus a row lease (600 s, renewed per batch) so a dead run's release can be taken over after it expires.
+   No session-level advisory lock (it would not survive the Supabase pooler). A held lease is refused with its expiry.
+3. **Resume by identity.** A rerun with the same revision and input SHA-256 continues after the last staged batch and
+   checks a digest over the skipped rows' codes. Another input for an open release is refused; `--new-release`
+   abandons it explicitly. A replay of the active identity is `unchanged`, a no-op.
+4. **Rollback is a promote of the kept release.** The active release and the newest superseded one keep their staged
+   rows (older ones are purged at each promote); `--rollback` re-merges the kept rows in one transaction, with the
+   newer-source conflict rule switched off for that transaction only (`ryft.etl_rollback`). One step back only; the
+   review queue is not rewound.
+5. **Guards before and at the promote.** The input digest is checked before any write; validation refuses a review
+   share above 0.7 (DE measured 0.597) and a staged count different from the accepted count; the promote keeps
+   0129's retire-share guard (0.2) and leaves the release `validated` when it trips. A market write must be complete
+   (`--full`) and pinned (`--off-revision`, `--input-sha256`); in production the owner approves the promote
+   (`--stage-only`, then `--promote`).
+6. **Review-queue retention: 90 days** since last seen, purged at each promote by `nutrition.etl_purge_reviews`
+   (SECURITY DEFINER, ETL role only, refuses under 30 days). The rows are catalog data, not account data; 90 days
+   covers three monthly revisions.
+7. **Extract storage is optional and off by default.** With `RYFT_ETL_STORAGE=supabase` the projected extract and its
+   manifest go to a private Supabase Storage bucket over its S3 endpoint (SigV4 on the stdlib, no new dependency),
+   with a Storage-only S3 key from Secret Manager (`nutrition-etl-storage`, pinned version). The manifest and the
+   file's SHA-256 are checked before any write, a manifest is never replaced, and two revisions are kept. Its
+   purpose is to fit the job's timeout and make the dry run and the write read the same bytes.
 
 ### Search and cache (PR C)
 (added by PR C)
