@@ -20,14 +20,22 @@ const topics = new Map([
   ['Privacy and data', 'privacy-and-data'],
 ]);
 
-function PreviewPage({ className, children }: { className: string; children: ReactNode }) {
+function PreviewPage({
+  className,
+  children,
+  alternate,
+}: {
+  className: string;
+  alternate?: string;
+  children: ReactNode;
+}) {
   return (
     <div className={`dp-page ${className}`}>
-      <DirectionNav home="/" />
+      <DirectionNav home="/" publicPage={className === 'dp-message'} alternate={alternate} />
       <main id="main" className="dx-container" tabIndex={-1}>
         {children}
       </main>
-      <DirectionFooter />
+      <DirectionFooter publicPage={className === 'dp-message'} />
     </div>
   );
 }
@@ -92,18 +100,20 @@ export function DirectionFaq() {
 }
 
 function MessageCard({
+  alternate,
   icon,
   title,
   children,
   actions,
 }: {
+  alternate?: string;
   icon: IconName;
   title: string;
   children: ReactNode;
   actions: ReactNode;
 }) {
   return (
-    <PreviewPage className="dp-message">
+    <PreviewPage className="dp-message" alternate={alternate}>
       <Card className="dp-message-card">
         <IconTile name={icon} />
         <h1>{title}</h1>
@@ -119,6 +129,7 @@ export function DirectionOpen({ open, testflightUrl }: { open: boolean; testflig
   const testflight = open && testflightUrl;
   return (
     <MessageCard
+      alternate="https://www.ryftlab.de/de/open"
       icon="link"
       title={brand(copy.title)}
       actions={
@@ -140,6 +151,7 @@ export function DirectionSticker() {
   const de = messages('de').sticker;
   return (
     <MessageCard
+      alternate="https://www.ryftlab.de/de/sticker"
       icon="drop"
       title={brand(en.sticker.title)}
       actions={<Button href="/">{brand(en.open.about)}</Button>}
