@@ -48,7 +48,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_SLEEP_RESPIRATION=off" "CONNECT_GARMIN_SLEEP_OXYGEN=off" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -178,6 +178,11 @@ if grep -q 'CONNECT_GARMIN_PUSH_TYPES' "$out/api.yaml"; then fail "api.yaml has 
 # D468 step 3: the apply switch in ingest only.
 has ingest.yaml "name: CONNECT_GARMIN_APPLY, value: \"$garmin_apply\" }"
 if grep -q 'CONNECT_GARMIN_APPLY' "$out/api.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then fail "only ingest reads CONNECT_GARMIN_APPLY"; fi
+# D471/D472: the sleep sample switches render off, in ingest only.
+for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
+  has ingest.yaml "name: $k, value: \"off\" }"
+  if grep -q "$k" "$out/api.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then fail "only ingest reads $k"; fi
+done
 has ingest.yaml "name: CONNECT_MIN_POLICY_VERSION, value: \"$cutoff\" }"
 if grep -q 'CONNECT_MIN_POLICY_VERSION' "$out/api.yaml"; then fail "api.yaml has the consent cutoff: ingest only (D259)"; fi
 for f in api ingest scoring notify migrate; do
@@ -318,6 +323,23 @@ setcfg CONNECT_GARMIN_APPLY ''
 bad "an empty apply switch" "CONNECT_GARMIN_APPLY is empty" "${R[@]}" --out "$out" "${D[@]}"
 setcfg CONNECT_GARMIN_APPLY -
 bad "no apply switch" "CONNECT_GARMIN_APPLY is missing" "${R[@]}" --out "$out" "${D[@]}"
+# D471/D472: the sleep sample switches, on or off, required, on only with CONNECT_GARMIN_APPLY=on.
+for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
+  setcfg CONNECT_GARMIN_APPLY on
+  setcfg "$k" on
+  o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "$k=on with the apply switch on does not render: $o"
+  has ingest.yaml "name: $k, value: \"on\" }"
+  rm -rf "$out"
+  fresh
+  setcfg "$k" on
+  bad "$k on while apply is off" "$k=on requires CONNECT_GARMIN_APPLY=on (D471, D472)" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" yes
+  bad "$k outside on|off" "$k='yes' does not have the shape on or off" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" ''
+  bad "an empty $k" "$k is empty" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" -
+  bad "no $k" "$k is missing" "${R[@]}" --out "$out" "${D[@]}"
+done
 setcfg BETA_GATE -
 bad "no gate mode, linted" "BETA_GATE is missing" "${R[@]}" --lint
 # The minimum build (D469): each line required, its value empty or a build (digits and up to three dots,
