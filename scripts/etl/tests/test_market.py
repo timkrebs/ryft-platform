@@ -70,6 +70,11 @@ def run_cli(*args, env=None):
     return result.returncode, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")], result.stderr
 
 
+def guard(max_share, *, rejected):
+    """The share guard every market run prints (run_etl.retirement)."""
+    return {"max_share": max_share, "share_of": "rejected + not_sold", "rejected_in_input": rejected}
+
+
 def offline_env():
     return {key: value for key, value in os.environ.items()
             if key not in ("DATABASE_URL", "INSTANCE_CONNECTION_NAME", "PGUSER", "PGDATABASE")}
@@ -116,7 +121,9 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         (off,) = lines
         self.assertEqual((off["mode"], off["release"], off["market"], off["scope"]), ("dry-run", "off", "DE", "partial"))
-        self.assertEqual(off["retirement"], {"skipped": "partial run (--limit)"})
+        # The share guard as the write applies it, before any write: rejected rows and foods not sold together.
+        self.assertEqual(off["retirement"], {"skipped": "partial run (--limit)", **guard(0.2, rejected=2)})
+        self.assertEqual(off["rejected_present"], 2)
         self.assertNotIn("run_id", off)
         self.assertTrue(off["revision"].startswith("local-"))
         self.assertEqual(off["version"], off_version("py-etl4", off["revision"]))
@@ -131,7 +138,10 @@ class DryRunTests(unittest.TestCase):
         code, (off,), stderr = run_cli("--source", "off", "--market", "DE", "--off-parquet", str(self.parquet),
                                        "--full", "--memory-mb", "128", env=offline_env())
         self.assertEqual(code, 0, stderr)
-        self.assertEqual((off["scope"], off["retirement"]), ("complete", {"skipped": "dry run"}))
+        self.assertEqual((off["scope"], off["retirement"]), ("complete", {"skipped": "dry run", **guard(0.2, rejected=2)}))
+        code, (off,), stderr = run_cli("--source", "off", "--market", "DE", "--off-parquet", str(self.parquet),
+                                       "--full", "--max-retire-share", "0.5", "--memory-mb", "128", env=offline_env())
+        self.assertEqual((code, off["retirement"]["max_share"]), (0, 0.5), stderr)
 
     def test_refusals_before_anything_runs(self):
         for args, message in (
@@ -144,6 +154,12 @@ class DryRunTests(unittest.TestCase):
                 self.assertIn(message, stderr)
         code, _, stderr = run_cli("--source", "off", "--off-revision", "main", env=offline_env())
         self.assertEqual(code, 2, stderr)  # argparse: a revision is 40 hex, never a branch
+        for value in ("0.6", "1", "-0.1"):
+            with self.subTest(max_retire_share=value):
+                code, _, stderr = run_cli("--source", "off", "--market", "DE", "--max-retire-share", value,
+                                          env=offline_env())
+                self.assertEqual(code, 2, stderr)  # argparse: at most 0.5 (the database caps it as well)
+                self.assertIn("from 0 to 0.5", stderr)
 
     def test_check_off_arguments(self):
         def args(**values):
@@ -159,13 +175,14 @@ class DryRunTests(unittest.TestCase):
                 check_off_arguments(bad)
 
     def test_retirement_skips(self):
-        result = {"counts": {"accepted": 1}}
+        result = {"counts": {"accepted": 1}, "rejected_present": 3}
         self.assertEqual(retirement(None, Scope(uuid.uuid4()), result, .2), {"skipped": "no --market"})
         self.assertEqual(retirement(None, Scope(uuid.uuid4(), "DE", False), result, .2),
-                         {"skipped": "partial run (--limit)"})
-        self.assertEqual(retirement(None, Scope(uuid.uuid4(), "DE", True), result, .2), {"skipped": "dry run"})
+                         {"skipped": "partial run (--limit)", **guard(.2, rejected=3)})
+        self.assertEqual(retirement(None, Scope(uuid.uuid4(), "DE", True), result, .2),
+                         {"skipped": "dry run", **guard(.2, rejected=3)})
         self.assertEqual(retirement(object(), Scope(uuid.uuid4(), "DE", True), {"counts": {"accepted": 0}}, .2),
-                         {"skipped": "no accepted row"})
+                         {"skipped": "no accepted row", **guard(.2, rejected=0)})
 
 
 def random_ean() -> str:
@@ -220,12 +237,35 @@ class MarketPostgresTests(unittest.TestCase):
                WHERE s.provider='off' AND f.status='active' AND %s = ANY(f.markets) AND NOT (s.external_id = ANY(%s))""",
             (market, self.codes)).fetchall()]
 
+    def as_owner(self, statement, params=()):
+        """One statement outside the ETL role (the tables only the SECURITY DEFINER functions may touch)."""
+        self.db.execute("RESET ROLE")
+        try:
+            cursor = self.db.execute(statement, params)
+            return cursor.fetchall() if cursor.description else None
+        finally:
+            self.db.execute("SET ROLE ryft_nutrition_etl")
+
+    def retirements(self, code):
+        return self.as_owner("""SELECT r.market, r.reason, r.inactivated FROM nutrition.market_retirements r
+            JOIN nutrition.food_sources s ON s.id = r.source_id WHERE s.provider='off' AND s.external_id=%s
+            ORDER BY r.market""", (code,))
+
+    def complete_run(self, market, rows, max_share=0.5):
+        """A complete market run that read `rows` (and saw every other active OFF food of the market here)."""
+        scope = Scope(uuid.uuid4(), market, complete=True)
+        mark_seen(self.db, scope.run, "off", market, self.others_in(market))
+        result = self.run_off(rows, scope)
+        return result, retirement(self.db, scope, result, max_share)
+
     def test_partial_then_complete_de_run(self):
-        de, de_at, at, keep = (self.row("Retire Testprodukt", ("en:germany",)),
-                               self.row("Beide Testprodukt", ("en:germany", "en:austria")),
-                               self.row("Oesterreich Testprodukt", ("en:austria",)),
-                               self.row("Bleibt Testprodukt", ("en:germany",)))
-        self.assertEqual(self.run_off([de, de_at, at, keep])["counts"]["inserted"], 4)
+        de, de_at, at = (self.row("Retire Testprodukt", ("en:germany",)),
+                         self.row("Beide Testprodukt", ("en:germany", "en:austria")),
+                         self.row("Oesterreich Testprodukt", ("en:austria",)))
+        # Three that every DE run reads: two of five active DE fixture foods leave, within the 0.5 cap.
+        keeps = [self.row(f"Bleibt Testprodukt {n}", ("en:germany",)) for n in range(3)]
+        keep = keeps[0]
+        self.assertEqual(self.run_off([de, de_at, at, *keeps])["counts"]["inserted"], 6)
         before = {row["code"]: self.state(row["code"]) for row in (de, de_at, at, keep)}
         self.assertEqual(before[de["code"]], (["DE"], "active", [("DE", "valid")], 1))
         self.assertEqual(before[de_at["code"]], (["AT", "DE"], "active", [("AT", "valid"), ("DE", "valid")], 1))
@@ -247,23 +287,28 @@ class MarketPostgresTests(unittest.TestCase):
 
         # A partial (--limit) DE run that did not see `de`: nothing is retired, and the database agrees.
         partial = Scope(uuid.uuid4(), "DE", complete=False)
-        result = self.run_off([keep], partial)
-        self.assertEqual(retirement(self.db, partial, result, 1.0), {"skipped": "partial run (--limit)"})
-        with self.assertRaises(psycopg.errors.InvalidParameterValue):  # a partial run records nothing as seen
-            retire_unseen(self.db, partial.run, "off", "DE", 1.0)
+        result = self.run_off(keeps, partial)
+        self.assertEqual(retirement(self.db, partial, result, 0.5)["skipped"], "partial run (--limit)")
+        with self.assertRaisesRegex(psycopg.errors.InvalidParameterValue, "accepted no row"):  # a partial run records nothing
+            retire_unseen(self.db, partial.run, "off", "DE", 0.5)
         self.assertEqual({row["code"]: self.state(row["code"]) for row in (de, de_at, at, keep)}, before)
 
-        # A complete DE run that saw `keep` (and every other DE food already here), not `de` nor `de_at`.
+        # A complete DE run that saw the keeps (and every other DE food already here), not `de` nor `de_at`.
         complete = Scope(uuid.uuid4(), "DE", complete=True)
         mark_seen(self.db, complete.run, "off", "DE", self.others_in("DE"))
-        result = self.run_off([keep], complete)
+        result = self.run_off(keeps, complete)
         refused = retirement(self.db, complete, result, 0.0)  # the share guard: nothing changes
         self.assertIn("over the share", refused["refused"])
+        self.assertIn("(0 rejected by this run, 2 not sold)", refused["refused"])
         self.assertEqual({row["code"]: self.state(row["code"]) for row in (de, de_at, at, keep)}, before)
-        retired = retirement(self.db, complete, result, 1.0)
-        self.assertEqual({key: retired[key] for key in ("unseen_foods", "markets_removed", "barcodes_removed",
-                                                         "foods_inactivated")},
-                         {"unseen_foods": 2, "markets_removed": 2, "barcodes_removed": 2, "foods_inactivated": 1})
+        retired = retirement(self.db, complete, result, 0.5)
+        self.assertEqual({key: retired[key] for key in ("unseen_foods", "rejected_foods", "not_sold_foods",
+                                                         "markets_removed", "barcodes_removed", "foods_inactivated",
+                                                         "max_share")},
+                         {"unseen_foods": 2, "rejected_foods": 0, "not_sold_foods": 2, "markets_removed": 2,
+                          "barcodes_removed": 2, "foods_inactivated": 1, "max_share": 0.5})
+        self.assertEqual(self.retirements(de["code"]), [("DE", "not_sold", True)])
+        self.assertEqual(self.retirements(de_at["code"]), [("DE", "not_sold", False)])
         self.assertEqual(self.state(de["code"]), ([], "inactive", [], 1))  # inactive, not deleted
         self.assertEqual(self.state(de_at["code"]), (["AT"], "active", [("AT", "valid")], 1))
         self.assertEqual(self.state(at["code"]), before[at["code"]])  # AT untouched
@@ -278,6 +323,75 @@ class MarketPostgresTests(unittest.TestCase):
         result = self.run_off([de], Scope(uuid.uuid4(), "DE", complete=False))
         self.assertEqual(result["restored"], 1)
         self.assertEqual(self.state(de["code"]), before[de["code"]])
+
+    def test_a_rejected_product_leaves_the_market_as_rejected_not_as_not_sold(self):
+        sold, contradictory, gone = (self.row("Gut Testprodukt", ("en:germany",)),
+                                     self.row("Widerspruch Testprodukt", ("en:germany",)),
+                                     self.row("Weg Testprodukt", ("en:germany",)))
+        keeps = [self.row(f"Bleibt Testprodukt {n}", ("en:germany",)) for n in range(3)]
+        self.assertEqual(self.run_off([sold, contradictory, gone, *keeps])["counts"]["inserted"], 6)
+        # The next release has the product with a contradictory label: read in DE, rejected, never in the catalog.
+        bad = off_row("Widerspruch Testprodukt", code=contradictory["code"], countries=("en:germany",),
+                      nutriments={"energy-kcal": 900, "proteins": 10, "carbohydrates": 10, "fat": 10})
+        result, refused = self.complete_run("DE", [sold, bad, *keeps], max_share=0.0)
+        self.assertEqual((result["counts"]["rejected"], result["rejected_present"]), (1, 1))
+        # Rejected and not sold are both in the guard, and the refusal names both.
+        self.assertIn("retiring 2 of", refused["refused"])
+        self.assertIn("(1 rejected by this run, 1 not sold)", refused["refused"])
+        self.assertEqual(refused["rejected_in_input"], 1)
+        self.assertEqual(self.state(contradictory["code"])[:2], (["DE"], "active"))  # refused: nothing changed
+        _, retired = self.complete_run("DE", [sold, bad, *keeps])
+        self.assertEqual({key: retired[key] for key in ("unseen_foods", "rejected_foods", "not_sold_foods")},
+                         {"unseen_foods": 2, "rejected_foods": 1, "not_sold_foods": 1})
+        self.assertEqual(self.state(contradictory["code"]), ([], "inactive", [], 1))  # contradictory data leaves DE
+        self.assertEqual(self.retirements(contradictory["code"]), [("DE", "rejected", True)])
+        self.assertEqual(self.retirements(gone["code"]), [("DE", "not_sold", True)])
+        self.assertEqual(self.state(sold["code"])[:2], (["DE"], "active"))
+        # A row both rejected and accepted in one run (a duplicate in the input): accepted wins, nothing retires.
+        result, retired = self.complete_run("DE", [sold, *keeps, bad, contradictory])
+        self.assertEqual((retired["unseen_foods"], result["restored"]), (0, 1))
+        self.assertEqual(self.state(contradictory["code"])[:2], (["DE"], "active"))
+
+    def test_de_at_de_reactivates_and_a_deactivation_by_hand_is_never_undone(self):
+        both = self.row("Zwei Maerkte Testprodukt", ("en:germany", "en:austria"))
+        fills = [self.row(f"Fuellung Testprodukt {n}", ("en:germany", "en:austria")) for n in range(2)]
+        self.run_off([both, *fills])
+        _, retired = self.complete_run("DE", fills)  # DE: `both` keeps AT, stays active
+        self.assertEqual(retired["foods_inactivated"], 0)
+        self.assertEqual(self.state(both["code"]), (["AT"], "active", [("AT", "valid")], 1))
+        _, retired = self.complete_run("AT", fills)  # AT: no market left, inactive
+        self.assertEqual(retired["foods_inactivated"], 1)
+        self.assertEqual(self.state(both["code"]), ([], "inactive", [], 1))
+        self.assertEqual(self.retirements(both["code"]), [("AT", "not_sold", True), ("DE", "not_sold", False)])
+        # Back in DE: the market, its barcode row and the active status return (the AT retirement made it inactive).
+        result = self.run_off([both], Scope(uuid.uuid4(), "DE", complete=False))
+        self.assertEqual(result["restored"], 1)
+        self.assertEqual(self.state(both["code"]), (["DE"], "active", [("DE", "valid")], 1))
+        self.assertEqual(self.retirements(both["code"]), [("AT", "not_sold", False)])  # no longer why it is inactive
+        # An operator takes it down by hand. AT coming back restores the market and barcode, never the status.
+        self.as_owner("UPDATE nutrition.foods SET status='inactive' WHERE id=%s", (food_uuid("off", both["code"]),))
+        self.assertEqual(self.run_off([both], Scope(uuid.uuid4(), "AT", complete=False))["restored"], 1)
+        self.assertEqual(self.state(both["code"])[:2], (["AT", "DE"], "inactive"))
+
+    def test_the_share_is_capped_in_the_database(self):
+        run = uuid.uuid4()
+        for share in (0.51, 1.0, -0.1, float("nan")):
+            with self.subTest(share=share), self.assertRaisesRegex(psycopg.errors.InvalidParameterValue, "0 to 0.5"):
+                retire_unseen(self.db, run, "off", "DE", share)
+
+    def test_same_gtin_in_two_markets_is_no_conflict(self):
+        upc = random_upc()
+        de = self.row("Markt Eins", ("en:germany",), code=upc)
+        at = self.row("Markt Zwei", ("en:austria",), code="0" + upc)  # the same GTIN, sold in another market
+        self.run_off([de, at])
+        rows = self.db.execute("SELECT market, validation_status FROM nutrition.barcodes WHERE gtin=%s ORDER BY market",
+                               ("00" + upc,)).fetchall()
+        self.assertEqual(rows, [("AT", "valid"), ("DE", "valid")])
+        both = self.row("Markt Drei", ("en:germany", "en:austria"), code="00" + upc)  # GTIN-14 form: a third product
+        self.run_off([both])
+        rows = self.db.execute("SELECT market, validation_status FROM nutrition.barcodes WHERE gtin=%s ORDER BY market",
+                               ("00" + upc,)).fetchall()
+        self.assertEqual(rows, [("AT", "conflict"), ("AT", "conflict"), ("DE", "conflict"), ("DE", "conflict")])
 
     def test_same_gtin_two_products_both_kept_and_conflicted(self):
         upc = random_upc()
@@ -345,6 +459,28 @@ class MarketPostgresTests(unittest.TestCase):
         self.db.execute("RESET ROLE")
         self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.public_catalog_export WHERE food_id=%s",
                                          (food,)).fetchone(), (0,))
+        self.db.execute("SET ROLE ryft_nutrition_etl")
+
+    def test_export_leaves_out_mixed_sources_and_rows_without_attribution(self):
+        exported, mixed, unattributed = (self.row("Export Testprodukt", ("en:germany",)),
+                                         self.row("Gemischt Testprodukt", ("en:germany",)),
+                                         self.row("Ohne Zitat Testprodukt", ("en:germany",)))
+        self.run_off([exported, mixed, unattributed])
+        ids = {row["code"]: food_uuid("off", row["code"]) for row in (exported, mixed, unattributed)}
+        # An operator source on a public food (hidden from the ETL role by its row-level security), and an OFF row
+        # whose attribution was never set (rows written before 0055).
+        self.as_owner("""INSERT INTO nutrition.food_sources (id, food_id, provider, external_id, dataset_version,
+            license_identifier) VALUES (gen_random_uuid(), %s, 'ryft', %s, 'manual', 'proprietary')""",
+                      (ids[mixed["code"]], f"export-test-{uuid.uuid4()}"))
+        self.as_owner("UPDATE nutrition.food_sources SET attribution=NULL WHERE food_id=%s", (ids[unattributed["code"]],))
+        # As the ETL role (security_invoker: its own row-level security applies) only the clean public food is there.
+        query = "SELECT food_id, provider FROM nutrition.public_catalog_export WHERE food_id = ANY(%s)"
+        self.assertEqual(self.db.execute(query, (list(ids.values()),)).fetchall(), [(ids[exported["code"]], "off")])
+        # The same as the owner, who bypasses row-level security: the view's own predicates leave both out.
+        self.assertEqual(self.as_owner(query, (list(ids.values()),)), [(ids[exported["code"]], "off")])
+        self.assertEqual(self.as_owner("""SELECT c.reloptions FROM pg_class c
+            WHERE c.oid = 'nutrition.public_catalog_export'::regclass""")[0][0],
+                         ["security_invoker=true", "security_barrier=true"])
 
 
 if __name__ == "__main__":
