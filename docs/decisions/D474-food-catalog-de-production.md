@@ -105,5 +105,23 @@ on its own. Builds on D473 (#505, #507).
    (`nutrition_etl.failure_alert`): on, it is a ninth condition above D441's cap of eight, which only the owner
    raises.
 
-### Search and cache (PR C)
-(added by PR C)
+### Search and cache (PR C, measured at size)
+Measured by `nutrition-de-report.yml` → `catalog-at-size` (run 52401915079, PR #513): BLS + OFF DE at
+`027bc8b2…` through the release path, 51,114 active public foods, 96,872 name rows, 48,198 barcode rows; as
+`ryft_api` in the store's transaction; 13 terms × DE/EN, 50 warm runs and 5 cold (new backend) each.
+12. **D473 point 3: keep `enable_seqscan=off` in `search_foods_v2`** (no migration 0131). The planner, with the
+    setting reset, does choose a names index on its own in 26 of 26 cases, but for the broad terms it then also
+    scans `foods` sequentially and is about twice as slow: warm p95 Möhre 48.0 vs 22.7 ms, Müsli 57.1 vs 31.4,
+    Muesli 48.3 vs 21.2, joghurt equal (≈60). Every other term is equal within 2 ms. This departs from the head
+    architect's lean (drop it when the planner picks the index): the measurement decides it. Reversible on its own
+    with a migration that runs `ALTER FUNCTION nutrition.search_foods_v2(text,text,text,integer,integer,text)
+    RESET enable_seqscan`. Re-measure once production has real `meal_items` and `food_favorites` volumes (empty in
+    the probe).
+13. **No API cache.** Warm search p95 is 12–62 ms (the broad `joghurt` the slowest), cold (new backend) p95 30–89 ms;
+    barcode warm p95 0.9 ms, cold 6.8 ms. A cache of public candidate IDs would save a few tens of milliseconds on
+    the broad terms only, and would add an invalidation path on every catalog promote. None is built; nothing about
+    queries or barcodes is logged or labelled.
+14. **Base tier and Plus on the server (tested, unchanged):** search, barcode, custom food and diary work without
+    Plus and without an AI consent; the photo needs `nutrition.recognition`, the diary flag, a birth year of 19+,
+    Plus (`nutrition.photo = true`), the health-data consent and the AI consent. The diary has no age gate today;
+    whether it should is the owner's call. An invalid barcode answers 422 without a `code`, as before.
