@@ -258,43 +258,58 @@ python run_etl.py --source off --market DE --off-revision <sha> --full --write
 ```
 
 **The dry-run summary.** The `off` line adds `revision`, `market`, `scope` (`complete` without `--limit`, else
-`partial`), `retirement` (what was retired, or why nothing was), `review_queue` (rows queued for review),
+`partial`), `retirement` (what was retired, or why nothing was, always with the share guard: `max_share`,
+`share_of` and `rejected_in_input`), `rejected_present` (rows read in the market but rejected), `review_queue` (rows
+queued for review),
 `reject_reasons` (counts per reason code) and `accepted_split`. That last one is a heuristic split of the accepted rows into
 `private_label` (any brand on `PRIVATE_LABELS`), `brand`, `no_brand`, and `drinks` (a 100 ml reference; it overlaps
 the other three), plus `by_private_label`. A write also prints `run_id`.
 
 **Market-scoped retirement.** It happens only after a complete (`--full`), written market run that accepted rows.
-Each batch tells the database which OFF rows it saw (`nutrition.etl_mark_seen`). Then `nutrition.etl_retire_unseen`
-takes the market away from every public, active food whose sources are all OFF and that this run did not see, and
-deletes that market's barcode rows. A food left with no market becomes `inactive`. Nothing is deleted: the food, its
+Each batch tells the database which OFF rows it accepted (`nutrition.etl_mark_seen`) and which it read but rejected
+(`nutrition.etl_mark_rejected`). Then `nutrition.etl_retire_unseen` takes the market away from every public, active
+food whose sources are all OFF and that this run did not accept, and deletes that market's barcode rows. Each
+retirement records its reason: `rejected` (the run read the product but its label was contradictory or incomplete:
+such data never stays in the catalog) or `not_sold` (the run did not read it). A food left with no market becomes
+`inactive`. Nothing is deleted: the food, its
 sources, names and nutrients stay, and meal items keep their `food_id` and stored copies. Other providers, foods
 with any non-OFF source and custom foods are outside the functions' predicates. The ETL role has no UPDATE on
 `foods.status`: only these SECURITY DEFINER functions change it. A partial (`--limit`) run, a dry run and a run
-without `--market` retire nothing. The share guard (`--max-retire-share`, default 0.2) makes the function refuse,
-changing nothing, when more than that share of the market's in-scope foods would go. The run then fails with
-`retirement refused`. Every retirement is recorded (`nutrition.market_retirements`), so a product that appears again in
-any later run of that market gets the market, its barcode rows and, if the retirement made it inactive, its active
-status back (`restored` in the summary). Unscoped OFF runs (no `--market`) neither retire nor restore.
+without `--market` retire nothing. The share guard (`--max-retire-share`, default 0.2, at most 0.5; the function
+refuses a larger share whoever calls it) makes the function refuse, changing nothing, when more than that share of
+the market's in-scope foods would go, rejected and not sold together. The run then fails with `retirement refused`
+and the message names both counts. A dry run prints the guard and the rejected rows of its input; the foods not sold
+are known only against the catalog, so the write reports `rejected_foods` and `not_sold_foods`. Every retirement is
+recorded (`nutrition.market_retirements`), so a product that appears again in any later run of that market gets the
+market and its barcode rows back (`restored` in the summary). It becomes active again only if it is OFF-only, has a
+market again and a retirement (of any market: DE, then AT, then DE again) is what made it inactive. A food made
+inactive any other way, for example by hand, stays inactive. Unscoped OFF runs (no `--market`) neither retire nor
+restore.
 
 **Barcode conflicts.** The same GTIN from two OFF codes (for example a UPC-12 and its EAN-13) is two foods, never
 merged. After each merge, `nutrition.etl_refresh_barcode_conflicts` marks every public barcode row of a GTIN with
-more than one active food as `validation_status='conflict'` (else `valid`). The API's lookup returns every match with
+more than one active food in the same market as `validation_status='conflict'` (else `valid`). The same GTIN on one
+product in DE and another in AT is no conflict. The API's lookup returns every match with
 `conflicted=true`. GTIN-8/12/13/14 rules are the same in Python (`transform.gtin_check`) and Go
 (`nutrition.CheckGTIN`), and both read `tests/gtin_cases.json`.
 
 **Quality rules for OFF.** These are pure functions in `transform.py`, tested in `tests/test_quality.py`.
 - Captured: name, brand, variant (`fat_3.5`, `light`, `reduced_fat`, `half_fat`, `sugar_free`), pack size
   (`package_quantity` in g or ml), nutrients, reference amount and unit.
-- Forms stay apart (`food_form` from the name: raw, cooked, dried, prepared, frozen, fried, baked).
+- Forms stay apart (`food_form` from whole words of the name: raw, cooked, dried, prepared, frozen, fried, baked;
+  the brand's words in the name are not read).
 - An unknown nutrient stays absent: a missing fat gives no row and is never stored as 0.
-- g and ml convert only with evidence (a label that states both mass and volume, density 0.2 to 3.0 g/ml).
+- g and ml convert only with evidence, and only for drinks (a 100 ml basis or a drink tag): a label that states both
+  mass and volume of the pack, density 0.2 to 3.0 g/ml. A quantity text naming what a pack makes or is for
+  (`ergibt`, `für`, `makes`, `zubereitet`) or a multipack (`6 x 1 l`) is no evidence. For an OFF-only food the merge
+  takes each release's value, so a wrong density is replaced or cleared; any other food keeps a density it has.
 - `nutrition_data_per=100ml` means `reference_unit=ml` unless the pack is sold by mass. `100g` on a pack sold by
   volume counts as ml only for a known drink.
 
 Contradictions go to the review queue with a reason code: `atwater_deviation`, `macro_mass_exceeds_105_g`,
 `energy_exceeds_950_kcal`, `conflicting_macros`, `unverified_100g_basis`, `sugars_exceed_carbohydrates`,
 `saturated_fat_exceeds_fat` or `energy_kj_kcal_mismatch`. Rows that are only incomplete (for example
-`missing_or_invalid_macro`) are counted and not queued.
+`missing_or_invalid_macro`, or `no_nutrition_data` for a product without any values) are counted and not queued.
 
 **Review queue.** `nutrition.import_review` holds one row per (provider, external ID, reason) with the revision, the
 run, first and last seen, and the label's minimal fields (name, brand, basis columns, key values per 100 g/ml). It
@@ -315,7 +330,7 @@ closed vocabulary (`transform.MODIFICATIONS`): `units_normalized`, `energy_kcal_
 `variant_from_name`, `density_from_label`. Rows written before 0129 get `revision` from their dataset version the
 next time a run meets them.
 
-**Public export.** `nutrition.public_catalog_export` is the only export path. As the ETL role:
+**Public export.** `nutrition.public_catalog_export` is the supported export path. As the ETL role:
 
 ```sql
 COPY (SELECT * FROM nutrition.public_catalog_export WHERE provider = 'off') TO STDOUT WITH (FORMAT csv, HEADER);
@@ -323,7 +338,9 @@ COPY (SELECT * FROM nutrition.public_catalog_export WHERE provider = 'off') TO S
 
 It holds one row per public food and source: names, nutrients, GTINs, markets, pack, variant and the provenance
 above. It excludes by construction: custom and recipe foods (any `owner_user_id`), user and operator sources,
-inactive foods, sources without a redistribution licence (only `ODbL-1.0`, `CC0-1.0` and `CC-BY-4.0` pass), and every
-table it does not name (meals, favorites, submissions, accounts, the review queue). Only `ryft_nutrition_etl` may
-read it. An OFF export is under ODbL (attribution, share-alike) and a BLS export needs the BLS citation. Both are in
+inactive foods, rows without an `attribution`, sources without a redistribution licence (only `ODbL-1.0`, `CC0-1.0`
+and `CC-BY-4.0` pass), any food that also has a source which is not exportable (its food-level fields would not be
+the exported source's alone), and every table it does not name (meals, favorites, submissions, accounts, the review
+queue). The view runs with the caller's rights (`security_invoker`, `security_barrier`), so the ETL role's own
+row-level security applies as well. Only `ryft_nutrition_etl` may read it. An OFF export is under ODbL (attribution, share-alike) and a BLS export needs the BLS citation. Both are in
 the rows' `attribution`.

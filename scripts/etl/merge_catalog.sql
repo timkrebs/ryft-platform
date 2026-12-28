@@ -35,11 +35,15 @@ SELECT food_id, name, brand, food_type, quality, markets, completeness,
 FROM etl_delta WHERE outcome='inserted';
 
 -- A row explicitly associated with another canonical food keeps that food's operator-owned attributes.
+-- The density of an OFF-only food is the label's evidence of this release (0129 etl_food_off_only sees every source):
+-- a value an older transform derived wrongly is replaced, and cleared when the label no longer gives one. Any other
+-- food keeps a density it has (curated, or from another source).
 UPDATE nutrition.foods f
 SET canonical_name=d.name, brand=d.brand, quality=d.quality, markets=d.markets,
     completeness=d.completeness, is_canonical_staple=d.is_canonical_staple,
     canonical_group_key=d.canonical_group_key, food_form=d.food_form, subtitles=d.subtitles,
-    density_g_ml=coalesce(f.density_g_ml,d.density_g_ml),
+    density_g_ml=CASE WHEN d.provider='off' AND nutrition.etl_food_off_only(f.id) THEN d.density_g_ml
+                      ELSE coalesce(f.density_g_ml,d.density_g_ml) END,
     package_quantity=d.package_quantity, package_unit=d.package_unit, variant=d.variant, updated_at=now()
 FROM etl_delta d WHERE d.outcome='updated' AND d.food_id=d.stable_id AND f.id=d.food_id;
 

@@ -200,10 +200,24 @@ def mark_seen(conn: psycopg.Connection, run: uuid.UUID | None, provider: str, ma
         return int(cursor.fetchone()[0])
 
 
+def mark_rejected(conn: psycopg.Connection, run: uuid.UUID, provider: str, market: str, external_ids: list[str]) -> int:
+    """Tell the catalog that a complete market run read these rows but rejected them. They still leave the market at
+    the retirement, recorded as `rejected` instead of `not_sold`, and count towards its share guard. Returns the rows
+    recorded (those the catalog holds)."""
+    if not external_ids:
+        return 0
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+        cursor.execute("SELECT nutrition.etl_mark_rejected(%s, %s, %s, %s)", (run, provider, market, external_ids))
+        return int(cursor.fetchone()[0])
+
+
 def retire_unseen(conn: psycopg.Connection, run: uuid.UUID, provider: str, market: str, max_share: float) -> dict:
-    """After a complete, validated market run: the provider's public foods in `market` that the run did not see
-    lose the market (and its barcode rows); a food left without any market becomes inactive. The function refuses,
-    changing nothing, when more than `max_share` of the market's active foods would go (a broken source, not churn)."""
+    """After a complete, validated market run: the provider's public foods in `market` that the run did not accept
+    lose the market (and its barcode rows); a food left without any market becomes inactive. `rejected_foods` were
+    read but rejected, `not_sold_foods` not read at all. The function refuses, changing nothing, when more than
+    `max_share` (at most 0.5) of the market's active foods would go, both kinds together (a broken source, not
+    churn)."""
     with conn.transaction(), conn.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
         cursor.execute("SELECT * FROM nutrition.etl_retire_unseen(%s, %s, %s, %s)", (run, provider, market, max_share))

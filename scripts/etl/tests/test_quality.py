@@ -51,7 +51,9 @@ class ProductTests(unittest.TestCase):
 
     def test_variant_keys(self):
         for name, key in (("Frischkäse light", "light"), ("Joghurt fettarm 1,5% Fett", "reduced_fat,fat_1.5"),
-                          ("Cola Zero", "sugar_free"), ("Halbfettmargarine", "half_fat"), ("Haferflocken", None)):
+                          ("Cola Zero", "sugar_free"), ("Halbfettmargarine", "half_fat"), ("Haferflocken", None),
+                          # Digits of another script are no fat level (the key is ASCII, as 0129's CHECK).
+                          ("Joghurt \u0663,\u0665 % Fett", None), ("Joghurt 3,5 % Fett", "fat_3.5")):
             with self.subTest(name=name):
                 self.assertEqual(off_food(off_row(name), "v").variant, key)
 
@@ -98,14 +100,20 @@ class BasisTests(unittest.TestCase):
                 ("Saft", "100ml", "g", ("en:fruit-juices",), {}),  # per 100 ml, sold by mass: contradictory
                 ("Saft", "serving", "l", ("en:fruit-juices",), {}),  # per serving: no 100 g/ml value
                 ("Ketchup", "100g", "ml", ("en:sauces",), {}),  # sold by volume, not a drink: g or ml?
-                ("Limonade", "100g", "", ("en:sodas",), {}),  # a drink without a pack unit
-                ("Saft", "100g", "g", ("en:fruit-juices",), {"no_nutrition_data": True})):
+                ("Limonade", "100g", "", ("en:sodas",), {})):  # a drink without a pack unit
             with self.subTest(name=name, per=per, unit=unit):
                 with self.assertRaisesRegex(Reject, "^unverified_100g_basis$") as caught:
                     off_food(off_row(name, per=per, unit=unit, tags=tags, **extra), "v")
                 self.assertIn(caught.exception.reason, REVIEW_REASONS)
                 self.assertEqual(set(caught.exception.fields), REVIEW_FIELDS)
                 self.assertEqual(caught.exception.external_id, ean("400000000001"))
+
+    def test_no_nutrition_data_is_its_own_reason_counted_not_queued(self):
+        with self.assertRaisesRegex(Reject, "^no_nutrition_data$") as caught:
+            off_food(off_row("Saft", tags=("en:fruit-juices",), no_nutrition_data=True), "v")
+        self.assertNotIn("no_nutrition_data", REVIEW_REASONS)
+        self.assertIsNone(caught.exception.fields)  # Tally queues only a reject with fields
+        self.assertIsNone(caught.exception.external_id)
 
 
 class UnknownStaysAbsentTests(unittest.TestCase):
@@ -132,11 +140,32 @@ class GramsAndMillilitresTests(unittest.TestCase):
         for text, density in (("1 l (1030 g)", 1.03), ("500 ml / 515 g", 1.03), ("1,5 l", None), ("500 g", None),
                               ("1 l, 2 l, 1030 g", None), ("1 l (10 kg)", None), ("", None), (None, None)):
             with self.subTest(text=text):
-                self.assertEqual(evidenced_density(text), density)
+                self.assertEqual(evidenced_density(text, drink=True), density)
         food = off_food(off_row("Vollmilch", per="100ml", unit="l", tags=("en:milks",), quantity="1 l (1030 g)"), "v")
         self.assertEqual(food.density_g_ml, 1.03)
         self.assertIn("density_from_label", modifications(food))
         self.assertIsNone(off_food(off_row("Vollmilch", per="100ml", unit="l", tags=("en:milks",)), "v").density_g_ml)
+
+    def test_density_only_for_drinks_and_never_from_what_a_pack_makes(self):
+        # Two different things paired: what a powder makes, what it is for, a prepared amount, a multipack.
+        for text in ("400 g ergibt 2 l", "500 g für 2 l", "makes 2 l (400 g)", "1 l zubereitet (250 g)",
+                     "6 x 1 l (6180 g)", "6x1l 6180g", "2× 500 ml (1030 g)", "1 l x 6 (6180 g)"):
+            with self.subTest(text=text):
+                self.assertIsNone(evidenced_density(text, drink=True))
+        self.assertIsNone(evidenced_density("1 l (1030 g)", drink=False))  # not a drink: no g/ml at all
+        # A cocoa powder by mass, no drink tag: its "400 g ergibt 2 l" gives no density.
+        powder = off_food(off_row("Kakaopulver", tags=("en:cocoa-powders",), quantity="400 g ergibt 2 l"), "v")
+        self.assertEqual((powder.reference_unit, powder.density_g_ml), ("g", None))
+        self.assertNotIn("density_from_label", modifications(powder))
+        # A drink tag with a mass basis is still a drink: milk's "1 l" with the label's grams.
+        milk = off_food(off_row("Vollmilch", per="100g", unit="l", tags=("en:milks",), quantity="1 l (1030 g)"), "v")
+        self.assertEqual((milk.reference_unit, milk.density_g_ml), ("ml", 1.03))
+        oat = off_food(off_row("Haferdrink", per="100ml", unit="l", tags=("en:oat-based-drinks",), quantity="1 l / 1020 g",
+                               nutriments={"energy-kcal": 46, "proteins": 1, "carbohydrates": 6.7, "fat": 1.5}), "v")
+        self.assertEqual((oat.reference_unit, oat.density_g_ml), ("ml", 1.02))
+        # A 100 ml basis without a drink tag (per 100 ml as printed) counts as a drink too.
+        self.assertEqual(off_food(off_row("Sirup", per="100ml", unit="ml", tags=("en:syrups",),
+                                          quantity="500 ml (650 g)"), "v").density_g_ml, 1.3)
 
     def test_no_serving_is_converted_between_g_and_ml(self):
         self.assertEqual(off_food(off_row(serving_size="250 ml"), "v").portions, ())
@@ -200,6 +229,15 @@ class FormTests(unittest.TestCase):
                            ("Raw Cashews", "raw"), ("Rohkost", None), ("Linsen", None)):
             with self.subTest(name=name):
                 self.assertEqual(name_form(name), form)
+
+    def test_a_brand_word_is_no_form(self):
+        for name, brand, form in (("Raw Bite Cashew", "Raw Bite", None), ("RAW Proteinriegel", "Raw", None),
+                                  ("Raw Cashews", "Marke", "raw"), ("Rawbite Kokos", "Rawbite", None),
+                                  ("Frosta Gemüse tiefgekühlt", "Frosta", "frozen"),
+                                  ("Gebacken & Co Brot", "Gebacken & Co", None), ("Brötchen gebacken", "", "baked")):
+            with self.subTest(name=name, brand=brand):
+                self.assertEqual(name_form(name, brand), form)
+        self.assertIsNone(off_food(off_row("Raw Bite Cashew", brands="Raw Bite, Other"), "v").food_form)
 
     def test_two_forms_are_two_foods(self):
         raw = off_food(off_row("Kartoffeln roh", code=ean("400000000002")), "v")

@@ -64,7 +64,10 @@ def fold(value: str) -> str:
 PRIVATE_LABEL_KEYS = frozenset(fold(brand) for brand in PRIVATE_LABELS) - {""}
 
 # Variants by name or pack size (a heuristic as well). The fat and sugar patterns run on the lowercase name.
-FAT = re.compile(r"(\d+(?:[.,]\d+)?)\s*%\s*fett\w*|\b(light|fettarm\w*|halbfett\w*)\b")
+# ASCII digits only: a key is stored as foods.variant (0129: ^[a-z0-9_.,]+$), and `\d` also matches other scripts'
+# digits. The words keep Unicode word boundaries (`fettärmer`).
+FAT = re.compile(r"((?a:\d)+(?:[.,](?a:\d)+)?)\s*%\s*fett\w*|\b(light|fettarm\w*|halbfett\w*)\b")
+VARIANT_KEY = re.compile(r"[a-z0-9_.,]{1,120}", re.ASCII)
 SUGAR_FREE = re.compile(r"\b(zuckerfrei\w*|ohne\s+zucker(?:zusatz)?|zero)\b")
 QUANTITY = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:kg|g|ml|cl|dl|l)\b")
 
@@ -136,8 +139,8 @@ def variant_key(name: str) -> str | None:
             parts.append(next(key for prefix, key in FAT_WORDS if word.startswith(prefix)))
     if SUGAR_FREE.search(lower):
         parts.append("sugar_free")
-    unique = list(dict.fromkeys(parts))
-    return ",".join(unique)[:120] if unique else None
+    key = ",".join(dict.fromkeys(parts))[:120]
+    return key if VARIANT_KEY.fullmatch(key) else None  # never a key the catalog's CHECK refuses
 
 
 @dataclass

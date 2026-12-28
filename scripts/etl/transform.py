@@ -47,6 +47,9 @@ PACK_UNITS = {"g": ("g", 1), "kg": ("g", 1000), "mg": ("g", 0.001), "ml": ("ml",
 PACK_LIMIT = 1_000_000  # nutrition.foods.package_quantity CHECK (0129)
 LABEL_MEASURE = re.compile(r"([0-9]+(?:[.,][0-9]+)?)\s*(kg|g|ml|cl|dl|l)\b", re.IGNORECASE)
 DENSITY_RANGE = (0.2, 3.0)  # g/ml a food can plausibly have; outside it the label pair is a typo, not evidence
+# A quantity text whose mass and volume are two different things: what a powder makes, what it is for, a prepared
+# amount, or a multipack (a count times a size). Run on the casefolded text.
+DENSITY_NOT_EVIDENCE = re.compile(r"\b(?:ergibt|ergeben|für|fur|makes|zubereit\w*)\b|\d\s*[x×]\s*\d|(?<!\w)[x×](?!\w)")
 # The state of a product from whole words of its name (normalized: lowercase, no accents). The first match wins. A
 # form is never merged with another: two forms are two foods, whatever their barcodes.
 OFF_FORMS = tuple((re.compile(rf"(?<!\w)(?:{words})(?!\w)"), form) for words, form in (
@@ -872,7 +875,7 @@ def off_basis(row: dict, tags: list[str], category: Category) -> str:
     serving that is not such a drink, and a known drink without a mass pack, leave the basis unclear. Nothing here
     converts between g and ml: the values stay as the label gives them, only their unit is decided."""
     if row.get("no_nutrition_data"):
-        raise Reject("unverified_100g_basis")
+        raise Reject("no_nutrition_data")  # the label gives no values at all: counted, never queued for review
     per = (row.get("nutrition_data_per") or "").replace(" ", "").lower()
     unit = (row.get("product_quantity_unit") or "").strip().lower()
     volume_portion = bool(re.search(r"\b(?:ml|cl|dl|liters?|litres?|fl\.?\s*oz)\b|\d\s*l\b", (row.get("serving_size") or "").lower()))
@@ -913,9 +916,12 @@ def off_contradiction(amounts: dict[str, Nutrient]) -> str | None:
     return None
 
 
-def name_form(name: str) -> str | None:
-    """raw, cooked, dried, prepared, frozen, fried or baked from whole words of a product name, else None."""
+def name_form(name: str, brand: str = "") -> str | None:
+    """raw, cooked, dried, prepared, frozen, fried or baked from whole words of a product name, else None. The brand's
+    words, where the name repeats them, are not read: `Raw Bite Cashew` by `Raw Bite` names no state."""
     key = normalize(name)
+    if folded := normalize(brand):
+        key = " ".join(re.sub(rf"(?<!\w){re.escape(folded)}(?!\w)", " ", key).split())
     return next((form for pattern, form in OFF_FORMS if pattern.search(key)), None)
 
 
@@ -930,11 +936,16 @@ def off_package(quantity: object, unit: object) -> tuple[float | None, str | Non
     return (amount, found[0]) if 0 < amount <= PACK_LIMIT else (None, None)
 
 
-def evidenced_density(text: object) -> float | None:
-    """g/ml only where the label states both a mass and a volume of the same pack (`1 l (1030 g)`, `500 ml / 515 g`):
-    exactly one of each, the ratio within DENSITY_RANGE. Anything else is no evidence and gives None."""
+def evidenced_density(text: object, *, drink: bool) -> float | None:
+    """g/ml only for a drink (a 100 ml basis or a drink tag) whose label states both a mass and a volume of the same
+    pack (`1 l (1030 g)`, `500 ml / 515 g`): exactly one of each, the ratio within DENSITY_RANGE. A text that names
+    what the pack makes or is for (`400 g ergibt 2 l`, `für 1 l`, `makes 2 l`, `zubereitet`) or a multipack
+    (`6 x 1 l`, `2× 500 ml`) pairs two different things, so it is no evidence. Anything else gives None."""
+    text = str(text or "")
+    if not drink or DENSITY_NOT_EVIDENCE.search(text.casefold()):
+        return None
     mass, volume = [], []
-    for value, unit in LABEL_MEASURE.findall(str(text or "")):
+    for value, unit in LABEL_MEASURE.findall(text):
         amount = number(value.replace(",", "."))
         base, factor = PACK_UNITS[unit.lower()]
         if amount:
@@ -1033,8 +1044,9 @@ def off_row_food(row: dict, version: str) -> Food:
     package_quantity, package_unit = off_package(row.get("product_quantity"), row.get("product_quantity_unit"))
     return Food("off", code, version, name, brand, sorted(names), markets, barcode, updated,
                 sorted(amounts.values(), key=lambda n: n.code), category, omega_mg, warnings, basis,
-                off_serving(row.get("serving_size"), basis), food_form=name_form(name),
-                density_g_ml=evidenced_density(row.get("quantity")), package_quantity=package_quantity,
+                off_serving(row.get("serving_size"), basis), food_form=name_form(name, brand),
+                density_g_ml=evidenced_density(row.get("quantity"), drink=liquid or bool(DRINK_TAGS.intersection(tags))),
+                package_quantity=package_quantity,
                 package_unit=package_unit, variant=variant_key(name))
 
 

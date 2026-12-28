@@ -28,7 +28,7 @@ import catalog_storage
 from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, Release, check_digest, extract_usda, file_sha256,
                       off_parquet_sha256, pinned_off, resolve_off, resolve_usda, stage_usda)
 from extract import connection, off_projection, off_rows, off_select, usda_rows
-from import_pg import connect, load_batch, mark_seen, retire_unseen, write_reviews
+from import_pg import connect, load_batch, mark_rejected, mark_seen, retire_unseen, write_reviews
 from off_market import MARKETS, AcceptedSplit, market_tag
 from release import (LEASE_RENEW_SECONDS, MAX_REVIEW_SHARE, PROVIDERS, BatchInvalid, ReadCursor, ReleaseKey,
                      ReleaseRefused, check_release, fail_release, find_validated, open_release, promote, release_lease,
@@ -39,9 +39,11 @@ from transform import (BLS_CSV_PATH, OFF_TRANSFORM_VERSION, STAPLES, BlsNotes, F
                        usda_version, verify_bls_extract)
 
 PIPELINE_VERSION = "py-etl4"
-# A complete market run retires at most this share of the market's active OFF foods unless --max-retire-share says
-# otherwise; above it nothing is retired (nutrition.etl_retire_unseen refuses) and the run fails.
+# A complete market run retires at most this share of the market's active OFF foods (rejected and not sold together)
+# unless --max-retire-share says otherwise, never more than MAX_RETIRE_SHARE_CAP (the database caps it too); above it
+# nothing is retired (nutrition.etl_retire_unseen refuses) and the run fails.
 MAX_RETIRE_SHARE = 0.2
+MAX_RETIRE_SHARE_CAP = 0.5
 USDA_KINDS = ("foundation_food", "sr_legacy_food")
 KINDS_BY_SOURCE = {"all": USDA_KINDS, "usda": USDA_KINDS, "foundation": USDA_KINDS[:1], "sr-legacy": USDA_KINDS[1:]}
 DIGEST_FLAGS = {"foundation_food": "--foundation-sha256", "sr_legacy_food": "--sr-legacy-sha256"}
@@ -81,8 +83,8 @@ def off_revision(value: str) -> str:
 
 def share(value: str) -> float:
     result = float(value)
-    if not 0 <= result <= 1:
-        raise argparse.ArgumentTypeError("expected a share from 0 to 1")
+    if not 0 <= result <= MAX_RETIRE_SHARE_CAP:
+        raise argparse.ArgumentTypeError(f"expected a share from 0 to {MAX_RETIRE_SHARE_CAP}")
     return result
 
 
@@ -220,6 +222,10 @@ class Tally:
     # The rejected rows bound for the review queue (external ID, reason, minimal fields), until they are written.
     reviews: list = field(default_factory=list)
     review_queue: int = 0
+    # The external IDs of the rejected rows of a batch (a complete market run records them: read, not accepted),
+    # until they are written, and their count over the run.
+    rejected_ids: list = field(default_factory=list)
+    rejected_present: int = 0
     restored: int = 0
     accepted_hook: Callable[[dict, Food], None] | None = None
 
@@ -236,6 +242,9 @@ class Tally:
             except Reject as invalid:
                 self.rejects[invalid.reason] += 1
                 self.outcomes["rejected"] += 1
+                if external_id := invalid.external_id or row.get("code"):
+                    self.rejected_ids.append(str(external_id)[:200])
+                    self.rejected_present += 1
                 if invalid.fields is not None and invalid.external_id:
                     self.reviews.append((str(invalid.external_id)[:200], invalid.reason, invalid.fields))
                     self.review_queue += 1
@@ -251,6 +260,10 @@ class Tally:
     def take_reviews(self) -> list:
         reviews, self.reviews = self.reviews, []
         return reviews
+
+    def take_rejected(self) -> list:
+        rejected, self.rejected_ids = self.rejected_ids, []
+        return rejected
 
     def result(self, label: str, version: str, summary: Callable[[], dict] | None) -> dict:
         for name in ("processed", "accepted", "rejected", "inserted", "updated", "unchanged", "conflict", "duplicates"):
@@ -275,23 +288,26 @@ def provider_of(foods_or_label: str) -> str:
     return {"off": "off", "bls": "bls"}.get(foods_or_label, "usda")
 
 
-def sync_market(conn, scope: Scope | None, foods: list[Food]) -> int:
+def sync_market(conn, scope: Scope | None, foods: list[Food], rejected: list[str] = ()) -> int:
     """A market run tells the catalog which of its OFF foods it saw (a complete run records them for the retirement)
-    and gets back what an earlier retirement took from a food that is here again. Without a market: nothing."""
-    if conn is None or scope is None or scope.market is None or not foods:
+    and gets back what an earlier retirement took from a food that is here again. A complete run also records the
+    rows it read but rejected, so their retirement says `rejected`, not `not_sold`. Without a market: nothing."""
+    if conn is None or scope is None or scope.market is None:
         return 0
+    if scope.complete:
+        mark_rejected(conn, scope.run, "off", scope.market, list(rejected))
     seen = [food.external_id for food in foods if food.provider == "off" and scope.market in food.markets]
     return mark_seen(conn, scope.run if scope.complete else None, "off", scope.market, seen)
 
 
 def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str, scope: Scope | None) -> None:
     """One batch: the merge, the review rows, the market. Each its own transaction under the import lock."""
-    reviews = tally.take_reviews()
+    reviews, rejected = tally.take_reviews(), tally.take_rejected()
     if conn is None:
         return
     tally.outcomes.update(load_batch(conn, foods))
     write_reviews(conn, provider_of(label), source_revision(version), (scope or Scope(uuid.uuid4())).run, reviews)
-    tally.restored += sync_market(conn, scope, foods)
+    tally.restored += sync_market(conn, scope, foods, rejected)
 
 
 @dataclass
@@ -343,25 +359,33 @@ def process(rows, normalize_row, version: str, conn, label: str, summary=None, *
             foods = tally.normalize(batch, normalize_row, version)
             write_batch(conn, tally, foods, version, label, scope)
             progress.update(len(batch))
-    return tally.result(label, version, summary)
+    result = tally.result(label, version, summary)
+    if scope is not None and scope.market is not None:
+        result["rejected_present"] = tally.rejected_present  # read in the market but rejected: leaves it as `rejected`
+    return result
 
 
 def retirement(conn, scope: Scope, result: dict, max_share: float) -> dict:
     """The market step after OFF streamed. Only a complete (no --limit), written market run that accepted rows
-    retires; every other run says why it did not. A refusal by the database (the share guard) is reported and fails
-    the run, with nothing retired."""
+    retires; every other run says why it did not. Every market run prints the share guard: at most `max_share` of the
+    market's active OFF-only foods leave it, rows the run read but rejected and foods it did not read (not sold)
+    together. The dry run knows the rejected rows of its input (`rejected_in_input`); which catalog foods are not
+    sold is known only against the catalog, so the write reports `rejected_foods` and `not_sold_foods`, and a refusal
+    by the database (the share guard) names both, fails the run and retires nothing."""
     if scope.market is None:
         return {"skipped": "no --market"}
+    guard = {"max_share": max_share, "share_of": "rejected + not_sold",
+             "rejected_in_input": result.get("rejected_present", 0)}
     if not scope.complete:
-        return {"skipped": "partial run (--limit)"}
+        return {"skipped": "partial run (--limit)", **guard}
     if conn is None:
-        return {"skipped": "dry run"}
+        return {"skipped": "dry run", **guard}
     if result["counts"]["accepted"] == 0:
-        return {"skipped": "no accepted row"}
+        return {"skipped": "no accepted row", **guard}
     try:
-        return retire_unseen(conn, scope.run, "off", scope.market, max_share)
+        return {**guard, **retire_unseen(conn, scope.run, "off", scope.market, max_share)}
     except psycopg.errors.InvalidParameterValue as refused:
-        return {"refused": refused.diag.message_primary or "refused"}
+        return {"refused": refused.diag.message_primary or "refused", **guard}
 
 
 def pinned_digests(args: argparse.Namespace) -> dict[str, str | None]:
