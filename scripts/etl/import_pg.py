@@ -15,16 +15,11 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
 from categorizer import normalize
+from comparison import changed_parts, read_stored
 from identity import IMPORT_LOCK, IMPORT_NAMESPACE, food_uuid  # noqa: F401 (IMPORT_NAMESPACE: the tests' import)
-from transform import Food, Portion, modifications, source_revision
+# ATTRIBUTIONS: the provider's citation on every source row it writes (transform.ATTRIBUTIONS).
+from transform import ATTRIBUTIONS, Food, Portion, modifications, source_revision
 
-# The provider's citation on every source row it writes (food_sources.attribution, 0055). BLS rows carry the
-# publisher's exact citation in the food itself (transform.BLS_ATTRIBUTION); these two are set here, so they are not
-# part of a food's checksum and adding them changed no stored row's outcome.
-ATTRIBUTIONS = {
-    "off": "Open Food Facts contributors (openfoodfacts.org): database under ODbL 1.0, contents under DbCL 1.0",
-    "usda": "U.S. Department of Agriculture, Agricultural Research Service: FoodData Central (fdc.nal.usda.gov), CC0 1.0",
-}
 MERGE_SQL = Path(__file__).with_name("merge_catalog.sql")
 SUPABASE_CA = "/etc/ryft/supabase-ca.crt"
 POSTGRES_PORT = 5432
@@ -41,7 +36,7 @@ CREATE TEMP TABLE etl_batch (
     confidence numeric NOT NULL, score_profile jsonb NOT NULL, portions jsonb NOT NULL,
     is_canonical_staple boolean NOT NULL, canonical_group_key text, food_form text, subtitles jsonb NOT NULL,
     attribution text, density_g_ml numeric, revision text NOT NULL, modifications text[] NOT NULL,
-    package_quantity numeric, package_unit text, variant text
+    package_quantity numeric, package_unit text, variant text, changes text[], change_market text
 ) ON COMMIT DROP
 """
 
@@ -104,7 +99,9 @@ def source_portion_uuid(namespace: uuid.UUID, key: str, portion: Portion) -> uui
     return uuid.uuid5(namespace, f"source-portion:{key}|{json.dumps(measure, sort_keys=True)}")
 
 
-def staging_row(food: Food, ordinal: int) -> tuple:
+def staging_row(food: Food, ordinal: int, changes: list[str] | None = None, market: str | None = None) -> tuple:
+    """One etl_batch row. `changes` are the parts an update changes (comparison.changed_parts, read in the batch's
+    transaction) and `market` the run's market: both only for the change history (nutrition.food_changes)."""
     off = food.provider == "off"
     if off:
         url, license_id, food_type = (
@@ -145,18 +142,32 @@ def staging_row(food: Food, ordinal: int) -> tuple:
         food.canonical_group_key, food.food_form, Jsonb(food.subtitles),
         food.attribution or ATTRIBUTIONS.get(food.provider), food.density_g_ml,
         source_revision(food.version), modifications(food), food.package_quantity, food.package_unit, food.variant,
+        changes, market,
     )
 
 
-def load_batch(conn: psycopg.Connection, foods: list[Food]) -> dict[str, int]:
+def batch_changes(cursor, foods: list[Food]) -> dict[tuple[str, str], list[str]]:
+    """The changed parts of every food of the batch the catalog holds with another checksum, read in the batch's own
+    transaction under the import lock, so the change history names what this merge overwrites."""
+    changes = {}
+    for provider in sorted({food.provider for food in foods}):
+        stored = read_stored(cursor, provider, [food.external_id for food in foods if food.provider == provider])
+        for food in foods:
+            if food.provider == provider and (found := stored.get(food.external_id)) and found.checksum != food.checksum:
+                changes[(provider, food.external_id)] = changed_parts(found, food)
+    return changes
+
+
+def load_batch(conn: psycopg.Connection, foods: list[Food], market: str | None = None) -> dict[str, int]:
     if not foods:
         return {}
     with conn.transaction(), conn.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+        changes = batch_changes(cursor, foods)
         cursor.execute(STAGING_SQL)
         with cursor.copy("COPY etl_batch FROM STDIN") as copy:
             for i, food in enumerate(foods):
-                copy.write_row(staging_row(food, i))
+                copy.write_row(staging_row(food, i, changes.get((food.provider, food.external_id)), market))
         cursor.execute(MERGE_SQL.read_text(), prepare=False)
         while cursor.nextset():
             pass

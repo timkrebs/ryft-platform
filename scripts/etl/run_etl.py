@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import uuid
@@ -22,6 +23,7 @@ import httpx
 import psycopg
 from tqdm import tqdm
 
+from comparison import Comparer
 from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, check_digest, extract_usda, file_sha256, pinned_off,
                       resolve_off, resolve_usda, stage_usda)
 from extract import connection, off_projection, off_rows, usda_rows
@@ -108,7 +110,38 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--max-retire-share", type=share, default=MAX_RETIRE_SHARE,
                         help=f"a complete market run retires at most this share of the market (default {MAX_RETIRE_SHARE})")
     parser.add_argument("--write", action="store_true", help="merge results into PostgreSQL")
+    parser.add_argument("--compare-out", type=Path,
+                        help="with a database: one JSON line per food (stable ID, external ID, class, changed parts, "
+                             "reasons) of the import comparison")
     return parser.parse_args()
+
+
+def database_configured() -> bool:
+    return bool(os.environ.get("DATABASE_URL") or os.environ.get("INSTANCE_CONNECTION_NAME"))
+
+
+def comparison_reader(stack: ExitStack, conn):
+    """The connection the import comparison reads from: the write's own, or for a dry run with a database configured a
+    connection whose every transaction is read-only. Without a database a dry run compares nothing."""
+    if conn is not None:
+        return conn
+    if not database_configured():
+        return None
+    reader = stack.enter_context(connect())
+    reader.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+    return reader
+
+
+def comparer_for(reader, provider: str, scope: Scope, max_share: float, tag: str | None = None,
+                 market: str | None = None) -> Comparer | None:
+    return None if reader is None else Comparer(reader, provider, market, scope.complete, max_share, tag)
+
+
+def save_comparison(stream, comparer: Comparer | None) -> None:
+    """The comparison's lines, after the source's report line (deterministic: sorted by external ID)."""
+    if stream is not None and comparer is not None and comparer.comparison is not None:
+        comparer.comparison.write_jsonl(stream)
+        stream.flush()
 
 
 def check_off_arguments(args: argparse.Namespace) -> None:
@@ -154,6 +187,9 @@ class Tally:
     rejected_present: int = 0
     restored: int = 0
     accepted_hook: Callable[[dict, Food], None] | None = None
+    # (external ID, reason or "skipped") of every row the transform did not accept, for the import comparison,
+    # until they are taken.
+    rejected_items: list = field(default_factory=list)
 
     def normalize(self, batch: list[dict], normalize_row, version: str) -> list[Food]:
         """The accepted foods of one batch of rows. No database."""
@@ -162,12 +198,17 @@ class Tally:
             self.outcomes["processed"] += 1
             try:
                 food = normalize_row(row, version)
-            except Skip:
+            except Skip as skipped:
                 self.outcomes["skipped"] += 1  # a deliberate omission the summary explains, no quality reject
+                if skipped.args:
+                    self.rejected_items.append((str(skipped.args[0])[:200], "skipped"))
                 continue
             except Reject as invalid:
                 self.rejects[invalid.reason] += 1
                 self.outcomes["rejected"] += 1
+                if item := (invalid.external_id or row.get("code") or row.get("bls_code") or row.get("fdc_id")
+                            or row.get("external_id")):
+                    self.rejected_items.append((str(item)[:200], invalid.reason))
                 if external_id := invalid.external_id or row.get("code"):
                     self.rejected_ids.append(str(external_id)[:200])
                     self.rejected_present += 1
@@ -190,6 +231,10 @@ class Tally:
     def take_rejected(self) -> list:
         rejected, self.rejected_ids = self.rejected_ids, []
         return rejected
+
+    def take_rejected_items(self) -> list:
+        items, self.rejected_items = self.rejected_items, []
+        return items
 
     def result(self, label: str, version: str, summary: Callable[[], dict] | None) -> dict:
         for name in ("processed", "accepted", "rejected", "inserted", "updated", "unchanged", "conflict", "duplicates"):
@@ -226,13 +271,24 @@ def sync_market(conn, scope: Scope | None, foods: list[Food], rejected: list[str
     return mark_seen(conn, scope.run if scope.complete else None, "off", scope.market, seen)
 
 
-def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str, scope: Scope | None) -> None:
-    """One batch: the merge, the review rows, the market. Each its own transaction under the import lock."""
+def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str, scope: Scope | None,
+                comparer: Comparer | None = None) -> None:
+    """One batch: the comparison (when given), the merge of what it lets through, the review rows, the market. Each
+    write its own transaction under the import lock. A food the comparison holds back for review is not merged, but
+    a market run still records it as seen: it is on sale."""
+    written, extra = foods, []
+    if comparer is not None:
+        comparer.add(foods)
+        comparer.add_rejected(tally.take_rejected_items())
+        written, extra = comparer.writable(foods), comparer.take_reviews()
+    else:
+        tally.take_rejected_items()
     reviews, rejected = tally.take_reviews(), tally.take_rejected()
     if conn is None:
         return
-    tally.outcomes.update(load_batch(conn, foods))
-    write_reviews(conn, provider_of(label), source_revision(version), (scope or Scope(uuid.uuid4())).run, reviews)
+    tally.outcomes.update(load_batch(conn, written, scope.market if scope else None))
+    write_reviews(conn, provider_of(label), source_revision(version), (scope or Scope(uuid.uuid4())).run,
+                  reviews + extra)
     tally.restored += sync_market(conn, scope, foods, rejected)
 
 
@@ -262,32 +318,46 @@ def prepare(rows: Iterable[list[dict]], normalize_row, version: str, label: str,
     return Prepared(label, version, batches, tally, summary, tally.take_reviews())
 
 
-def write(prepared: Prepared, conn, scope: Scope | None = None) -> dict:
-    """Merge the prepared batches, one transaction each (`conn` None, a dry run, merges nothing), then the review
-    rows, and report."""
+def write(prepared: Prepared, conn, scope: Scope | None = None, comparer: Comparer | None = None) -> dict:
+    """Compare every prepared batch with the catalog first (when a comparer is given), then merge what the comparison
+    lets through, one transaction each (`conn` None, a dry run, merges nothing), then the review rows, and report."""
+    extra = []
+    if comparer is not None:
+        for foods in prepared.batches:
+            comparer.add(foods)
+        comparer.add_rejected(prepared.tally.take_rejected_items())
+        extra = comparer.take_reviews()
     if conn is not None:
         for foods in prepared.batches:
-            prepared.tally.outcomes.update(load_batch(conn, foods))
+            written = comparer.writable(foods) if comparer is not None else foods
+            prepared.tally.outcomes.update(load_batch(conn, written))
         write_reviews(conn, provider_of(prepared.label), source_revision(prepared.version),
-                      (scope or Scope(uuid.uuid4())).run, prepared.reviews)
+                      (scope or Scope(uuid.uuid4())).run, prepared.reviews + extra)
     prepared.batches.clear()  # written (or a dry run): free the foods before OFF streams
     prepared.reviews.clear()
-    return prepared.tally.result(prepared.label, prepared.version, prepared.summary)
+    result = prepared.tally.result(prepared.label, prepared.version, prepared.summary)
+    if comparer is not None:
+        result["comparison"] = comparer.finish().summary()
+    return result
 
 
 def process(rows, normalize_row, version: str, conn, label: str, summary=None, *, scope: Scope | None = None,
-            accepted_hook=None) -> dict:
-    """Normalise and write batch by batch, for a source too large to hold (OFF). `summary`, when given, returns extra
-    counters for the report. It reads what normalize_row noted. `accepted_hook(row, food)` sees each accepted row."""
+            accepted_hook=None, comparer: Comparer | None = None) -> dict:
+    """Normalise, compare (when a comparer is given) and write batch by batch, for a source too large to hold (OFF).
+    `summary`, when given, returns extra counters for the report. It reads what normalize_row noted.
+    `accepted_hook(row, food)` sees each accepted row."""
     tally = Tally(accepted_hook=accepted_hook)
     with tqdm(desc=label, unit="rows", disable=not sys.stderr.isatty(), file=sys.stderr) as progress:
         for batch in rows:
             foods = tally.normalize(batch, normalize_row, version)
-            write_batch(conn, tally, foods, version, label, scope)
+            write_batch(conn, tally, foods, version, label, scope, comparer)
             progress.update(len(batch))
     result = tally.result(label, version, summary)
     if scope is not None and scope.market is not None:
         result["rejected_present"] = tally.rejected_present  # read in the market but rejected: leaves it as `rejected`
+    if comparer is not None:
+        # After the last batch and before the retirement: the market's foods this run did not accept.
+        result["comparison"] = comparer.finish().summary()
     return result
 
 
@@ -385,11 +455,17 @@ def run(args: argparse.Namespace) -> None:
     kinds = KINDS_BY_SOURCE.get(args.source, ())
     pins = pinned_digests(args)
     check_off_arguments(args)
+    if args.compare_out is not None and not (args.write or database_configured()):
+        raise ValueError("--compare-out compares with the catalog: set DATABASE_URL (a dry run only reads)")
     scope = Scope(uuid.uuid4(), args.market, limit is None)
     local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
     mode = "write" if args.write else "dry-run"
     with ExitStack() as stack:
         conn = stack.enter_context(connect()) if args.write else None
+        # The import comparison reads the catalog (read-only) before anything is written: a dry run with a database,
+        # and every write. --compare-out gets one line per food, after each source's report line.
+        reader = comparison_reader(stack, conn)
+        compare_out = stack.enter_context(args.compare_out.open("w", encoding="utf-8")) if args.compare_out else None
         bls_csv = args.bls_csv or (None if args.no_bls_csv or not BLS_CSV_PATH.is_file() else BLS_CSV_PATH)
         # Staging phase: every selected source is checked, staged and read (normalised and counted, in memory) before
         # the first batch is written, so a failure here leaves the catalog as it was (no mix of old and new releases).
@@ -425,25 +501,32 @@ def run(args: argparse.Namespace) -> None:
         # batch), after earlier sources committed. Batches are idempotent: the rerun finds them `unchanged` and
         # completes the rest.
         for usda, prepared in zip(staged, usda_prepared, strict=True):
-            result = write(prepared, conn, scope)
+            comparer = comparer_for(reader, "usda", scope, args.max_retire_share,
+                                    "foundation" if usda.kind == "foundation_food" else "sr-legacy")
+            result = write(prepared, conn, scope, comparer)
             print(json.dumps({"mode": mode, "sha256": usda.digest,
                               "has_category_table": "food_category.csv" in usda.files,
                               **({"source_release": usda.source_release} if usda.source_release else {}), **result},
                              sort_keys=True), flush=True)
+            save_comparison(compare_out, comparer)
         if bls_prepared is not None:
-            print(json.dumps({"mode": mode, **write(bls_prepared, conn, scope)}, sort_keys=True), flush=True)
+            comparer = comparer_for(reader, "bls", scope, args.max_retire_share)
+            print(json.dumps({"mode": mode, **write(bls_prepared, conn, scope, comparer)}, sort_keys=True), flush=True)
+            save_comparison(compare_out, comparer)
         if off_release is not None:
             countries = [market_tag(args.market)] if args.market else None
             split = AcceptedSplit()
+            comparer = comparer_for(reader, "off", scope, args.max_retire_share, market=args.market)
             result = process(off_rows(off_db, off_source, limit, args.batch_size, countries), off_food,
                              off_version(PIPELINE_VERSION, off_release.version), conn, "off", split.summary,
-                             scope=scope, accepted_hook=split.add)
+                             scope=scope, accepted_hook=split.add, comparer=comparer)
             result.update(revision=off_release.version, market=args.market,
                           scope="complete" if scope.complete else "partial",
                           retirement=retirement(conn, scope, result, args.max_retire_share))
             if conn is not None:
                 result["run_id"] = str(scope.run)
             print(json.dumps({"mode": mode, **result}, sort_keys=True), flush=True)
+            save_comparison(compare_out, comparer)
             if "refused" in result["retirement"]:
                 raise ValueError(f"retirement refused, nothing retired: {result['retirement']['refused']}")
 

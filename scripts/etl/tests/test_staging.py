@@ -16,6 +16,7 @@ from unittest import mock
 import duckdb
 import httpx
 
+import comparison
 import run_etl
 from download import FDC, MissingUSDATables, Release, stage_usda
 from test_bls import csv_row, write_csv
@@ -139,6 +140,12 @@ class RunTests(unittest.TestCase):
         self.requests = []
         self.load_batch = self.patch("run_etl.load_batch", return_value={})
         self.connect = self.patch("run_etl.connect", side_effect=FakeConnection)
+        # The import comparison reads the catalog: an empty one here (tests/test_conditions.py reads a real one), and
+        # a dry run never connects, whatever the environment says.
+        self.patch("comparison.read_batch", return_value=comparison.CatalogRead())
+        self.patch("comparison.read_scope", return_value={})
+        self.patch("comparison.read_brands", return_value=set())
+        self.patch("run_etl.database_configured", return_value=False)
         self.patch("run_etl.refuse_staples_over_full_bls")
         self.patch("run_etl.resolve_usda", return_value={
             "foundation_food": [Release(f"{FDC}/foundation.zip", "2026-10-29")],
@@ -276,7 +283,7 @@ class RunTests(unittest.TestCase):
             return staged
 
         self.patch("run_etl.stage_kind", side_effect=stage)
-        self.load_batch.side_effect = lambda conn, foods: events.append("write") or {}
+        self.load_batch.side_effect = lambda conn, foods, *market: events.append("write") or {}
         lines = self.all_sources()
         self.assertEqual(events[:2], ["stage", "stage"])
         self.assertIn("write", events[2:])
