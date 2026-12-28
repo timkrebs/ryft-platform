@@ -1,0 +1,4 @@
+# The supermarket survey with real data and its reports stay on the owner's machine (SAMPLE_CHECK.md).
+*.local.csv
+*.local.json
+*.local.json.tmp
