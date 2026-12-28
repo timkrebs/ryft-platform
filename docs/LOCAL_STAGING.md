@@ -65,8 +65,8 @@ and deploy retains the five image checks before cloud authentication.
 
 ## Optional OpenAI triage
 
-Disabled by default. Only a push to main with a failed staging, Go, smoke or dependency
-job is eligible. A separate runner checks out only the reporting script from that push.
+Disabled by default. Automatic advice requires a push to main with a failed staging, Go, smoke or dependency
+job. A separate runner checks out only the reporting script from the main commit.
 It passes four GitHub result enums to the Responses API with `store=false`. Example input:
 
 ```json
@@ -77,6 +77,17 @@ No artifacts, fixtures, logs, source code, commit messages or branch names enter
 payload. The only allowed response selects a failed job. The summary text is local.
 The suggestion cannot change a check result. The request may incur API charges and
 provider abuse monitoring may still apply. The model has no staging or production access.
+
+### Manual synthetic failure
+
+After enabling advice, run `gh workflow run ci.yml --ref main -f advice_selftest=true`.
+This runs the full manual CI suite without triggering deployment. The optional job
+uses exactly the four fixed results above regardless of actual test outcomes.
+It submits one Responses request and succeeds only if the provider selects staging.
+Check **staging-advice** itself in the run. A skipped job or a green **ci-ok**
+alone does not confirm connectivity. Missing credentials and invalid responses
+fail the manual advice job without printing provider content. The default manual
+run makes no request.
 
 ### Enable after the workflow change reaches main
 
@@ -97,7 +108,7 @@ provider abuse monitoring may still apply. The model has no staging or productio
    the environment secret. No Strix agent or external scan runs in this workflow.
 
 The staging guard pins read-only source and destination pairs for the smoke scripts,
-synthetic generator, model policy files and emulator initializer. It rejects real
+synthetic generator, model policy files and emulator initializer. It rejects Compose configs, real
 connection providers and mounts outside that list. These controls assume reviewed
 source code. Review changes to fixtures, workflow permissions and the reporting
 script before merge. Main-only protection does not prevent trusted main code

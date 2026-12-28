@@ -17,6 +17,11 @@ on:
   pull_request:
   # Every check, on any branch (deploy.yml reads only the push runs on main).
   workflow_dispatch:
+    inputs:
+      advice_selftest:
+        description: Test OpenAI with four fixed synthetic check states (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -995,8 +1000,9 @@ jobs:
       deployment: false
     needs: [staging, test, smoke, vulns]
     if: >-
-      ${{ failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && vars.STAGING_OPENAI == 'on' && contains(needs.*.result, 'failure') }}
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.STAGING_OPENAI == 'on'
+          && ((github.event_name == 'push' && failure() && contains(needs.*.result, 'failure'))
+          || (github.event_name == 'workflow_dispatch' && inputs.advice_selftest)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -1009,6 +1015,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Select a fixed troubleshooting hint using four job states
         env:
+          SELF_TEST: ${{ github.event_name == 'workflow_dispatch' }}
           RESULT_STAGING: ${{ needs.staging.result }}
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_SMOKE: ${{ needs.smoke.result }}

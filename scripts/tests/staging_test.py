@@ -14,7 +14,8 @@ class StagingTest(unittest.TestCase):
     def setUp(self):
         with patch.dict(os.environ, dict(COMPOSE_FILE="bad", API_KEY="sentinel",
                                          DATABASE_URL="sentinel", SENTRY_DSN="sentinel",
-                                         OPENAI_API_KEY="sentinel", DOCKER_HOST="tcp://invalid")):
+                                         OPENAI_API_KEY="sentinel", STAGING_OPENAI_API_KEY="sentinel",
+                                         STRIX_API_KEY="sentinel", DOCKER_HOST="tcp://invalid")):
             self.stack = staging.render()
         staging.validate(self.stack)
 
@@ -53,6 +54,7 @@ class StagingTest(unittest.TestCase):
         for service, field, value in [
             ("api", "ports", [{"target": 8080}]), ("api", "privileged", True),
             ("ingest", "networks", {"outside": {}}), ("notify", "network_mode", "host"),
+            ("checks", "configs", [{"source": "external-fixture"}]),
             ("postgres", "volumes", []), ("api", "volumes", [{"source": "/var/run/docker.sock"}]),
         ]:
             with self.subTest(service=service, field=field):
