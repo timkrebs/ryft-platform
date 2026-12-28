@@ -425,17 +425,12 @@
       }
     }
 
-    .dd-page .dx-page-header:not(:focus-within) > :is(.dx-pill, h1, .dx-button) {
+    /* Render the title at first paint. Only the label and action enter with motion. */
+    .dd-page .dx-page-header:not(:focus-within) > :is(.dx-pill, .dx-button) {
       --dd-rise: 24px;
       animation:
         dd-arrive 0.65s var(--dd-ease-move) var(--dd-delay, 0ms) backwards,
         dd-reveal 0.65s ease-out var(--dd-delay, 0ms) backwards;
-    }
-
-    .dd-page .dx-page-header:not(:focus-within) > h1 {
-      --dd-rise: 44px;
-      --dd-delay: 90ms;
-      animation-duration: 1s;
     }
 
     .dd-page .dx-page-header > .dx-button {
