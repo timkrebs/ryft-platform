@@ -19,7 +19,14 @@ A release is one (provider, market, revision, input SHA-256, dataset version). I
   backup (or PITR point) taken just before (`backup_ref`, recorded in the release's counts; OPERATIONS.md).
 - The lock: one open (staging or validated) release per (provider, market) by a partial unique index, held by a
   lease (lease_id, lease_until) that each batch renews. No session-level advisory lock (check_session_state.sh);
-  the promotion takes the import's transaction lock (pg_advisory_xact_lock), as every catalog write does.
+  the promotion takes the import's transaction lock (pg_advisory_xact_lock), as every catalog write does. The lease
+  records its holder (run_holder: the Cloud Run execution and task); a retried attempt of the same task takes its
+  own live lease over (lease_blocks), so Cloud Run's retry resumes at once instead of failing on "held".
+- Why a renewal per batch suffices (no timer): stage_batch matches the lease by its id, not by lease_until, so a lease
+  that expired during a slow read (a long gap between two batches) still belongs to this run as long as no other run
+  took it. If one did (only possible after the expiry), this run's next batch finds another lease_id and stops with
+  ReleaseLocked; the batches_done guard keeps the two from staging the same batch. A timer would need a second
+  connection and thread for no gain in safety.
 - Resume: a rerun with the same identity skips the rows already staged (ReadCursor checks their digest) and goes on.
 - Rollback: the previous active release keeps its staged rows; `rollback` promotes it again (merge in rollback mode:
   its older source dates are no conflict), and the current one becomes rolled_back.
@@ -31,8 +38,10 @@ are imported by the functions that talk to the database, so the pure parts are t
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -53,8 +62,18 @@ MAX_REVIEW_SHARE = 0.7
 REVIEW_RETENTION_DAYS = 90
 # 0129's etl_retire_unseen refuses a share above this; the CLI (run_etl.share) and promote() refuse it first.
 RETIRE_SHARE_CAP = 0.5
-# What the first promotion of a market records as its way back: a Supabase backup ID or a PITR timestamp.
+# What the first promotion of a market records as its way back: a Supabase backup ID, a PITR timestamp, or the
+# catalog-only dump of the public catalog rows (scripts/etl/catalog_dump.sql) as dump-sha256:<SHA-256 of its SHA256SUMS>.
 BACKUP_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._+/-]{0,199}")
+DUMP_REF_PREFIX = "dump-sha256:"
+DUMP_REF = re.compile(r"dump-sha256:[0-9a-f]{64}")
+# The database size above which a market write or a promote refuses to start (--max-db-bytes). The Pro plan's disk is
+# 8 GB; a DE release needs about 1.4 GB at its peak with the catalog (OPERATIONS.md, Limits), so 5 GiB leaves that
+# peak, the WAL and the autovacuum's slack below the disk. On a plan with less (Free: 500 MB) the import does not run.
+MAX_DB_BYTES = 5 * 1024**3
+# A Cloud Run job's execution name (CLOUD_RUN_EXECUTION) and task index (CLOUD_RUN_TASK_INDEX), as 0130 checks them.
+EXECUTION = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+TASK_INDEX = re.compile(r"[0-9]{1,5}")
 # The staged columns after (release_id, batch_no): import_pg.staging_row's tuple, in etl_batch's order.
 ROW_COLUMNS = ("ordinal", "provider", "external_id", "stable_id", "version", "source_url", "license", "checksum",
                "source_updated_at", "name", "brand", "food_type", "quality", "normalized_brand", "completeness",
@@ -62,7 +81,8 @@ ROW_COLUMNS = ("ordinal", "provider", "external_id", "stable_id", "version", "so
                "is_canonical_staple", "canonical_group_key", "food_form", "subtitles", "attribution", "density_g_ml",
                "revision", "modifications", "package_quantity", "package_unit", "variant")
 RELEASE_SELECT = """SELECT id, provider, market, revision, input_sha256, dataset_version, state, rows_read,
-    batches_done, staged_rows, read_digest, tally, lease_id, coalesce(lease_until > now(), false), lease_until, reason
+    batches_done, staged_rows, read_digest, tally, lease_id, coalesce(lease_until > now(), false), lease_until, reason,
+    lease_holder
     FROM nutrition.catalog_releases"""
 
 
@@ -109,13 +129,48 @@ class Release:
     lease_live: bool = False
     lease_until: Any = None
     reason: str | None = None
+    lease_holder: str | None = None
 
 
 def release_from(row: tuple) -> Release:
     (release_id, provider, market, revision, input_sha256, version, state, rows_read, batches_done, staged_rows,
-     read_digest, tally, lease, lease_live, lease_until, reason) = row
+     read_digest, tally, lease, lease_live, lease_until, reason, holder) = row
     return Release(release_id, ReleaseKey(provider, market, revision, input_sha256, version), state, rows_read,
-                   batches_done, staged_rows, read_digest, tally or {}, lease, bool(lease_live), lease_until, reason)
+                   batches_done, staged_rows, read_digest, tally or {}, lease, bool(lease_live), lease_until, reason,
+                   holder)
+
+
+def run_holder(env: Mapping[str, str] = os.environ) -> str | None:
+    """Who this run is, for the lease: `<execution>/<task index>` on Cloud Run (the same for every retried attempt of
+    a task, different for every other execution or task), None elsewhere (a local run takes over no live lease)."""
+    execution, index = env.get("CLOUD_RUN_EXECUTION", ""), env.get("CLOUD_RUN_TASK_INDEX", "0")
+    if not EXECUTION.fullmatch(execution) or not TASK_INDEX.fullmatch(index):
+        return None
+    return f"{execution}/{index}"
+
+
+def lease_blocks(current: Release, lease: uuid.UUID, holder: str | None) -> bool:
+    """Whether the open release's lease keeps this run out. An expired lease never does, nor this run's own. A live
+    lease of another holder does; a live lease of this holder (an earlier attempt of the same Cloud Run task, which
+    Cloud Run retries only after that attempt ended) does not: the retry takes it over and resumes."""
+    if not current.lease_live or current.lease == lease:
+        return False
+    return holder is None or current.lease_holder != holder
+
+
+def check_database_size(size: int, max_bytes: int) -> None:
+    """Refuse a write or a promote while the database is above the threshold (--max-db-bytes). No row data."""
+    if size > max_bytes:
+        raise ReleaseRefused(f"the database is {size} bytes, above --max-db-bytes {max_bytes}: a release needs about "
+                             "1.4 GB at its peak and the disk is 8 GB (Supabase Pro); free space or raise the disk "
+                             "first (OPERATIONS.md, Nutrition catalog, Limits); nothing staged or promoted")
+
+
+def database_size(conn) -> int:
+    """pg_database_size of the current database, in bytes (read-only)."""
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT pg_database_size(current_database())")
+        return int(cursor.fetchone()[0])
 
 
 class ReadCursor:
@@ -215,10 +270,12 @@ def _fetch(cursor, where: str, params: tuple) -> Release | None:
     return release_from(row) if row else None
 
 
-def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool = False) -> tuple[str, Release]:
-    """Find or start the release for `key` and hold it under `lease`. Returns the action and the release:
-    `unchanged` (the active release is this identity: nothing to do), `resume` (an open staging release of this
-    identity), `validated` (staged and checked, waiting for the promotion) or `new`."""
+def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool = False,
+                 holder: str | None = None) -> tuple[str, Release]:
+    """Find or start the release for `key` and hold it under `lease` for `holder` (run_holder). Returns the action and
+    the release: `unchanged` (the active release is this identity: nothing to do), `resume` (an open staging release
+    of this identity), `validated` (staged and checked, waiting for the promotion) or `new`. A live lease of another
+    holder is refused (ReleaseLocked); one of the same holder is taken over (lease_blocks)."""
     import psycopg
 
     if key.provider not in PROVIDERS:
@@ -232,15 +289,15 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
             current = _fetch(cursor, "provider=%s AND market=%s AND state IN ('staging','validated') FOR UPDATE",
                              (key.provider, key.market))
             if current is not None:
-                if current.lease_live and current.lease != lease:
+                if lease_blocks(current, lease, holder):
                     raise ReleaseLocked(f"release {current.id} for {scope} is held by another run until "
                                         f"{current.lease_until.isoformat(timespec='seconds')} (the release lock); "
-                                        "wait for it")
+                                        f"wait for it (at most {LEASE_SECONDS} s after a run that died) and rerun")
                 if key.matches(current):
                     cursor.execute(f"UPDATE nutrition.catalog_releases SET lease_id=%s, lease_until={_lease_sql()}, "
-                                   "updated_at=now() WHERE id=%s", (lease, current.id))
+                                   "lease_holder=%s, updated_at=now() WHERE id=%s", (lease, holder, current.id))
                     action = "resume" if current.state == "staging" else "validated"
-                    return action, replace(current, lease=lease, lease_live=True)
+                    return action, replace(current, lease=lease, lease_live=True, lease_holder=holder)
                 if not new_release:
                     raise ReleaseRefused(
                         f"release {current.id} ({current.state}, revision {current.key.revision}, input "
@@ -264,16 +321,18 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
             release_id = uuid.uuid4()
             cursor.execute(
                 "INSERT INTO nutrition.catalog_releases (id, provider, market, revision, input_sha256, dataset_version, "
-                f"lease_id, lease_until) VALUES (%s, %s, %s, %s, %s, %s, %s, {_lease_sql()})",
-                (release_id, key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, lease))
-            return "new", Release(release_id, key, "staging", tally={}, lease=lease, lease_live=True)
+                f"lease_id, lease_until, lease_holder) VALUES (%s, %s, %s, %s, %s, %s, %s, {_lease_sql()}, %s)",
+                (release_id, key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, lease,
+                 holder))
+            return "new", Release(release_id, key, "staging", tally={}, lease=lease, lease_live=True,
+                                  lease_holder=holder)
     except psycopg.errors.UniqueViolation:
         raise ReleaseLocked(f"another run opened a release for {scope} at the same time (the release lock)") from None
 
 
 def _abandon(cursor, release_id: uuid.UUID, reason: str) -> None:
     cursor.execute("""UPDATE nutrition.catalog_releases SET state='failed', reason=left(%s, 500), lease_id=NULL,
-        lease_until=NULL, rows_purged_at=now(), updated_at=now() WHERE id=%s""", (reason, release_id))
+        lease_until=NULL, lease_holder=NULL, rows_purged_at=now(), updated_at=now() WHERE id=%s""", (reason, release_id))
     for table in RELEASE_CHILD_TABLES:
         cursor.execute(f"DELETE FROM nutrition.{table} WHERE release_id=%s", (release_id,))
 
@@ -358,8 +417,8 @@ def release_lease(conn, release_id: uuid.UUID, lease: uuid.UUID) -> None:
 
     try:
         with conn.transaction(), conn.cursor() as cursor:
-            cursor.execute("UPDATE nutrition.catalog_releases SET lease_id=NULL, lease_until=NULL, updated_at=now() "
-                           "WHERE id=%s AND lease_id=%s", (release_id, lease))
+            cursor.execute("UPDATE nutrition.catalog_releases SET lease_id=NULL, lease_until=NULL, lease_holder=NULL, "
+                           "updated_at=now() WHERE id=%s AND lease_id=%s", (release_id, lease))
     except psycopg.Error:
         pass
 
@@ -432,15 +491,19 @@ WHERE provider=%(provider)s AND market=%(market)s AND rows_purged_at IS NULL
 
 def check_backup_ref(value: str | None) -> str | None:
     if value is not None and not BACKUP_REF.fullmatch(value):
-        raise ReleaseRefused("a backup reference is 1 to 200 letters, digits or :._+/- (a Supabase backup ID or a "
-                             "PITR timestamp such as 2026-12-28T21:00:00Z)")
+        raise ReleaseRefused("a backup reference is 1 to 200 letters, digits or :._+/- (a Supabase backup ID, a "
+                             "PITR timestamp such as 2026-12-28T21:00:00Z, or dump-sha256:<64 hex>)")
+    if value is not None and value.startswith(DUMP_REF_PREFIX) and not DUMP_REF.fullmatch(value):
+        raise ReleaseRefused("a catalog dump reference is dump-sha256:<the 64 lowercase hex SHA-256 of the dump's "
+                             "SHA256SUMS file> (OPERATIONS.md, Nutrition catalog, The first release)")
     return value
 
 
 def first_release_refusal(scope: str) -> ReleaseRefused:
-    return ReleaseRefused(f"the first release of {scope} has no release to roll back to: take a Supabase backup (or "
-                          "note a point-in-time-recovery timestamp) just before, then pass --first-release-backup "
-                          "<its ID or timestamp> (OPERATIONS.md, Nutrition catalog); nothing promoted")
+    return ReleaseRefused(f"the first release of {scope} has no release to roll back to: take the catalog dump (and "
+                          "a Supabase backup or PITR timestamp) just before, then pass --first-release-backup "
+                          "dump-sha256:<sha256> or <backup ID or timestamp> (OPERATIONS.md, Nutrition catalog); "
+                          "nothing promoted")
 
 
 def is_first_promotion(conn, provider: str, market: str) -> bool:
@@ -451,11 +514,13 @@ def is_first_promotion(conn, provider: str, market: str) -> bool:
 
 
 def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_share: float, *,
-            rollback: bool = False, backup_ref: str | None = None) -> dict:
+            rollback: bool = False, backup_ref: str | None = None, progress=None) -> dict:
     """Make a release the catalog, in ONE transaction (see the module doc). A promotion of the release that is
     already active changes nothing and says so (`unchanged`): a repeated promote, or a replay, promotes once. A
     refusal of the retirement (the share guard) rolls everything back and leaves the release as it was. The first
-    promotion of a (provider, market) needs `backup_ref`, the way back that no earlier release offers."""
+    promotion of a (provider, market) needs `backup_ref`, the way back that no earlier release offers. `progress`,
+    when given, is called with each step's name as the step finishes (counts and timing only, never row data)."""
+    step = progress or (lambda _name: None)
     if max_retire_share is None or not 0 <= max_retire_share <= RETIRE_SHARE_CAP:
         raise ReleaseRefused(f"the retire share is from 0 to {RETIRE_SHARE_CAP} (the database caps it there too)")
     check_backup_ref(backup_ref)
@@ -475,14 +540,14 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             row = cursor.fetchone()
             if row is None:
                 raise ReleaseRefused(f"no release {release_id}")
-            provider, market, state, version, purged, holder, held = row
+            provider, market, state, version, purged, lease_owner, held = row
             if state == "active":
                 return {"outcome": "unchanged", "release_id": str(release_id), "state": "active"}
             if state != expected:
                 raise ReleaseRefused(f"release {release_id} is {state}, not {expected}: nothing promoted")
             if purged:
                 raise ReleaseRefused(f"release {release_id} no longer has its staged rows: nothing promoted")
-            if held and holder != lease:
+            if held and lease_owner != lease:
                 raise ReleaseLocked(f"release {release_id} is held by another run (the release lock)")
             params = {"run": release_id, "provider": provider, "market": market}
             first = False
@@ -499,10 +564,12 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             while cursor.nextset():
                 pass
             merged = dict(cursor.fetchall())
+            step("merge")
             cursor.execute(MARK_SEEN_SQL, params)
             restored = int(cursor.fetchone()[0])
             cursor.execute(MARK_REJECTED_SQL, params)
             rejected = int(cursor.fetchone()[0])
+            step("mark_seen_rejected")
             cursor.execute("SELECT * FROM nutrition.etl_retire_unseen(%s, %s, %s, %s)",
                            (release_id, provider, market, max_retire_share))
             names = [column.name for column in cursor.description]
@@ -510,6 +577,7 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             # foods_inactivated (0129), with the guard it ran under.
             retirement = {"max_share": max_retire_share, "share_of": "rejected + not_sold",
                           **dict(zip(names, cursor.fetchone(), strict=True))}
+            step("retire")
             reviews = 0
             if not rollback:  # a rollback restores the catalog; the queue keeps what the newer revision reported
                 cursor.execute(PROMOTE_REVIEWS_SQL, {**params, "revision": source_revision(version)})
@@ -518,6 +586,7 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             cursor.execute("DELETE FROM nutrition.catalog_release_reviews WHERE release_id=%s", (release_id,))
             cursor.execute("SELECT nutrition.etl_purge_reviews(%s, %s)", (provider, REVIEW_RETENTION_DAYS))
             reviews_purged = int(cursor.fetchone()[0])
+            step("reviews")
             cursor.execute("""UPDATE nutrition.catalog_releases SET state=%s, superseded_at=now(), updated_at=now()
                 WHERE provider=%s AND market=%s AND state='active' RETURNING id""",
                            ("rolled_back" if rollback else "superseded", provider, market))
@@ -526,7 +595,8 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
                       "reviews": reviews, "reviews_purged": reviews_purged,
                       **({"first_release_backup": backup_ref} if first else {})}
             cursor.execute("""UPDATE nutrition.catalog_releases SET state='active', promoted_at=now(), superseded_at=NULL,
-                counts=%s, reason=NULL, lease_id=NULL, lease_until=NULL, updated_at=now() WHERE id=%s""",
+                counts=%s, reason=NULL, lease_id=NULL, lease_until=NULL, lease_holder=NULL, updated_at=now()
+                WHERE id=%s""",
                            (Jsonb(counts), release_id))
             cursor.execute(PURGE_SELECT_SQL, params)
             purged_ids = [purged_id for (purged_id,) in cursor.fetchall()]
@@ -535,13 +605,14 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
                     cursor.execute(f"DELETE FROM nutrition.{table} WHERE release_id = ANY(%s)", (purged_ids,))
                 cursor.execute("UPDATE nutrition.catalog_releases SET rows_purged_at=now(), updated_at=now() "
                                "WHERE id = ANY(%s)", (purged_ids,))
+        step("committed")
     except psycopg.errors.InvalidParameterValue as refused:
         raise ReleaseRefused(f"retirement refused, nothing promoted: {refused.diag.message_primary or 'refused'}") from None
     return {"outcome": "rolled_back_to" if rollback else "promoted", "release_id": str(release_id), "state": "active",
             "superseded": str(previous[0]) if previous else None, "purged_releases": len(purged_ids), **counts}
 
 
-def rollback(conn, provider: str, market: str, max_retire_share: float) -> dict:
+def rollback(conn, provider: str, market: str, max_retire_share: float, progress=None) -> dict:
     """Promote the newest superseded release that still has its rows again; the active one becomes rolled_back.
     Refused while a run holds an open release of the market (its promotion would undo the rollback). The kept
     release's rejected codes are recorded again, so its retirement reasons are its own. Before the first release has
@@ -558,9 +629,9 @@ def rollback(conn, provider: str, market: str, max_retire_share: float) -> dict:
                                 "ORDER BY superseded_at DESC, created_at DESC LIMIT 1", (provider, market))
         if target is None:
             raise ReleaseRefused(f"no previous release of {provider}/{market} with its staged rows: nothing to roll "
-                                 "back to (before the first release: restore the backup its promotion recorded, "
-                                 "counts.first_release_backup in --status)")
-    result = promote(conn, target.id, None, max_retire_share, rollback=True)
+                                 "back to (before the first release: the dump or backup its promotion recorded, "
+                                 "counts.first_release_backup in --status; OPERATIONS.md, The first release)")
+    result = promote(conn, target.id, None, max_retire_share, rollback=True, progress=progress)
     return {**result, "revision": target.key.revision, "input_sha256": target.key.input_sha256,
             "from_release": str(active.id), "from_revision": active.key.revision}
 

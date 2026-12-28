@@ -123,7 +123,7 @@ run "nutrition_full_with_cloud_sql_socket" {
     nutrition_etl = {
       image_digest            = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
       database_secret_version = 3
-      schedule_enabled        = true
+      schedule_enabled        = false
       full_import             = true
       cloud_sql = {
         instance_connection_name = "ryftlab-prod:europe-west1:existing-db"
@@ -135,7 +135,7 @@ run "nutrition_full_with_cloud_sql_socket" {
 
   assert {
     condition = (
-      !google_cloud_scheduler_job.nutrition_etl[0].paused &&
+      google_cloud_scheduler_job.nutrition_etl[0].paused &&
       google_project_service.nutrition_cloud_sql[0].service == "sqladmin.googleapis.com" &&
       google_project_iam_member.nutrition_cloud_sql[0].role == "roles/cloudsql.client" &&
       google_project_iam_member.nutrition_cloud_sql[0].member == "serviceAccount:ryft-nutrition-etl@ryftlab-prod.iam.gserviceaccount.com" &&
@@ -148,7 +148,128 @@ run "nutrition_full_with_cloud_sql_socket" {
         )])
       )])
     )
-    error_message = "Explicit enablement schedules the full import with the existing Cloud SQL socket and a scoped password."
+    error_message = "full_import (unscheduled) puts --full in the job's default args, with the existing Cloud SQL socket and a scoped password."
+  }
+}
+
+# D474 (RB3): the monthly run stays bounded. A full scan of every OFF market on a schedule is refused at plan time.
+run "nutrition_full_import_refused_while_scheduled" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      database_secret_version = 3
+      schedule_enabled        = true
+      full_import             = true
+    }
+  }
+
+  expect_failures = [var.nutrition_etl]
+}
+
+run "nutrition_scheduled_run_is_bounded" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      database_secret_version = 3
+      schedule_enabled        = true
+    }
+  }
+
+  assert {
+    condition = (
+      !google_cloud_scheduler_job.nutrition_etl[0].paused &&
+      alltrue([for t in google_cloud_run_v2_job.nutrition_etl[0].template[0].template : alltrue([for c in t.containers :
+        c.args == tolist(["--source", "all", "--limit", "10000"]) && !contains(c.args, "--full") && !contains(c.args, "--write")
+      ])])
+    )
+    error_message = "The scheduled run is the bounded dry run (--source all --limit row_limit): never --full, never --write."
+  }
+}
+
+# D474 (RB4): the job's failure metric comes with the job; the alert policy is the owner's opt-in (a ninth condition
+# above D441's cap) and needs the alerting gate.
+run "nutrition_failure_metric_with_the_job_alert_off_by_default" {
+  command = plan
+
+  # The email channel as tests/monitoring.tftest.hcl mocks it (a mocked bool is false, which checks.tf refuses).
+  override_data {
+    target = data.google_monitoring_notification_channel.email
+    values = { enabled = true, name = "projects/fake-for-tests/notificationChannels/1" }
+  }
+
+  variables {
+    alert_app_channel = "projects/fake-for-tests/notificationChannels/2"
+    nutrition_etl = {
+      image_digest            = "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+      database_secret_version = 2
+    }
+  }
+
+  assert {
+    condition = (
+      google_logging_metric.nutrition_etl_failures[0].name == "ryft_nutrition_etl_failures" &&
+      strcontains(google_logging_metric.nutrition_etl_failures[0].filter, "resource.type=\"cloud_run_job\"") &&
+      strcontains(google_logging_metric.nutrition_etl_failures[0].filter, "resource.labels.job_name=\"nutrition-etl-job\"") &&
+      strcontains(google_logging_metric.nutrition_etl_failures[0].filter, "textPayload=~\"^ETL failed: \"") &&
+      length(google_logging_metric.nutrition_etl_failures[0].metric_descriptor[0].labels) == 0 &&
+      length(google_monitoring_alert_policy.nutrition_etl_failed) == 0 &&
+      length(output.monitoring.policies) == 8
+    )
+    error_message = "With the job: the failure metric (the job's own lines, no label); the policy stays off without failure_alert, eight policies."
+  }
+}
+
+run "nutrition_failure_alert_opt_in" {
+  command = plan
+
+  override_data {
+    target = data.google_monitoring_notification_channel.email
+    values = { enabled = true, name = "projects/fake-for-tests/notificationChannels/1" }
+  }
+
+  variables {
+    alert_app_channel = "projects/fake-for-tests/notificationChannels/2"
+    nutrition_etl = {
+      image_digest            = "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+      database_secret_version = 2
+      failure_alert           = true
+    }
+  }
+
+  assert {
+    condition = (
+      google_monitoring_alert_policy.nutrition_etl_failed[0].display_name == "RYFT · Nutrition ETL failed" &&
+      google_monitoring_alert_policy.nutrition_etl_failed[0].severity == "WARNING" &&
+      length(google_monitoring_alert_policy.nutrition_etl_failed[0].notification_channels) == 1 &&
+      [for c in google_monitoring_alert_policy.nutrition_etl_failed[0].conditions : c.condition_threshold[0].filter] == ["metric.type=\"logging.googleapis.com/user/ryft_nutrition_etl_failures\" AND resource.type=\"cloud_run_job\""] &&
+      [for c in google_monitoring_alert_policy.nutrition_etl_failed[0].conditions : c.condition_threshold[0].evaluation_missing_data] == ["EVALUATION_MISSING_DATA_INACTIVE"] &&
+      alltrue([for s in google_monitoring_alert_policy.nutrition_etl_failed[0].alert_strategy : length(s.notification_prompts) == 1 && contains(s.notification_prompts, "OPENED")]) &&
+      alltrue([for d in google_monitoring_alert_policy.nutrition_etl_failed[0].documentation : strcontains(d.content, "First look") && strcontains(d.content, "docs/OPERATIONS.md -> GCP")]) &&
+      contains(output.monitoring.policies, "RYFT · Nutrition ETL failed") &&
+      length(output.monitoring.policies) == 9
+    )
+    error_message = "failure_alert = true with the alerting gate: one email-only warning policy on the failure metric (a ninth condition, the owner's decision above D441's cap)."
+  }
+}
+
+run "nutrition_failure_alert_waits_for_the_alerting_gate" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+      database_secret_version = 2
+      failure_alert           = true
+    }
+  }
+
+  assert {
+    condition     = length(google_monitoring_alert_policy.nutrition_etl_failed) == 0 && length(google_logging_metric.nutrition_etl_failures) == 1
+    error_message = "Without alert_app_channel (the alerting gate) the policy does not exist; the metric does."
   }
 }
 

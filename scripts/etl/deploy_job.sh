@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
+# DEPRECATED, local and test projects only (D474). Not a production path: ryftlab-prod's nutrition-etl-job is
+# Terraform's (infra/gcp/nutrition.tf) and its image comes from deploy.yml; this script refuses ryftlab-prod.
+# Its job's default args are the bounded dry run (--source all --limit 10000, no --write, as nutrition.tf's
+# default), never --full: an OFF write is only an explicit catalog release per market (docs/OPERATIONS.md,
+# Nutrition catalog), and a scheduled full scan of every OFF market does not fit the 1800 s task timeout.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: bash deploy_job.sh --plan|--apply
+
+DEPRECATED: for a separate test project only, never ryftlab-prod (Terraform, infra/gcp/nutrition.tf).
 
 Required: GCP_PROJECT, ARTIFACT_REPOSITORY, IMAGE_TAG, JOB_SERVICE_ACCOUNT,
           SCHEDULER_SERVICE_ACCOUNT and one database configuration:
@@ -23,8 +30,8 @@ esac
 if (( $# > 1 )); then usage >&2; exit 2; fi
 
 : "${GCP_PROJECT:?Set GCP_PROJECT}" "${ARTIFACT_REPOSITORY:?Set ARTIFACT_REPOSITORY}"
-if [[ $GCP_PROJECT == ryftlab-prod ]]; then
-  printf 'Use the Terraform Nutrition rollout in infra/gcp/README.md for ryftlab-prod.\n' >&2
+if [[ $GCP_PROJECT == ryftlab-prod* ]]; then
+  printf 'deploy_job.sh is deprecated and never deploys ryftlab-prod: use the Terraform Nutrition rollout in infra/gcp/README.md.\n' >&2
   exit 2
 fi
 : "${IMAGE_TAG:?Set IMAGE_TAG to a unique release tag}"
@@ -88,7 +95,7 @@ run gcloud builds submit "$context" --project "$GCP_PROJECT" --tag "$image"
 run gcloud run jobs deploy "$name" --project "$GCP_PROJECT" --region "$region" \
   --image "$image" --service-account "$JOB_SERVICE_ACCOUNT" --cpu 2 --memory 4Gi \
   --tasks 1 --parallelism 1 --max-retries 1 --task-timeout 1800s \
-  --args=--source=all,--full "${db_flags[@]}"
+  --args=--source=all,--limit=10000 "${db_flags[@]}"
 run gcloud run jobs add-iam-policy-binding "$name" --project "$GCP_PROJECT" --region "$region" \
   --member "serviceAccount:$SCHEDULER_SERVICE_ACCOUNT" --role roles/run.invoker
 

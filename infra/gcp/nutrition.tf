@@ -7,6 +7,9 @@ variable "nutrition_etl" {
     schedule_enabled        = optional(bool, false)
     row_limit               = optional(number, 10000)
     full_import             = optional(bool, false)
+    # D474 (RB4): an email when an ETL execution fails (policy RYFT · Nutrition ETL failed, alerts gate on). Off by
+    # default: on, it is a ninth alert condition, above D441's cap of eight, so it waits for the owner's decision.
+    failure_alert = optional(bool, false)
     cloud_sql = optional(object({
       instance_connection_name = string
       database                 = string
@@ -38,6 +41,14 @@ variable "nutrition_etl" {
     error_message = "The row_limit must be an integer from 1 to 5000000. Use full_import only after validating a bounded import."
   }
 
+  # D474 (RB3): the scheduled run stays bounded. With full_import the default args are `--source all --full`, an
+  # unbounded scan of every OFF market (not a write, but far beyond the job's 1800 s, retried once, every month). A
+  # complete OFF run is an explicit execution per market (docs/OPERATIONS.md, Nutrition catalog).
+  validation {
+    condition     = var.nutrition_etl == null ? true : !(var.nutrition_etl.full_import && var.nutrition_etl.schedule_enabled)
+    error_message = "full_import and schedule_enabled exclude each other: the monthly run is bounded (row_limit). Run a complete market as an explicit execution (docs/OPERATIONS.md, Nutrition catalog)."
+  }
+
   validation {
     condition = try(var.nutrition_etl.cloud_sql, null) == null ? true : (
       can(regex("^${var.project_id}:[a-z0-9-]+:[a-z0-9][a-z0-9-]*$", var.nutrition_etl.cloud_sql.instance_connection_name)) &&
@@ -67,6 +78,8 @@ locals {
   nutrition_etl_cloud_sql = try(var.nutrition_etl.cloud_sql, null)
   nutrition_etl_sa        = { for k, a in google_service_account.nutrition_etl : k => "${a.account_id}@${a.project}.iam.gserviceaccount.com" }
   nutrition_etl_storage   = try(var.nutrition_etl.storage, null)
+  # The failure alert (alerts.tf) exists only with the job, the alerting gate and the owner's opt-in.
+  nutrition_etl_failure_alert = local.nutrition_etl_job && try(var.nutrition_etl.failure_alert, false)
 
   # The job reads storage only with a pinned credential version; until then RYFT_ETL_STORAGE is unset (off).
   nutrition_etl_storage_env = try(local.nutrition_etl_storage.secret_version, null) == null ? {} : {
@@ -265,6 +278,31 @@ resource "google_cloud_run_v2_job" "nutrition_etl" {
     google_secret_manager_secret_iam_binding.nutrition_etl_db,
     google_secret_manager_secret_iam_binding.nutrition_etl_storage,
   ]
+}
+
+# D474 (RB4): the job's failures, counted from its own log lines (no price at this volume, D236). The ETL prints one
+# `ETL failed: <reason>` line on stderr for every refused or failed run (run_etl.main: the reason, never row data);
+# an uncaught error starts with `Traceback`; a kill (out of memory, the task timeout) leaves only Cloud Run's own
+# ERROR lines in the system log. One retried attempt counts too: a failure the retry recovered is still worth a look.
+# No label (closed sets only, and none is needed). The policy that reads it is alerts.tf's nutrition_etl_failed.
+resource "google_logging_metric" "nutrition_etl_failures" {
+  count = local.nutrition_etl_job ? 1 : 0
+
+  project     = var.project_id
+  name        = "ryft_nutrition_etl_failures"
+  description = "nutrition-etl-job's failed attempts: its ETL failed and Traceback lines and Cloud Run's ERROR system lines (infra/gcp, D474)"
+  filter = join("\n", [
+    "resource.type=\"cloud_run_job\"",
+    "resource.labels.job_name=\"${local.nutrition_etl_name}\"",
+    "((logName=\"projects/${var.project_id}/logs/run.googleapis.com%2Fstderr\" AND (textPayload=~\"^ETL failed: \" OR textPayload=~\"^Traceback \")) OR (logName=\"projects/${var.project_id}/logs/run.googleapis.com%2Fvarlog%2Fsystem\" AND severity>=ERROR))",
+  ])
+
+  metric_descriptor {
+    metric_kind  = "DELTA"
+    value_type   = "INT64"
+    unit         = "1"
+    display_name = "RYFT nutrition ETL failures"
+  }
 }
 
 resource "google_cloud_run_v2_job_iam_member" "nutrition_scheduler" {

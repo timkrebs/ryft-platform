@@ -140,12 +140,13 @@ J --args=--source,off,--market,DE,--limit,20000
 # 2. Complete dry run (about 40 min on a runner; the job's timeout is 1800 s, so raise it for this execution).
 #    Note revision, input_sha256, the counts, review_share and release_check (must be "ok").
 J --task-timeout=3600s --args=--source,off,--market,DE,--full
-# 3. Stage and validate, pinned to what the dry run printed; the catalog does not change.
-J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
+# 3. Stage and validate, pinned to what the dry run printed; the catalog does not change. The scan of step 2 plus
+#    about 220 staging transactions: 5400 s, to be confirmed by the catalog-at-size job (then the measured value).
+J --task-timeout=5400s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
 # 4. Promote (production: only after the owner approved step 2's numbers). Minutes, one transaction.
 J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
 #    The market's FIRST promotion only (no release to roll back to yet): see "The first release" below.
-J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--first-release-backup,<ref>
+J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--first-release-backup,dump-sha256:<sha256>
 # Status: the newest releases of the market, one JSON line each (state, revision, rows, counts).
 J --args=--status,--market,DE
 # Roll back to the previous release (one step, atomic). The retire share defaults to 0.2: when the newer release
@@ -153,20 +154,44 @@ J --args=--status,--market,DE
 J --args=--rollback,--provider,off,--market,DE[,--max-retire-share,<0.2 to 0.5>]
 ```
 
-Step 3 without `--stage-only` stages and promotes in one execution; use it outside production only.
+Step 3 without `--stage-only` stages and promotes in one execution; use it outside production only. What to watch
+while a run goes (executions, the `etl progress` lines, `--status`, `pg_stat_activity`, the disk):
+[OBSERVABILITY.md → nutrition-etl](OBSERVABILITY.md#nutrition-etl-the-catalog-import-job).
 
 **The first release.** Before a market's first promotion there is no earlier release whose staged rows a rollback
-could promote again: the way back from it is a database restore. So the first promotion of a (provider, market) is
-refused unless it names a backup taken just before it, `--first-release-backup <ref>` (a Supabase backup ID, or a
-point-in-time-recovery timestamp such as `2026-12-28T21:00:00Z`; 1–200 letters, digits or `:._+/-`). The reference is
-recorded in the release's `counts.first_release_backup` (`--status`). Steps for the owner, right before step 4:
-1. Supabase → Database → Backups. With PITR: note the current time in UTC as `<ref>`. Without PITR: wait for, or
-   start, a backup that finished after the last write to the catalog, and note its ID or time as `<ref>`.
-2. Run step 4 with `,--first-release-backup,<ref>`. A later promotion needs no reference: the release it supersedes is
-   kept for `--rollback`.
-3. To undo the first release itself (there is nothing to `--rollback` to): restore that backup or PITR point
-   (Supabase → Database → Backups → Restore). A restore rewinds the **whole database**, accounts and meals included,
-   to that moment: it is the owner's call, never a routine rollback. Prefer fixing forward with the next release.
+could promote again. So the first promotion of a (provider, market) is refused unless it names its way back,
+`--first-release-backup <ref>`: the **catalog-only dump** below as `dump-sha256:<sha256>` (preferred: it can be taken
+on demand, on any plan), or a Supabase backup ID or a point-in-time-recovery timestamp such as `2026-12-28T21:00:00Z`
+(1–200 letters, digits or `:._+/-`). The reference is recorded in the release's `counts.first_release_backup`
+(`--status`). From the second release on the way back is `--rollback` (below), never the dump.
+
+*The catalog-only dump* (`scripts/etl/catalog_dump.sql`): the **public** rows of the catalog tables the promote
+writes, one CSV each, from one read-only snapshot: `nutrition.foods` (only `owner_user_id IS NULL`), and of those
+foods' non-user sources `food_sources`, `food_names`, `nutrient_values`, `portions`, `barcodes`, `classifications`,
+`market_retirements`, `etl_seen`; plus `import_review`, `catalog_releases` and `nutrients`. Custom and recipe foods
+share `nutrition.foods`, so a whole-table `pg_dump` would carry users' private foods: it is not used. Never in the
+dump: `nutrition.meals`, `meal_items`, `food_favorites`, `meal_requests` (photo recognition), `submissions`, any custom
+food's rows, any account table. Steps for the owner, right before step 4 (a few minutes, read-only):
+```bash
+umask 077; mkdir -p ~/ryft-catalog-dumps/de-first && cd ~/ryft-catalog-dumps/de-first
+DSN=$(gcloud secrets versions access <N> --secret=nutrition-etl-db --project=ryftlab-prod)  # <N>: the job's pinned version
+psql "$DSN" -X -v ON_ERROR_STOP=1 -f <plattform>/scripts/etl/catalog_dump.sql; unset DSN
+shasum -a 256 *.csv > SHA256SUMS && shasum -a 256 SHA256SUMS      # prints <sha256>
+```
+Keep the directory (catalog data, ODbL; no personal data) until the second release of the market is active. Then run
+step 4 with `,--first-release-backup,dump-sha256:<sha256>`. Check later with `shasum -a 256 -c SHA256SUMS` and
+`shasum -a 256 SHA256SUMS` (the same `<sha256>` as in `--status`). A permission error on a table means the login lacks
+`SELECT` there: run the same file with the project's owner connection (Supabase → Connect → Session pooler); the
+filters, not the role, keep private rows out.
+
+*Undoing the first release* (there is nothing to `--rollback` to): prefer fixing forward with the next release
+(steps 2–4 with a corrected revision); after it `--rollback` works. The dump is the **last resort** and is never loaded
+into production as a whole: `foods`, `food_sources` and `portions` are referenced by users' meal items and favourites,
+so deleting and reloading them would cascade into private rows. A restore replaces public rows in place only (an
+`UPDATE … FROM` the dump's rows for public foods, keyed by `id`; public foods the release added set `inactive`, never
+deleted), written as a reviewed one-off SQL by the database owner against the dump and the schema of that day, run in
+one transaction under the import lock. A Supabase backup or PITR restore rewinds the **whole database**, accounts and
+meals included: the owner's call, never a routine rollback.
 
 **Resume.** Rerun the same command (same revision and input SHA-256). The run skips the rows of the batches already
 staged, checks that the skipped rows are the same ones (a digest over their codes), and goes on from the last
@@ -185,7 +210,10 @@ with `--rollback`; `--new-release` stages it anyway as a new release, only on pu
 | Memory | DuckDB 768 MB (`--memory-mb`, at most 2,048); the job 2 CPU, 4 GiB | `nutrition.tf` |
 | Retirement | by default at most 20 % of the market's active foods per promote, rejected and not sold together (`--max-retire-share`, at most 0.5: the database refuses more) | 0129 |
 | Review share | at most 70 % of the rows read (`--max-review-share`, 0 to 1); DE measured 59.7 % (259,597 of 435,010) | `release.py` |
-| Lease | 600 s, renewed every batch and every 60 s while a resume skips | `release.py` |
+| Lease | 600 s, renewed every batch and every 60 s while a resume skips; a retried attempt of the same Cloud Run execution and task takes it over at once (`lease_holder`) | `release.py` |
+| Database size | a market write and `--promote` refuse to start above 5 GiB (`--max-db-bytes`), read with `pg_database_size` and printed before staging, after staging and after the promote | `release.py` |
+| Task timeout | 1800 s by default (`nutrition.tf`); the complete dry run 3600 s, the staging run 5400 s per execution (`--task-timeout`), to be confirmed by the catalog-at-size job | this runbook |
+| Progress | a stderr line `etl progress` every 25 batches (50,000 rows), at the end of staging and after each promote step: counts and elapsed seconds only | `run_etl.py` |
 | Review queue | rows not seen for 90 days are purged at each promote (floor 30 days), for the provider in every market | `etl_purge_reviews`, 0130 |
 | Staging kept | the active release and the newest superseded one (rows and rejected codes); older ones are purged at the promote. Staged review rows live only until their release's promote | `release.py` |
 
@@ -200,6 +228,14 @@ another 0.54 GiB (measured, D474). **Projected** for the staging tables (measure
 Together with the catalog and an import's peak about 1.4 GB of 8. Measure with
 `SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) FROM pg_class WHERE relname IN ('catalog_release_rows',
 'catalog_release_rejected', 'catalog_release_reviews', 'import_review');` and correct these numbers.
+
+**The disk stop line.** Every market write and `--promote` reads `pg_database_size(current_database())` first and
+refuses to start above `--max-db-bytes` (default 5 GiB: the 8 GB disk less the 1.4 GB peak, the WAL and vacuum's
+slack). The size is printed before staging, after staging and after the promote (`etl progress`, `phase` `disk`, and
+`db_bytes` in the summary). `--rollback` is never refused for size (it is the way back). Above the line: free space or
+raise the disk first, never the threshold alone. **The plan decides first (RB0):** the 8 GB is the Pro plan's disk. On
+the Free plan (a 500 MB database, read-only beyond it) **the import must not run at all**, at any threshold: read the
+plan (Supabase → Organization → Billing) before step 3, and stop if it is not Pro or above.
 
 **Abort conditions** (nothing reaches the catalog in any of them; the line names the reason):
 - *digest mismatch* (`pinned digest`): the input digest is not `--input-sha256`. Refused before the first write. What
@@ -221,8 +257,12 @@ Together with the catalog and an import's peak about 1.4 GB of 8. Measure with
   release"). The write path refuses before staging; `--promote` refuses with the release left `validated`.
 - *superseded identity*: `superseded by a newer release` (see Resume).
 - *lock held*: `held by another run until <time>`. One release runs per provider and market (a unique index in
-  the database). If the other run is dead (an out-of-memory kill or a retried task), its lease ends at most 600 s
-  later; rerun then and it resumes.
+  the database). Cloud Run's own retry of a dead attempt (`max_retries = 1`: an out-of-memory kill, a crash) is the
+  same execution and task, takes the lease over and resumes at once. Any other run (a new `gcloud run jobs execute`,
+  a local run) waits: if the holder is dead, its lease ends at most 600 s (10 min) after its last batch; wait for
+  the lease and rerun, and it resumes. A lease that expired during a slow read stays the run's until another run
+  takes it; then the slow run's next batch stops (`no longer this run's`), never staging twice.
+- *database too large*: `above --max-db-bytes` (see "The disk stop line"); nothing opened, staged or promoted.
 - *a batch outside the market*, a check or a value its column type refuses (too long, out of range): `BatchInvalid`
   (`failed a check (<constraint or SQLSTATE>)`), the release fails. A transient database error (a timeout, a lost
   connection) does not fail it: rerun and it resumes.
@@ -257,7 +297,8 @@ the dry run and the write read the same bytes. The last two revisions are kept (
 3. The secret: `terraform plan` with `nutrition_etl.storage = {}` creates the empty container `nutrition-etl-storage`
    and its accessor (print and run the plan in HCP; `apply` is yours). Then the value, at a hidden prompt:
    ```bash
-   read -rs "?access key id: " K; echo; read -rs "?secret access key: " S; echo
+   printf 'access key id: '; stty -echo; IFS= read -r K; stty echo; echo
+   printf 'secret access key: '; stty -echo; IFS= read -r S; stty echo; echo
    printf '{"access_key_id":"%s","secret_access_key":"%s"}' "$K" "$S" \
      | gcloud secrets versions add nutrition-etl-storage --project=ryftlab-prod --data-file=-; unset K S
    ```

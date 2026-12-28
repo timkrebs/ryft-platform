@@ -11,7 +11,9 @@
 --    catalog.
 -- 2. The lock: at most one open (staging or validated) release per (provider, market) and at most one active, both
 --    by partial unique indexes. A run holds its open release by a lease (lease_id, lease_until) that every batch
---    renews in the batch's own transaction; no session-level advisory lock (scripts/check_session_state.sh).
+--    renews in the batch's own transaction; no session-level advisory lock (scripts/check_session_state.sh). The
+--    lease records its holder (the Cloud Run execution and task), so a retried attempt of that task resumes at once
+--    instead of waiting out the lease of the attempt that died.
 -- 3. Resume: rows_read and read_digest (SHA-256 over the source codes read so far) say where an aborted run stopped;
 --    a rerun with the same identity continues there after checking the digest of the rows it skips.
 -- 4. Rollback: the active release's predecessor keeps its staged rows and rejected codes (the last checked version),
@@ -43,13 +45,17 @@ CREATE TABLE IF NOT EXISTS nutrition.catalog_releases (
     reason text CHECK (length(reason) <= 500),
     lease_id uuid,
     lease_until timestamptz,
+    -- Who holds the lease: the Cloud Run execution and task (CLOUD_RUN_EXECUTION/CLOUD_RUN_TASK_INDEX), NULL for a
+    -- run outside Cloud Run. A retried attempt of the same task takes its own live lease over; any other run waits.
+    lease_holder text CHECK (lease_holder ~ '^[a-z0-9][a-z0-9-]{0,62}/[0-9]{1,5}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     validated_at timestamptz,
     promoted_at timestamptz,
     superseded_at timestamptz,
     rows_purged_at timestamptz,
-    CHECK ((lease_id IS NULL) = (lease_until IS NULL))
+    CHECK ((lease_id IS NULL) = (lease_until IS NULL)),
+    CHECK (lease_holder IS NULL OR lease_id IS NOT NULL)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS nutrition_catalog_release_one_open
     ON nutrition.catalog_releases (provider, market) WHERE state IN ('staging', 'validated');
@@ -127,7 +133,7 @@ REVOKE ALL ON nutrition.catalog_releases, nutrition.catalog_release_rows, nutrit
     nutrition.catalog_release_rejected FROM PUBLIC;
 GRANT SELECT, INSERT ON nutrition.catalog_releases TO ryft_nutrition_etl;
 GRANT UPDATE (manifest_sha256, state, rows_read, batches_done, staged_rows, read_digest, tally, counts, reason,
-              lease_id, lease_until, updated_at, validated_at, promoted_at, superseded_at, rows_purged_at)
+              lease_id, lease_until, lease_holder, updated_at, validated_at, promoted_at, superseded_at, rows_purged_at)
     ON nutrition.catalog_releases TO ryft_nutrition_etl;
 GRANT SELECT, INSERT, DELETE ON nutrition.catalog_release_rows, nutrition.catalog_release_reviews,
     nutrition.catalog_release_rejected TO ryft_nutrition_etl;
