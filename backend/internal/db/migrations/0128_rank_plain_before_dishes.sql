@@ -37,17 +37,38 @@
 --     qualify, and it can raise an existing candidate's match to 6 or 7.
 --  3. The narrow search. The tsqueries are written inline as expressions of $1, $2 and $6 (the
 --     same expressions the `terms` CTE held; the CTE is gone). RETURN QUERY EXECUTE … USING
---     plans once with the values as constants, so they fold to constants and every arm of the
---     names OR can be an index condition on food_names (a BitmapOr over nutrition_names_prefix,
---     _brand, _document, _trgm and _compact). The alias arms lose their `f.food_type='generic'`
---     inside that OR; the rule "a row that only an alias arm reaches must be a generic food" is
---     a separate AND condition: generic, or reached by a primary arm. With A = the primary arms
---     (prefix, brand, document, trigram), B = the alias arms, G = generic, C = compact:
---     0061 is A OR (G AND B); this is (A OR C OR B) AND (G OR A OR C). With C false that is
---     A OR (G AND B) again (A, B and G are never NULL: NOT NULL columns, LIKE and @@ on
---     non-null values; the alternate tsquery's NULL is guarded by strpos as before). The match
---     CASE keeps f.food_type='generic' on levels 3 and 2 as before, and lexical is ts_rank with
---     the same tsquery, so no match level, tie-break or label choice moves (other than by C).
+--     plans once with the values as constants, so they fold to constants. The names arms are
+--     no longer one OR on a scan of food_names: a CTE `hits` is the UNION of one branch per arm,
+--     each a plain index condition on food_names alone, giving the primary key
+--     (food_id,source_id,language,label) of every name row that some arm reaches:
+--       normalized LIKE $1||'%' (nutrition_names_prefix), normalized_brand LIKE $1||'%' (_brand),
+--       document @@ the query (_document), normalized % $1 when length($1)>=3 (_trgm),
+--       the compact LIKE when length($1)>=4 (_compact), and, when $6<>'': normalized=$6 and
+--       normalized LIKE $6||'%' when length($6)>=3 (_prefix), document @@ the alternate when $6
+--       has a space (_document).
+--     A branch whose constant guard is false plans as nothing. UNION removes duplicates on the
+--     key, so each name row appears once, as in 0061's single scan. candidates joins hits back
+--     to food_names on that key and then to foods, and computes 0061's CASEs on those rows only:
+--     on the BLS import the single scan spent ~100 ms evaluating trigram and tsquery filters on
+--     all ~16k rows (CI run of PR #507). The alias arms lose their `f.food_type='generic'`; the
+--     rule "a row that only an alias arm reaches must be a generic food" is a separate AND
+--     condition: generic, or reached by a primary arm. With A = the primary arms (prefix,
+--     brand, document, trigram), B = the alias arms, G = generic, C = compact: 0061 is
+--     A OR (G AND B); this is (A OR C OR B) AND (G OR A OR C), the first factor being "the row
+--     is in hits". With C false that is A OR (G AND B) again (A, B and G are never NULL: NOT
+--     NULL columns, LIKE and @@ on non-null values; the alternate tsquery's NULL is guarded by
+--     strpos as before). The match CASE keeps f.food_type='generic' on levels 3 and 2 as
+--     before, and lexical is ts_rank with the same tsquery, so no match level, tie-break or
+--     label choice moves (other than by C).
+--     The function also runs with enable_seqscan off (a SET clause, so only for its own query;
+--     it resets on return). On ~16k name rows a seq scan of food_names costs about as much as a
+--     bitmap scan by the planner's model, which charges the trigram and tsquery tests like a
+--     plain comparison; in fact they are what costs (~6 us a row). Every table the query reads
+--     has an index for its access path (food_names: the five above and the primary key; foods:
+--     its primary key; food_sources: nutrition_sources_food; meal_items:
+--     nutrition_items_food_recent; food_favorites: its primary key), so the setting only
+--     takes the seq-scan alternative away. Rollback of this part alone: a new migration with
+--     ALTER FUNCTION nutrition.search_foods_v2(text,text,text,integer,integer,text) RESET enable_seqscan.
 --
 -- The index. The migrate runner applies each file in one transaction (internal/db.migrateTo,
 -- locked()), so CREATE INDEX CONCURRENTLY cannot run here. A plain CREATE INDEX IF NOT EXISTS
@@ -75,10 +96,35 @@ BEGIN
     EXECUTE replace($definition$
 CREATE OR REPLACE FUNCTION nutrition.search_foods_v2(text,text,text,integer,integer,text)
 RETURNS TABLE(id uuid,label text,brand text,food_type text,quality text)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $search$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog SET enable_seqscan=off AS $search$
 BEGIN
     RETURN QUERY EXECUTE $query$
-WITH scope AS (SELECT nutrition.account() AS user_id), candidates AS MATERIALIZED (
+WITH scope AS (SELECT nutrition.account() AS user_id), hits AS (
+    -- One branch per names arm, each an index condition on food_names alone; UNION dedups the key.
+    SELECT food_id,source_id,language,label FROM nutrition.food_names WHERE normalized LIKE $1::text || '%'
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names WHERE normalized_brand LIKE $1 || '%'
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names
+    WHERE document @@ (plainto_tsquery('pg_catalog.simple',$1) ||
+        plainto_tsquery(CASE split_part($2,'-',1) WHEN 'de' THEN 'pg_catalog.german'::regconfig
+            WHEN 'en' THEN 'pg_catalog.english'::regconfig ELSE 'pg_catalog.simple'::regconfig END,$1))
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names
+    WHERE length($1)>=3 AND normalized OPERATOR(@trgm@.%) $1
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names
+    WHERE length($1)>=4 AND replace(normalized,' ','') LIKE replace($1,' ','') || '%'
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names WHERE $6::text<>'' AND normalized=$6
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names
+    WHERE $6<>'' AND length($6)>=3 AND normalized LIKE $6 || '%'
+    UNION
+    SELECT food_id,source_id,language,label FROM nutrition.food_names
+    WHERE $6<>'' AND strpos($6,' ')>0 AND document @@ (CASE WHEN strpos($6,' ')>0 THEN plainto_tsquery('pg_catalog.english',$6) ||
+        plainto_tsquery('pg_catalog.german',$6) || plainto_tsquery('pg_catalog.simple',$6) END)
+), candidates AS MATERIALIZED (
     SELECT DISTINCT ON (f.id) f.id,n.label,f.brand,f.food_type,f.quality,f.completeness,
            f.is_canonical_staple,f.canonical_group_key,f.food_form,
            CASE WHEN n.normalized=$1 OR (length($1)>=4 AND replace(n.normalized,' ','')=replace($1,' ','')) THEN 7
@@ -101,20 +147,12 @@ WITH scope AS (SELECT nutrition.account() AS user_id), candidates AS MATERIALIZE
            @trgm@.similarity(n.normalized,$1) AS fuzzy,$3=ANY(f.markets) AS preferred_market,
            (f.is_canonical_staple AND translate(f.canonical_group_key,'_-','  ') IN ($1,$6)) AS group_match,
            (f.is_canonical_staple AND length($1)>=4 AND strpos($1,' ')=0 AND n.normalized LIKE $1 || '%') AS prefix_match
-    FROM nutrition.food_names n JOIN nutrition.foods f ON f.id=n.food_id CROSS JOIN scope
+    FROM hits h
+    JOIN nutrition.food_names n ON n.food_id=h.food_id AND n.source_id=h.source_id
+        AND n.language=h.language AND n.label=h.label
+    JOIN nutrition.foods f ON f.id=n.food_id CROSS JOIN scope
     WHERE f.status='active' AND scope.user_id IS NOT NULL
       AND (f.owner_user_id IS NULL OR f.owner_user_id=scope.user_id)
-      -- The names OR: food_names columns and constants only, so each arm can be an index condition.
-      AND (n.normalized LIKE $1 || '%' OR n.normalized_brand LIKE $1 || '%'
-           OR n.document @@ (plainto_tsquery('pg_catalog.simple',$1) ||
-               plainto_tsquery(CASE split_part($2,'-',1) WHEN 'de' THEN 'pg_catalog.german'::regconfig
-                   WHEN 'en' THEN 'pg_catalog.english'::regconfig ELSE 'pg_catalog.simple'::regconfig END,$1))
-           OR (length($1)>=3 AND n.normalized OPERATOR(@trgm@.%) $1)
-           OR (length($1)>=4 AND replace(n.normalized,' ','') LIKE replace($1,' ','') || '%')
-           OR ($6<>'' AND
-              (n.normalized=$6 OR (length($6)>=3 AND n.normalized LIKE $6 || '%') OR
-               (strpos($6,' ')>0 AND n.document @@ (CASE WHEN strpos($6,' ')>0 THEN plainto_tsquery('pg_catalog.english',$6) ||
-                   plainto_tsquery('pg_catalog.german',$6) || plainto_tsquery('pg_catalog.simple',$6) END)))))
       -- A row that only an alias arm reaches must be a generic food (the 0061 rule, outside the names OR).
       AND (f.food_type='generic' OR n.normalized LIKE $1 || '%' OR n.normalized_brand LIKE $1 || '%'
            OR n.document @@ (plainto_tsquery('pg_catalog.simple',$1) ||

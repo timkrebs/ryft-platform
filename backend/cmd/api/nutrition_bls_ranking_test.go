@@ -104,13 +104,26 @@ func rankingInnerQuery(ctx context.Context, tx pgx.Tx) (string, error) {
 	return sql, err
 }
 
-// rankingIndexNodes lists every plan node that reads an index, as "<Node Type> on <Index Name>".
+// rankingFunctionSettings applies the function's SET clauses (proconfig) to tx, so that the inner
+// query, explained outside the function, is planned as the function plans it (0128: enable_seqscan).
+func rankingFunctionSettings(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT set_config(split_part(c,'=',1), substr(c,strpos(c,'=')+1), true)
+		FROM pg_proc, unnest(proconfig) c
+		WHERE pg_proc.oid='nutrition.search_foods_v2(text,text,text,integer,integer,text)'::regprocedure`)
+	return err
+}
+
+// rankingIndexNodes lists, in every node of a JSON plan (its children, CTEs and subplans all sit
+// under "Plans"), each index read as "<Node Type> on <Index Name>" and each sequential scan as
+// "Seq Scan on <Relation Name>".
 func rankingIndexNodes(node any, into *[]string) {
 	switch v := node.(type) {
 	case map[string]any:
+		kind, _ := v["Node Type"].(string)
 		if name, ok := v["Index Name"].(string); ok {
-			kind, _ := v["Node Type"].(string)
 			*into = append(*into, kind+" on "+name)
+		} else if relation, ok := v["Relation Name"].(string); ok && kind == "Seq Scan" {
+			*into = append(*into, kind+" on "+relation)
 		}
 		for _, value := range v {
 			rankingIndexNodes(value, into)
@@ -393,6 +406,9 @@ func TestNutritionSearchBLSRanking(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := rankingFunctionSettings(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
 		if beforeP95, beforeIndexes, err = rankingProbe(ctx, tx, sql, probeArgs...); err != nil {
 			t.Fatalf("narrow before: %v", err)
 		}
@@ -418,6 +434,9 @@ func TestNutritionSearchBLSRanking(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if err := rankingFunctionSettings(ctx, tx); err != nil {
+			return err
+		}
 		if afterP95, afterIndexes, err = rankingProbe(ctx, tx, sql, probeArgs...); err != nil {
 			return err
 		}
@@ -428,8 +447,24 @@ func TestNutritionSearchBLSRanking(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		afterPlan, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
+		if afterPlan, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		// The same 0128 body with sequential scans allowed (the function's SET clause undone for this
+		// transaction only): logged, so D473 can say what enable_seqscan=off itself buys.
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = on"); err != nil {
+			return err
+		}
+		narrowP95, narrowNodes, err := rankingProbe(ctx, tx, sql, probeArgs...)
+		if err != nil {
+			return err
+		}
+		broadP95, broadNodes, err := rankingProbe(ctx, tx, sql, broadArgs...)
+		if err != nil {
+			return err
+		}
+		t.Logf("seqscan-on narrow p95=%.3fms indexes=%q broad p95=%.3fms indexes=%q", narrowP95, narrowNodes, broadP95, broadNodes)
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("narrow after: %v", err)
@@ -443,5 +478,14 @@ func TestNutritionSearchBLSRanking(t *testing.T) {
 	// the OFF batch it read none (26 ms), but on this smaller BLS-only table the planner's choice may differ.
 	if !rankingNamesIndex(afterIndexes) {
 		t.Errorf("the narrow search on 0128 reads no nutrition_names_* index: %q", afterIndexes)
+	}
+	if slices.Contains(afterIndexes, "Seq Scan on food_names") {
+		t.Errorf("the narrow search on 0128 still scans food_names: %q", afterIndexes)
+	}
+	// Same run, same data, same connection: 0061 took ~110 ms here (CI, PR #507 round 1), the
+	// indexed branches a fraction of it, so this margin is wide; the plan checks above are the
+	// deterministic part.
+	if afterP95 >= beforeP95 {
+		t.Errorf("the narrow search is not faster on 0128: p95 %.3f ms against %.3f ms on 0061", afterP95, beforeP95)
 	}
 }
