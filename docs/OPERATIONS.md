@@ -5156,7 +5156,7 @@ accounts with direct Garmin HRV (`hrv_rmssd` rows) can move; every other account
 stored; drivers and N2R read the `rmssd` label), but its upsert does not write `hrv_metric`, and its baseline counts
 every `hrv_ms` as SDNN. So, in this order: revert the PR and let `deploy.yml` roll the services; then, once the
 2026.12.5 revisions of scoring and api have no traffic left (`gcloud run services describe scoring --region=$R
---project=$P --format='value(status.traffic)'`: 100 % on the new revision; a push still in flight to the old one
+--project=$P --format='value(status.traffic)'`, and the same for `api`: 100 % on the new revision; a push still in flight to the old one
 could write a label again), in the Supabase SQL editor of production, as postgres:
 `UPDATE public.daily_scores SET hrv_metric = NULL WHERE hrv_metric = 'rmssd';`; then the 455-day rescore above. A
 2026.12.4 rescore without the clear writes the SDNN value under the old `rmssd` label, and N2R then reads an SDNN as
