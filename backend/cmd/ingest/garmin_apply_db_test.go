@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -267,5 +269,31 @@ func TestGarminDrainDropsWithoutConsentOrLinkOnPostgres(t *testing.T) {
 				t.Fatal("applied, or not dropped with its code")
 			}
 		})
+	}
+}
+
+func TestSleepSignalsReachScoresOnce(t *testing.T) {
+	g := newGarminDB(t)
+	g.rg.hook.apply = true
+	reg, err := pushRegistry(config.Connect{Providers: []string{"garmin"}, GarminApply: true, GarminSleepRespiration: true, GarminSleepOxygen: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.rg.hook.reg = reg
+	raw := strings.NewReplacer(`"timeOffsetSleepRespiration":{}`, `"timeOffsetSleepRespiration":{"0":12,"60":18}`, `"timeOffsetSleepSpo2":{}`, `"timeOffsetSleepSpo2":{"120":97}`).Replace(string(shape(t, "sleep")))
+	ev := g.deliver(t, connect.KindSleep, []byte(raw))
+	g.consume(t, ev)
+	g.consume(t, ev)
+	if g.ingested() != 1 || g.count(t, nightRows) != 5 || g.count(t, `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct'`) != 3 {
+		t.Fatal("delivery did not apply exactly once")
+	}
+	const day = "2023-11-15"
+	e := scoring.NewEngine(g.st, g.rg.hook.log)
+	if err := e.ComputeDay(t.Context(), g.user, day); err != nil {
+		t.Fatal(err)
+	}
+	days, err := g.st.DailyScores(t.Context(), g.user, day, day)
+	if err != nil || len(days) != 1 || days[0].RespRate == nil || *days[0].RespRate != 15 || days[0].SpO2 == nil || *days[0].SpO2 != 97 {
+		t.Fatal("expected the two distinct overnight means", err)
 	}
 }

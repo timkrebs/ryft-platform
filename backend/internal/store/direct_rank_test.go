@@ -529,3 +529,29 @@ func TestApplyHeldDropsWithoutConsentOrLink(t *testing.T) {
 		})
 	}
 }
+
+func TestSleepCorrectionRemovesOldSignalSeries(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	ctx := context.Background()
+	d := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
+	a := rankedNight(t, st, pool, u, "a", d, model.RecordProvisional, model.SleepCore, model.SleepDeep)
+	a.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d, End: d, Value: 16, Unit: "breaths/min"}}
+	if res, err := st.ApplyDirect(ctx, a); err != nil || res.Outcome != DirectApplied {
+		t.Fatal(res.Outcome, err)
+	}
+	assertCount := func(n int) {
+		t.Helper()
+		rows, err := st.SamplesBetween(ctx, u, model.SampleRespiratoryRate, d, d.Add(8*time.Hour))
+		if err != nil || len(rows) != n {
+			t.Fatal("wrong number of samples", len(rows), err)
+		}
+	}
+	assertCount(1)
+	b := rankedNight(t, st, pool, u, "b", d.Add(time.Hour), model.RecordFinal, model.SleepCore, model.SleepREM)
+	if res, err := st.ApplyDirect(ctx, b); err != nil || res.Outcome != DirectApplied {
+		t.Fatal(res.Outcome, err)
+	}
+	assertCount(0)
+}

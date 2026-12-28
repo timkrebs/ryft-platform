@@ -174,8 +174,8 @@ var finalValidation = map[string]bool{"ENHANCED_FINAL": true, "AUTO_FINAL": true
 var sleepSums = []string{"awakeDurationInSeconds", "deepSleepDurationInSeconds", "lightSleepDurationInSeconds",
 	"remSleepInSeconds", "totalNapDurationInSeconds", "unmeasurableSleepInSeconds"}
 
-// The provider's own scores and the optional respiration and SpO2 series: consumed, never used (D468).
-var sleepIgnored = []string{"overallSleepScore", "sleepScores", "timeOffsetSleepRespiration", "timeOffsetSleepSpo2"}
+// The provider's own scores: consumed, never used (D468).
+var sleepIgnored = []string{"overallSleepScore", "sleepScores"}
 
 // HRV fields (D468).
 const (
