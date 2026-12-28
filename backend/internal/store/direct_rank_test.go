@@ -632,7 +632,8 @@ func TestSleepRepushKeepsAnUnreadSeries(t *testing.T) {
 	}
 	resp := `SELECT count(*) FROM samples WHERE user_id=$1 AND type='respiratory_rate' AND value=16`
 	for rev, series := range [][]string{nil, {model.SampleRespiratoryRate}} {
-		if got := store1(t, st, item("sleep", "n1", "p1", int64(rev+2), `{"v":2}`)); got != HookUpdated {
+		// A re-push is a new revision only with another payload (the inbox drops an identical one as duplicate).
+		if got := store1(t, st, item("sleep", "n1", "p1", int64(rev+2), fmt.Sprintf(`{"v":%d}`, rev+2))); got != HookUpdated {
 			t.Fatal(got)
 		}
 		again := nightRecord(u, id, d, model.RecordFinal, model.SleepCore, model.SleepDeep)
@@ -674,7 +675,8 @@ func TestApplyDirectStoresALongNightOnce(t *testing.T) {
 	segs := `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND origin='direct'`
 	for rev := 1; rev <= 2; rev++ {
 		if rev == 2 {
-			if got := store1(t, st, item("sleep", "n1", "p1", 2, `{"v":1}`)); got != HookUpdated {
+			// The same night re-pushed: another payload, or the inbox drops it as duplicate before any apply.
+			if got := store1(t, st, item("sleep", "n1", "p1", 2, `{"v":1,"again":true}`)); got != HookUpdated {
 				t.Fatal(got)
 			}
 		}
