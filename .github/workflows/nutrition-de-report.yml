@@ -3,12 +3,13 @@
 # sizes, WAL, temp bytes and the latency of the barcode lookup and nutrition.search_foods_v2
 # (scripts/etl/off_de_report.py, scripts/etl/README.md -> "OFF Deutschland: Bericht und Messung").
 # Nothing here reaches production: no secrets, no cloud credentials, read-only repository token; the only database is
-# the service container below, gone when the job ends. A pull request touching the report or the import path runs
-# the tests only (fixtures, no network); the full scan and the real batch run on workflow_dispatch.
+# the service container below, gone when the job ends. On a pull request touching the report or the import path the
+# job report runs its tests only (fixtures, no network); its full scan and real batch run on workflow_dispatch.
 # The job catalog-at-size imports the catalog at its real size (BLS + every accepted OFF DE row, ~54k foods) through
 # the real release path into its own throwaway Postgres and measures times, counts, storage and search latency
-# (scripts/etl/catalog_probe.py). It runs on a dispatch with mode catalog-at-size, and on a pull request only when
-# this file or catalog_probe.py changes (the job `changes` decides): an hour of runner time per run.
+# (scripts/etl/catalog_probe.py). It runs on a dispatch with mode catalog-at-size, and on a pull request when this
+# file or catalog_probe.py changes (the job `changes` decides). Either way it downloads the pinned OFF Parquet from
+# Hugging Face and scans it: one to two hours of runner time per run.
 name: nutrition-de-report
 
 on:
@@ -31,8 +32,9 @@ on:
         default: "20000"
         type: string
   pull_request:
-    # A pull request runs only the tests (fixture report and fixture measurement, no network); the full German scan
-    # and the real batch run on workflow_dispatch only. catalog-at-size runs when this file or the probe changes.
+    # On a pull request the job report runs only its tests (fixture report and fixture measurement, no network); its
+    # full German scan and real batch run on workflow_dispatch only. catalog-at-size runs (with the network: the OFF
+    # download from Hugging Face) when this file or the probe changes.
     paths:
       - .github/workflows/nutrition-de-report.yml
       - scripts/etl/catalog_probe.py
@@ -49,8 +51,10 @@ on:
 permissions:
   contents: read
 
+# One group per ref, event and mode: a new push to a pull request cancels that pull request's older run, but a report
+# dispatch never cancels a running catalog-at-size dispatch (or the other way round).
 concurrency:
-  group: nutrition-de-report-${{ github.ref }}
+  group: nutrition-de-report-${{ github.ref }}-${{ github.event_name }}-${{ inputs.mode || 'none' }}
   cancel-in-progress: true
 
 jobs:
@@ -207,8 +211,8 @@ jobs:
           echo "catalog-at-size: $at_size"
 
   # BLS and the whole accepted OFF DE subset in a fresh database, through the real CLI and release path as the ETL
-  # role: BLS written as ci.yml does; the OFF dry run (the full scan over HTTP range requests at the pinned revision)
-  # publishes the projected DE extract to local storage (RYFT_ETL_STORAGE=local, a runner directory that is not
+  # role: BLS written as ci.yml does; the OFF dry run (the full scan of food.parquet at the pinned revision, downloaded
+  # once to the runner's disk and checked against the revision's LFS SHA-256 before it is read) publishes the projected DE extract to local storage (RYFT_ETL_STORAGE=local, a runner directory that is not
   # uploaded); the staging run reads that extract (--from-storage, digest-checked) with --write --stage-only; then
   # --promote. catalog_probe.py times each phase, snapshots storage around it and samples the footprint every 5 s;
   # then probes search and barcode latency as ryft_api. No secret, no cloud credential, nothing deployed: the only
@@ -217,8 +221,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.at_size == 'true'
     runs-on: ubuntu-latest
-    # About 40 min for the scan (report.md: 39 min on a runner), minutes each for BLS, staging, promote and the probe.
-    timeout-minutes: 90
+    # The sum of the step timeouts below (162 min) and a margin. The import step's 90 min hold the OFF download, the
+    # scan (report.md: 39 min over HTTP ranges; a local file reads faster), BLS, staging and promote.
+    timeout-minutes: 180
     # The same image and digest as the report job (and ci.yml's test job).
     services:
       postgres:
@@ -276,16 +281,34 @@ jobs:
               raise SystemExit(f"::error title=roles::the migrations did not create {sorted(missing)}")
           print("roles ok:", sorted(found))
           EOF
+      # food.parquet goes to $RUNNER_TEMP, the runner's root disk (~14 GB free on ubuntu-latest), which also holds the
+      # Postgres container's data and DuckDB's spill. Only when less than 20 GiB are free does this step remove the
+      # preinstalled .NET, GHC, Android and CodeQL toolchains the job never uses (the usual way to free a runner).
+      - name: Disk for the OFF download
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          free_kib=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')
+          if [ "$free_kib" -lt $((20 * 1024 * 1024)) ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+            df -h "$RUNNER_TEMP"
+          fi
       # One step, so the sampler runs across every phase (the EXIT trap stops it). A failed phase stops the step;
-      # the summary below still reports what ran.
+      # the summary below still reports what ran. RYFT_ETL_OFF_DOWNLOAD_DIR makes every OFF run here read one
+      # downloaded, SHA-256-verified copy of the pinned food.parquet (run_etl.py resolve_off_source,
+      # download.fetch_off; fetch_off refuses up front when the disk is short) instead of HTTP ranges; the staging
+      # run reads the published extract (--from-storage) and does not touch it.
       - name: Import at size (BLS, OFF DE scan, stage, promote)
-        timeout-minutes: 70
+        timeout-minutes: 90
         env:
           REVISION: ${{ inputs.revision || '027bc8b255e09b1a22b8eee0955b1d0065bae507' }}
           RYFT_ETL_STORAGE: local
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/catalog-at-size"
+          export RYFT_ETL_OFF_DOWNLOAD_DIR="$RUNNER_TEMP/off-download"
+          df -h "$RUNNER_TEMP"
           if ! [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error title=revision::the OFF revision must be 40 lowercase hex characters"
             exit 1

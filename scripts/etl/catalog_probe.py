@@ -49,7 +49,8 @@ BARCODE_TYPES = ("text", "text", "uuid")
 SEARCH_CALL = ("SELECT * FROM nutrition.search_foods_v2(%s::text, %s::text, %s::text, %s::integer, %s::integer, "
                "%s::text)")
 MARKET = "DE"
-LANGUAGES = ("de", "en")
+# What the store passes as $2: the app's tag (de-DE, en-US) lowercased by store.searchFoods.
+LANGUAGES = ("de-de", "en-us")
 # The store asks for one more than the page (20 by default) to know whether there is a next page.
 SEARCH_LIMIT = 21
 WARM_RUNS = 50
@@ -457,7 +458,9 @@ def render(report: dict) -> str:
                f"statement on localhost. Warm: {WARM_RUNS} runs on one connection after one dropped run. Cold: "
                f"{COLD_RUNS} runs, each on a fresh connection after `DISCARD ALL` (empty catalog and plan caches of "
                "the backend). Shared buffers and the OS page cache stay warm: a runner cannot drop the OS cache, and "
-               "the server is not restarted, so cold here is a new backend, not cold storage.")
+               "the server is not restarted, so cold here is a new backend, not cold storage. Before the first "
+               "measurement one dropped pass runs every search under each setting; then each case is measured under "
+               "both settings back to back, which one first alternating from case to case.")
     rows = []
     for variant in VARIANTS:
         for entry in (probe.get("search") or {}).get(variant, []):
@@ -779,31 +782,45 @@ def cmd_probe(args: argparse.Namespace) -> int:
             return explain(admin, statement, types, values, role=role, seqscan_off=seqscan_off,
                            number=len(explained))
 
-        def run(variant: str) -> list[dict]:
-            out = []
-            for label, text in queries:
-                for language in LANGUAGES:
-                    params = (text, language, MARKET, SEARCH_LIMIT, 0, catalog_search_alias(text, language, MARKET))
+        cases = [(label, language, (text, language, MARKET, SEARCH_LIMIT, 0,
+                                    catalog_search_alias(text, language, MARKET)))
+                 for label, text in queries for language in LANGUAGES]
+
+        def configure(variant: str) -> None:
+            # Committed (admin is autocommit): the cold runs need fresh connections, which see only committed state.
+            admin.execute(f"ALTER FUNCTION {SEARCH_FUNCTION} SET enable_seqscan = off" if variant == "shipped"
+                          else f"ALTER FUNCTION {SEARCH_FUNCTION} RESET enable_seqscan")
+
+        def warm_up() -> None:
+            with connect(dsn, "catalog-probe-warm-up") as conn:
+                for _, _, params in cases:
+                    timed(conn, SEARCH_CALL, params, repeatable=True)
+
+        # The setting is changed on this throwaway database only, and the shipped one is put back in the finally;
+        # the result says whether it was.
+        search: dict[str, list[dict]] = {variant: [] for variant in VARIANTS}
+        try:
+            # One throwaway pass over every case under each setting before anything is measured, so the first
+            # measured case does not pay for bringing the catalog's pages into the caches.
+            for variant in VARIANTS:
+                configure(variant)
+                warm_up()
+            # Both settings per case, back to back, their order alternating from case to case: neither setting is
+            # always measured on the caches the other one just warmed.
+            for number, (label, language, params) in enumerate(cases):
+                for variant in VARIANTS if number % 2 == 0 else VARIANTS[::-1]:
+                    configure(variant)
                     entry = {"query": label, "language": language,
                              **measure(dsn, SEARCH_CALL, params, repeatable=True),
                              "plan": plan(inner, SEARCH_TYPES, params, role=None, seqscan_off=variant == "shipped")}
-                    out.append(entry)
+                    search[variant].append(entry)
                     print(f"catalog_probe: {variant} {label}/{language}: warm p95 {entry['warm']['p95_ms']} ms",
                           file=sys.stderr, flush=True)
-            return out
-
-        search = {"shipped": run("shipped")}
-        # RESET is committed (the cold runs need fresh connections, which see only committed catalog state) on this
-        # throwaway database, and the shipped setting is put back in the finally; the result says whether it was.
-        try:
-            admin.execute(f"ALTER FUNCTION {SEARCH_FUNCTION} RESET enable_seqscan")
-            search["seqscan_reset"] = run("seqscan_reset")
         finally:
-            admin.execute(f"ALTER FUNCTION {SEARCH_FUNCTION} SET enable_seqscan = off")
+            configure("shipped")
         result["function_restored"] = sorted(function_config(admin)) == sorted(shipped)
         result["search"] = search
-        cases = len(search["shipped"])
-        result["planner"] = {"cases": cases,
+        result["planner"] = {"cases": len(search["shipped"]),
                              "shipped_names_index": sum(entry["plan"]["names_index"] for entry in search["shipped"]),
                              "reset_names_index": sum(entry["plan"]["names_index"]
                                                       for entry in search["seqscan_reset"])}

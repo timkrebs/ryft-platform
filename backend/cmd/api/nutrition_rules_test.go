@@ -305,10 +305,33 @@ func TestNutritionLookupToMealSnapshot(t *testing.T) {
 		t.Fatalf("day after the glass: %g kcal, want 300", got)
 	}
 
-	// The catalog corrects the value. Saved entries and the day keep theirs; a new entry uses the new value.
-	if _, err := rig.pool.Exec(context.Background(), `UPDATE nutrition.nutrient_values SET amount=90
-		WHERE food_id=$1 AND code='energy_kcal'`, drink); err != nil {
-		t.Fatal(err)
+	// The catalog corrects the value, the name and the glass (now 300 ml). Saved entries and the day keep theirs;
+	// a new entry uses the new value and name.
+	const corrected = "Haferdrink ohne Zucker"
+	for _, stmt := range []string{
+		`UPDATE nutrition.nutrient_values SET amount=90 WHERE food_id=$1 AND code='energy_kcal' AND $2::text<>''`,
+		`UPDATE nutrition.foods SET canonical_name=$2 WHERE id=$1`,
+		`UPDATE nutrition.food_names SET label=$2 WHERE food_id=$1`,
+		`UPDATE nutrition.portions SET label='1 großes Glas', volume_ml=300 WHERE food_id=$1 AND $2::text<>''`,
+	} {
+		if _, err := rig.pool.Exec(context.Background(), stmt, drink, corrected); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	label := func(s *string) string {
+		if s == nil {
+			return "<nil>"
+		}
+		return *s
+	}
+	volume := func(v *float64) float64 {
+		if v == nil {
+			return -1
+		}
+		return *v
+	}
+	if first.Items[0].FoodName == corrected || label(second.Items[0].PortionLabel) != "1 Glas" {
+		t.Fatalf("saved before the correction: %q, %q", first.Items[0].FoodName, label(second.Items[0].PortionLabel))
 	}
 	for _, m := range []model.NutritionMeal{first, second} {
 		var again model.NutritionMeal
@@ -316,20 +339,26 @@ func TestNutritionLookupToMealSnapshot(t *testing.T) {
 		if kcalOf(again) != 150 {
 			t.Fatalf("saved meal after the correction: %g kcal", kcalOf(again))
 		}
+		was, is := m.Items[0], again.Items[0]
+		if is.FoodName != was.FoodName || label(is.PortionLabel) != label(was.PortionLabel) || volume(is.VolumeML) != 250 {
+			t.Fatalf("saved item after the correction: %q, %q, %g ml; saved as %q, %q, 250 ml",
+				is.FoodName, label(is.PortionLabel), volume(is.VolumeML), was.FoodName, label(was.PortionLabel))
+		}
 	}
 	if got := total(); got != 300 {
 		t.Fatalf("day after the correction: %g kcal, want 300", got)
 	}
 	var export model.NutritionMealExportPage
 	rig.call(user, http.MethodGet, nutritionDiaryExportPath, nil, 200, &export)
-	if len(export.Meals) != 2 || kcalOf(export.Meals[0]) != 150 || kcalOf(export.Meals[1]) != 150 {
+	if len(export.Meals) != 2 || kcalOf(export.Meals[0]) != 150 || kcalOf(export.Meals[1]) != 150 ||
+		export.Meals[0].Items[0].FoodName == corrected || export.Meals[1].Items[0].FoodName == corrected {
 		t.Fatalf("export after the correction: %+v", export.Meals)
 	}
 	if d := detail(drink); d.Nutrients[0].Amount != 90 {
 		t.Fatalf("detail after the correction: %+v", d.Nutrients)
 	}
-	if third := meal(model.NutritionMealItemInput{FoodID: drink, Quantity: 250, Unit: "ml"}); kcalOf(third) != 225 {
-		t.Fatalf("new entry after the correction: %g kcal, want 225", kcalOf(third))
+	if third := meal(model.NutritionMealItemInput{FoodID: drink, Quantity: 250, Unit: "ml"}); kcalOf(third) != 225 || third.Items[0].FoodName != corrected {
+		t.Fatalf("new entry after the correction: %g kcal %q, want 225 kcal %q", kcalOf(third), third.Items[0].FoodName, corrected)
 	}
 	if got := total(); got != 525 {
 		t.Fatalf("day after the new entry: %g kcal, want 525", got)
@@ -490,15 +519,20 @@ func TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs(t *testing.T) {
 			t.Errorf("metrics hold %q", secret)
 		}
 	}
-	// The barcode counter's only label is the closed outcome.
+	// The barcode counter's only label is the closed outcome, and the lookups above reached it (not vacuous).
+	matched := 0
 	for _, line := range strings.Split(exposition, "\n") {
 		if !strings.HasPrefix(line, "ryft_nutrition_barcode_lookups_total{") {
 			continue
 		}
+		matched++
 		if !slices.ContainsFunc([]string{`{result="hit"}`, `{result="miss"}`, `{result="conflict"}`}, func(l string) bool {
 			return strings.Contains(line, l)
 		}) {
 			t.Errorf("barcode metric label: %s", line)
 		}
+	}
+	if matched == 0 {
+		t.Error("no ryft_nutrition_barcode_lookups_total line in /metrics: the label check above ran on nothing")
 	}
 }

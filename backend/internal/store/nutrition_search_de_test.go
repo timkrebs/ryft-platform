@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -263,11 +264,17 @@ func TestNutritionSearchPersonalOrderAndPaging(t *testing.T) {
 		}
 	}
 
-	// "Skyr": the exact BLS name (tier 7) leads; the three branded Skyr share a prefix rank.
+	// "Skyr": the exact BLS name (match 7, tier 7) leads; the three branded Skyr share a prefix rank (match 6,
+	// tier 4) and, with nothing personal, follow the trigram similarity to "skyr": natur 5/11, vanille 5/13,
+	// erdbeere 5/14 (same quality, completeness and ts_rank).
+	favorite()
+	prefix("Skyr", "bls skyr", "off skyr natur", "off skyr vanille", "off skyr erdbeere")
 	favorite("off skyr vanille")
 	prefix("Skyr", "bls skyr", "off skyr vanille")
-	favorite("off skyr natur") // a favourite does not lift a lower rank
-	prefix("Skyr", "bls skyr", "off skyr natur")
+	// The last of the rank, favourited, moves to its top, ahead of natur and vanille, but a favourite does not
+	// lift it across a rank: the BLS Skyr stays first.
+	favorite("off skyr erdbeere")
+	prefix("Skyr", "bls skyr", "off skyr erdbeere", "off skyr natur", "off skyr vanille")
 	favorite("bls skyr") // nor does it beat an exact variant
 	prefix("Skyr natur", "off skyr natur")
 
@@ -337,13 +344,15 @@ func TestNutritionPrivateTwinOfPublicProduct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The API role cannot give a private food a barcode: no grant and no policy on nutrition.barcodes.
+	// The API role cannot give a private food a barcode: no grant and no policy on nutrition.barcodes, so the
+	// INSERT fails with insufficient_privilege (42501), not with any other error.
+	var denied *pgconn.PgError
 	if err := st.nutritionTx(ctx, a, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO nutrition.barcodes(food_id,source_id,original_barcode,gtin,market)
 			VALUES ($1,$1,$2,$3,'DE')`, twin.ID, code, gtin)
 		return err
-	}); err == nil {
-		t.Fatal("the API role wrote a barcode for a private food")
+	}); !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatalf("the API role's barcode INSERT for a private food: %v, want SQLSTATE 42501", err)
 	}
 	// Defence in depth: the twin carries the public GTIN anyway.
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.barcodes(food_id,source_id,original_barcode,gtin,market)

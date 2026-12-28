@@ -84,7 +84,12 @@ Terraform: `terraform test` 125 passed (iam and guards counts 3 → 4).
 | RB6 | should | step 3 `--task-timeout=3600s` unmeasured | 5400 s or measured | open |
 | RB7 | nit | README.md:257 write example lacks `--input-sha256`; zsh-only `read`; lease renewed only per batch | fix | open |
 
-### PR C (c3ddaf68) — code-reviewer: no blocker
+RB1–RB7 fixed in PR B a008fcb7 (D474 points 9–11); RB0 stays with the owner. CI red on ca2223e7 (class code): COPY
+into RLS staging tables refused for the ETL role, and the manifest's sorted schema vs column order refused every
+`--from-storage` run: both fixed in a9d1a805 (debugger). OFF scan HTTPException in catalog-at-size (likely HF rate
+limit, unproven): DuckDB retries + a verified one-time download (`RYFT_ETL_OFF_DOWNLOAD_DIR`), also closes WB3.
+
+### PR C (c3ddaf68) — code-reviewer: no blocker (CC1–CC11 fixed in the next PR C commit)
 | # | Sev | Finding | Fix | State |
 |---|---|---|---|---|
 | CC1 | should | nutrition-de-report.yml:221 job timeout 90 min < steps ~137 min | 120 min / trim probe | open |
