@@ -116,3 +116,18 @@ limit, unproven): DuckDB retries + a verified one-time download (`RYFT_ETL_OFF_D
 | WB7 | off2 checks → review share near 0.7 limit (DE 0.597) | measure |
 | WB8 | `storage = null` after secret exists fails plan (prevent_destroy); use `{}` | runbook |
 | WB9 | lint: status fragment format of PR A | fix on A |
+
+## Follow-up 2 (2026-12-29)
+
+### Security review: catalog gaps (0131, PR C), security-privacy-reviewer
+No blockers; the counter stays off (none of the D474 point 23 preconditions are met).
+| # | Sev | Finding | State |
+|---|---|---|---|
+| SG1 | should | `GapCountable` counts pharmacy (4150, PZN) and book/press (978, 979, 977) codes: special-category data | fix in progress |
+| SG2 | should | allow-list rollout: with ~5 real accounts, k = 5 names who scanned a GTIN; report only at 100 % rollout | fix in progress |
+| SG3 | should | D474 p17: pseudonymous, not anonymous, while the key exists; rotate monthly | fix in progress (docs) |
+| SG4 | should | D474 p20: deletion/withdrawal cannot remove counted registers; privacy text must say so, Art. 11 | fix in progress (docs) |
+| SG5 | should | legal basis: if Art. 9 data, Art. 6(1)(f) is not enough; separate opt-in or lawyer's view, DPIA screen | precondition, owner |
+| SG6 | nit | `months_seen` can reveal one account's month | fix in progress |
+| SG7 | nit | `nutrition-import -gaps` prints raw GTINs: workstation only | fix in progress |
+Verified sound: flag off = no write; definer functions with pinned search_path; ryft_api count/purge only; ETL role report only with k ≥ 5; no GTIN or account in logs or metric labels; key_id leaks nothing.
