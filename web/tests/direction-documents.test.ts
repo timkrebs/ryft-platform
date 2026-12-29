@@ -64,11 +64,12 @@ describe.skipIf(!built)('built Direction documents', () => {
     const page = read(path);
     const body = main(page);
     const draft = data.status !== 'published';
-    // The title is legal text: unchanged, in the heading and the document title, which adds the site's
-    // name after it as every page did before the switch (web D38).
+    // Only the browser title gains a date for archived versions. The legal heading stays verbatim.
+    const dated = !draft && version && isVersioned(doc) && version !== (await currentVersionOf(locale, doc));
+    const suffix = dated ? ' · ' + version : '';
     expect(textOf(tags('h1', body.children)[0])).toBe(normalize(data.title));
     expect(textOf(tags('title', page.children)[0])).toBe(
-      path === 'support' ? supportTitle : `${normalize(data.title)} · RYFT`,
+      path === 'support' ? supportTitle : `${normalize(data.title)}${suffix} · RYFT`,
     );
     // The Markdown is rendered whole (tests/legal-output.test.ts compares its text): here its structure.
     const bodies = DomUtils.findAll((el) => 'data-legal-text' in el.attribs, body.children);
@@ -129,30 +130,56 @@ describe.skipIf(!built)('built Direction documents', () => {
     if (archived) expect(tags('a', archived.children).map((a) => a.attribs.href)).toEqual([`/${doc}`]);
   });
 
-  it.each(legalPages)('indexes /$path unless it is a draft, with canonical and Open Graph', async (legal) => {
-    const { data } = await source(legal);
-    const meta = tags('meta', read(legal.path).children);
-    const robots = meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content ?? '';
-    expect(robots.includes('noindex')).toBe(data.status !== 'published');
-    const links = tags('link', read(legal.path).children);
-    const canonical = links.find((link) => link.attribs.rel === 'canonical')!;
-    const alias = `/${legal.path
-      .split('/')
-      .slice(0, legal.version ? -1 : undefined)
-      .join('/')}`;
-    // The alias is the canonical of the newest version it shows; a permalink is its own otherwise.
-    expect([`${SITE_URL}/${legal.path}`, `${SITE_URL}${alias}`]).toContain(canonical.attribs.href);
-    expect(meta.find((tag) => tag.attribs.property === 'og:image')?.attribs.content, 'og:image').toBe(
-      legal.path === 'support' ? `${SITE_URL}/og/direction-en.png` : `${SITE_URL}/og/en.png`,
-    );
-    // hreflang only between two published texts, and always with its x-default.
-    const alternates = links.filter((link) => link.attribs.rel === 'alternate');
-    if (data.status !== 'published') expect(alternates).toEqual([]);
-    if (alternates.length) {
-      expect(alternates.map((link) => link.attribs.hreflang).sort()).toEqual(['de', 'en', 'x-default']);
-      for (const link of alternates) expect(link.attribs.href.startsWith(`${SITE_URL}/`)).toBe(true);
-    }
+  it('summarises each current legal notice in search and social previews', () => {
+    const paths = ['privacy', 'terms', 'impressum', 'website-privacy', 'de/website-privacy'];
+    const summaries = paths.map((path) => {
+      const page = read(path);
+      const content = (name: string) =>
+        tags('meta', page.children).find(({ attribs: a }) => (a.name ?? a.property) === name)?.attribs
+          .content;
+      const description = content('description');
+      expect(description, path).toContain('RYFT');
+      expect(description, path).not.toBe(textOf(tags('title', page.children)[0]));
+      expect(content('og:description')).toBe(description);
+      expect(content('twitter:description')).toBe(description);
+      return description;
+    });
+    expect(new Set(summaries).size).toBe(paths.length);
   });
+
+  it.each(legalPages)(
+    'indexes /$path unless it is a draft or superseded, with canonical and Open Graph',
+    async (legal) => {
+      const { data } = await source(legal);
+      const meta = tags('meta', read(legal.path).children);
+      const robots = meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content ?? '';
+      const archived =
+        legal.version !== undefined &&
+        isVersioned(legal.doc) &&
+        legal.version !== (await currentVersionOf(legal.locale, legal.doc));
+      expect(robots.includes('noindex')).toBe(data.status !== 'published' || archived);
+      if (archived) expect(robots).toBe('noindex, follow');
+      const links = tags('link', read(legal.path).children);
+      const canonical = links.find((link) => link.attribs.rel === 'canonical')!;
+      const alias = `/${legal.path
+        .split('/')
+        .slice(0, legal.version ? -1 : undefined)
+        .join('/')}`;
+      if (archived) expect(canonical.attribs.href).toBe(SITE_URL + '/' + legal.path);
+      // The alias is the canonical of the newest version it shows; a permalink is its own otherwise.
+      expect([`${SITE_URL}/${legal.path}`, `${SITE_URL}${alias}`]).toContain(canonical.attribs.href);
+      expect(meta.find((tag) => tag.attribs.property === 'og:image')?.attribs.content, 'og:image').toBe(
+        legal.path === 'support' ? `${SITE_URL}/og/direction-en.png` : `${SITE_URL}/og/en.png`,
+      );
+      // hreflang only between two published texts, and always with its x-default.
+      const alternates = links.filter((link) => link.attribs.rel === 'alternate');
+      if (data.status !== 'published' || archived) expect(alternates).toEqual([]);
+      if (alternates.length) {
+        expect(alternates.map((link) => link.attribs.hreflang).sort()).toEqual(['de', 'en', 'x-default']);
+        for (const link of alternates) expect(link.attribs.href.startsWith(`${SITE_URL}/`)).toBe(true);
+      }
+    },
+  );
 
   it.each(pages)('exports /$path as isolated HTML in $locale', ({ path, locale }) => {
     const page = read(path);
@@ -161,7 +188,8 @@ describe.skipIf(!built)('built Direction documents', () => {
     const titles = tags('h1', page.children);
     expect(titles).toHaveLength(1);
     // The tab: the heading, then the site's name unless the heading already says it (web D38).
-    const heading = textOf(titles[0]);
+    const archived = DomUtils.findOne((el) => hasClass(el, 'dd-archived'), body.children);
+    const heading = textOf(titles[0]) + (archived ? ' · ' + path.split('/').at(-1) : '');
     expect(textOf(tags('title', page.children)[0])).toBe(
       path === 'support' ? supportTitle : /\bRYFT\b/.test(heading) ? heading : `${heading} · RYFT`,
     );
@@ -184,7 +212,24 @@ describe.skipIf(!built)('built Direction documents', () => {
             tags('a', el.children),
           ),
     );
-    // The guide is a navigation link. Resources still have to be local.
+    // Only the localized marketing destinations may leave the apex in the shared navigation.
+    const prefix = locale === 'de' ? '/de' : '';
+    const home = prefix || '/';
+    const destinations = [
+      home,
+      home + '#how',
+      ...['/about', '/science', '/beta', '/faq'].map((p) => prefix + p),
+    ];
+    for (const path of destinations) {
+      const anchors = tags('a', page.children).filter((a) => !cited.has(a));
+      const direct = anchors.filter((a) => a.attribs.href === 'https://www.ryftlab.de' + path);
+      expect(direct.length, path).toBeGreaterThan(0);
+      expect(
+        anchors.some((a) => a.attribs.href === path),
+        path,
+      ).toBe(false);
+      for (const a of direct) cited.add(a);
+    }
     const guide = locale === 'de' ? 'https://www.ryftlab.de/de/docs' : 'https://www.ryftlab.de/docs';
     const guideLinks = tags('footer', page.children).flatMap((f) =>
       tags('a', f.children).filter((a) => a.attribs.href === guide),

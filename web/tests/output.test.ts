@@ -11,7 +11,13 @@ import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
 import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
-import { WAITLIST_RULE, marketingRule, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import {
+  WAITLIST_RULE,
+  marketingRule,
+  marketingPaths,
+  firebaseJson,
+  germanPublished,
+} from '../scripts/lib/hosting.mjs';
 import { brand } from '../src/components/direction/copy';
 import { isBetaOpen, WAITLIST_OPEN } from '../src/lib/site';
 import en from '../messages/en.json';
@@ -84,6 +90,23 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
+  it('lists local published documents and never a marketing redirect', () => {
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    const urls = Array.from(sitemap.matchAll(/<loc>([^<]+)<\/loc>/g), (m) => m[1]);
+    for (const path of marketingPaths) expect(urls).not.toContain('https://ryftlab.de' + path);
+    for (const path of [
+      'privacy',
+      'terms',
+      'support',
+      'impressum',
+      'website-privacy',
+      'de/website-privacy',
+      'licenses',
+    ])
+      expect(urls).toContain('https://ryftlab.de/' + path);
+    expect(new Set(urls).size).toBe(urls.length);
+  });
+
   describe('the Direction Science page', () => {
     const path = '/science';
     const ids = [
@@ -100,7 +123,7 @@ describe.skipIf(!built)('built site', () => {
     const source = () => matter(readFileSync('content/science/en.mdx', 'utf8'));
     const page = () => parseDocument(readFileSync(join(OUT, `${path.slice(1)}.html`), 'utf8'));
 
-    it('exports English, script-free, indexable HTML with branded metadata, listed in the sitemap', () => {
+    it('exports English, script-free, indexable HTML with branded metadata, excluded from the apex sitemap', () => {
       const doc = page();
       const tags = (name: string) => DomUtils.getElementsByTagName(name, doc.children);
       const { data } = source();
@@ -136,7 +159,7 @@ describe.skipIf(!built)('built site', () => {
         process.env.RYFT_SCIENCE_DOCS_LIVE === 'on',
       );
       const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-      expect(sitemap).toContain(`<loc>https://ryftlab.de${path}</loc>`);
+      expect(sitemap).not.toContain(`<loc>https://ryftlab.de${path}</loc>`);
       expect(readFileSync(join(OUT, 'robots.txt'), 'utf8')).not.toContain(path);
       for (const file of html) {
         // The /preview paths are 301s now (web D38): no page links to one.
@@ -372,7 +395,7 @@ describe.skipIf(!built)('built site', () => {
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     for (const p of ['/styleguide', '/open', '/sticker', '/404'])
       expect(sitemap).not.toContain(`ryftlab.de${p}<`);
-    expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
+    expect(sitemap).not.toContain('<loc>https://ryftlab.de/science</loc>');
   });
 
   // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
@@ -397,7 +420,7 @@ describe.skipIf(!built)('built site', () => {
   const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
 
   it('exports the German pages, with language links only to published ones and indexable beta alternates', () => {
-    // The German home is a page of its own (web D38), listed in the sitemap; `de/` holds the other pages.
+    // The German home is a page of its own (web D38), excluded from the apex sitemap; `de/` holds the other pages.
     expect(existsSync(join(OUT, 'de.html'))).toBe(true);
     expect([...files(join(OUT, 'de'))].filter((f) => f.endsWith('.html')).sort()).toEqual(
       GERMAN.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
@@ -459,7 +482,7 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('name="twitter:image:alt" content="' + alt + '"');
       expect(existsSync(join(OUT, 'og/about-' + lang + '.png'))).toBe(true);
       expect(page).not.toContain('content="noindex');
-      expect(sitemap).toContain('<loc>' + url + '</loc>');
+      expect(sitemap).not.toContain('<loc>' + url + '</loc>');
       for (const [locale, target] of [
         ['en', 'about'],
         ['de', 'de/about'],
@@ -491,7 +514,7 @@ describe.skipIf(!built)('built site', () => {
       }
       expect(page).not.toMatch(/<meta name="robots" content="noindex/);
     }
-    expect(sitemap).toContain('<loc>https://ryftlab.de/de/beta</loc>');
+    expect(sitemap).not.toContain('<loc>https://ryftlab.de/de/beta</loc>');
     for (const path of ['science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       expect(page, path).not.toMatch(/hrefLang=/i);
@@ -563,7 +586,9 @@ describe.skipIf(!built)('built site', () => {
     // The draft pages themselves exist, are noindex, and the sitemap lists published pages only.
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     const listed = [...sitemap.matchAll(/<loc>https:\/\/ryftlab\.de\/de([^<]*)<\/loc>/g)].map((m) => m[1]);
-    const aliases = germanPublished.filter((p) => !/^\/[^/]+\/[^/]+$/.test(p));
+    const aliases = germanPublished.filter(
+      (p) => !marketingPaths.includes('/de' + p) && !/^\/[^/]+\/[^/]+$/.test(p),
+    );
     expect(listed.sort()).toEqual(aliases.sort());
   });
 

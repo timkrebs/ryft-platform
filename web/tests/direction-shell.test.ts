@@ -490,10 +490,10 @@ describe.skipIf(!built)('the built FAQ, open, sticker and 404 pages', () => {
     expect(shown.find(({ question }) => question === brand(withdrawal.q))?.answer).toBe(brand(withdrawal.a));
   });
 
-  it('lists the FAQ in the sitemap and keeps open, sticker and the 404 page out of search, no scripts', () => {
+  it('excludes the FAQ redirect from the sitemap and keeps open, sticker and the 404 page out of search, no scripts', () => {
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(page('faq')).not.toMatch(/<meta name="robots" content="noindex/);
-    expect(sitemap).toContain('<loc>https://ryftlab.de/faq</loc>');
+    expect(sitemap).not.toContain('<loc>https://ryftlab.de/faq</loc>');
     for (const path of ['open', 'sticker', '404']) {
       expect(page(path)).toMatch(/<meta name="robots" content="noindex/);
       expect(page(path)).not.toMatch(/<script\b/i);
