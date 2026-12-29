@@ -1227,3 +1227,52 @@
     font-size: var(--direction-type-label-size);
   }
 }
+
+/* Shared with the public site. Keep long documents on an opaque reading surface. */
+:is(.dd-page, .dp-message) {
+  background: var(--direction-cloud) url('/art/ryft-alpine.svg') top center / 100% 580px no-repeat;
+  display: flow-root;
+}
+:is(.dd-page, .dp-message) .dx-nav-wrap {
+  max-width: 860px;
+}
+:is(.dd-page, .dp-message) .dx-nav .dx-nav-home,
+:is(.dd-page, .dp-message) .dx-nav:has(button),
+:is(.dd-page, .dp-message) .dx-nav:has(button)::before {
+  background: var(--direction-pure);
+  color: var(--direction-carbon);
+}
+:is(.dd-page, .dp-message) .dx-nav > :focus-visible {
+  outline-color: var(--direction-carbon);
+  outline-offset: 2px;
+}
+:is(.dd-page, .dp-message) .dx-nav {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--direction-hairline);
+}
+:is(.dd-page, .dp-message) .dx-nav .dx-button-small {
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+  border-radius: 999px;
+}
+:is(.dd-page, .dp-message) .dx-footer {
+  padding-block: 56px 32px;
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+  box-shadow: 0 0 0 100vmax var(--direction-carbon);
+  clip-path: inset(0 -100vmax);
+}
+:is(.dd-page, .dp-message) .dx-footer :is(.dx-footer-heading, .dx-footer-mark, a, p) {
+  color: var(--direction-pure);
+}
+:is(.dd-page, .dp-message) .dx-footer :is(.dx-footer-tagline, .dx-footer-legal p) {
+  color: var(--direction-pure);
+  opacity: 0.8;
+}
+:is(.dd-page, .dp-message) .dx-footer a:focus-visible {
+  outline-color: var(--direction-volt);
+}
+.dd-page .dx-page-title {
+  hyphens: auto;
+  overflow-wrap: anywhere;
+}

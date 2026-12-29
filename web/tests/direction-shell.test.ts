@@ -505,3 +505,8 @@ describe.skipIf(!built)('the built FAQ, open, sticker and 404 pages', () => {
     expect(page(path)).toContain('<meta name="referrer" content="no-referrer"');
   });
 });
+
+it('uses a self-hosted alpine illustration on public documents and fallback cards', () => {
+  expect(CSS).toContain('/art/ryft-alpine.svg');
+  expect(read('public/art/ryft-alpine.svg')).not.toMatch(/<script|<foreignObject|href=|url\(https?:/i);
+});
