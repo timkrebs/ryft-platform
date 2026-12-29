@@ -67,6 +67,7 @@ class Stored:
     variant: str | None
     nutrients: dict  # (code, basis) -> Decimal
     conflicted: bool
+    retired: tuple[str, ...] = ()  # the markets a retirement took from this source (0129 etl_retired_markets)
 
 
 @dataclass(frozen=True)
@@ -173,8 +174,15 @@ def package(food: Food) -> tuple[Decimal | None, str | None]:
     return decimal(food.package_quantity, SIX), food.package_unit
 
 
-def changed_parts(stored: Stored, food: Food) -> list[str]:
-    """What an update changes, in PARTS order. Empty when the checksum is the same."""
+def written_markets(stored: Stored, food: Food, market: str | None) -> tuple[str, ...]:
+    """The markets the merge writes for an update (merge_catalog.sql): the release's, without those a retirement
+    took from this source, except the run's own market (its etl_mark_seen gives that one back). A DE run, or a run
+    without a market, never writes back a market another market's run retired."""
+    return tuple(sorted({m for m in food.markets if m == market or m not in stored.retired}))
+
+
+def changed_parts(stored: Stored, food: Food, market: str | None = None) -> list[str]:
+    """What an update changes, in PARTS order. Empty when the checksum is the same. `market` is the run's market."""
     if stored.checksum == food.checksum:
         return []
     found = set()
@@ -184,7 +192,7 @@ def changed_parts(stored: Stored, food: Food) -> list[str]:
         for part, old, new in (("name", stored.name, food.name), ("brand", stored.brand, food.brand),
                                ("pack_size", stored.package, package(food)), ("variant", stored.variant, food.variant),
                                ("form", stored.food_form, food.food_form),
-                               ("markets", tuple(sorted(stored.markets)), tuple(sorted(food.markets)))):
+                               ("markets", tuple(sorted(stored.markets)), written_markets(stored, food, market))):
             if old != new:
                 found.add(part)
     return [part for part in PARTS if part in found] or ["other"]
@@ -285,7 +293,8 @@ SELECT s.external_id, s.id::text, s.food_id::text, s.checksum, s.dataset_version
        coalesce((SELECT jsonb_object_agg(v.code || '|' || v.reference_unit, v.amount::text)
                  FROM nutrition.nutrient_values v
                  WHERE v.food_id = s.food_id AND v.source_id = s.id AND v.reference_amount = 100), '{}'::jsonb),
-       EXISTS (SELECT FROM nutrition.barcodes b WHERE b.food_id = s.food_id AND b.validation_status = 'conflict')
+       EXISTS (SELECT FROM nutrition.barcodes b WHERE b.food_id = s.food_id AND b.validation_status = 'conflict'),
+       nutrition.etl_retired_markets(s.id)
 FROM nutrition.food_sources s JOIN nutrition.foods f ON f.id = s.food_id
 WHERE s.provider = %(provider)s AND s.external_id = ANY(%(ids)s) AND f.owner_user_id IS NULL
 """
@@ -319,12 +328,13 @@ WHERE s.provider = %(provider)s AND f.owner_user_id IS NULL
 def stored_rows(rows) -> dict[str, Stored]:
     stored = {}
     for (external_id, source_id, food_id, checksum, version, revision, updated, attribution, mods, status, markets,
-         name, brand, form, quantity, unit, variant, nutrients, conflicted) in rows:
+         name, brand, form, quantity, unit, variant, nutrients, conflicted, retired) in rows:
         stored[external_id] = Stored(
             external_id, source_id, food_id, bytes(checksum) if checksum is not None else None, version, revision,
             updated, attribution, tuple(mods or ()), status, tuple(markets or ()), name, brand, form,
             (decimal(quantity, SIX), unit), variant,
-            {tuple(key.split("|", 1)): decimal(amount) for key, amount in (nutrients or {}).items()}, bool(conflicted))
+            {tuple(key.split("|", 1)): decimal(amount) for key, amount in (nutrients or {}).items()}, bool(conflicted),
+            tuple(retired or ()))
     return stored
 
 
@@ -440,7 +450,7 @@ class Comparer:
             return Item(food.external_id, stored.food_id, "unchanged", (), tuple(flags), True)
         if stale(stored, food):
             return Item(food.external_id, stored.food_id, "held_back", (), ("stale_revision",), True)
-        parts = changed_parts(stored, food)
+        parts = changed_parts(stored, food, self.market)
         if needs := review_change(stored, food):
             if released(decisions, "accept", "changed_product", revision):
                 flags.append("review_accepted")

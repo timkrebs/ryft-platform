@@ -22,6 +22,16 @@ LEFT JOIN nutrition.foods occupied ON occupied.id=c.stable_id;
 CREATE TEMP TABLE etl_delta ON COMMIT DROP AS
 SELECT * FROM etl_merge WHERE outcome IN ('inserted', 'updated');
 
+-- A market another market's run retired this source from stays retired (0129 etl_retired_markets): only a run of
+-- that market gives it back (etl_mark_seen, after this merge), so only the run's own market (change_market) is kept.
+-- The food's markets and its barcode rows below are written from these. comparison.written_markets is the same rule.
+UPDATE etl_delta d
+SET markets = ARRAY(SELECT DISTINCT m FROM unnest(d.markets) m
+                    WHERE m IS NOT DISTINCT FROM d.change_market
+                       OR NOT (m = ANY(nutrition.etl_retired_markets(d.source_id)))
+                    ORDER BY m)
+WHERE d.outcome = 'updated';
+
 -- The change history (0129): one row per updated source and dataset version, written before the statements below
 -- overwrite the old values. The parts were read in this transaction (import_pg.batch_changes); a row staged without
 -- them says `other`. Old and new values only for the parts that changed: pack size, variant, kcal per 100.

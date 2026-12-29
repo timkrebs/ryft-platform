@@ -87,6 +87,22 @@ class ChangedPartsTests(unittest.TestCase):
                         nutrients={("energy_kcal", "g"): decimal(171)})
         self.assertEqual(changed_parts(old, self.food), ["nutrients"])
 
+    def test_a_market_another_run_retired_is_no_change_and_only_its_own_run_writes_it_back(self):
+        """AT retired the product; the release still lists AT. A DE run, or a run without a market, writes DE only
+        (merge_catalog.sql), so `markets` is no part of its update; an AT run gives AT back."""
+        both = product(ean("400000001003"), countries=("en:germany", "en:austria"))
+        self.assertEqual(both.markets, ["AT", "DE"])
+        old = stored_of(both, checksum=b"x" * 32, name="Alter Name", markets=("DE",), retired=("AT",))
+        for market, written, parts in ((None, ("DE",), ["name"]), ("DE", ("DE",), ["name"]),
+                                       ("AT", ("AT", "DE"), ["name", "markets"])):
+            with self.subTest(market=market):
+                self.assertEqual(comparison.written_markets(old, both, market), written)
+                self.assertEqual(changed_parts(old, both, market), parts)
+        # Retired from DE too (inactive, no market): a DE run writes DE back, as its etl_mark_seen restores it.
+        gone = replace(old, markets=(), retired=("AT", "DE"))
+        self.assertEqual(comparison.written_markets(gone, both, "DE"), ("DE",))
+        self.assertEqual(comparison.written_markets(gone, both, None), ())
+
     def test_amounts_compare_as_the_columns_store_them(self):
         self.assertEqual(decimal("170.000000000"), decimal(170.0))
         self.assertEqual(decimal("0.000000001"), decimal(1e-9))
@@ -323,6 +339,16 @@ class MigrationTests(unittest.TestCase):
         self.assertLess(merge.index("INSERT INTO nutrition.food_changes"), merge.index("UPDATE nutrition.foods f"))
         self.assertLess(merge.index("INSERT INTO nutrition.food_changes"),
                         merge.index("DELETE FROM nutrition.nutrient_values"))
+
+    def test_the_merge_leaves_retired_markets_out_before_it_writes_markets_or_barcodes(self):
+        merge = MERGE_SQL.read_text(encoding="utf-8")
+        keep = merge.index("nutrition.etl_retired_markets(d.source_id)")
+        self.assertLess(merge.index("CREATE TEMP TABLE etl_delta"), keep)
+        self.assertLess(keep, merge.index("UPDATE nutrition.foods f"))
+        self.assertLess(keep, merge.index("INSERT INTO nutrition.barcodes"))
+        self.assertIn("m IS NOT DISTINCT FROM d.change_market", merge)  # the run's own market is kept
+        self.assertIn("nutrition.etl_retired_markets(s.id)", comparison.STORED_SQL)
+        self.assertRegex(self.sql, r"GRANT EXECUTE ON FUNCTION nutrition\.etl_retired_markets\(uuid\) TO ryft_nutrition_etl")
 
 
 if __name__ == "__main__":

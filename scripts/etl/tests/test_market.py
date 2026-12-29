@@ -19,7 +19,7 @@ import psycopg
 
 from extract import OFF_OPTIONAL, OFF_REQUIRED, connection, off_projection, off_rows, off_select
 from identity import food_uuid
-from import_pg import mark_seen, retire_unseen
+from import_pg import mark_seen, retire_unseen, unique_reviews, write_reviews
 from off_de_report import BARCODE_SQL
 from off_market import fold
 from run_etl import Scope, check_off_arguments, process, retirement
@@ -192,6 +192,44 @@ def random_ean() -> str:
 def random_upc() -> str:
     body = "0" + "".join(random.choices("0123456789", k=10))
     return body + check_digit(body)
+
+
+class ReviewDedupeTests(unittest.TestCase):
+    """The review rows of one batch reach the upsert once per (external ID, reason): PostgreSQL refuses an
+    ON CONFLICT DO UPDATE that touches one row twice in a statement."""
+
+    def test_one_item_per_product_and_reason_the_last_fields_win(self):
+        items = [("1", "atwater_deviation", {"n": 1}), ("2", "atwater_deviation", {"n": 2}),
+                 ("1", "atwater_deviation", {"n": 3}), ("1", "energy_exceeds_950_kcal", {"n": 4})]
+        self.assertEqual(unique_reviews(items), [("1", "atwater_deviation", {"n": 3}), ("2", "atwater_deviation", {"n": 2}),
+                                                 ("1", "energy_exceeds_950_kcal", {"n": 4})])
+        self.assertEqual(unique_reviews([]), [])
+
+    def test_write_reviews_sends_the_deduplicated_payload(self):
+        executed = []
+
+        class Cursor:
+            rowcount = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return None
+
+            def execute(self, statement, params=None):
+                executed.append(params)
+
+        class Connection:
+            def transaction(self):
+                return Cursor()
+
+            def cursor(self):
+                return Cursor()
+
+        write_reviews(Connection(), "off", "rev", uuid.uuid4(), [("1", "atwater_deviation", {})] * 3)
+        (payload,) = [params["items"].obj for params in executed if isinstance(params, dict)]
+        self.assertEqual(payload, [{"external_id": "1", "reason": "atwater_deviation", "fields": {}}])
 
 
 @unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
@@ -373,6 +411,38 @@ class MarketPostgresTests(unittest.TestCase):
         self.assertEqual(self.run_off([both], Scope(uuid.uuid4(), "AT", complete=False))["restored"], 1)
         self.assertEqual(self.state(both["code"])[:2], (["AT", "DE"], "inactive"))
 
+    def test_a_de_run_never_writes_back_a_market_another_run_retired(self):
+        countries = ("en:germany", "en:austria")
+        both = self.row("Zwei Maerkte Update Testprodukt", countries)
+        fills = [self.row(f"Fuellung Update Testprodukt {n}", countries) for n in range(2)]
+        self.run_off([both, *fills])
+        _, retired = self.complete_run("AT", fills)  # AT no longer sells `both`: it keeps DE
+        self.assertEqual(retired["markets_removed"], 1)
+        self.assertEqual(self.state(both["code"]), (["DE"], "active", [("DE", "valid")], 1))
+        # New releases still list AT, with new content: a DE run and a run without a market write the update, and
+        # AT, its barcode row and its retirement stay as the AT run left them.
+        for scope in (Scope(uuid.uuid4(), "DE", complete=False), None):
+            with self.subTest(scope=scope):
+                self.version = off_version("py-etl-test", uuid.uuid4().hex + "2" * 8)
+                renamed = off_row(f"Zwei Maerkte {uuid.uuid4().hex[:8]}", code=both["code"], countries=countries)
+                result = self.run_off([renamed], scope)
+                self.assertEqual((result["counts"]["updated"], result.get("restored", 0)), (1, 0))
+                self.assertEqual(self.state(both["code"]), (["DE"], "active", [("DE", "valid")], 1))
+                self.assertEqual(self.retirements(both["code"]), [("AT", "not_sold", False)])
+        # DE retires it too (no market left: inactive). Back in DE with new content: DE returns, AT does not.
+        _, retired = self.complete_run("DE", fills)
+        self.assertEqual(retired["foods_inactivated"], 1)
+        self.version = off_version("py-etl-test", uuid.uuid4().hex + "3" * 8)
+        back = off_row("Zwei Maerkte zurueck", code=both["code"], countries=countries)
+        result = self.run_off([back], Scope(uuid.uuid4(), "DE", complete=False))
+        self.assertEqual((result["counts"]["updated"], result["restored"]), (1, 1))
+        self.assertEqual(self.state(both["code"]), (["DE"], "active", [("DE", "valid")], 1))
+        self.assertEqual(self.retirements(both["code"]), [("AT", "not_sold", False)])
+        # Only an AT run gives AT back.
+        self.assertEqual(self.run_off([back], Scope(uuid.uuid4(), "AT", complete=False))["restored"], 1)
+        self.assertEqual(self.state(both["code"]), (["AT", "DE"], "active", [("AT", "valid"), ("DE", "valid")], 1))
+        self.assertEqual(self.retirements(both["code"]), [])
+
     def test_the_share_is_capped_in_the_database(self):
         run = uuid.uuid4()
         for share in (0.51, 1.0, -0.1, float("nan")):
@@ -433,6 +503,22 @@ class MarketPostgresTests(unittest.TestCase):
                           "SELECT nutrition.etl_mark_seen(NULL, 'off', 'DE', '{}')"):
             with self.subTest(statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 self.db.execute(statement)
+
+    def test_a_product_twice_in_one_batch_is_one_review_row_also_on_a_rerun(self):
+        bad = self.row("Doppelt Testprodukt", ("en:germany",),
+                       nutriments={"energy-kcal": 900, "proteins": 10, "carbohydrates": 10, "fat": 10})
+        query = "SELECT external_id, reason, revision FROM nutrition.import_review WHERE external_id=%s"
+        result = self.run_off([bad, bad])  # one batch: the same code and reason twice
+        self.assertEqual(result["counts"]["rejected"], 2)
+        revision = self.version.rsplit(":", 1)[-1]
+        self.assertEqual(self.db.execute(query, (bad["code"],)).fetchall(), [(bad["code"], "atwater_deviation", revision)])
+        self.run_off([bad, bad])  # the rerun updates that row
+        self.assertEqual(self.db.execute(query, (bad["code"],)).fetchall(), [(bad["code"], "atwater_deviation", revision)])
+        # Directly, with other fields for the duplicate: one row, the last fields.
+        write_reviews(self.db, "off", revision, uuid.uuid4(), [(bad["code"], "atwater_deviation", {"n": 1}),
+                                                                (bad["code"], "atwater_deviation", {"n": 2})])
+        self.assertEqual(self.db.execute("SELECT fields FROM nutrition.import_review WHERE external_id=%s",
+                                         (bad["code"],)).fetchall(), [({"n": 2},)])
 
     def test_export_has_provenance_and_never_a_custom_food(self):
         public = self.row("Export Testprodukt", ("en:germany",))

@@ -101,7 +101,8 @@ def source_portion_uuid(namespace: uuid.UUID, key: str, portion: Portion) -> uui
 
 def staging_row(food: Food, ordinal: int, changes: list[str] | None = None, market: str | None = None) -> tuple:
     """One etl_batch row. `changes` are the parts an update changes (comparison.changed_parts, read in the batch's
-    transaction) and `market` the run's market: both only for the change history (nutrition.food_changes)."""
+    transaction), for the change history (nutrition.food_changes). `market` is the run's market: the history's, and
+    the one retired market an update may write back (merge_catalog.sql)."""
     off = food.provider == "off"
     if off:
         url, license_id, food_type = (
@@ -146,7 +147,7 @@ def staging_row(food: Food, ordinal: int, changes: list[str] | None = None, mark
     )
 
 
-def batch_changes(cursor, foods: list[Food]) -> dict[tuple[str, str], list[str]]:
+def batch_changes(cursor, foods: list[Food], market: str | None = None) -> dict[tuple[str, str], list[str]]:
     """The changed parts of every food of the batch the catalog holds with another checksum, read in the batch's own
     transaction under the import lock, so the change history names what this merge overwrites."""
     changes = {}
@@ -154,7 +155,7 @@ def batch_changes(cursor, foods: list[Food]) -> dict[tuple[str, str], list[str]]
         stored = read_stored(cursor, provider, [food.external_id for food in foods if food.provider == provider])
         for food in foods:
             if food.provider == provider and (found := stored.get(food.external_id)) and found.checksum != food.checksum:
-                changes[(provider, food.external_id)] = changed_parts(found, food)
+                changes[(provider, food.external_id)] = changed_parts(found, food, market)
     return changes
 
 
@@ -163,7 +164,7 @@ def load_batch(conn: psycopg.Connection, foods: list[Food], market: str | None =
         return {}
     with conn.transaction(), conn.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
-        changes = batch_changes(cursor, foods)
+        changes = batch_changes(cursor, foods, market)
         cursor.execute(STAGING_SQL)
         with cursor.copy("COPY etl_batch FROM STDIN") as copy:
             for i, food in enumerate(foods):
@@ -184,14 +185,26 @@ DO UPDATE SET revision=excluded.revision, fields=excluded.fields, run_id=exclude
 """
 
 
+def unique_reviews(items: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """One item per (external ID, reason), the review queue's key (and so per kind, which the reason decides): the
+    last one's fields, in the order the keys first appear. The same product twice in one batch (OFF has duplicate
+    codes) would otherwise reach one upsert twice, which PostgreSQL refuses for the whole statement."""
+    found: dict[tuple[str, str], dict] = {}
+    for external_id, reason, fields in items:
+        found[(external_id, reason)] = fields
+    return [(external_id, reason, fields) for (external_id, reason), fields in found.items()]
+
+
 def write_reviews(conn: psycopg.Connection, provider: str, revision: str, run: uuid.UUID,
                   items: list[tuple[str, str, dict]]) -> int:
     """Upsert the rejected rows (external ID, reason, minimal fields) of one batch into the review queue. A rerun of
     the same product and reason updates its one row (revision, fields, last_seen_at, run_id), so the queue holds one
-    row per product and reason, never one per run. Nothing to write, no call."""
+    row per product and reason, never one per run; a duplicate within the batch is written once. Nothing to write,
+    no call."""
     if not items:
         return 0
-    payload = [{"external_id": external_id, "reason": reason, "fields": fields} for external_id, reason, fields in items]
+    payload = [{"external_id": external_id, "reason": reason, "fields": fields}
+               for external_id, reason, fields in unique_reviews(items)]
     with conn.transaction(), conn.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
         cursor.execute(REVIEW_SQL, {"provider": provider, "revision": revision, "run": run, "items": Jsonb(payload)})
