@@ -57,6 +57,7 @@ func spec() app.Spec {
 		plusConfig config.Plus
 		photo      mealPhotoSettings
 		builds     config.AppMinBuild
+		gapCfg     config.NutritionGaps
 		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
@@ -114,10 +115,17 @@ func spec() app.Spec {
 				return app.ConfigError{Msg: "meal photo config", Err: err}
 			}
 			builds = controls.LoadBuilds(log, os.Getenv)
+			// The catalog gap list (D474): a malformed key or version stops the start. The line says whether each is
+			// set and whether the text in force names the counting, never the key.
+			if gapCfg, err = config.LoadNutritionGaps(); err != nil {
+				return app.ConfigError{Msg: "nutrition gap config", Err: err}
+			}
+			log.Info("catalog gaps", "key", len(gapCfg.Key) > 0, "min_policy_version", gapCfg.MinPolicyVersion,
+				"named", gapCfg.Configured() && beta.PrivacyPolicyVersion >= gapCfg.MinPolicyVersion)
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo, builds)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo, builds, gapCfg)
 		},
 	}
 }
@@ -126,7 +134,7 @@ func spec() app.Spec {
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
 	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus,
-	photo mealPhotoSettings, builds config.AppMinBuild) (app.Parts, error) {
+	photo mealPhotoSettings, builds config.AppMinBuild, gapCfg config.NutritionGaps) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -160,6 +168,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	}
 	if err = h.setupPlus(plusConfig); err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "Plus config", Err: err}
+	}
+	if h.gaps, err = newCatalogGaps(gapCfg, beta.PrivacyPolicyVersion, st.CountCatalogGap); err != nil {
+		return app.Parts{}, app.ConfigError{Msg: "nutrition gap config", Err: err}
 	}
 	var plusPush app.PushRoutes
 	if d.Bus != nil {
@@ -232,6 +243,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		},
 
 		hydrationCleanup: func(ctx context.Context) error { return st.PruneHydration(ctx, time.Now()) },
+		gapRetention:     func(ctx context.Context) error { return purgeCatalogGaps(ctx, st.PurgeCatalogGaps, log) },
 		connect:          h.conn.ticks(),
 		plus:             h.plusTicks(),
 	}.ticks()...)
@@ -537,6 +549,8 @@ type handler struct {
 	conn *connectAPI
 	// attestMode is APP_ATTEST, GET /v1/config → app_attest (AA2); "" is off.
 	attestMode config.Mode
+	// gaps counts unknown barcodes toward the catalog's gap list (D474); nil: nothing is counted.
+	gaps *catalogGaps
 }
 
 func (h *handler) agePolicy() func(string) bool {

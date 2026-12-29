@@ -404,6 +404,63 @@ To rotate the key (yearly, at once when it may have leaked, and when someone wit
 beyond it). About two reads a month (stage, and a rerun) of at most 0.45 GB, inside the plan's included egress. No
 extra cost while storage is off. Check the sizes in the bucket after the first publish and correct this paragraph.
 
+### Catalog gaps from unknown barcodes (D474, migration 0131)
+
+Off. When on, a valid barcode lookup that matches nothing adds the account, as a HyperLogLog slot under an HMAC key,
+to a sketch per (GTIN, calendar month); the operator reads a list of the GTINs with at least k estimated accounts,
+bucketed. No row holds an account, a time finer than the month, a meal, a device, an address or a query. The design and
+the reasons are D474 → Catalog gaps.
+
+**It counts only when all of these hold**, each checked fresh: `NUTRITION_GAP_KEY` set (api start), the
+`NUTRITION_GAP_MIN_POLICY_VERSION` set and `PRIVACY_POLICY_VERSION` of that version or later (api start), the flag
+`nutrition.catalog_gaps` enabled with `rollout_pct` 100 and an empty allow-list (an allow-list, any other rollout or
+both count nobody: there is no staged test, since k protects no one in a sketch of a few known accounts) and the
+account's consent in force of that version or later (both in the counting statement). In-store and variable-measure
+codes (prefix 2, 02, 04, 05, 98, 99, GTIN-8 0/2, indicator 9), medicines (4150 NTIN, 7680, 3400, a GTIN-8 that is a
+valid PZN8) and books and periodicals (977, 978, 979) are never counted.
+
+**Before activation (the owner, in this order; none of it is done):**
+1. The legal and privacy preconditions in D474 → Catalog gaps, point 23: the privacy text that names the counting and
+   its purpose, the legal basis, the DPIA screening, retention, k, no transfer. A privacy text change comes with its
+   `PRIVACY_POLICY_VERSION` in the same PR (web/ and config.env); that version is the naming version below.
+2. The key, a version of the prepared container (`infra/gcp/secrets.tf`, api only; plan and apply the container first):
+   ```bash
+   openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add nutrition-gap-key --project=ryftlab-prod --data-file=-
+   ```
+3. The activation PR: `deploy/run/api.yaml` gets
+   `- { name: NUTRITION_GAP_KEY, valueFrom: { secretKeyRef: { name: nutrition-gap-key, key: "<n>" } } }` and
+   `- { name: NUTRITION_GAP_MIN_POLICY_VERSION, value: "<the naming version>" }`, with their rows in
+   `scripts/check_cloudrun.py`; `make cloudrun-check`. After the deploy the api's start line `catalog gaps` says
+   `key: true`, the version and `named: true`.
+4. The switch (admin API, docs → Feature flags): `PUT /v1/admin/flags/nutrition.catalog_gaps` with
+   `{"enabled": true, "rollout_pct": 100, "allow_user_ids": []}`. Watch `ryft_nutrition_catalog_gap_total` (OBSERVABILITY → Nutrition).
+
+**Stop at once:** `PUT /v1/admin/flags/nutrition.catalog_gaps` with `{"enabled": false, "rollout_pct": 0}` (the next
+lookup counts nothing; nothing is deleted). The stored months then age out by retention. To end any linkability
+before that: destroy the key's version (below); to delete the sketches too, the owner runs
+`DELETE FROM nutrition.catalog_gaps;` in the SQL editor.
+
+**Retention** is three calendar months (UTC), the current one included, fixed in migration 0131: the api's tick
+(`catalog gap retention`, every 15 minutes, switch on or off) deletes older months, and the report never reads them.
+
+**Rotate the key** monthly (at the start of each calendar month; three months is the outer limit), and at once when
+it may have leaked: until its version is destroyed the sketches it fed are pseudonymous, not anonymous (D474 point
+17). add a new version (step 2), move
+the pin in `api.yaml` (a PR), then destroy the old version
+(`gcloud secrets versions destroy <old> --secret=nutrition-gap-key --project=ryftlab-prod`). Sketches of different
+keys are never merged, so the months around a rotation under-count; nothing is ever over-counted.
+
+**The gap list** (the ETL login; the api can count but read nothing; k at least 5, the database refuses less):
+```bash
+NUTRITION_IMPORT_DATABASE_URL=$(gcloud secrets versions access <N> --secret=nutrition-etl-db --project=ryftlab-prod) \
+  go -C backend run ./cmd/nutrition-import -gaps -gap-k 5
+```
+It prints `gtin accounts`, the most accounts first, and nothing per month; `accounts` is a bucket (`5-9`, `10-19`, `20-49`,
+`50-99`, `100-249`, `250-499`, `500+`), never a count. The same from psql: `SELECT * FROM nutrition.etl_catalog_gaps(5);`.
+Keep the output out of tickets and chats beyond the GTINs to import. **A workstation-only read:** it prints raw
+GTINs, so `-gaps` refuses to run on Cloud Run (`CLOUD_RUN_JOB` or `K_SERVICE` set), where stdout is Cloud Logging;
+never wire it into a job, a schedule or CI.
+
 ### Coach decision log
 
 The scoring tick looks back three local days for due work. The outbox relays each

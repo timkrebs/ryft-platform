@@ -696,6 +696,18 @@ supports a catalog source count with `-stats`. Application telemetry omits query
 photos and individual nutrient snapshots. Managed dashboards and hosted access-log retention are rollout
 checks. See [Nutrition security and privacy](architecture/nutrition/05-security-and-privacy.md).
 
+### Catalog gaps (D474, off by default)
+
+`ryft_nutrition_catalog_gap_total{result}` counts the barcode misses offered to the gap list, only while the api has
+the key and the naming policy version (start line `catalog gaps`: `key`, `min_policy_version`, `named`; no metric
+line before the first offer). `result` is closed: `counted`, `off` (the switch `nutrition.catalog_gaps` is not on),
+`no_consent` (the account's consent in force is older than the naming version, or withdrawn), `restricted` (an
+in-store or coupon code, never counted), `error` (the count failed or ran out of its 500 ms; the lookup answered the
+same). A steady `error` share is the one to look at; nothing is logged per count (a statement's error can carry its
+arguments). The tick step `catalog gap retention` runs every tick, on or off, and logs `catalog gap retention` with
+`rows` only when it deleted something. No barcode, account, policy version or count of the list is a label or a log
+field; the list itself is read with `nutrition-import -gaps` (OPERATIONS → Catalog gaps), never through the API.
+
 ### nutrition-etl: the catalog import job
 
 The Cloud Run job `nutrition-etl-job` (D474, `infra/gcp/nutrition.tf`) serves no `/metrics` (a job, D224): what

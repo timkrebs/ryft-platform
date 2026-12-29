@@ -3,28 +3,48 @@
 # sizes, WAL, temp bytes and the latency of the barcode lookup and nutrition.search_foods_v2
 # (scripts/etl/off_de_report.py, scripts/etl/README.md -> "OFF Deutschland: Bericht und Messung").
 # Nothing here reaches production: no secrets, no cloud credentials, read-only repository token; the only database is
-# the service container below, gone when the job ends. A pull request touching the report or the import path runs
-# the tests only (fixtures, no network); the full scan and the real batch run on workflow_dispatch.
+# the service container below, gone when the job ends. On a pull request touching the report or the import path the
+# job report runs its tests only (fixtures, no network); its full scan and real batch run on workflow_dispatch.
+# The job catalog-at-size imports the catalog at its real size (BLS + every accepted OFF DE row, ~54k foods) through
+# the real release path into its own throwaway Postgres and measures times, counts, storage and search latency
+# (scripts/etl/catalog_probe.py). It runs on a dispatch with mode catalog-at-size, and on a pull request when this
+# file or catalog_probe.py changes (the job `changes` decides). Either way it downloads the pinned OFF Parquet from
+# Hugging Face and scans it: one to two hours of runner time per run. At its end it also writes the quality metrics
+# (scripts/etl/catalog_metrics.py) of the catalog it built.
+# The job metrics runs catalog_metrics.py on a throwaway database with BLS written (no download, minutes): on a
+# dispatch with mode metrics, and on a pull request when this file or catalog_metrics.py changes. It has no schedule
+# and reads no production database.
 name: nutrition-de-report
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "report: the dry-run report and the measured batch. catalog-at-size: the full import, probe and metrics. metrics: the quality metrics on BLS."
+        required: false
+        default: report
+        type: choice
+        options: [report, catalog-at-size, metrics]
       revision:
-        description: "OFF dataset revision (40 hex). Empty: resolve the newest once and pin it for both steps."
+        description: "OFF dataset revision (40 hex). Empty: report resolves the newest once; catalog-at-size pins 027bc8b2…"
         required: false
         default: ""
         type: string
       limit:
-        description: "German rows the measured batch writes (1 to 500000)"
+        description: "German rows the measured batch writes (1 to 500000; report mode)"
         required: false
         default: "20000"
         type: string
   pull_request:
-    # A pull request runs only the tests (fixture report and fixture measurement, no network); the full German scan
-    # and the real batch run on workflow_dispatch only.
+    # On a pull request the job report runs only its tests (fixture report and fixture measurement, no network); its
+    # full German scan and real batch run on workflow_dispatch only. catalog-at-size runs (with the network: the OFF
+    # download from Hugging Face) when this file or the probe changes.
     paths:
       - .github/workflows/nutrition-de-report.yml
+      - scripts/etl/catalog_probe.py
+      - scripts/etl/tests/test_catalog_probe.py
+      - scripts/etl/catalog_metrics.py
+      - scripts/etl/tests/test_catalog_metrics.py
       - scripts/etl/off_de_report.py
       - scripts/etl/tests/test_off_de_report.py
       - scripts/etl/extract.py
@@ -37,12 +57,15 @@ on:
 permissions:
   contents: read
 
+# One group per ref, event and mode: a new push to a pull request cancels that pull request's older run, but a report
+# dispatch never cancels a running catalog-at-size dispatch (or the other way round).
 concurrency:
-  group: nutrition-de-report-${{ github.ref }}
+  group: nutrition-de-report-${{ github.ref }}-${{ github.event_name }}-${{ inputs.mode || 'none' }}
   cancel-in-progress: true
 
 jobs:
   report:
+    if: github.event_name == 'pull_request' || inputs.mode == 'report'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # The same image and digest as ci.yml's test job.
@@ -159,5 +182,323 @@ jobs:
         with:
           name: off-de-report
           path: ${{ runner.temp }}/off-de-report
+          retention-days: 30
+          if-no-files-found: warn
+
+  # Whether this run needs the hour-long import (at_size) and the metrics job: a dispatch in its mode always; a pull
+  # request only when its merge commit changes this file or the job's script against the base (the merge commit's
+  # first parent).
+  changes:
+    if: github.event_name == 'pull_request' || inputs.mode == 'catalog-at-size' || inputs.mode == 'metrics'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      at_size: ${{ steps.gate.outputs.at_size }}
+      metrics: ${{ steps.gate.outputs.metrics }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: gate
+        timeout-minutes: 2
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          at_size=false
+          metrics=false
+          if [ "$EVENT" = pull_request ]; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            if grep -qxE '\.github/workflows/nutrition-de-report\.yml|scripts/etl/catalog_probe\.py' <<<"$changed"; then
+              at_size=true
+            fi
+            if grep -qxE '\.github/workflows/nutrition-de-report\.yml|scripts/etl/(tests/test_)?catalog_metrics\.py' <<<"$changed"; then
+              metrics=true
+            fi
+          elif [ "$MODE" = catalog-at-size ]; then
+            at_size=true
+          elif [ "$MODE" = metrics ]; then
+            metrics=true
+          fi
+          {
+            echo "at_size=$at_size"
+            echo "metrics=$metrics"
+          } >> "$GITHUB_OUTPUT"
+          echo "catalog-at-size: $at_size, metrics: $metrics"
+
+  # BLS and the whole accepted OFF DE subset in a fresh database, through the real CLI and release path as the ETL
+  # role: BLS written as ci.yml does; the OFF dry run (the full scan of food.parquet at the pinned revision, downloaded
+  # once to the runner's disk and checked against the revision's LFS SHA-256 before it is read) publishes the projected DE extract to local storage (RYFT_ETL_STORAGE=local, a runner directory that is not
+  # uploaded); the staging run reads that extract (--from-storage, digest-checked) with --write --stage-only; then
+  # --promote. catalog_probe.py times each phase, snapshots storage around it and samples the footprint every 5 s;
+  # then probes search and barcode latency as ryft_api. No secret, no cloud credential, nothing deployed: the only
+  # database is the service container below.
+  catalog-at-size:
+    needs: changes
+    if: needs.changes.outputs.at_size == 'true'
+    runs-on: ubuntu-latest
+    # The sum of the step timeouts below (162 min) and a margin. The import step's 90 min hold the OFF download, the
+    # scan (report.md: 39 min over HTTP ranges; a local file reads faster), BLS, staging and promote.
+    timeout-minutes: 180
+    # The same image and digest as the report job (and ci.yml's test job).
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+        env: { POSTGRES_PASSWORD: pw }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      # catalog_probe connects as the superuser of the throwaway server (snapshots, the WAL directory, the probe);
+      # run_etl.py connects as the ETL login the import step creates.
+      RYFT_CATALOG_SERVER_DSN: postgres://postgres:pw@localhost:5432/postgres
+      RYFT_CATALOG_DSN: postgres://postgres:pw@localhost:5432/catalog_at_size
+      CATALOG_ETL_LOGIN: ryft_catalog_etl
+    defaults:
+      run:
+        shell: bash
+        working-directory: scripts/etl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 10
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Python venv
+        timeout-minutes: 10
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ryft-catalog-venv"
+          python="$RUNNER_TEMP/ryft-catalog-venv/bin/python"
+          "$python" -m pip install -r requirements.txt
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/catalog-at-size"
+      - name: catalog_probe tests
+        timeout-minutes: 5
+        run: |
+          "$PYTHON" -m unittest -v tests.test_catalog_probe
+      - name: Migrate a fresh database
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          "$PYTHON" -c 'import os, psycopg; psycopg.connect(os.environ["RYFT_CATALOG_SERVER_DSN"], autocommit=True).execute("CREATE DATABASE catalog_at_size")'
+          (cd ../../backend && DATABASE_URL="$RYFT_CATALOG_DSN" go run ./cmd/migrate)
+          "$PYTHON" - <<'EOF'
+          import os, psycopg
+          with psycopg.connect(os.environ["RYFT_CATALOG_DSN"]) as db:
+              found = {name for (name,) in db.execute(
+                  "SELECT rolname FROM pg_roles WHERE rolname IN ('ryft_nutrition_etl', 'ryft_api')")}
+          missing = {"ryft_nutrition_etl", "ryft_api"} - found
+          if missing:
+              raise SystemExit(f"::error title=roles::the migrations did not create {sorted(missing)}")
+          print("roles ok:", sorted(found))
+          EOF
+      # food.parquet goes to $RUNNER_TEMP, the runner's root disk (~14 GB free on ubuntu-latest), which also holds the
+      # Postgres container's data and DuckDB's spill. Only when less than 20 GiB are free does this step remove the
+      # preinstalled .NET, GHC, Android and CodeQL toolchains the job never uses (the usual way to free a runner).
+      - name: Disk for the OFF download
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          free_kib=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')
+          if [ "$free_kib" -lt $((20 * 1024 * 1024)) ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+            df -h "$RUNNER_TEMP"
+          fi
+      # One step, so the sampler runs across every phase (the EXIT trap stops it). A failed phase stops the step;
+      # the summary below still reports what ran. RYFT_ETL_OFF_DOWNLOAD_DIR makes every OFF run here read one
+      # downloaded, SHA-256-verified copy of the pinned food.parquet (run_etl.py resolve_off_source,
+      # download.fetch_off; fetch_off refuses up front when the disk is short) instead of HTTP ranges; the staging
+      # run reads the published extract (--from-storage) and does not touch it.
+      - name: Import at size (BLS, OFF DE scan, stage, promote)
+        timeout-minutes: 90
+        env:
+          REVISION: ${{ inputs.revision || '027bc8b255e09b1a22b8eee0955b1d0065bae507' }}
+          RYFT_ETL_STORAGE: local
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/catalog-at-size"
+          export RYFT_ETL_OFF_DOWNLOAD_DIR="$RUNNER_TEMP/off-download"
+          df -h "$RUNNER_TEMP"
+          if ! [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=revision::the OFF revision must be 40 lowercase hex characters"
+            exit 1
+          fi
+          # The ETL's own login: ryft_nutrition_etl and TEMP, as ci.yml's BLS steps and scripts/etl/README.md set it
+          # up, with a random password that only this step knows.
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          ETL_PASSWORD="$password" "$PYTHON" - <<'EOF'
+          import os, psycopg
+          from psycopg import sql
+          login = sql.Identifier(os.environ["CATALOG_ETL_LOGIN"])
+          with psycopg.connect(os.environ["RYFT_CATALOG_DSN"], autocommit=True) as db:
+              db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(login, sql.Literal(os.environ["ETL_PASSWORD"])))
+              db.execute(sql.SQL("GRANT ryft_nutrition_etl TO {}").format(login))
+              db.execute(sql.SQL("GRANT TEMPORARY ON DATABASE catalog_at_size TO {}").format(login))
+          EOF
+          export DATABASE_URL="postgres://$CATALOG_ETL_LOGIN@localhost:5432/catalog_at_size" PGPASSWORD="$password"
+          export RYFT_ETL_STORAGE_DIR="$RUNNER_TEMP/catalog-extracts"
+          probe() { "$PYTHON" catalog_probe.py "$@"; }
+          # Started directly (not through the function), so $! is the sampler itself and the trap's kill reaches it.
+          "$PYTHON" catalog_probe.py sample --out "$out/samples.jsonl" --interval 5 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
+          probe phase --state "$out" --name bls -- "$PYTHON" run_etl.py --source bls --write
+          probe phase --state "$out" --name scan -- "$PYTHON" run_etl.py --source off --market DE --full \
+            --off-revision "$REVISION" --memory-mb 2048 --publish-extract
+          input_sha256=$(probe input-sha256 --state "$out" --phase scan)
+          probe phase --state "$out" --name stage -- "$PYTHON" run_etl.py --source off --market DE --full \
+            --off-revision "$REVISION" --input-sha256 "$input_sha256" --from-storage --memory-mb 2048 \
+            --write --stage-only
+          probe checks --state "$out" --market DE
+          # The first promotion of a market names its way back (a backup or PITR point, release.py). This database
+          # is the job's throwaway container, so the reference says exactly that; nothing is backed up.
+          probe phase --state "$out" --name promote -- "$PYTHON" run_etl.py --promote --market DE \
+            --off-revision "$REVISION" --input-sha256 "$input_sha256" \
+            --first-release-backup "ci-throwaway-db-run-$GITHUB_RUN_ID"
+      - name: Probe search and barcode latency
+        timeout-minutes: 20
+        run: |
+          "$PYTHON" catalog_probe.py probe --out "$RUNNER_TEMP/catalog-at-size/probe.json"
+      # The quality metrics of the catalog just built: one read-only snapshot as ryft_nutrition_etl (the superuser
+      # switches to it), the warm search latency as ryft_api. Into the same artifact.
+      - name: Quality metrics
+        timeout-minutes: 10
+        run: |
+          dir="$RUNNER_TEMP/catalog-at-size"
+          RYFT_CATALOG_METRICS_DSN="$RYFT_CATALOG_DSN" "$PYTHON" catalog_metrics.py report --market DE \
+            --with-latency --json "$dir/metrics.json" --markdown "$dir/metrics.md"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        # The system python3: the report is standard library only, so it runs even when the venv step failed.
+        run: |
+          dir="$RUNNER_TEMP/catalog-at-size"
+          mkdir -p "$dir"
+          if python3 catalog_probe.py report --state "$dir" --json "$dir/catalog-at-size.json" \
+              --markdown "$dir/summary.md"; then
+            cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Catalog at size: no report (see the log)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f "$dir/metrics.md" ]; then
+            cat "$dir/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Catalog quality metrics: no report (the step failed or did not run)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        with:
+          name: catalog-at-size
+          path: ${{ runner.temp }}/catalog-at-size
+          retention-days: 30
+          if-no-files-found: warn
+
+  # The quality metrics (scripts/etl/catalog_metrics.py) prepared as a job: its tests, then a fresh, migrated
+  # database with BLS written as the ETL login (as ci.yml does), then one report with the warm search latency and a
+  # second one against the first (--previous). Aggregates only; no secret, no cloud credential, no production
+  # database: the only database is the service container below.
+  metrics:
+    needs: changes
+    if: needs.changes.outputs.metrics == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+        env: { POSTGRES_PASSWORD: pw }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      RYFT_CATALOG_SERVER_DSN: postgres://postgres:pw@localhost:5432/postgres
+      RYFT_CATALOG_METRICS_DSN: postgres://postgres:pw@localhost:5432/catalog_metrics
+      CATALOG_ETL_LOGIN: ryft_metrics_etl
+    defaults:
+      run:
+        shell: bash
+        working-directory: scripts/etl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 10
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Python venv
+        timeout-minutes: 10
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ryft-metrics-venv"
+          python="$RUNNER_TEMP/ryft-metrics-venv/bin/python"
+          "$python" -m pip install -r requirements.txt
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/catalog-metrics"
+      - name: catalog_metrics tests
+        timeout-minutes: 5
+        run: |
+          "$PYTHON" -m unittest -v tests.test_catalog_metrics
+      - name: Migrate a fresh database
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          "$PYTHON" -c 'import os, psycopg; psycopg.connect(os.environ["RYFT_CATALOG_SERVER_DSN"], autocommit=True).execute("CREATE DATABASE catalog_metrics")'
+          (cd ../../backend && DATABASE_URL="$RYFT_CATALOG_METRICS_DSN" go run ./cmd/migrate)
+      - name: BLS write
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          ETL_PASSWORD="$password" "$PYTHON" - <<'EOF'
+          import os, psycopg
+          from psycopg import sql
+          login = sql.Identifier(os.environ["CATALOG_ETL_LOGIN"])
+          with psycopg.connect(os.environ["RYFT_CATALOG_METRICS_DSN"], autocommit=True) as db:
+              db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(login, sql.Literal(os.environ["ETL_PASSWORD"])))
+              db.execute(sql.SQL("GRANT ryft_nutrition_etl TO {}").format(login))
+              db.execute(sql.SQL("GRANT TEMPORARY ON DATABASE catalog_metrics TO {}").format(login))
+          EOF
+          DATABASE_URL="postgres://$CATALOG_ETL_LOGIN@localhost:5432/catalog_metrics" PGPASSWORD="$password" \
+            "$PYTHON" run_etl.py --source bls --write
+      - name: Quality metrics
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/catalog-metrics"
+          "$PYTHON" catalog_metrics.py report --market DE --with-latency --json "$dir/metrics.json" \
+            --markdown "$dir/metrics.md"
+          "$PYTHON" catalog_metrics.py report --market DE --previous "$dir/metrics.json" \
+            --json "$dir/metrics-again.json" --markdown "$dir/metrics-again.md"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          dir="$RUNNER_TEMP/catalog-metrics"
+          if [ -f "$dir/metrics.md" ]; then
+            cat "$dir/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Catalog quality metrics: no report (see the log)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        with:
+          name: catalog-metrics
+          path: ${{ runner.temp }}/catalog-metrics
           retention-days: 30
           if-no-files-found: warn

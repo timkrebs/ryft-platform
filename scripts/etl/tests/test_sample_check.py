@@ -6,6 +6,7 @@ All GTINs, names and values here are invented. The `20` prefix is GS1's in-store
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -489,11 +490,32 @@ class RunTest(Base):
             row(g_conflict, "EDEKA", "brand", name="Testkaese", kcal="380", day="2026-12-22"),
         )
         out_path = self.dir / "report.local.json"
-        code, stdout, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(out_path))
+        mock.details[a]["sources"] = [{"id": fid(0x5A), "provider": "off", "dataset_version": "py-etl4:off:off2:abc",
+                                       "external_id": "x", "source_url": "", "license_identifier": "ODbL-1.0"},
+                                      {"provider": "off", "dataset_version": "bad\nversion"}]
+        code, stdout, stderr = self.run_main(str(path), "--api-url", mock.url, "--out", str(out_path),
+                                             "--catalog-label", "release-2026-12")
         self.assertEqual(code, 0, stderr)
         report = json.loads(out_path.read_text(encoding="utf-8"))
-        self.assertEqual(report["schema"], "ryft.sample_check.v2")
+        self.assertEqual(report["schema"], "ryft.sample_check.v3")
         by_gtin = {item["gtin"]: item for item in report["items"]}
+        # v3: what compare reads. The catalog checked, the survey's digest, and per GTIN the deviation on the same
+        # basis (None where the bases differ), the variant keys and the matched food's sources.
+        self.assertEqual(report["catalog"], {"label": "release-2026-12",
+                                             "dataset_versions": ["off py-etl4:off:off2:abc"]})
+        self.assertEqual(report["survey"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual({g: (i["kcal_deviation"], i["within_tolerance"]) for g, i in by_gtin.items()}, {
+            "0" + G_CORRECT: (0.4, True), "0" + g_wrong: (52, False), "0" + g_ambiguous: (None, None),
+            "0" + g_unknown: (None, None), "0" + g_ml: (None, None)})
+        self.assertEqual(by_gtin["0" + G_CORRECT]["survey_variant"],
+                         sample_check.variant_key("Testjoghurt Natur 3,5 % Fett, 500 g"))
+        self.assertIsNone(by_gtin["0" + G_CORRECT]["catalog_variant"])
+        self.assertEqual(by_gtin["0" + G_CORRECT]["sources"], ["off py-etl4:off:off2:abc"])
+        # The same report on both sides: every verified match kept, exit 0.
+        code, compared, stderr = self.run_main("compare", "--before", str(out_path), "--after", str(out_path))
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("COMPARE overall: kept 1 | improved 0 | worse 0 (without a reason 0) | new 0 | lost 0 | "
+                      "unchanged 4", compared)
 
         self.assertEqual({g: (i["class"], i["reason"]) for g, i in by_gtin.items()}, {
             "0" + G_CORRECT: ("correct", "kcal_within_tolerance"),
@@ -711,6 +733,166 @@ class ClientTest(Base):
                                             str(self.dir / "r.local.json"))
         self.assertEqual(code, 2)
         self.assertIn("must use https", stderr)
+
+
+# --- compare: two v3 reports of one survey, before and after a catalog promote -----------------------------------
+
+G1, G2, G3, G4, G5, G6 = ("0" + with_check(f"40000000000{n}") for n in range(1, 7))
+
+
+def item(gtin: str, klass: str = "correct", food: int = 1, deviation=0.5, retailer: str = "REWE",
+         kind: str = "brand", reason: str | None = None, survey_variant=None, catalog_variant=None) -> dict:
+    """One report item as build_report writes it (v3)."""
+    reasons = {"correct": "kcal_within_tolerance", "wrong": "kcal_out_of_tolerance", "unknown": "no_match",
+               "ambiguous": "conflicted"}
+    ids = {"unknown": [], "ambiguous": [fid(food), fid(food + 100)]}.get(klass, [fid(food)])
+    comparable = klass in ("correct", "wrong") and deviation is not None
+    return {"gtin": gtin, "retailer": retailer, "product_type": kind, "retailers": [retailer], "class": klass,
+            "reason": reason or reasons[klass], "food_ids": ids, "label_kcal": 68,
+            "catalog_kcal": 68 + deviation if comparable else None, "reference": "100 g",
+            "name_search": "not_applicable", "name_search_rank": None,
+            "kcal_deviation": deviation if comparable else None, "within_tolerance": klass == "correct" if comparable
+            else None, "survey_variant": survey_variant, "catalog_variant": catalog_variant,
+            "sources": ["off py-etl4:off:off2:abc"] if ids else []}
+
+
+def report(*items: dict, label: str = "release-a", survey: str = "a" * 64, pct=5) -> dict:
+    return {"schema": sample_check.SCHEMA, "generated_at": "2027-01-02T10:00:00Z", "market": "DE",
+            "tolerance": {"pct": pct, "min_kcal": 2}, "survey": {"sha256": survey},
+            "catalog": {"label": label, "dataset_versions": ["off py-etl4:off:off2:abc"]}, "items": list(items)}
+
+
+class CompareTest(Base):
+    def write(self, name: str, content) -> Path:
+        path = self.dir / name
+        path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        return path
+
+    def compare(self, before: dict, after: dict, reasons: str | None = None) -> tuple[int, str, str]:
+        argv = ["compare", "--before", str(self.write("before.local.json", before)),
+                "--after", str(self.write("after.local.json", after))]
+        if reasons is not None:
+            argv += ["--reasons", str(self.write("reasons.local.csv", reasons))]
+        return self.run_main(*argv)
+
+    def test_worse_without_a_reason_fails(self):
+        before = report(item(G1), item(G2))
+        after = report(item(G1, "wrong", deviation=9), item(G2), label="release-b")
+        code, out, err = self.compare(before, after)
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"WORSE {G1} (REWE / brand): kcal_out_of_tolerance; before correct +0.5 kcal, after "
+                      "wrong/kcal_out_of_tolerance +9 kcal; NO REASON RECORDED", out)
+        self.assertIn("COMPARE REWE / brand: kept 1 | improved 0 | worse 1 (without a reason 1) | new 0 | lost 0 | "
+                      "unchanged 0", out)
+        self.assertIn("BEFORE catalog release-a (1 dataset versions)", out)
+        self.assertIn("AFTER catalog release-b", out)
+        self.assertTrue(out.rstrip().endswith("RESULT FAIL: 1 verified matches got worse without a recorded reason"))
+
+    def test_worse_with_a_recorded_reason_passes(self):
+        before = report(item(G1), item(G2))
+        after = report(item(G1, "unknown"), item(G2, food=7))
+        reasons = ("# why these may get worse\ngtin,reason\n"
+                   f"{G1[1:]},\"withdrawn by the maker, no longer sold\"\n{G2},merged into the newer pack\n")
+        code, out, err = self.compare(before, after, reasons)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"WORSE {G1} (REWE / brand): match_lost; before correct +0.5 kcal, after unknown/no_match n/a; "
+                      "reason recorded: withdrawn by the maker, no longer sold", out)
+        self.assertIn(f"WORSE {G2} (REWE / brand): food_changed;", out)
+        self.assertIn("RESULT PASS: 0 verified matches", out)
+
+    def test_improved_new_lost_and_unchanged_are_counted(self):
+        before = report(item(G1), item(G2, "unknown"), item(G3, retailer="Lidl", kind="private_label"),
+                        item(G5, "wrong", deviation=20))
+        after = report(item(G1, deviation=1.5), item(G2), item(G4, retailer="Lidl", kind="private_label"),
+                       item(G5, "ambiguous"))
+        result = sample_check.compare(before, after, {G6: "not needed"})
+        self.assertEqual({e["gtin"]: e["verdict"] for e in result["entries"]},
+                         {G1: "kept", G2: "improved", G3: "lost", G4: "new", G5: "unchanged"})
+        self.assertEqual([e["gtin"] for e in result["entries"]], sorted([G1, G2, G3, G4, G5]))
+        cells = {(c["retailer"], c["product_type"]): c for c in result["cells"]}
+        self.assertEqual(len(cells), len(RETAILERS) * len(PRODUCT_TYPES))
+        self.assertEqual(cells[("REWE", "brand")], {"retailer": "REWE", "product_type": "brand", "kept": 1,
+                                                    "improved": 1, "worse": 0, "new": 0, "lost": 0,
+                                                    "unchanged": 1, "worse_without_reason": 0})
+        self.assertEqual((cells[("Lidl", "private_label")]["new"], cells[("Lidl", "private_label")]["lost"]),
+                         (1, 1))
+        self.assertEqual(result["overall"]["kept"], 1)
+        self.assertEqual(result["unused_reasons"], [G6])
+        self.assertTrue(result["same_survey"])
+        lines = sample_check.compare_lines(result)
+        self.assertIn(f"LOST {G3} (Lidl / private_label): verified before, not in the after report", lines)
+        self.assertIn(f"NOTE a reason is recorded for {G6}, which did not get worse", lines)
+        self.assertEqual(lines[-1], "RESULT PASS: 0 verified matches got worse without a recorded reason")
+
+    def test_what_counts_as_worse(self):
+        old = item(G1, survey_variant="fat_3.5")
+        cases = {
+            "unknown": (item(G1, "unknown"), ["match_lost"]),
+            "ambiguous": (item(G1, "ambiguous"), ["now_ambiguous"]),
+            "kcal": (item(G1, "wrong", deviation=-12), ["kcal_out_of_tolerance"]),
+            "unit": (item(G1, "wrong", deviation=None, reason="reference_unit_mismatch"), ["reference_mismatch"]),
+            "energy": (item(G1, "wrong", deviation=None, reason="no_energy"), ["no_energy"]),
+            "food": (item(G1, food=2), ["food_changed"]),
+            "food and kcal": (item(G1, "wrong", food=2, deviation=30), ["kcal_out_of_tolerance", "food_changed"]),
+            "variant": (item(G1, survey_variant="fat_3.5", catalog_variant="fat_1.5"), ["variant_mismatch"]),
+            "variant served, equal": (item(G1, survey_variant="fat_3.5", catalog_variant="fat_3.5"), []),
+            "deviation grows within tolerance": (item(G1, deviation=3.3), []),
+        }
+        for name, (new, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(sample_check.worse_problems(old, new), expected)
+        # A mismatch the verified match already had is not new.
+        same = item(G1, survey_variant="fat_3.5", catalog_variant="fat_1.5")
+        self.assertEqual(sample_check.worse_problems(same, same), [])
+
+    def test_schema_mismatch_is_refused(self):
+        v2 = dict(report(item(G1)), schema="ryft.sample_check.v2")
+        code, out, err = self.compare(v2, report(item(G1)))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("--before: schema ryft.sample_check.v2; compare reads ryft.sample_check.v3 only", err)
+        for broken, message in (({"schema": sample_check.SCHEMA}, "lacks items"),
+                                (report(item(G1), item(G1)), f"GTIN {G1} appears twice"),
+                                (report(dict(item(G1), gtin="123")), "without a GTIN-14"),
+                                (report(dict(item(G1), **{"class": "maybe"})), "no known class")):
+            with self.subTest(message):
+                code, _, err = self.compare(report(item(G1)), broken)
+                self.assertEqual(code, 2)
+                self.assertIn(message, err)
+        code, _, err = self.run_main("compare", "--before", str(self.write("x.local.json", "{not json")),
+                                     "--after", str(self.write("y.local.json", report())))
+        self.assertEqual(code, 2)
+        self.assertIn("is not a JSON report", err)
+
+    def test_reports_that_cannot_be_compared(self):
+        code, _, err = self.compare(report(item(G1)), report(item(G1), pct=10))
+        self.assertEqual(code, 2)
+        self.assertIn("different kcal tolerances", err)
+        code, _, err = self.compare(report(item(G1)), dict(report(item(G1)), market="AT"))
+        self.assertEqual(code, 2)
+        self.assertIn("different markets", err)
+
+    def test_reasons_file_is_validated(self):
+        before, after = report(item(G1)), report(item(G1, "unknown"))
+        for content, message in ((f"{G1}\n", "two fields expected"),
+                                 ("4000000000000,typo\n", "gtin_check_digit"),
+                                 (f"{G1},\n", "reason_missing"),
+                                 (f"{G1},{'x' * 301}\n", "longer than 300"),
+                                 (f"{G1},one\n{G1[1:]},two\n", "has a reason already")):
+            with self.subTest(message):
+                code, _, err = self.compare(before, after, content)
+                self.assertEqual(code, 2)
+                self.assertIn(message, err)
+
+    def test_the_output_is_deterministic_and_warns_about_another_survey(self):
+        items = [item(G3), item(G1, "unknown"), item(G2, retailer="EDEKA")]
+        before = report(*items)
+        after = report(item(G2, retailer="EDEKA"), item(G1), item(G3, "wrong", deviation=8), survey="b" * 64)
+        first = self.compare(before, after)
+        second = self.compare(report(*reversed(items)), dict(after, items=list(reversed(after["items"]))))
+        self.assertEqual(first, second)
+        self.assertEqual(first[0], 1)
+        self.assertIn("WARN the reports come from different survey files", first[1])
+        self.assertLess(first[1].index("COMPARE REWE / private_label"), first[1].index("COMPARE EDEKA / brand"))
 
 
 if __name__ == "__main__":

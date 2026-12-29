@@ -112,6 +112,10 @@ unset RYFT_SAMPLE_TOKEN
   or favourites**: search ranks favourites and recently used foods first, which would skew the top-5 check.
 - `--require-full-plan`: exit `2` unless all 12 cells are `met`.
 - `--kcal-tolerance-pct` (default `5`): see tolerance.
+- `--catalog-label` (optional): which catalog you checked, e.g. the active release ID that
+  `python3 run_etl.py --status --market DE` prints. It is stored in the report (`catalog.label`) so a comparison
+  says which catalogs it compares; the report also lists every source version the matched foods carried
+  (`catalog.dataset_versions`).
 - Polite to the API: at most 5 requests per second; on `429`/`503` up to 4 attempts, `Retry-After` honoured (above
   60 s the run stops instead of waiting less). Per unique GTIN 1 barcode, up to 1 detail and up to 1 search request:
   300 packs take a few minutes.
@@ -144,6 +148,65 @@ food is in the top 5 (`found` with its rank, or `not_found`); otherwise `not_app
 
 Everything is given overall and per retailer, by unique GTIN, at the retailer where it was first recorded.
 
+## The report (schema `ryft.sample_check.v3`)
+
+v3 keeps every v2 field and adds what a comparison needs: `catalog` (`label`, `dataset_versions`), `survey.sha256`
+(the digest of the CSV file, so two reports can be told to come from the same survey), and per item
+`kcal_deviation` (catalog − label in kcal, only when both are per 100 of the same unit, else `null`),
+`within_tolerance`, `survey_variant` (the variant key of the name and variant you recorded, e.g. `fat_3.5`,
+`sugar_free`, by the importer's `off_market.variant_key`), `catalog_variant` (the catalog's key, once the API serves
+one; `null` until then) and `sources` (the matched food's `provider dataset_version`).
+
+## Before and after a catalog promote: `compare`
+
+The same survey, checked once against the catalog before a promote and once after it, shows what the new release
+did to packs you verified in the shop. Offline: no token, no request.
+
+```bash
+cd scripts/etl
+# 1. Before the promote (the release is staged and validated, the old one is still active):
+python3 run_etl.py --status --market DE          # note the active release ID
+python3 sample_check.py ~/ryft-sample/sample-2027-01.local.csv --api-url https://<API host> \
+  --catalog-label <active release ID> --out ~/ryft-sample/before.local.json
+# 2. Promote (docs/OPERATIONS.md, Nutrition catalog), then the same survey again:
+python3 sample_check.py ~/ryft-sample/sample-2027-01.local.csv --api-url https://<API host> \
+  --catalog-label <new release ID> --out ~/ryft-sample/after.local.json
+# 3. Compare:
+python3 sample_check.py compare --before ~/ryft-sample/before.local.json --after ~/ryft-sample/after.local.json \
+  --reasons ~/ryft-sample/reasons.local.csv
+```
+
+Per GTIN, exactly one verdict (a **verified match** is a `correct` one):
+
+- **`kept`**: verified before and after, the same food, energy within the tolerance.
+- **`improved`**: verified after, not before.
+- **`worse`**: verified before, not after. The problems are named: `match_lost` (no match any more),
+  `now_ambiguous`, `kcal_out_of_tolerance` (the deviation grew beyond the tolerance), `reference_mismatch` (another
+  reference unit or amount), `no_energy`, `food_changed` (the barcode now resolves to another catalog food) and
+  `variant_mismatch` (the catalog's variant key differs from the recorded one, once the API serves it).
+- **`new`** / **`lost`**: the GTIN is only in the after / only in the before report (a survey change, not a catalog
+  change; a lost verified match is listed as `LOST`).
+- **`unchanged`**: verified in neither.
+
+The output prints both catalogs, a `COMPARE <retailer> / <product type>` line per cell of the plan with the count of
+each verdict, `COMPARE overall`, a `WORSE` line per worse GTIN (problems, deviation before and after, the recorded
+reason or `NO REASON RECORDED`), and `RESULT PASS` or `RESULT FAIL`. It warns when the two reports come from
+different survey files. The order is fixed (plan order, then GTIN), so two runs print the same.
+
+**The reasons file** (`--reasons`, keep it as `*.local.csv` too) records why a verified match may get worse, one
+`gtin,reason` per line (an optional header `gtin,reason`, `#` comments; quote a reason with a comma; at most 300
+characters):
+
+```csv
+gtin,reason
+4000000000013,"recipe changed, new label 2027-01"
+```
+
+**Exit codes:** `0` no verified match got worse without a reason; `1` at least one did (the promote needs a look:
+fix the data or record the reason); `2` the inputs cannot be compared (not both `ryft.sample_check.v3`, another
+market, another `--kcal-tolerance-pct`, a malformed file or reasons file). A v2 report is refused: run the check
+again with this version.
+
 ## Accuracy targets
 
 Printed as `TARGET … -> PASS/FAIL`, apart from the measurements; they are targets, not measurements:
@@ -158,13 +221,14 @@ Printed as `TARGET … -> PASS/FAIL`, apart from the measurements; they are targ
 - The sample holds no personal data (see above). The CSV with real data and the report stay on your machine
   (`*.local.csv`, `*.local.json`) and never go into the repository.
 - The report holds GTINs, retailers, product types, CSV line numbers, dates (first/last), classes, reasons, kcal
-  values and catalog IDs. It **never** holds the search text sent (product name, brand), the token or an account ID;
+  values and catalog IDs, and (v3) the survey file's digest, variant keys, source versions and your catalog label. It **never** holds the search text sent (product name, brand), the token or an account ID;
   neither does the console output. The search text is not logged anywhere, not even as a hash.
 - Error messages name only method, route, HTTP status and the API's `code`/`request_id`.
 
 ## Tests
 
-`tests/test_sample_check.py` (standard library `unittest`, against a local HTTP mock of the three routes):
+`tests/test_sample_check.py` (standard library `unittest`, against a local HTTP mock of the three routes; `compare`
+on report fixtures):
 
 ```bash
 cd scripts/etl

@@ -147,5 +147,126 @@ on its own. Builds on D473 (#505, #507).
    monthly stage-only run of the latest revision (`nutrition-release-de`), always created paused. Unpausing it, and
    any weekly schedule, is the owner's decision.
 
-### Search and cache (PR C)
-(added by PR C)
+### Search and cache (PR C, measured at size)
+Measured by `nutrition-de-report.yml` → `catalog-at-size` (run 52401915079, PR #513): BLS + OFF DE at
+`027bc8b2…` through the release path, 51,114 active public foods, 96,872 name rows, 48,198 barcode rows; as
+`ryft_api` in the store's transaction; 13 terms × DE/EN, 50 warm runs and 5 cold (new backend) each.
+12. **D473 point 3: keep `enable_seqscan=off` in `search_foods_v2`** (no migration 0131). The planner, with the
+    setting reset, does choose a names index on its own in 26 of 26 cases, but for the broad terms it then also
+    scans `foods` sequentially and is about twice as slow: warm p95 Möhre 48.0 vs 22.7 ms, Müsli 57.1 vs 31.4,
+    Muesli 48.3 vs 21.2, joghurt equal (≈60). Every other term is equal within 2 ms. This departs from the head
+    architect's lean (drop it when the planner picks the index): the measurement decides it. Reversible on its own
+    with a migration that runs `ALTER FUNCTION nutrition.search_foods_v2(text,text,text,integer,integer,text)
+    RESET enable_seqscan`. Re-measure once production has real `meal_items` and `food_favorites` volumes (empty in
+    the probe).
+13. **No API cache.** Warm search p95 is 12–62 ms (the broad `joghurt` the slowest), cold (new backend) p95 30–89 ms;
+    barcode warm p95 0.9 ms, cold 6.8 ms. A cache of public candidate IDs would save a few tens of milliseconds on
+    the broad terms only, and would add an invalidation path on every catalog promote. None is built; nothing about
+    queries or barcodes is logged or labelled.
+14. **Base tier and Plus on the server (tested, unchanged):** search, barcode, custom food and diary work without
+    Plus and without an AI consent; the photo needs `nutrition.recognition`, the diary flag, a birth year of 19+,
+    Plus (`nutrition.photo = true`), the health-data consent and the AI consent. The diary has no age gate today;
+    whether it should is the owner's call. An invalid barcode answers 422 without a `code`, as before.
+
+### Catalog gaps (PR C, migration 0131)
+Which unknown barcodes the catalog should gain, from real lookups, without a profile of anyone. Built, **off**: it
+counts nothing until the owner meets point 23 and switches it on (OPERATIONS → Catalog gaps). Point 12 above still
+holds: search needs no migration; 0131 is this section's.
+15. **Only a miss, only a valid code, nothing else changes.** A `POST /v1/nutrition/foods/barcode` whose GTIN is valid
+    and matched no food (no `matches`) is offered to the counter after the lookup; the answer is the same byte for byte
+    whether it is counted, skipped or fails (tested), and a count waits at most 500 ms. Search, custom foods
+    (`POST /foods/custom`) and every other route are untouched; `docs/API.md` is unchanged (no shape, no status, no
+    header). GS1 restricted and coupon numbers (in-store and variable-measure codes carry a weight or a price) are
+    never counted, and neither are special-category ranges: medicines (the German NTIN 4150 + PZN, Swiss 7680,
+    French CIP 13 3400, and a GTIN-8 that is also a valid PZN8) and books and periodicals (Bookland 977, 978, 979),
+    at any packaging indicator (`GapCountable`, its table test).
+16. **Distinct accounts without the account: a HyperLogLog per (GTIN, calendar month, key).** 256 one-byte registers.
+    The api computes HMAC-SHA256(`NUTRITION_GAP_KEY`, account id): the first 8 bits pick the register, the leading
+    zeros of the next 56 plus one are the rank; the database keeps the highest rank per register. The row is
+    `(gtin, month, key_id, registers)`: no account, no hash of one, no meal or diary link, no device, no address, no
+    query, no time finer than the month (tested by its columns). The same account twice is one (same slot), two
+    accounts are two (tested); nothing is tied to a session or a device. Stdlib only (`crypto/hmac`, `math/bits`).
+17. **The registers cannot test membership without the key.** Under HMAC-SHA256, an account's (register, rank) is a
+    pseudo-random function of the key: without the key, every account is equally likely to sit in any register at
+    any rank, so a sketch says nothing about any given account. With the key a holder could only test a necessary
+    condition (register[slot(a)] ≥ rank(a): a definite "not counted" or a weak "maybe"). The key is a Secret Manager
+    secret read by api alone (`nutrition-gap-key`, prepared container, no version); the report needs no key.
+    **The data is pseudonymous, not anonymous, while the key version that fed it exists.** The key holder (the
+    api's runtime, whoever can read the secret) together with the database owner can often single out an account:
+    compute its slot, read the raw registers (below k, point 24 (c)), and set them next to the api's access lines
+    and the WAL/backups' commit times (point 24 (a)). So the sketches are personal data under the GDPR until that
+    version is destroyed. **Rotate the key monthly** (a new version at the start of each calendar month, the old one
+    destroyed once the api serves the new pin), so each version feeds one month's sketches and becomes anonymous as
+    soon as it is gone; three months (the window) is the outer limit, not the target. Only after destruction is what
+    is left anonymous. Sketches carry `key_id` (an HMAC of a fixed label, revealing nothing)
+    and are never merged across keys, so a rotation under-counts and never counts an account twice (tested).
+    Absent key: the counter is off.
+18. **Consent, checked at the moment of counting, fail closed.** The counting statement itself
+    (`nutrition.api_count_catalog_gap`, SECURITY DEFINER, `search_path = pg_catalog, pg_temp`) reads the switch and
+    the account's consent in force (the newest unrevoked `health_processing` grant, the store's selection) and counts
+    only when it is of `NUTRITION_GAP_MIN_POLICY_VERSION` or later; empty or malformed is nobody. A withdrawal stops it
+    with the next lookup (tested); a later grant of an older text does not bring it back. The api also refuses to
+    build the counter unless the text in force is of that version or later. Policy versions compare as dates (`C`
+    collation). If a later text ever drops the purpose, unset the version in the same PR.
+19. **The switch is the flag `nutrition.catalog_gaps`,** read in the counting statement: enabled with `rollout_pct`
+    100 and an empty allow-list counts everyone with consent; absent, disabled, any other rollout or any allow-list
+    (alone or next to 100) is off, for the listed accounts too (tested). There is no staged test: a sketch fed only
+    by a few known accounts would pass k and protect none of them, and a check at read time could not tell such a
+    month from a full one, so the check is on the write and every stored register comes from the whole population.
+    Turning it off writes nothing more and deletes nothing; months go by retention only (tested). Like every flag it appears in `GET /v1/config`'s open `flags` map once created; the app ignores it.
+20. **Retention: three calendar months (UTC), the current one included,** fixed in the migration.
+    `nutrition.api_purge_catalog_gaps` runs in every api tick (step `catalog gap retention`, on or off, like D396's
+    hydration retention) and the report reads only the window, so a missed purge never shows an older month (tested).
+    **Deletion and consent withdrawal cannot remove what was already counted.** A withdrawal stops further counts
+    (point 18) and an account's deletion removes the account, but neither can take its rank out of a sketch: a
+    register keeps a maximum, not the accounts behind it, and without the key no one can tell which register is
+    the account's. What was counted stays until its month leaves the window, at most three calendar months, plus
+    the backup and PITR window (point 24 (a)). An export cannot include it either: the controller cannot attribute
+    it to the requester without the key and the database together (Art. 11 GDPR; Art. 15 and 20 then do not
+    reach it), and is not obliged to hold extra data to do so. The privacy text must say all of this: that counts
+    made before a withdrawal or deletion are not removed, how long they remain, and why they are not part of an
+    export (point 23).
+21. **k-anonymity in the database, k = 5.** `nutrition.etl_catalog_gaps(k)` (ETL role only; the api can count and
+    purge but read nothing, the ETL role can read the report but not the table: tested) lists a GTIN only when its
+    estimated distinct accounts over the window reach k, and prints a bucket (`5-9`, `10-19`, `20-49`, `50-99`,
+    `100-249`, `250-499`, `500+`), never a count, and nothing per month (a month's own sketch can be below k: a
+    "months seen" could tell which month one account looked a code up, so it is not reported; the function's two
+    columns are tested). k below 5 is refused. Linear counting (HLL's small-range estimator) does not overshoot a
+    handful of accounts (a register collision only lowers it): four accounts are never listed, five are unless two
+    share a register (pinned in Go by `TestGapEstimateCalibration`, in SQL by `TestCatalogGapReportKeepsK`). The CLI is `nutrition-import -gaps
+    [-gap-k N]` (an existing admin command; no Python next to the ETL scripts). The quality metrics report
+    (`scripts/etl/catalog_metrics.py`) reads the same function with k = 5 and keeps only the number of GTINs per
+    bucket; with no total lookup count stored, it reports the share of unknown lookups as "not measured".
+22. **Nothing in logs or labels.** The count logs nothing (its error can carry its arguments); its metric
+    `ryft_nutrition_catalog_gap_total` has one closed label (`counted`, `off`, `no_consent`, `restricted`, `error`).
+    `TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs` now covers a counted miss.
+23. **Legal and privacy preconditions for activation (the owner's; none is met, nothing here decides them). All of
+    them hold before the switch goes on; any one missing keeps it off:**
+    - **Art. 9 first:** either a separate opt-in for this counting (its own consent, not the existing
+      `health_processing` grant, so the version gate alone is not enough and the counting statement needs a consent
+      kind of its own, a code change), or a lawyer's written view that the
+      scanned products, in this context and with point 15's exclusions, are not special-category data (Art. 9 GDPR).
+      Without one of the two in writing, it stays off. The legal basis under Art. 6 (legitimate interest with a
+      balancing test and an objection path, or consent) is decided in the same step and recorded;
+    - a DPIA screening (Art. 35) for the new processing, recorded with the decision; a full DPIA if the screening
+      says so;
+    - the privacy text and its `PRIVACY_POLICY_VERSION` in the same PR (web/ and `config.env`); that version is
+      `NUTRITION_GAP_MIN_POLICY_VERSION`. It names the aggregate counting of unknown barcodes, its purpose (improving
+      the catalog), its form (no account stored, a monthly aggregate, pseudonymous until the key version is
+      destroyed, k, retention), and point 20: counts made before a withdrawal or deletion are not removed, they
+      remain up to three months plus the backup window, and they are not part of an export (Art. 11). The wording
+      is the owner's;
+    - the records of processing (Art. 30) gain the entry before the first count;
+    - no new processor: the counting runs on the existing api and database (Supabase, already a processor); no
+      processor, analytics tool or third party receives the table, the sketches or the list; the list stays with
+      the operator and the GTINs to import go to the ETL only;
+    - retention three months, the key rotated monthly (point 17) and each old version destroyed;
+    - k at least 5 for any list that leaves the operator.
+24. **Residual risks, accepted for review by the owner:** (a) the database's write-ahead log, PITR and backups keep
+    each sketch update with its commit time for their retention; read next to the api's access lines (account and
+    time of each `/v1/nutrition` call), someone with database-level access could guess which account made which
+    count without the key. Only the owner and Supabase have that access; it ends with the backup window. (b) While
+    a key version exists, its holder (api's runtime, whoever can read the secret) has the weak membership test of
+    point 17 against the stored months. (c) The database owner can read the raw sketches in the SQL editor, below k;
+    k binds the report, not the owner. (d) The report has no month column, so it cannot reveal a single account's
+    month; the per-month rows remain visible to the database owner only, as in (c). (e) A counted miss adds a database round trip of at most 500 ms to that lookup.

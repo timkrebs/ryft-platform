@@ -31,8 +31,8 @@ const europeanMarkets = "AT,BE,CH,CZ,DE,DK,ES,FI,FR,GB,IE,IT,LU,NL,NO,PL,PT,SE"
 
 type settings struct {
 	provider, input, download, checksum, resume string
-	write, stats                                bool
-	maxMiB                                      int
+	write, stats, gaps                          bool
+	maxMiB, gapK                                int
 	options                                     importer.Options
 }
 
@@ -52,12 +52,23 @@ func readSettings(args []string) (settings, error) {
 	f.IntVar(&s.maxMiB, "max-download-mib", 64, "maximum staged download size")
 	f.BoolVar(&s.write, "write", false, "write to NUTRITION_IMPORT_DATABASE_URL (dry run by default)")
 	f.BoolVar(&s.stats, "stats", false, "show nutrition catalog source counts")
+	f.BoolVar(&s.gaps, "gaps", false, "print the catalog gap list: unknown GTINs by estimated distinct accounts, at least -gap-k (D474)")
+	f.IntVar(&s.gapK, "gap-k", 5, "the gap list's k: a GTIN is listed only from this many estimated accounts (at least 5)")
 	countries := f.String("markets", europeanMarkets, "comma-separated ISO country codes for OFF")
 	if err := f.Parse(args); err != nil {
 		return s, err
 	}
 	if f.NArg() > 0 {
 		return s, errors.New("unexpected positional arguments")
+	}
+	if s.gaps {
+		if s.write || s.stats || s.input != "" || s.download != "" || s.resume != "" {
+			return s, errors.New("-gaps is a read-only command of its own")
+		}
+		if s.gapK < 5 {
+			return s, errors.New("-gap-k is at least 5")
+		}
+		return s, nil
 	}
 	if s.stats {
 		if s.write || s.input != "" || s.download != "" || s.resume != "" {
@@ -105,8 +116,13 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	if s.gaps {
+		if err := gapsHere(os.Getenv); err != nil {
+			return err
+		}
+	}
 	var st *store.Store
-	if s.write || s.stats {
+	if s.write || s.stats || s.gaps {
 		dsn := os.Getenv("NUTRITION_IMPORT_DATABASE_URL")
 		if dsn == "" {
 			return errors.New("NUTRITION_IMPORT_DATABASE_URL is required")
@@ -124,6 +140,14 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 			return errors.New("could not read catalog statistics")
 		}
 		return json.NewEncoder(out).Encode(counts)
+	}
+	if s.gaps {
+		// Only the ETL role may run the report (migration 0131); it lists buckets from k on, never a count.
+		gaps, err := st.CatalogGaps(ctx, s.gapK)
+		if err != nil {
+			return errors.New("could not read the catalog gap list (the ETL role's login only)")
+		}
+		return printGaps(out, gaps)
 	}
 	f, cleanup, err := stage(ctx, s)
 	if err != nil {

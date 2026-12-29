@@ -84,7 +84,12 @@ Terraform: `terraform test` 125 passed (iam and guards counts 3 → 4).
 | RB6 | should | step 3 `--task-timeout=3600s` unmeasured | 5400 s or measured | open |
 | RB7 | nit | README.md:257 write example lacks `--input-sha256`; zsh-only `read`; lease renewed only per batch | fix | open |
 
-### PR C (c3ddaf68) — code-reviewer: no blocker
+RB1–RB7 fixed in PR B a008fcb7 (D474 points 9–11); RB0 stays with the owner. CI red on ca2223e7 (class code): COPY
+into RLS staging tables refused for the ETL role, and the manifest's sorted schema vs column order refused every
+`--from-storage` run: both fixed in a9d1a805 (debugger). OFF scan HTTPException in catalog-at-size (likely HF rate
+limit, unproven): DuckDB retries + a verified one-time download (`RYFT_ETL_OFF_DOWNLOAD_DIR`), also closes WB3.
+
+### PR C (c3ddaf68) — code-reviewer: no blocker (CC1–CC11 fixed in the next PR C commit)
 | # | Sev | Finding | Fix | State |
 |---|---|---|---|---|
 | CC1 | should | nutrition-de-report.yml:221 job timeout 90 min < steps ~137 min | 120 min / trim probe | open |
@@ -111,3 +116,33 @@ Terraform: `terraform test` 125 passed (iam and guards counts 3 → 4).
 | WB7 | off2 checks → review share near 0.7 limit (DE 0.597) | measure |
 | WB8 | `storage = null` after secret exists fails plan (prevent_destroy); use `{}` | runbook |
 | WB9 | lint: status fragment format of PR A | fix on A |
+
+## Follow-up 2 (2026-12-29)
+
+### Security review: catalog gaps (0131, PR C), security-privacy-reviewer
+No blockers; the counter stays off (none of the D474 point 23 preconditions are met).
+| # | Sev | Finding | State |
+|---|---|---|---|
+| SG1 | should | `GapCountable` counts pharmacy (4150, PZN) and book/press (978, 979, 977) codes: special-category data | fix in progress |
+| SG2 | should | allow-list rollout: with ~5 real accounts, k = 5 names who scanned a GTIN; report only at 100 % rollout | fix in progress |
+| SG3 | should | D474 p17: pseudonymous, not anonymous, while the key exists; rotate monthly | fix in progress (docs) |
+| SG4 | should | D474 p20: deletion/withdrawal cannot remove counted registers; privacy text must say so, Art. 11 | fix in progress (docs) |
+| SG5 | should | legal basis: if Art. 9 data, Art. 6(1)(f) is not enough; separate opt-in or lawyer's view, DPIA screen | precondition, owner |
+| SG6 | nit | `months_seen` can reveal one account's month | fix in progress |
+| SG7 | nit | `nutrition-import -gaps` prints raw GTINs: workstation only | fix in progress |
+Verified sound: flag off = no write; definer functions with pinned search_path; ryft_api count/purge only; ETL role report only with k ≥ 5; no GTIN or account in logs or metric labels; key_id leaks nothing.
+Fixes: 3b4a6b21 (SG1: 4150, 7680, 3400 CIP, 977–979, PZN8), 052dca8b (SG2: counts only at rollout 100 with an empty allow-list, refused at write), c2630217 (SG6: `months_seen` dropped), 2251b217 (SG7: `-gaps` refuses on Cloud Run), ce921c5c (SG3, SG4, SG5 text in D474 17/20/23). Postgres tests for these run in CI only.
+
+### Code review: comparison and releases (stack at C), code-reviewer
+| # | Sev | Finding | Owner | State |
+|---|---|---|---|---|
+| CR1 | blocker | `merge_catalog.sql` update writes markets/barcodes from the DE extract's tags: adds AT/CH, drops AT with no retirement record or share guard (incremental too) | A | fixing |
+| CR2 | should | A's condition tests drive `write_batch` with a connection; on B, OFF goes through `write_release`, so A's OFF write branch is dead there | B | open: move the tests onto the release path |
+| CR3 | should | promote without a stored comparison skips the prediction checks | B | fixing |
+| CR4 | should | rollback runs no merge/outcome checks inside its transaction; `differ` reported but succeeds | B | fixing |
+| CR5 | should | `SET SESSION CHARACTERISTICS … READ ONLY` through the session pooler may leak; use `BEGIN READ ONLY` | A | fixing |
+| CR6 | should | raw OFF codes (barcodes) reach stderr in `review.py` errors and 0129's `etl_review_decide` message | A | fixing |
+| CR7 | nit | rollback busy check outside the promote's lock | B | fixing |
+| CR8 | nit | carried checksums read outside the comparison's transaction | B | open |
+| CR10 | nit | 0130 `IF NOT EXISTS`: confirm it never ran outside throwaway DBs | — | confirmed: unapplied (migrate job never ran it; CI DBs are fresh) |
+| CR11 | nit | review dedupe keeps first (release) vs last (batch) | B | fixing |

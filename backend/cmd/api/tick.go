@@ -36,6 +36,7 @@ type tickSteps struct {
 	recognitionCleanup func(context.Context) error
 	recognitionSpend   func(context.Context) error
 	hydrationCleanup   func(context.Context) error
+	gapRetention       func(context.Context) error // D474: the catalog gap months outside the window, switch on or off
 	n2r                func(context.Context) error // bounded morning nutrition calibration (D268)
 	plus               []eventbus.Tick
 	connect            []eventbus.Tick // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
@@ -84,6 +85,14 @@ func (s tickSteps) ticks() []eventbus.Tick {
 				return errors.New("prune hydration tombstones")
 			}
 			return nil
+		}})
+	}
+	// D474: like hydration's, retention runs whether the counting is on or off, in its own database budget.
+	if s.gapRetention != nil {
+		steps = append(steps, eventbus.Tick{Name: "catalog gap retention", Run: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, dbStepBudget)
+			defer cancel()
+			return s.gapRetention(ctx)
 		}})
 	}
 	if s.ageSweep != nil {
