@@ -445,7 +445,9 @@ NUTRITION_IMPORT_DATABASE_URL=$(gcloud secrets versions access <N> --secret=nutr
 ```
 It prints `gtin accounts`, the most accounts first, and nothing per month; `accounts` is a bucket (`5-9`, `10-19`, `20-49`,
 `50-99`, `100-249`, `250-499`, `500+`), never a count. The same from psql: `SELECT * FROM nutrition.etl_catalog_gaps(5);`.
-Keep the output out of tickets and chats beyond the GTINs to import.
+Keep the output out of tickets and chats beyond the GTINs to import. **A workstation-only read:** it prints raw
+GTINs, so `-gaps` refuses to run on Cloud Run (`CLOUD_RUN_JOB` or `K_SERVICE` set), where stdout is Cloud Logging;
+never wire it into a job, a schedule or CI.
 
 ### Coach decision log
 

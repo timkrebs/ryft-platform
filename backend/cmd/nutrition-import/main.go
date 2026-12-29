@@ -116,6 +116,11 @@ func run(ctx context.Context, args []string, out io.Writer, log *slog.Logger) er
 	if err != nil {
 		return err
 	}
+	if s.gaps {
+		if err := gapsHere(os.Getenv); err != nil {
+			return err
+		}
+	}
 	var st *store.Store
 	if s.write || s.stats || s.gaps {
 		dsn := os.Getenv("NUTRITION_IMPORT_DATABASE_URL")

@@ -1,12 +1,22 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"text/tabwriter"
 
 	"github.com/timkrebs/ryft/internal/store"
 )
+
+// gapsHere refuses the gap list on Cloud Run (a job sets CLOUD_RUN_JOB, a service K_SERVICE): the list prints raw
+// GTINs to stdout, which there is Cloud Logging, kept and readable beyond the operator. It is a workstation-only read.
+func gapsHere(getenv func(string) string) error {
+	if getenv("CLOUD_RUN_JOB") != "" || getenv("K_SERVICE") != "" {
+		return errors.New("-gaps runs on a workstation only, never on Cloud Run: its output would reach the logs")
+	}
+	return nil
+}
 
 // printGaps writes the gap list (D474) as a table, most accounts first: the GTIN, the bucket of its estimated
 // distinct accounts over the three-month window. Nothing below k reaches it, and nothing per month.
