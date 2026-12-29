@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,14 +48,63 @@ class OffProjection:
     has_obsolete: bool
 
 
+# httpfs over a long scan of one remote file. DuckDB's defaults (3 retries, 100 ms first wait, backoff 4: about 2 s in
+# all) do not outlast a rate-limit window, and a scan sends one request per range, each through the Hub's resolver.
+# These retry a 429/5xx or a dropped connection for up to about 8.5 minutes per request (2 s doubling, 8 times).
+HTTP_RETRIES = 8
+HTTP_RETRY_WAIT_MS = 2_000
+HTTP_RETRY_BACKOFF = 2
+HTTP_TIMEOUT_SECONDS = 120
+
+
+def http_settings(current_timeout: int | None) -> list[tuple[str, object]]:
+    """The httpfs settings of a remote OFF read. `current_timeout` is DuckDB's default http_timeout: a value of 1000 or
+    more is in milliseconds (older DuckDB), else in seconds, and the timeout is given in the same unit."""
+    timeout = HTTP_TIMEOUT_SECONDS * (1000 if current_timeout is not None and current_timeout >= 1000 else 1)
+    return [("force_download", False), ("auto_fallback_to_full_download", False), ("http_keep_alive", True),
+            ("http_retries", HTTP_RETRIES), ("http_retry_wait_ms", HTTP_RETRY_WAIT_MS),
+            ("http_retry_backoff", HTTP_RETRY_BACKOFF), ("http_timeout", timeout)]
+
+
+def remote_access(db: duckdb.DuckDBPyConnection) -> None:
+    db.execute("INSTALL httpfs")
+    db.execute("LOAD httpfs")
+    try:
+        current = db.execute("SELECT current_setting('http_timeout')").fetchone()[0]
+    except duckdb.Error:
+        current = None  # not readable: the unit of DuckDB >= 1.1 (seconds)
+    for name, value in http_settings(int(current) if current is not None else None):
+        literal = ("true" if value else "false") if isinstance(value, bool) else str(int(value))
+        db.execute(f"SET {name} = {literal}")  # names and values are the constants above, never input
+
+
+SECRET_QUERY = re.compile(r"(https?://[^\s'\"?#/]+)[^\s'\"]*")
+
+
+def describe_duckdb_error(error: BaseException) -> str:
+    """DuckDB's exception class, the HTTP status (an HTTPException's status_code, else `(HTTP nnn)` in the message)
+    and the first line of its message, for a failure line. Every URL is cut to its scheme and host: a redirect to the
+    CDN carries signed query parameters, and nothing after the host is needed to tell a 429 from a 5xx."""
+    message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+    message = SECRET_QUERY.sub(r"\1/…", message)
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int) or isinstance(status, bool) or status <= 0:
+        found = re.search(r"\bHTTP (\d{3})\b", message)
+        status = int(found.group(1)) if found else None
+    reason = getattr(error, "reason", None)
+    parts = [f"DuckDB {type(error).__name__}"]
+    if status is not None:
+        parts.append(f"HTTP {status}" + (f" {reason.strip()[:60]}" if isinstance(reason, str) and reason.strip() else ""))
+    if message:
+        parts.append(message[:300])
+    return ": ".join(parts)
+
+
 def off_projection(db: duckdb.DuckDBPyConnection, location: str) -> OffProjection:
     """Set up remote access and check the Parquet schema (required fields and their types). Reads metadata only, no
     rows, so a run can do it in its staging phase and hand the result to off_rows later on the same connection."""
     if location.startswith("https://"):
-        db.execute("INSTALL httpfs")
-        db.execute("LOAD httpfs")
-        db.execute("SET force_download = false")
-        db.execute("SET auto_fallback_to_full_download = false")
+        remote_access(db)
     schema = {description[0]: description[1] for description in db.execute(
         "DESCRIBE SELECT * FROM read_parquet(?)", [location],
     ).fetchall()}

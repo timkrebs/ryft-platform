@@ -59,3 +59,30 @@ psql "$DATABASE_URL" -Atc "SELECT count(*) FROM nutrition.food_sources WHERE ext
   with the extract. That needs more than a count, so it is not this command. A BLS dry run against the database shows
   it as a `held_back` `not_in_source` item in `--compare-out`.
 - Any other number cannot happen: `(provider, external_id)` is unique, and only BLS uses codes of this form.
+
+## Update cadence: weekly incremental or monthly complete
+
+Both read the whole DE extract. OFF publishes a full snapshot, not a delta, so both scan about 435,000 rows and
+compare every accepted one with the catalog. Both stage only new and changed products: a complete release stages
+its changes too and carries the rest by code. So the two cost about the same per run, one staging execution of about
+5400 s (to be confirmed at size). The difference is what happens after the run.
+
+| | Weekly incremental | Monthly complete |
+|---|---|---|
+| New products in the app | within a week | within a month |
+| Products no longer sold, or now rejected | stay active until a complete run | leave the market (share guard 0.2) |
+| Owner promotes (production) | 4 a month, each with its comparison | 1 a month |
+| Rollback reach (one step back) | the week before | the month before |
+| Review queue (90-day retention) | about 13 revisions in the window | 3 revisions, as D474 point 6 assumes |
+| Staging time per month | about 4 × 5400 s | about 5400 s |
+
+**Recommendation: a monthly complete release**, staged by the paused schedule (`nutrition-release-de`, the 2nd of
+the month at 03:00 UTC, stage-only) and promoted by the owner after reading its comparison. A weekly incremental run
+would still need a monthly complete one for the retirement, so it adds three runs and three approvals a month for
+fresher new products. It also shortens the rollback reach to a week. Use `--incremental` by hand, out of cycle, when
+a batch of new products is needed sooner (a new store brand, say). Revisit after three monthly releases, with the
+measured staging time and the measured share of `added` per release. A weekly cadence pays only if `added` is
+large and promotes are routine by then.
+
+Not measured: how often the OFF dataset revision changes (the run pins whatever is latest), and the staging time at
+size. Neither changes the recommendation. Both are inputs to the revisit.

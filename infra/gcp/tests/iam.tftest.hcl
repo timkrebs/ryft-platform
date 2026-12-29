@@ -209,12 +209,14 @@ run "secret_accessors_exactly" {
   }
 
   # Never at project level: the role appears in the whole root only in the per-secret bindings (the
-  # accessor one and, until step 11.6's PR 2, the retired one), and no authoritative project IAM resource
+  # accessor one, until step 11.6's PR 2 the retired one, and the nutrition ETL's database and storage
+  # credentials, D474), and no authoritative project IAM resource
   # exists (it would also wipe the bootstrap's bindings).
   assert {
     condition = (
-      length(regexall("(?m)^[^#\\n]*secretmanager\\.secretAccessor", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 3 &&
+      length(regexall("(?m)^[^#\\n]*secretmanager\\.secretAccessor", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 4 &&
       can(regex("(?m)^resource \"google_secret_manager_secret_iam_binding\" \"nutrition_etl_db\" \\{[^}]*role\\s*=\\s*\"roles/secretmanager\\.secretAccessor\"", file("${path.module}/nutrition.tf"))) &&
+      can(regex("(?m)^resource \"google_secret_manager_secret_iam_binding\" \"nutrition_etl_storage\" \\{[^}]*role\\s*=\\s*\"roles/secretmanager\\.secretAccessor\"", file("${path.module}/nutrition.tf"))) &&
       length(regexall("(?m)^\\s*resource\\s+\"google_project_iam_(binding|policy)\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0 &&
       length(regexall("(?m)^\\s*(resource|data)\\s+\"google_secret_manager_secret_iam_(member|policy)", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0
     )
@@ -229,7 +231,7 @@ run "secret_accessors_exactly" {
   assert {
     condition = (
       toset([
-        for b in concat(values(google_secret_manager_secret_iam_binding.accessor), values(google_secret_manager_secret_iam_binding.retired), google_secret_manager_secret_iam_binding.nutrition_etl_db, [google_secret_manager_secret_iam_binding.plus_cutover_viewer]) :
+        for b in concat(values(google_secret_manager_secret_iam_binding.accessor), values(google_secret_manager_secret_iam_binding.retired), google_secret_manager_secret_iam_binding.nutrition_etl_db, google_secret_manager_secret_iam_binding.nutrition_etl_storage, [google_secret_manager_secret_iam_binding.plus_cutover_viewer]) :
         "${b.secret_id} ${b.role}" if contains(b.members, "serviceAccount:ryft-deployer@ryftlab-prod.iam.gserviceaccount.com")
       ]) == toset(["plus-sandbox-cutover roles/secretmanager.secretAccessor", "plus-sandbox-cutover roles/secretmanager.viewer"]) &&
       google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"].members == toset(["serviceAccount:ryft-deployer@ryftlab-prod.iam.gserviceaccount.com"]) &&

@@ -1,0 +1,6 @@
+## Food catalog DE, B's follow-up: comparison gate, incremental releases, paused schedule (2026-12-29)
+
+- **PR.** #512 (B, operations and storage, migration 0130, still unapplied), stacked on #509. D474 point 12. Report: `docs/work/2026-12-28-food-catalog-de/report-phase2.md`, Update cadence.
+- **Done.** Every market write compares each batch before it is staged. Only changes are staged and the rest is carried by code. The release stores the comparison summary (`--status`), and the promote re-checks it against the live catalog and refuses on drift. A rollback is verified by a fresh comparison (Postgres test). `--incremental` releases (0130 `scope`) merge only new and changed products and never retire. `nutrition_etl.release_schedule` prepares the monthly stage-only run `nutrition-release-de`, always paused. There is a manifest key-order regression test, and the runbook is in OPERATIONS.md (Nutrition catalog).
+- **Open.** The Postgres and DuckDB ETL tests ran only in CI (locally pip was refused). The staging time at size (5400 s) is unconfirmed. Unpausing the schedule is the owner's decision.
+- **Deploy.** On merge the migrate job applies 0130 (new tables, one function). There is no ETL run. Terraform is unchanged until the owner sets `nutrition_etl.release_schedule = true` (`terraform plan` in HCP; apply is the owner's), and even then the job is paused.

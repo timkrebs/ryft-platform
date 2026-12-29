@@ -116,6 +116,294 @@ is deleted or replaced. A replacement includes both a delete and a create.
 **Stop if** the check fails or the summary shows a destroy you can't name. Don't apply.
 Fix the workspace variable and plan again. Account for every destroy before applying.
 
+### Nutrition catalog: import, release, rollback
+
+*(D474, migration 0130.)* An OFF market import is a **catalog release**: one row in `nutrition.catalog_releases`
+per provider, market, revision and input SHA-256. Its rows go into staging (`nutrition.catalog_release_rows`, the
+codes it read but rejected into `catalog_release_rejected`), batch by batch, and each batch is checked as it lands
+(provider, market, version, the table's checks and column types). A batch that fails fails the release. A validated
+release reaches the catalog in **one transaction** (the promote): the merge, the seen and rejected rows (0129's
+`etl_mark_seen`, `etl_mark_rejected`), the market-scoped retirement (`etl_retire_unseen`: products the release read
+but rejected leave as `rejected`, products it did not read as `not_sold`), the review queue, `active`, and the
+previous release becomes `superseded`. A run that fails or stops before the promote leaves the catalog as it was.
+States: `staging` → `validated` → `active` → `superseded`, or `failed`; a rolled-back release ends `rolled_back`.
+This is the only way OFF is written: an OFF `--write` without `--market`, and any `--source all --write`, is
+refused before anything runs.
+
+Every batch is **compared with the catalog before it is staged** (`scripts/etl/comparison.py`, read-only). Only
+what the merge would change is staged: `added`, `updated`, and an unchanged row whose provenance the merge fills in.
+Every other accepted row (unchanged, or held back for review) is **carried**: its code and the catalog's checksum go to
+`catalog_release_seen`, with the release whose staged row holds that content. The release stores the comparison's
+summary at validation (`comparison` in `--status`: counts `added`, `updated`, `unchanged`, `held_back` and
+`deactivated` for its provider and market, reasons, changed parts, the predicted retirement). A release is
+`complete` (the default: it retires what it did not read) or `incremental` (`--incremental`: it never retires). The
+scope is part of its identity and shows as `scope` in `--status`.
+
+Every command runs as an execution of `nutrition-etl-job` (`--project=ryftlab-prod --region=europe-west1 --wait`,
+shortened to `J` below). Its arguments replace the job's default ones. Nothing here deploys anything.
+
+```bash
+J() { gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait "$@"; }
+# 1. Bounded dry run (minutes): a sample, nothing written, no release.
+J --args=--source,off,--market,DE,--limit,20000
+# 2. Complete dry run (about 40 min on a runner; the job's timeout is 1800 s, so raise it for this execution).
+#    Note revision, input_sha256, the counts, review_share and release_check (must be "ok").
+J --task-timeout=3600s --args=--source,off,--market,DE,--full
+# 3. Stage and validate, pinned to what the dry run printed; the catalog does not change. The scan of step 2 plus
+#    about 220 staging transactions: 5400 s, to be confirmed by the catalog-at-size job (then the measured value).
+#    The line prints `comparison` (the stored summary) and `written` (rows staged by class, codes carried).
+J --task-timeout=5400s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
+# 3a. Compare: read the stored comparison before approving (counts per class, `deactivated` = what the promote
+#     retires, `held_back` reasons). Step 2's dry run printed the same summary against the catalog of that moment.
+J --args=--status,--market,DE
+# 4. Promote (production: only after the owner approved step 3a's comparison). Minutes, one transaction. It re-checks
+#    the comparison against the live catalog first and refuses if it drifted (Abort conditions).
+J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
+#    The market's FIRST promotion only (no release to roll back to yet): see "The first release" below.
+J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--first-release-backup,dump-sha256:<sha256>
+# Status: the newest releases of the market, one JSON line each (state, revision, rows, counts).
+J --args=--status,--market,DE
+# Roll back to the previous release (one step, atomic). The retire share defaults to 0.2: when the newer release
+# added more than that share of the market, pass the share the rollback needs (at most 0.5).
+J --args=--rollback,--provider,off,--market,DE[,--max-retire-share,<0.2 to 0.5>]
+# Incremental (out of cycle, by hand): only new and changed products reach the catalog, nothing is retired. Stage
+# and promote name the scope (an incremental and a complete release of one revision are two identities).
+J --task-timeout=5400s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only,--incremental
+J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--incremental
+```
+
+Step 3 without `--stage-only` stages and promotes in one execution; use it outside production only. What to watch
+while a run goes (executions, the `etl progress` lines, `--status`, `pg_stat_activity`, the disk):
+[OBSERVABILITY.md → nutrition-etl](OBSERVABILITY.md#nutrition-etl-the-catalog-import-job).
+
+**The first release.** Before a market's first promotion there is no earlier release whose staged rows a rollback
+could promote again. So the first promotion of a (provider, market) is refused unless it names its way back,
+`--first-release-backup <ref>`: the **catalog-only dump** below as `dump-sha256:<sha256>` (preferred: it can be taken
+on demand, on any plan), or a Supabase backup ID or a point-in-time-recovery timestamp such as `2026-12-28T21:00:00Z`
+(1–200 letters, digits or `:._+/-`). The reference is recorded in the release's `counts.first_release_backup`
+(`--status`). From the second release on the way back is `--rollback` (below), never the dump.
+
+*The catalog-only dump* (`scripts/etl/catalog_dump.sql`): the **public** rows of the catalog tables the promote
+writes, one CSV each, from one read-only snapshot: `nutrition.foods` (only `owner_user_id IS NULL`), and of those
+foods' non-user sources `food_sources`, `food_names`, `nutrient_values`, `portions`, `barcodes`, `classifications`,
+`market_retirements`, `etl_seen`; plus `import_review`, `catalog_releases` and `nutrients`. Custom and recipe foods
+share `nutrition.foods`, so a whole-table `pg_dump` would carry users' private foods: it is not used. Never in the
+dump: `nutrition.meals`, `meal_items`, `food_favorites`, `meal_requests` (photo recognition), `submissions`, any custom
+food's rows, any account table. Steps for the owner, right before step 4 (a few minutes, read-only):
+```bash
+umask 077; mkdir -p ~/ryft-catalog-dumps/de-first && cd ~/ryft-catalog-dumps/de-first
+DSN=$(gcloud secrets versions access <N> --secret=nutrition-etl-db --project=ryftlab-prod)  # <N>: the job's pinned version
+psql "$DSN" -X -v ON_ERROR_STOP=1 -f <plattform>/scripts/etl/catalog_dump.sql; unset DSN
+shasum -a 256 *.csv > SHA256SUMS && shasum -a 256 SHA256SUMS      # prints <sha256>
+```
+Keep the directory (catalog data, ODbL; no personal data) until the second release of the market is active. Then run
+step 4 with `,--first-release-backup,dump-sha256:<sha256>`. Check later with `shasum -a 256 -c SHA256SUMS` and
+`shasum -a 256 SHA256SUMS` (the same `<sha256>` as in `--status`). A permission error on a table means the login lacks
+`SELECT` there: run the same file with the project's owner connection (Supabase → Connect → Session pooler); the
+filters, not the role, keep private rows out.
+
+*Undoing the first release* (there is nothing to `--rollback` to): prefer fixing forward with the next release
+(steps 2–4 with a corrected revision); after it `--rollback` works. The dump is the **last resort** and is never loaded
+into production as a whole: `foods`, `food_sources` and `portions` are referenced by users' meal items and favourites,
+so deleting and reloading them would cascade into private rows. A restore replaces public rows in place only (an
+`UPDATE … FROM` the dump's rows for public foods, keyed by `id`; public foods the release added set `inactive`, never
+deleted), written as a reviewed one-off SQL by the database owner against the dump and the schema of that day, run in
+one transaction under the import lock. A Supabase backup or PITR restore rewinds the **whole database**, accounts and
+meals included: the owner's call, never a routine rollback.
+
+**Resume.** Rerun the same command (same revision and input SHA-256). The run skips the rows of the batches already
+staged, checks that the skipped rows are the same ones (a digest over their codes), and goes on from the last
+completed batch. The summary's `resumed_at_row` says where. A different input for an open release is refused
+("is open for off/DE with another input"); `--new-release` abandons the open one (`failed`, its rows purged) and
+starts again. On a `validated` release of the same revision and input, `--new-release` does the same: it stages it
+again from the start with a fresh comparison (the way forward after a refused promote, below). A replay of a revision already active reports `"outcome": "unchanged"` and writes nothing. A replay of a
+revision that a newer release superseded is refused ("superseded by a newer release: to go back to it use
+--rollback"): staged again, its older rows would meet the newer ones as conflicts and leave a mix of both. Go back
+with `--rollback`; `--new-release` stages it anyway as a new release, only on purpose.
+
+**Limits.**
+
+| What | Value | Where |
+| --- | --- | --- |
+| Batch | 2,000 rows (`--batch-size`, at most 5,000) | each batch is one staging transaction |
+| Memory | DuckDB 768 MB (`--memory-mb`, at most 2,048); the job 2 CPU, 4 GiB | `nutrition.tf` |
+| Retirement | by default at most 20 % of the market's active foods per promote, rejected and not sold together (`--max-retire-share`, at most 0.5: the database refuses more) | 0129 |
+| Review share | at most 70 % of the rows read (`--max-review-share`, 0 to 1); DE measured 59.7 % (259,597 of 435,010) | `release.py` |
+| Lease | 600 s, renewed every batch and every 60 s while a resume skips; a retried attempt of the same Cloud Run execution and task takes it over at once (`lease_holder`) | `release.py` |
+| Database size | a market write and `--promote` refuse to start above 5 GiB (`--max-db-bytes`), read with `pg_database_size` and printed before staging, after staging and after the promote | `release.py` |
+| Task timeout | 1800 s by default (`nutrition.tf`); the complete dry run 3600 s, the staging run 5400 s per execution (`--task-timeout`), to be confirmed by the catalog-at-size job | this runbook |
+| Progress | a stderr line `etl progress` every 25 batches (50,000 rows), at the end of staging and after each promote step: counts and elapsed seconds only | `run_etl.py` |
+| Review queue | rows not seen for 90 days are purged at each promote (floor 30 days), for the provider in every market | `etl_purge_reviews`, 0130 |
+| Staging kept | the active release and the newest superseded one (rows, carried codes and rejected codes); older ones are purged at the promote, except a staged row a kept release's carried code still refers to. Staged review rows live only until their release's promote | `release.py` |
+
+The database has 8 GB of disk; file storage (below) has 100 GB. The DE catalog is 0.33 GiB and an import's peak
+another 0.54 GiB (measured, D474). **Projected** for the staging tables (measure after the first release, below):
+- `catalog_release_rows`: the 47,011 accepted DE rows of two kept releases, about 3 KB a row with its index: 0.3 GB.
+- `catalog_release_rejected`: the codes read but not accepted, up to about 388,000 a DE release (435,010 read less
+  47,011 accepted), about 100 B each with the key: about 40 MB a release, 80 MB for two.
+- `catalog_release_reviews`: one row per review reason, about 260,000 for DE, about 0.4 KB each: about 0.1 GB, held
+  only while a release is open (staging or validated); its promote moves them to `import_review` and deletes them.
+
+Together with the catalog and an import's peak about 1.4 GB of 8. Measure with
+`SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) FROM pg_class WHERE relname IN ('catalog_release_rows',
+'catalog_release_rejected', 'catalog_release_reviews', 'import_review');` and correct these numbers.
+
+**The disk stop line.** Every market write and `--promote` reads `pg_database_size(current_database())` first and
+refuses to start above `--max-db-bytes` (default 5 GiB: the 8 GB disk less the 1.4 GB peak, the WAL and vacuum's
+slack). The size is printed before staging, after staging and after the promote (`etl progress`, `phase` `disk`, and
+`db_bytes` in the summary). `--rollback` is never refused for size (it is the way back). Above the line: free space or
+raise the disk first, never the threshold alone. **The plan decides first (RB0):** the 8 GB is the Pro plan's disk. On
+the Free plan (a 500 MB database, read-only beyond it) **the import must not run at all**, at any threshold: read the
+plan (Supabase → Organization → Billing) before step 3, and stop if it is not Pro or above.
+
+**Abort conditions** (nothing reaches the catalog in any of them; the line names the reason):
+- *digest mismatch* (`pinned digest`): the input digest is not `--input-sha256`. Refused before the first write. What
+  the input digest is depends on the input. A local `--off-parquet`: the SHA-256 of the file's bytes, computed by the
+  run. A storage extract (`--from-storage`): the SHA-256 of the extract that `--publish-extract` printed as its
+  `input_sha256` (not the upstream Parquet's); the downloaded bytes are hashed and checked against it and the
+  manifest (`do not match its sha256`). The upstream Parquet read by range requests: the SHA-256 that Hugging Face
+  reports for `food.parquet` at the pinned revision (its LFS object ID), **not** a hash of the bytes the run read;
+  there the guarantee is the pinned revision (a commit, immutable), and the digest only proves the dry run and the
+  write named the same file. Rerun the dry run; never pass a digest that no dry run printed.
+- *truncated or unreadable file*: DuckDB's error, before any write.
+- *review share*: above 0.7, the release fails at validation. Read the dry run's `rejects`; do not raise the limit
+  without a decision.
+- *retire share*: the promote is refused (`retirement refused, nothing promoted`, naming how many would leave as
+  rejected and as not sold); the release stays `validated`. Check whether the revision lost foods for real (OFF
+  upstream) or rejects many it used to accept (the dry run's `reject_reasons`) before rerunning with a higher
+  `--max-retire-share` (at most 0.5).
+- *first release without a backup*: `the first release of off/DE has no release to roll back to` (see "The first
+  release"). The write path refuses before staging; `--promote` refuses with the release left `validated`.
+- *superseded identity*: `superseded by a newer release` (see Resume).
+- *lock held*: `held by another run until <time>`. One release runs per provider and market (a unique index in
+  the database). Cloud Run's own retry of a dead attempt (`max_retries = 1`: an out-of-memory kill, a crash) is the
+  same execution and task, takes the lease over and resumes at once. Any other run (a new `gcloud run jobs execute`,
+  a local run) waits: if the holder is dead, its lease ends at most 600 s (10 min) after its last batch; wait for
+  the lease and rerun, and it resumes. A lease that expired during a slow read stays the run's until another run
+  takes it; then the slow run's next batch stops (`no longer this run's`), never staging twice.
+- *database too large*: `above --max-db-bytes` (see "The disk stop line"); nothing opened, staged or promoted.
+- *a batch outside the market*, a check or a value its column type refuses (too long, out of range): `BatchInvalid`
+  (`failed a check (<constraint or SQLSTATE>)`), the release fails. A transient database error (a timeout, a lost
+  connection) does not fail it: rerun and it resumes.
+- *the catalog drifted from the comparison* (`in a way its comparison did not predict: <reason>; nothing
+  promoted`): something wrote the market's foods after the release was staged, usually another market's promote
+  over products sold in both. The reason is one of: staged rows no longer have their class (`<n> added`, `<n>
+  updated`, `<n> unchanged`); `<n> foods the release carries unchanged changed`; `the market has <n> active foods,
+  the comparison counted <m>`; after the merge, `the merge gave …, the comparison predicted …`; after the
+  retirement, `the retirement takes <n> foods out of the market, the comparison showed <m>`. The whole promote rolls
+  back and the release stays `validated`. Do not retry it as it is. Stage it again (`--new-release` with the same
+  revision and input; with storage on, from the same extract), read the new comparison, then promote that one.
+- *no stored comparison* (`has no stored comparison, so its promote cannot check …; nothing promoted`): the release
+  was validated without the comparison its promote checks against (staged before the comparison was stored). It is
+  never promoted as it is; the release stays `validated`. Stage it again as above (`--write --stage-only
+  --new-release` with the same revision and input), read the comparison, then promote.
+- *a release waits for its promote* (the scheduled run only, `"outcome": "waiting"`): a validated release of
+  another revision is open. The scheduled run never abandons it and ends without writing. Promote it, or abandon it
+  with `--new-release` by hand.
+
+**Rollback.** `--rollback` makes the newest superseded release active again in one transaction. Its complete
+content is merged back: its staged rows, plus the rows its carried codes refer to (older `source_updated_at` wins in
+this mode only). Its rejected codes are recorded again, the foods only the rolled-back release added are retired by
+the same market retirement, and the rolled-back release ends `rolled_back`. The choice of the target, the check for a
+running release and the merge are one transaction under the import lock, and the rollback checks its own merge before
+it commits: a row of the target left as a conflict, or a code the catalog does not hold with the target's content
+(`verify.differ` above `0`), rolls the whole rollback back with an error (`would not restore its content: <reason>;
+nothing rolled back`); the active release stays active. Read `--status` and stop there: that is no routine case. The
+line's `verify` counts the target's codes and how many the catalog holds with other content (`differ` is `0` on
+success). Then compare to confirm: a dry run
+of the target's input (`J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<its
+revision>`) must show what it showed while that release was active: its accepted products `unchanged`, the same
+`held_back`, nothing `deactivated`. A
+dry run of the rolled-back input shows its staged comparison again, except that the products it added are now
+`unchanged` with `restore_market`. Their rows stay, retired, because meal items may name them. The target's scope
+does not matter: a rollback to an incremental release retires against the market that release left (it keeps the
+codes it did not read). The retirement's share guard applies: the default `--max-retire-share` is 0.2, so when the newer
+release added more than a fifth of the market, the rollback is refused (`retirement refused`) until it is run with
+`--max-retire-share` up to 0.5 (beyond that, a restore). It goes one step back (the kept release); it refuses while a
+release is running ("roll back after it ends") and when there is nothing to roll back to (before a second release:
+the first release's backup, above). The review queue is not rewound. To return to the newer revision afterwards:
+steps 2–4 again (the `rolled_back` release is refused without `--new-release`).
+
+**Update strategy: a monthly complete release** (D474 point 12; the weighing is in
+`docs/work/2026-12-28-food-catalog-de/report-phase2.md`, Update cadence). Steps 3, 3a and 4 once a month, pinned to
+a revision. In production the owner approves the promote after reading the stored comparison. W3: the first
+release under the `off2` transform reports every OFF row `updated` once (the version changed); from the next
+revision on only real changes count as `updated`.
+
+**Incremental releases.** `--incremental` on the stage and on the promote. The same comparison and the same checks
+apply, and only new and changed products are merged. **Nothing is retired**: no seen run is recorded, no rejected
+codes, no `etl_retire_unseen`. Products no longer sold stay until the next complete release. The comparison has
+`complete: false` and `deactivated: 0`; its `retirement` reads `skipped` with `kept_unread`, the market's active codes
+the run did not read and keeps. Use it by hand when new products are needed before the monthly release. It is no
+substitute for the monthly release.
+
+**The scheduled release (prepared, paused).** `nutrition_etl.release_schedule = true` (default `false`) creates the
+Cloud Scheduler job `nutrition-release-de`, the 2nd of each month at 03:00 UTC. It runs `nutrition-etl-job` with
+`--source off --market DE --full --write --stage-only --resolve-latest` and a 5400 s timeout, as overrides of that
+execution. It resolves the latest OFF revision once and pins it as the release's identity. It stages and validates
+with the comparison stored, and it **never promotes**: the owner reads `--status` (step 3a) and runs step 4 with the
+revision and input it printed. The job is created **paused** whatever the variables say. To activate it, the owner
+changes `paused` in `nutrition.tf` in a reviewed PR, plans and applies (`terraform plan` in HCP; `apply` is the
+owner's). Until then: `gcloud scheduler jobs describe nutrition-release-de --location=europe-west1
+--project=ryftlab-prod` shows `state: PAUSED`. Before unpausing, stage one release by hand at size and confirm the
+5400 s. A run while a validated release waits ends with `waiting` (Abort conditions).
+
+**Storage for extracts (optional, off by default).** With storage on, a complete dry run can keep the projected DE
+extract as `off/de/<revision>/<sha256>.parquet` plus `manifest.json` (SHA-256, bytes, rows, columns, created_at, tool
+version) in a private Supabase Storage bucket; later runs read that file (`--from-storage`) instead of scanning the
+upstream file again, so the 1800 s timeout fits. The manifest and the file's SHA-256 are checked before any write, and
+the dry run and the write read the same bytes. The last two revisions are kept (`prune`). Steps for the owner:
+
+1. Supabase → Storage → New bucket `catalog-extracts`, **private** (Public off), file size limit 500 MB.
+2. Supabase → Storage → S3 Connection: enable it, note the region, and create an S3 access key ("nutrition-etl").
+   **Its real scope:** it reaches no database and no Auth, but within Storage it is project-wide (every bucket of
+   the project, read, write and delete) and it bypasses Storage's row-level security policies. Supabase offers no
+   per-bucket S3 key. Hence the rule (D474): **no personal data in Supabase Storage on this project**; the bucket
+   holds catalog extracts only. A leaked key exposes and can alter every Storage object, not the database.
+3. The secret: `terraform plan` with `nutrition_etl.storage = {}` creates the empty container `nutrition-etl-storage`
+   and its accessor (print and run the plan in HCP; `apply` is yours). Then the value, at a hidden prompt:
+   ```bash
+   printf 'access key id: '; stty -echo; IFS= read -r K; stty echo; echo
+   printf 'secret access key: '; stty -echo; IFS= read -r S; stty echo; echo
+   printf '{"access_key_id":"%s","secret_access_key":"%s"}' "$K" "$S" \
+     | gcloud secrets versions add nutrition-etl-storage --project=ryftlab-prod --data-file=-; unset K S
+   ```
+4. Set `nutrition_etl.storage = { secret_version = <N>, region = "<region>" }` in the workspace, plan, apply. The job
+   gets `RYFT_ETL_STORAGE=supabase`, the bucket and region, and the credential from the pinned version.
+5. `J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--publish-extract`. Its
+   line prints `input_sha256`: that is **the extract's** SHA-256 (also `storage.object`'s file name), not the
+   upstream Parquet's that step 2 printed. Every run that reads the extract pins that value:
+   ```bash
+   J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<extract_sha256>,--from-storage
+   J --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<extract_sha256>,--from-storage,--write,--stage-only
+   J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<extract_sha256>
+   ```
+   The release's identity is then (revision, extract SHA-256): a release staged from the upstream Parquet and one
+   staged from the extract are two identities, so stage and promote with the same one.
+
+To switch it off: `storage = {}` in the workspace (the job loses the storage env; the container stays). Not
+`storage = null` once the container exists, and not `nutrition_etl = null` either (that drops the whole job's
+configuration, both secret containers among it): `prevent_destroy` refuses either plan. To retire the ETL, first
+remove the `prevent_destroy` lines in a reviewed PR, then plan the removal.
+
+To rotate the key (yearly, at once when it may have leaked, and when someone with access leaves):
+1. Supabase → Storage → S3 Connection: create a new access key.
+2. Add it as a new secret version (the hidden prompt of step 3) and note its number `<new>`.
+3. Move the pin: `nutrition_etl.storage.secret_version = <new>`, plan, apply. Check one run
+   (`J --args=--source,off,--market,DE,--limit,100,--off-revision,<revision>,--input-sha256,<extract_sha256>,--from-storage`
+   reads; a `--publish-extract` writes).
+4. Supabase → Storage → S3 Connection: revoke the old key.
+5. Disable the old secret version so nothing can read it again (it is destroyed 30 days after a destroy, never
+   sooner):
+   ```bash
+   gcloud secrets versions disable <old> --secret=nutrition-etl-storage --project=ryftlab-prod
+   ```
+
+**Cost (projected, not measured: no extract has been written yet).** About 0.25–0.5 KB a row compressed, so
+110–220 MB per DE revision, two kept: 0.2–0.45 GB, inside the Pro plan's 100 GB of file storage (USD 0.021 per GB
+beyond it). About two reads a month (stage, and a rerun) of at most 0.45 GB, inside the plan's included egress. No
+extra cost while storage is off. Check the sizes in the bucket after the first publish and correct this paragraph.
+
 ### Coach decision log
 
 The scoring tick looks back three local days for due work. The outbox relays each

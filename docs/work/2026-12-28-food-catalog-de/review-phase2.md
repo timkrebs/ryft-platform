@@ -67,6 +67,38 @@ PR A fix round (ae796bc6): CA1–CA7, CA9, SA1–SA7 fixed with tests; CI red `T
 | SB5 | nit | manifest not a dict → AttributeError (:377) | IntegrityError | open |
 | SB6 | nit | comment on server sha256 verification unverified (:271) | soften | open |
 
+PR B fix round (a565c1c5): CB1–CB11 and SB1–SB6 fixed with tests where code (rows above read "open" as filed; all
+fixed in PR B's fix commit). CB2 by a required backup reference (`--first-release-backup`), not a baseline release.
+Integration with A's round: `nutrition.catalog_release_rejected`, `etl_mark_rejected` in promote and rollback.
+Terraform: `terraform test` 125 passed (iam and guards counts 3 → 4).
+
+### PR B (ca2223e7) — sre: no code blocker; owner question first
+| # | Sev | Finding | Fix | State |
+|---|---|---|---|---|
+| RB0 | owner | Supabase plan: Free ≈ 500 MB cap, not 8 GB; import would go read-only | owner reads the plan (commands in status) | open |
+| RB1 | should | nutrition.tf:180 `max_retries = 1` vs 600 s lease: retry fails "held" | lease takeover by the same Cloud Run execution; runbook "wait 10 min" | open |
+| RB2 | should | no disk pre-check/stop line (OPERATIONS.md:192-202) | `pg_database_size` before staging; stop above 5 GB; re-measure after promote | open |
+| RB3 | should | `full_import = true` makes the schedule `--source all --full` (nutrition.tf:188-191); deploy_job.sh:90-91 second deploy path | refuse full_import with schedule / bounded OFF; deploy_job.sh local-only | open |
+| RB4 | should | nothing to watch during a run; no OBSERVABILITY entry, no failed-execution alert | progress line per N batches (counts), OBSERVABILITY entry, watch list; alert prepared | open |
+| RB5 | should | first-release backup may not be on demand; restore rewinds whole DB | catalog-only `pg_dump` of catalog tables (not meals) as the way back | open |
+| RB6 | should | step 3 `--task-timeout=3600s` unmeasured | 5400 s or measured | open |
+| RB7 | nit | README.md:257 write example lacks `--input-sha256`; zsh-only `read`; lease renewed only per batch | fix | open |
+
+### PR C (c3ddaf68) — code-reviewer: no blocker
+| # | Sev | Finding | Fix | State |
+|---|---|---|---|---|
+| CC1 | should | nutrition-de-report.yml:221 job timeout 90 min < steps ~137 min | 120 min / trim probe | open |
+| CC2 | should | API.md:1215 says no private food is a barcode match for its owner; code + tests show the owner sees it | reword | open |
+| CC3 | should | catalog_probe.py:795 fixed order shipped→reset biases warm cache | interleave per term + warm-up pass | open |
+| CC4 | nit | store test :346 any error passes | assert 42501 | open |
+| CC5 | nit | store test :269 favourite proves nothing | favourite another product | open |
+| CC6 | nit | rules_test :495 label loop no "matched at least one" guard | guard | open |
+| CC7 | nit | probe sends de/en, store de-de/en-us | match store | open |
+| CC8 | nit | workflow comments "no network on PR" wrong | fix comment | open |
+| CC9 | nit | shared cancel-in-progress group | separate group per mode | open |
+| CC10 | nit | API.md changelog names branch -prod | -api | open |
+| CC11 | nit | API.md "name or portion" correction untested | narrow text to nutrient values | open |
+
 ### PR B (wave 2) — implementer open risks
 | # | Risk | State |
 |---|---|---|

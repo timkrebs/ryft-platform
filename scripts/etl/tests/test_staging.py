@@ -7,6 +7,7 @@ import json
 import shutil
 import sys
 import unittest
+import uuid
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -19,6 +20,7 @@ import httpx
 import comparison
 import run_etl
 from download import FDC, MissingUSDATables, Release, stage_usda
+from release import Release as CatalogRelease
 from test_bls import csv_row, write_csv
 from test_etl import write_fixture
 
@@ -169,11 +171,11 @@ class RunTests(unittest.TestCase):
             run_etl.run(run_etl.arguments())
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
-    def all_sources(self, *extra, foundation=None, sr_legacy=None, parquet=None, bls_csv=None):
-        bls = ("--bls-csv", str(bls_csv)) if bls_csv else ("--no-bls-csv",)
-        return self.run_cli("--source", "all", *bls, "--off-parquet", str(parquet or self.parquet), "--write",
-                            "--foundation-sha256", foundation or self.digest, "--sr-legacy-sha256", sr_legacy or self.digest,
-                            *extra)
+    def usda_sources(self, *extra, foundation=None, sr_legacy=None):
+        """A write of both USDA kinds: the widest write left. `--source all` never writes since CB1 (D474): OFF is
+        written only as a catalog release, so OFF, BLS and USDA no longer share a write."""
+        return self.run_cli("--source", "usda", "--write", "--foundation-sha256", foundation or self.digest,
+                            "--sr-legacy-sha256", sr_legacy or self.digest, *extra)
 
     # Ticket 1: a write binds to the archive the dry run checked.
 
@@ -185,11 +187,22 @@ class RunTests(unittest.TestCase):
     def test_a_write_without_the_digest_is_refused_before_anything_happens(self):
         for argv, flag in ((("--source", "foundation"), "--foundation-sha256"),
                            (("--source", "sr-legacy"), "--sr-legacy-sha256"),
-                           (("--source", "usda", "--foundation-sha256", self.digest), "--sr-legacy-sha256"),
-                           (("--source", "all", "--sr-legacy-sha256", self.digest), "--foundation-sha256")):
+                           (("--source", "usda", "--foundation-sha256", self.digest), "--sr-legacy-sha256")):
             with self.subTest(argv=argv):
                 with self.assertRaisesRegex(ValueError, f"pass {flag} <sha256 from the dry run>"):
                     self.run_cli(*argv, "--write")
+        self.connect.assert_not_called()
+        self.load_batch.assert_not_called()
+        self.assertEqual(self.requests, [])
+
+    def test_an_all_source_write_is_refused_before_anything_happens(self):
+        """CB1: `--source all` includes OFF, and OFF is written only as a catalog release of one market."""
+        for argv in (("--source", "all", "--foundation-sha256", self.digest, "--sr-legacy-sha256", self.digest),
+                     ("--source", "all"),  # the market refusal comes before the digest one
+                     ("--source", "all", "--no-bls-csv", "--off-parquet", str(self.parquet), "--foundation-sha256",
+                      self.digest, "--sr-legacy-sha256", self.digest)):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "never with --source all"):
+                self.run_cli(*argv, "--write")
         self.connect.assert_not_called()
         self.load_batch.assert_not_called()
         self.assertEqual(self.requests, [])
@@ -247,30 +260,24 @@ class RunTests(unittest.TestCase):
     # Ticket 2: everything is staged before the first write.
 
     def test_a_staging_failure_commits_no_batch(self):
-        """Codex's request: a Foundation staging failure must leave OFF, SR Legacy and BLS unwritten."""
+        """Codex's request: a staging failure of one USDA kind must leave the other unwritten."""
         stale_digest = hashlib.sha256(STALE).hexdigest()  # the pin of the failing kind matches what is served: this is retry exhaustion
         for failing, pins in (("/foundation.zip", {"foundation": stale_digest}), ("/sr.zip", {"sr_legacy": stale_digest})):
             with self.subTest(failing=failing):
                 self.served = {"/foundation.zip": self.good, "/sr.zip": self.good, failing: STALE}
                 self.requests.clear()
-                off_rows = self.patch("run_etl.off_rows")
-                off_projection = self.patch("run_etl.off_projection")
                 with self.assertRaisesRegex(MissingUSDATables,
                                             "missing USDA CSV tables: food.csv, food_nutrient.csv; still incomplete after 3 attempts"):
-                    self.all_sources(**pins)
+                    self.usda_sources(**pins)
                 self.load_batch.assert_not_called()
-                off_rows.assert_not_called()
-                off_projection.assert_not_called()  # OFF is read only once every USDA kind is staged
                 self.assertEqual([request.url.path for request in self.requests].count(failing), 3)
 
     def test_a_digest_mismatch_of_the_second_kind_commits_no_batch(self):
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaisesRegex(ValueError, f"sr_legacy_food: the staged archive has sha256 {self.digest}.*rerun the dry run") as caught:
-            self.all_sources(sr_legacy="1" * 64)
+            self.usda_sources(sr_legacy="1" * 64)
         self.assertNotIsInstance(caught.exception, MissingUSDATables)
         self.assertEqual([request.url.path for request in self.requests], ["/foundation.zip", "/sr.zip"])  # no retry
         self.load_batch.assert_not_called()
-        off_rows.assert_not_called()
 
     def test_every_kind_is_staged_before_the_first_write_and_the_archive_is_dropped(self):
         events = []
@@ -284,19 +291,17 @@ class RunTests(unittest.TestCase):
 
         self.patch("run_etl.stage_kind", side_effect=stage)
         self.load_batch.side_effect = lambda conn, foods, *market: events.append("write") or {}
-        lines = self.all_sources()
+        lines = self.usda_sources()
         self.assertEqual(events[:2], ["stage", "stage"])
         self.assertIn("write", events[2:])
         self.assertNotIn("stage", events[2:])
-        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
+        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
 
-    def test_a_usda_processing_error_in_an_all_source_write_never_reads_off(self):
-        """USDA and BLS are read in the staging phase, so a failure there happens before anything is written."""
-        off_rows = self.patch("run_etl.off_rows")
+    def test_a_usda_processing_error_writes_nothing(self):
+        """USDA rows are read in the staging phase, so a failure there happens before anything is written."""
         self.patch("run_etl.usda_rows", side_effect=ValueError("malformed CSV"))
         with self.assertRaisesRegex(ValueError, "malformed CSV"):
-            self.all_sources()
-        off_rows.assert_not_called()
+            self.usda_sources()
         self.load_batch.assert_not_called()
 
     # Ticket B: every selected source is validated in full before the first write.
@@ -308,35 +313,34 @@ class RunTests(unittest.TestCase):
             archive.writestr("release/food_nutrient.csv", "fdc_id,nutrient_id,amount\n12345,1008,48\n")
         return out.getvalue()
 
-    def test_an_off_parquet_missing_a_required_column_fails_before_any_write(self):
+    def test_an_off_parquet_missing_a_required_column_fails_the_dry_run_before_any_usda_row_is_read(self):
         broken = self.directory / "broken.parquet"
         with duckdb.connect() as db:
             db.execute("CREATE TABLE products AS SELECT '012345678905' AS code, ['en:germany'] AS countries_tags, "
                        "['en:non-alcoholic-foods'] AS categories_tags, "
                        "[{'lang':'en', 'text':'Oats'}] AS product_name, '100g' AS nutrition_data_per")  # no nutriments
             db.execute("COPY products TO ? (FORMAT PARQUET)", [str(broken)])
+        usda_rows = self.patch("run_etl.usda_rows")
         with self.assertRaisesRegex(ValueError, "OFF Parquet projection missing fields: nutriments"):
-            self.all_sources(parquet=broken)
-        self.load_batch.assert_not_called()  # the USDA kinds and BLS are not written either
+            self.run_cli("--source", "all", "--no-bls-csv", "--off-parquet", str(broken))
+        usda_rows.assert_not_called()  # the schema is checked before any USDA row is read
+        self.connect.assert_not_called()  # a dry run never connects
+        self.load_batch.assert_not_called()
 
     def test_an_sr_legacy_csv_that_cannot_be_read_fails_before_foundation_is_written(self):
         broken = self.sr_legacy_archive("fdc_id,food_category_id\n12345,9\n")  # no description column
         self.served["/sr.zip"] = broken
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaises(duckdb.Error):
-            self.all_sources(sr_legacy=hashlib.sha256(broken).hexdigest())
+            self.usda_sources(sr_legacy=hashlib.sha256(broken).hexdigest())
         self.assertEqual([request.url.path for request in self.requests], ["/foundation.zip", "/sr.zip"])  # both staged
         self.load_batch.assert_not_called()  # Foundation was fine, and still is not written
-        off_rows.assert_not_called()
 
     def test_a_malformed_bls_extract_row_fails_before_any_write(self):
         path = self.directory / "bls.csv"
         write_csv(path, [csv_row("B100000", "Brot"), csv_row("B100001", "Brot zwei", fat="x")])  # the digest fits
-        off_rows = self.patch("run_etl.off_rows")
         with self.assertRaisesRegex(ValueError, "is not a number"):
-            self.all_sources(bls_csv=path)
+            self.run_cli("--source", "bls", "--bls-csv", str(path), "--write")
         self.load_batch.assert_not_called()
-        off_rows.assert_not_called()
 
     def record_loads(self) -> list[tuple[str, str | None]]:
         """load_batch replaced by a double of its signature (conn, foods, market=None): (source tag, market) per
@@ -351,45 +355,55 @@ class RunTests(unittest.TestCase):
         self.load_batch.side_effect = load
         return written
 
-    def test_a_clean_write_goes_usda_then_bls_then_off(self):
-        # Pins the write order, which the old code had too; the three failure tests above are what prove D323's change.
+    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
+        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
         loads = self.record_loads()
-        lines = self.all_sources()
+        lines = self.usda_sources()
         written = [tag for tag, _ in loads]
-        self.assertEqual(list(dict.fromkeys(written)), list(ORDER))  # each source once, in this order
+        self.assertEqual(list(dict.fromkeys(written)), list(ORDER[:2]))  # each kind once, in this order
         self.assertEqual(written, sorted(written, key=ORDER.index))  # and never interleaved
-        self.assertEqual({market for _, market in loads}, {None})  # --market is OFF-only: `all` never has one
-        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
+        self.assertEqual({market for _, market in loads}, {None})  # --market is OFF-only
+        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
 
     def test_an_off_market_run_hands_the_market_to_every_batch_it_writes(self):
-        """`--source off --market DE`: load_batch gets "DE" (the change history's market, and the one retired market
-        an update may write back), and the market steps get the run: seen rows, rejected rows, the retirement."""
+        """`--source off --market DE --write` (PR B: a catalog release, never batch by batch): a partial run is
+        refused; a complete one opens a release of DE (its scope in the identity), compares each batch before it is
+        staged and stages the plan for DE (release.stage_batch writes the release's market into every row, the change
+        history's market). load_batch and the market steps (seen, rejected, retirement) wait for the promote."""
         loads = self.record_loads()
-        mark_seen = self.patch("run_etl.mark_seen", return_value=0)
-        mark_rejected = self.patch("run_etl.mark_rejected", return_value=0)
-        write_reviews = self.patch("run_etl.write_reviews", return_value=0)
-        retire = self.patch("run_etl.retire_unseen", return_value={"unseen_foods": 0})
-        for size, complete in ((("--limit", "100"), False), (("--full",), True)):
-            with self.subTest(complete=complete):
-                for double in (mark_seen, mark_rejected, write_reviews, retire):
-                    double.reset_mock()
-                loads.clear()
-                [line] = self.run_cli("--source", "off", "--market", "DE", *size, "--off-parquet", str(self.parquet),
-                                      "--write")
-                self.assertEqual(loads, [("off", "DE")])  # the fixture's one DE row, accepted, in one batch
-                self.assertEqual((line["market"], line["scope"]), ("DE", "complete" if complete else "partial"))
-                ((_, run, provider, market, seen),) = [call.args for call in mark_seen.call_args_list]
-                self.assertEqual((run is None, provider, market, seen), (not complete, "off", "DE", ["012345678905"]))
-                self.assertEqual({call.args[1] for call in write_reviews.call_args_list}, {"off"})
-                if complete:
-                    ((_, rejected_run, provider, market, _),) = [call.args for call in mark_rejected.call_args_list]
-                    self.assertEqual((rejected_run, provider, market), (run, "off", "DE"))
-                    retire.assert_called_once_with(mock.ANY, run, "off", "DE", run_etl.MAX_RETIRE_SHARE)
-                    self.assertEqual(line["retirement"]["unseen_foods"], 0)
-                else:
-                    mark_rejected.assert_not_called()
-                    retire.assert_not_called()
-                    self.assertEqual(line["retirement"]["skipped"], "partial run (--limit)")
+        doubles = [self.patch(f"run_etl.{name}") for name in ("mark_seen", "mark_rejected", "retire_unseen")]
+        with self.assertRaisesRegex(ValueError, "pass --full"):
+            self.run_cli("--source", "off", "--market", "DE", "--limit", "100", "--off-parquet", str(self.parquet),
+                         "--write")
+        sha = hashlib.sha256(self.parquet.read_bytes()).hexdigest()
+        staged = []
+
+        def stage(conn, release, lease, batch_no, foods, reviews, cursor, tally, rejected=(), *, plan=None):
+            staged.append((release.key.market, [food.external_id for food, *_ in plan.staged], len(plan.carried)))
+            return len(plan.staged), len(plan.carried)
+
+        self.patch("run_etl.database_size", return_value=0)
+        self.patch("run_etl.open_release_of", return_value=None)
+        opened = self.patch("run_etl.open_release", side_effect=lambda conn, key, lease, **_: (
+            "new", CatalogRelease(uuid.uuid4(), key, "staging", tally={})))
+        self.patch("run_etl.stage_batch", side_effect=stage)
+        validate = self.patch("run_etl.validate_release", return_value=(None, {}))
+        self.patch("run_etl.release_lease")
+        self.patch("run_etl.written_counts", return_value={"staged": 1, "carried": 0})
+        for flags, scope in (((), "complete"), (("--incremental",), "incremental")):
+            with self.subTest(scope=scope):
+                staged.clear()
+                [line] = self.run_cli("--source", "off", "--market", "DE", "--full", "--off-parquet", str(self.parquet),
+                                      "--write", "--stage-only", "--input-sha256", sha, *flags)
+                self.assertEqual((opened.call_args.args[1].market, opened.call_args.args[1].scope), ("DE", scope))
+                self.assertEqual(staged, [("DE", ["012345678905"], 0)])  # the fixture's one DE row: added, staged
+                comparison = validate.call_args.args[4]
+                self.assertEqual((comparison["market"], comparison["complete"], comparison["counts"]["added"]),
+                                 ("DE", scope == "complete", 1))
+                self.assertEqual((line["market"], line["release_scope"], line["outcome"]), ("DE", scope, "staged"))
+        self.assertEqual(loads, [])
+        for double in doubles:
+            double.assert_not_called()
 
     # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
 

@@ -61,7 +61,91 @@ on its own. Builds on D473 (#505, #507).
     untouched private foods, DE not touching AT, and "every changed row is in the comparison".
 
 ### Operations and storage (PR B, migration 0130)
-(added by PR B)
+1. **A release is the unit of change.** `nutrition.catalog_releases` holds one row per (provider, market, revision,
+   input SHA-256) with its state (`staging` → `validated` → `active` → `superseded`, or `failed`, `rolled_back`),
+   row counts, the read digest and the manifest digest. Batches land in `nutrition.catalog_release_rows` (the codes
+   read but rejected in `catalog_release_rejected`) and are checked as they land; a bad batch (a check or a value
+   its type refuses) fails the release. Promotion is one transaction under a transaction-level advisory lock: the
+   merge, 0129's seen and rejected rows and market retirement, the reviews, `active`, the previous one `superseded`.
+   A failed or stopped run never reaches the catalog. **It is the only OFF write:** an OFF `--write` without
+   `--market`, and every `--source all --write`, is refused; USDA and BLS are written on their own.
+2. **One running release per provider and market, enforced by the database**: a partial unique index over the open
+   states, plus a row lease (600 s, renewed per batch) so a dead run's release can be taken over after it expires.
+   No session-level advisory lock (it would not survive the Supabase pooler). A held lease is refused with its expiry.
+   The lease records its holder, the Cloud Run execution and task (`lease_holder`, `CLOUD_RUN_EXECUTION/
+   CLOUD_RUN_TASK_INDEX`): Cloud Run's retry of a dead attempt (`max_retries = 1`) is the same holder and takes the
+   live lease over at once, because Cloud Run starts it only after the attempt ended; any other run waits for the
+   expiry. The lease is renewed per batch, not on a timer: a batch is matched by lease id, so an expired lease stays
+   the run's until another run takes it, and then the slow run stops at its next batch.
+3. **Resume by identity.** A rerun with the same revision and input SHA-256 continues after the last staged batch and
+   checks a digest over the skipped rows' codes. Another input for an open release is refused; `--new-release`
+   abandons it explicitly. A replay of the active identity is `unchanged`, a no-op. A replay of a superseded
+   identity is refused and points to `--rollback` (staged again it would mix two revisions); `--new-release` stages it
+   anyway, on purpose only.
+4. **Rollback is a promote of the kept release.** The active release and the newest superseded one keep their staged
+   rows and rejected codes (older ones are purged at each promote); `--rollback` re-merges the kept rows in one
+   transaction, with the newer-source conflict rule switched off for that transaction only (`ryft.etl_rollback`).
+   One step back only; the review queue is not rewound, so a release's staged review rows are deleted at its own
+   promote. **The first release has no kept predecessor: its way back is a catalog-only dump (or a database
+   backup).** A market's first promotion is refused unless it names one taken just before (`--first-release-backup
+   dump-sha256:<sha256>`, or a Supabase backup ID or PITR timestamp, recorded in the release's counts). The dump
+   (`scripts/etl/catalog_dump.sql`) holds the public rows of the catalog tables only, never a custom food's, a meal's
+   or a favourite's (custom foods share `nutrition.foods`, so not a whole-table `pg_dump`), and is taken on demand
+   on any plan. It is a last resort: it is never reloaded as a whole (meal items and favourites reference public
+   foods and portions), only public rows are replaced in place by a reviewed one-off; fixing forward and, from the
+   second release on, `--rollback` come first. We chose this over a baseline release (a snapshot of the market's
+   current OFF rows in the staged shape) because rebuilding the merge's input from the catalog tables is a second
+   transform that could drift from the real one, for a single use; a backup restore rewinds the whole database and
+   is the owner's call.
+5. **Guards before and at the promote.** The input digest is checked before any write: for a local file or a storage
+   extract it is the SHA-256 of the bytes read; for the upstream Parquet it is the one Hugging Face reports at the
+   pinned revision, so there the guarantee is the immutable revision. Validation refuses a review share above 0.7
+   (DE measured 0.597) and a staged count different from the accepted count; the promote keeps 0129's retire-share
+   guard (default 0.2, never above 0.5, rejected and not sold together) and leaves the release `validated` when it
+   trips. A market write must be complete (`--full`) and pinned (`--off-revision`, `--input-sha256`); in production
+   the owner approves the promote (`--stage-only`, then `--promote`).
+6. **Review-queue retention: 90 days** since last seen, purged at each promote by `nutrition.etl_purge_reviews`
+   (SECURITY DEFINER, ETL role only, refuses under 30 days), per provider across every market (the queue has no
+   market column). The rows are catalog data, not account data; 90 days covers three monthly revisions.
+7. **Extract storage is optional and off by default.** With `RYFT_ETL_STORAGE=supabase` the projected extract and its
+   manifest go to a private Supabase Storage bucket over its S3 endpoint (SigV4 on the stdlib, no new dependency,
+   redirects refused), with an S3 key from Secret Manager (`nutrition-etl-storage`, pinned version). The manifest is
+   checked before any upload and before any read, the downloaded file's SHA-256 before any write, a manifest is
+   never replaced, prune deletes only the exact object a manifest names, and two revisions are kept. Its purpose is
+   to fit the job's timeout and make the dry run and the write read the same bytes.
+8. **No personal data in Supabase Storage on this project.** Supabase's S3 keys reach no database and no Auth, but
+   within Storage they are project-wide (every bucket, read and write) and bypass Storage's row-level security, and
+   there is no per-bucket key. So the ETL's key is as strong as Storage itself: Storage on this project holds
+   catalog extracts only, never account, health or meal data, and the key is rotated like a service credential
+   (new key, new secret version, pin moved, old key revoked, old version disabled; OPERATIONS.md). A feature that
+   wants to keep personal files in Supabase Storage needs its own decision first (another project, or no S3 key).
+9. **A disk stop line, and the plan first.** A market write and `--promote` read `pg_database_size` and refuse
+   above `--max-db-bytes` (default 5 GiB of the Pro plan's 8 GB disk, leaving the measured 1.4 GB peak, WAL and
+   vacuum slack); the size is printed before staging, after it and after the promote. `--rollback` is never refused
+   for size. On a plan below Pro (Free: 500 MB) the import does not run at all (the owner reads the plan first, RB0).
+10. **The schedule stays bounded; one production path.** `full_import` and `schedule_enabled` exclude each other in
+   `nutrition.tf` (a monthly `--source all --full` scans every OFF market, far beyond the 1800 s timeout); a complete
+   run is an explicit execution per market (staging 5400 s, to be confirmed at size). `scripts/etl/deploy_job.sh` is
+   deprecated, test projects only, refuses `ryftlab-prod` and deploys the bounded dry run.
+11. **Watching a run; the failure alert waits for the owner.** The job writes `etl progress` lines (counts and
+   elapsed seconds only) every 25 batches and per promote step; OBSERVABILITY.md lists what to watch. A log-based
+   metric of failed attempts exists with the job; its alert policy (email, warning) is prepared but off
+   (`nutrition_etl.failure_alert`): on, it is a ninth condition above D441's cap of eight, which only the owner
+   raises.
+12. **The comparison gates every release; complete monthly, incremental by hand; the schedule prepared, paused.**
+   Every market write compares each batch with the catalog before it is staged. It stages only what the merge
+   changes and carries the rest by code and checksum. The release stores the comparison's summary (counts added,
+   updated, unchanged, held back, deactivated, per source and market; `--status`). The promote re-checks it against
+   the live catalog and refuses on any difference: each staged row's class, the carried checksums, the market's
+   active foods, then the merge's outcomes and the retirement. A rollback is verified the same way: afterwards a
+   fresh comparison of the previous release's input matches the one taken while it was active (tested). An
+   `incremental` release (`--incremental`, part of the identity, 0130 `scope`) merges only new and changed products
+   and never retires; only a complete release retires. It keeps the market's unread active codes, so a rollback to it
+   restores the market its promote left. Cadence: monthly complete (report-phase2.md, Update cadence). A weekly
+   incremental run would still need the monthly one for the retirement, so it adds three approvals a month and a
+   one-week rollback reach for fresher new products. `nutrition_etl.release_schedule` (off by default) prepares the
+   monthly stage-only run of the latest revision (`nutrition-release-de`), always created paused. Unpausing it, and
+   any weekly schedule, is the owner's decision.
 
 ### Search and cache (PR C)
 (added by PR C)

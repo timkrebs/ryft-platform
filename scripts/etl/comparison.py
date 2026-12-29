@@ -289,6 +289,17 @@ def merge_order(foods: list[Food]) -> list[Food]:
     return [food for _, food in sorted(chosen.values(), key=lambda pair: pair[0][3])]
 
 
+def unique_reviews(items: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """One item per (external ID, reason), the review queue's key (and so per kind, which the reason decides): the
+    last one's fields, in the order the keys first appear. The same product twice in one batch (OFF has duplicate
+    codes) would otherwise reach one upsert twice, which PostgreSQL refuses for the whole statement. Both write paths
+    use it: the batch path (import_pg.write_reviews) and the release's staging (release.stage_batch)."""
+    found: dict[tuple[str, str], dict] = {}
+    for external_id, reason, fields in items:
+        found[(external_id, reason)] = fields
+    return [(external_id, reason, fields) for (external_id, reason), fields in found.items()]
+
+
 # --- Catalog reads (read-only) -----------------------------------------------------------------------------------
 
 STORED_SQL = """

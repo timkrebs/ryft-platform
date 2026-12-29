@@ -70,12 +70,14 @@ output "monitoring" {
       [for p in google_monitoring_alert_policy.uptime : p.display_name],
       [for p in google_monitoring_alert_policy.promql : p.display_name],
       [for p in google_monitoring_alert_policy.notices : p.display_name],
+      [for p in google_monitoring_alert_policy.nutrition_etl_failed : p.display_name],
     ))
     uptime_checks = sort(keys(google_monitoring_uptime_check_config.this))
     log_metrics = sort(concat(
       [google_logging_metric.ticks.name, google_logging_metric.errors.name, google_logging_metric.notices.name],
       [google_logging_metric.connect_pushes.name, google_logging_metric.apns_refusals.name],
       [for m in google_logging_metric.edge : m.name],
+      [for m in google_logging_metric.nutrition_etl_failures : m.name],
     ))
     dashboard             = local.dashboard_name
     connections_dashboard = local.connect_dashboard_name

@@ -148,6 +148,10 @@ class DryRunTests(unittest.TestCase):
     def test_refusals_before_anything_runs(self):
         for args, message in (
                 (("--source", "off", "--market", "DE", "--full", "--write"), "without a pinned revision"),
+                (("--source", "off", "--off-revision", "a" * 40, "--full", "--write"), "without --market"),
+                (("--source", "off", "--off-parquet", str(self.parquet), "--write"), "without --market"),
+                (("--source", "all", "--write", "--foundation-sha256", "a" * 64, "--sr-legacy-sha256", "b" * 64),
+                 "never with --source all"),
                 (("--source", "all", "--market", "DE"), "use it with --source off"),
                 (("--source", "off", "--off-revision", "a" * 40, "--off-parquet", str(self.parquet)), "exclusive")):
             with self.subTest(args=args):
@@ -169,11 +173,18 @@ class DryRunTests(unittest.TestCase):
                                 "write": False, **values})
         check_off_arguments(args())  # a dry run may resolve the latest revision
         check_off_arguments(args(write=True, off_revision="a" * 40, market="DE"))
-        check_off_arguments(args(write=True, off_parquet=Path("x.parquet")))
+        check_off_arguments(args(write=True, off_parquet=Path("x.parquet"), market="DE"))
         check_off_arguments(args(source="usda", write=True))
+        check_off_arguments(args(source="bls", write=True))
+        check_off_arguments(args(source="all"))  # the job's default: a dry run of every source
         for bad in (args(write=True), args(source="all", write=True), args(source="bls", market="DE"),
                     args(off_revision="a" * 40, off_parquet=Path("x.parquet"))):
             with self.subTest(args=bad), self.assertRaises(ValueError):
+                check_off_arguments(bad)
+        # CB1: an OFF write without a market (pinned or not, --source off or all) would bypass the catalog release.
+        for bad in (args(write=True, off_revision="a" * 40), args(write=True, off_parquet=Path("x.parquet")),
+                    args(source="all", write=True, off_revision="a" * 40)):
+            with self.subTest(args=bad), self.assertRaisesRegex(ValueError, "refusing to write OFF without --market"):
                 check_off_arguments(bad)
 
     def test_retirement_skips(self):

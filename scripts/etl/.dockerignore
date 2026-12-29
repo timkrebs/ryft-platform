@@ -7,6 +7,10 @@
 !transform.py
 !categorizer.py
 !import_pg.py
+!identity.py
+!off_market.py
+!release.py
+!catalog_storage.py
 !merge_catalog.sql
 !staples.v1.json
 !bls_curation.v1.json

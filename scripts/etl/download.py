@@ -1,4 +1,4 @@
-"""Resolve official release artifacts and stage bounded USDA archives."""
+"""Resolve official release artifacts, stage bounded USDA archives, and download the pinned OFF Parquet."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import re
 import shutil
 import sys
+import time
 import zipfile
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -104,6 +105,150 @@ def resolve_off(client: httpx.Client, local: Path | None = None) -> Release:
     if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("OFF metadata did not identify an immutable dataset revision")
     return Release(f"{OFF_REPO}/resolve/{revision}/food.parquet", revision)
+
+
+@dataclass(frozen=True)
+class LfsObject:
+    """What the repository tree records for food.parquet at one revision: its SHA-256 and size in bytes."""
+
+    sha256: str
+    size: int | None
+
+
+def off_parquet_lfs(client: httpx.Client, revision: str) -> LfsObject:
+    """The LFS object Hugging Face records for food.parquet at one revision (the repository tree). The size is None
+    when the tree does not give a usable one; the SHA-256 is required."""
+    if not OFF_REVISION.fullmatch(revision or ""):
+        raise ValueError("an OFF revision is exactly 40 lowercase hex characters")
+    response = client.get(f"{OFF_METADATA}/tree/{revision}")
+    response.raise_for_status()
+    entries = response.json()
+    for entry in entries if isinstance(entries, list) else ():
+        lfs = entry.get("lfs") if isinstance(entry, dict) and entry.get("path") == "food.parquet" else None
+        oid = lfs.get("oid") if isinstance(lfs, dict) else None
+        if isinstance(oid, str) and SHA256_PATTERN.fullmatch(oid):
+            size = lfs.get("size")
+            return LfsObject(oid, size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None)
+    raise ValueError(f"Hugging Face did not report the sha256 of food.parquet at revision {revision}")
+
+
+def off_parquet_sha256(client: httpx.Client, revision: str) -> str:
+    """The SHA-256 Hugging Face records for food.parquet at one revision (the LFS object ID in the repository tree):
+    the input digest of a release read from that revision. Read over HTTP ranges these bytes are not hashed; the
+    revision is immutable and names them. fetch_off downloads the file once and checks its bytes against this
+    digest, and the storage extract (catalog_storage) is hashed before a run reads it."""
+    return off_parquet_lfs(client, revision).sha256
+
+
+# fetch_off: a download that survives a dropped connection, a 429 or a 5xx (Hugging Face, its CDN) by resuming at
+# the byte it reached. One resolve request per attempt, where a DuckDB scan over HTTP ranges sends one per range.
+OFF_DOWNLOAD_ATTEMPTS = 8
+OFF_RETRY_BASE_SECONDS = 2.0
+OFF_RETRY_MAX_SECONDS = 300.0  # a Retry-After above this is capped (the Hub's rate limits use 5-minute windows)
+OFF_CHUNK = 8 * 1024**2
+OFF_DISK_MARGIN = 256 * 1024**2  # free space kept beyond the file (DuckDB's spill limit)
+RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+class OffDownloadError(ValueError):
+    """The pinned Parquet could not be downloaded (attempts exhausted, refused, or not enough disk)."""
+
+
+def retry_delay(attempt: int, retry_after: str | None) -> float:
+    """Seconds before the next attempt: the server's Retry-After (delta seconds) when it gives one, else an
+    exponential backoff from OFF_RETRY_BASE_SECONDS; never more than OFF_RETRY_MAX_SECONDS."""
+    if retry_after is not None and retry_after.strip().isdigit():
+        return min(float(retry_after.strip()), OFF_RETRY_MAX_SECONDS)
+    return min(OFF_RETRY_BASE_SECONDS * 2 ** (attempt - 1), OFF_RETRY_MAX_SECONDS)
+
+
+def resume_offset(status: int, content_range: str | None, offset: int) -> int | None:
+    """Where the body of a response to `Range: bytes=<offset>-` starts: `offset` for a 206 whose Content-Range
+    starts there, 0 for a 200 (the whole file again). None for a 206 at another offset (refused)."""
+    if status == 200:
+        return 0
+    found = re.fullmatch(r"bytes (\d+)-\d+/(?:\d+|\*)", (content_range or "").strip())
+    return offset if found and int(found.group(1)) == offset else None
+
+
+def fetch_off(client: httpx.Client, release: Release, lfs: LfsObject, directory: Path, *,
+              attempts: int = OFF_DOWNLOAD_ATTEMPTS, sleep=time.sleep) -> Release:
+    """Download the pinned OFF Parquet once into `directory` and return it as a local Release (same version).
+
+    The bytes must hash to the LFS SHA-256 of the revision (and match its size, when known) before anything opens
+    them as Parquet: the run's input digest is then measured, not only reported. A download that breaks resumes
+    with a Range request at the byte it reached; 429, 5xx and transport errors are retried with backoff (Retry-After
+    when given). A finished, verified file in `directory` is reused. Memory: one chunk at a time; the file goes to
+    disk, so `directory` must be a disk (not Cloud Run's in-memory /tmp)."""
+    if not OFF_REVISION.fullmatch(release.version or ""):
+        raise ValueError("fetch_off needs a pinned revision (40 lowercase hex characters)")
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"food-{release.version}.parquet"
+    part = directory / f"food-{release.version}.parquet.part"
+    if target.is_file() and verified(target, lfs):
+        return Release(str(target), release.version)
+    target.unlink(missing_ok=True)
+    have = part.stat().st_size if part.is_file() else 0
+    if lfs.size is not None:
+        if have > lfs.size:
+            part.unlink()
+            have = 0
+        needed = lfs.size - have + OFF_DISK_MARGIN
+        free = shutil.disk_usage(directory).free
+        if free < needed:
+            raise OffDownloadError(f"OFF download needs {needed // 1024**2} MiB free in the download directory, "
+                                   f"{free // 1024**2} MiB are")
+    last = "no attempt"
+    for attempt in range(1, attempts + 1):
+        offset = part.stat().st_size if part.is_file() else 0
+        if lfs.size is not None and offset == lfs.size:
+            break
+        headers = {"Range": f"bytes={offset}-"} if offset else {}
+        retry_after = None
+        try:
+            with client.stream("GET", release.location, headers=headers) as response:
+                if response.status_code == 416 and offset:
+                    break  # nothing past `offset`: the part holds the whole file (checked below)
+                if response.status_code in RETRYABLE_STATUS:
+                    last, retry_after = f"HTTP {response.status_code}", response.headers.get("Retry-After")
+                elif response.status_code not in (200, 206):
+                    raise OffDownloadError(f"OFF download refused: HTTP {response.status_code}")
+                else:
+                    start = resume_offset(response.status_code, response.headers.get("Content-Range"), offset)
+                    if start is None:
+                        raise OffDownloadError("OFF download: the server resumed at another byte than requested")
+                    with part.open("r+b" if start else "wb") as dest:
+                        dest.seek(start)
+                        dest.truncate()
+                        for data in response.iter_bytes(chunk_size=OFF_CHUNK):
+                            dest.write(data)
+                            if lfs.size is not None and dest.tell() > lfs.size:
+                                raise OffDownloadError("OFF download is larger than the revision's food.parquet")
+                    if lfs.size is None or part.stat().st_size == lfs.size:
+                        break
+                    last = "the body ended early"
+        except httpx.TransportError as error:
+            last = f"transport error {type(error).__name__}"
+        if attempt < attempts:
+            delay = retry_delay(attempt, retry_after)
+            print(f"OFF download: {last} at byte {part.stat().st_size if part.is_file() else 0}; attempt {attempt} "
+                  f"of {attempts}, resuming in {delay:.0f} s", file=sys.stderr, flush=True)
+            sleep(delay)
+    else:
+        raise OffDownloadError(f"OFF download failed after {attempts} attempts: {last}")
+    if not part.is_file() or not verified(part, lfs):
+        actual = file_sha256(part) if part.is_file() else "nothing"
+        part.unlink(missing_ok=True)
+        raise OffDownloadError(f"OFF download of revision {release.version} has sha256 {actual}, the revision's "
+                               f"food.parquet is {lfs.sha256}; the partial file was removed")
+    part.replace(target)
+    return Release(str(target), release.version)
+
+
+def verified(path: Path, lfs: LfsObject) -> bool:
+    if lfs.size is not None and path.stat().st_size != lfs.size:
+        return False
+    return file_sha256(path) == lfs.sha256
 
 
 def file_sha256(path: Path) -> str:
