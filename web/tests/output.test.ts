@@ -105,6 +105,18 @@ describe.skipIf(!built)('built site', () => {
     ])
       expect(urls).toContain('https://ryftlab.de/' + path);
     expect(new Set(urls).size).toBe(urls.length);
+    // Inspect every occurrence, including links inside the document text.
+    for (const url of urls) {
+      const file = new URL(url).pathname.slice(1) + '.html';
+      const page = parseDocument(readFileSync(join(OUT, file), 'utf8'));
+      for (const anchor of DomUtils.getElementsByTagName('a', page.children)) {
+        const href = anchor.attribs.href;
+        if (!href) continue;
+        const target = new URL(href, url);
+        if (target.origin === new URL(url).origin)
+          expect(marketingPaths, url + ' → ' + href).not.toContain(target.pathname);
+      }
+    }
   });
 
   describe('the Direction Science page', () => {
