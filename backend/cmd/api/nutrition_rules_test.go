@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
@@ -487,10 +488,13 @@ func TestNutritionPrivateFoodStaysWithItsOwner(t *testing.T) {
 // TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs pins that a search text and a barcode, valid, unknown
 // or invalid, appear in no API log line and in no metric label of these routes.
 func TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs(t *testing.T) {
-	rig := newNutritionRig(t)
+	rig := newNutritionRig(t, withCatalogGaps)
 	user := rig.account()
 	enableDiary(t, rig, user)
+	enableCatalogGaps(t, rig)
 	known, unknown := fixtureEAN13("291734500101"), fixtureEAN13("291734500202")
+	// D474: an unknown code that the gap list counts (29… above is a restricted number it skips).
+	counted := fixtureEAN13("400917345002")
 	invalid := known[:12] + strconv.Itoa((int(known[12]-'0')+1)%10)
 	seedPublicFood(t, rig.pool, publicFood{name: "Logmarker Skyr", brand: "Marke L", barcodes: []fixtureBarcode{{known, "DE"}}})
 	const query = "Logmarker Skyr Natur"
@@ -498,8 +502,12 @@ func TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs(t *testing.T) {
 		rig.call(user, http.MethodPost, nutritionPrefix+"/foods/search", model.FoodSearch{Query: query, Language: language, Market: "DE"}, 200, nil)
 	}
 	rig.call(user, http.MethodPost, nutritionPrefix+"/foods/search", model.FoodSearch{Query: query, Language: "nope!"}, 422, nil)
-	for _, code := range []string{known, "0" + known, unknown} {
+	before := gapMetric("counted")
+	for _, code := range []string{known, "0" + known, unknown, counted} {
 		rig.call(user, http.MethodPost, nutritionPrefix+"/foods/barcode", model.FoodBarcodeQuery{Barcode: code, Market: "DE"}, 200, nil)
+	}
+	if d := gapMetric("counted") - before; d != 1 {
+		t.Fatalf("the gap list counted %v lookups, want 1: the counting path below would be checked vacuously", d)
 	}
 	rig.call(user, http.MethodPost, nutritionPrefix+"/foods/barcode", model.FoodBarcodeQuery{Barcode: invalid}, 422, nil)
 	rig.call(user, http.MethodPost, nutritionPrefix+"/foods/barcode", `{"barcode":"`+known+`","extra":"`+query+`"}`, 400, nil)
@@ -511,7 +519,8 @@ func TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs(t *testing.T) {
 	w := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	exposition := w.Body.String()
-	for _, secret := range []string{query, nutrition.Normalize(query), "Logmarker", "logmarker", known, "0" + known, unknown, "0" + unknown, invalid} {
+	for _, secret := range []string{query, nutrition.Normalize(query), "Logmarker", "logmarker", known, "0" + known, unknown, "0" + unknown, invalid,
+		counted, "0" + counted} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("API logs hold %q", secret)
 		}
@@ -534,5 +543,97 @@ func TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs(t *testing.T) {
 	}
 	if matched == 0 {
 		t.Error("no ryft_nutrition_barcode_lookups_total line in /metrics: the label check above ran on nothing")
+	}
+	// The gap counter's only label is its closed outcome (D474).
+	gapLines := 0
+	for _, line := range strings.Split(exposition, "\n") {
+		if !strings.HasPrefix(line, "ryft_nutrition_catalog_gap_total{") {
+			continue
+		}
+		gapLines++
+		if !slices.ContainsFunc([]string{`{result="counted"}`, `{result="off"}`, `{result="no_consent"}`, `{result="restricted"}`, `{result="error"}`},
+			func(l string) bool { return strings.Contains(line, l) }) {
+			t.Errorf("catalog gap metric label: %s", line)
+		}
+	}
+	if gapLines == 0 {
+		t.Error("no ryft_nutrition_catalog_gap_total line in /metrics")
+	}
+}
+
+// withCatalogGaps counts unknown barcodes in the rig (D474): the test key, the rig's policy as the naming version.
+func withCatalogGaps(h *handler) {
+	g, err := newCatalogGaps(config.NutritionGaps{Key: testGapSecret, MinPolicyVersion: h.beta.PrivacyPolicyVersion},
+		h.beta.PrivacyPolicyVersion, h.st.CountCatalogGap)
+	if err != nil {
+		panic(err)
+	}
+	h.gaps = g
+}
+
+func enableCatalogGaps(t *testing.T, rig *nutritionRig) {
+	t.Helper()
+	if _, _, err := rig.st.PutFlag(context.Background(), model.FeatureFlag{Key: "nutrition.catalog_gaps", Enabled: true, RolloutPct: 100}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// D474: the barcode answer is the same byte for byte whether the miss is counted, skipped by the switch, skipped
+// for want of consent, or never offered (no counter); a hit is never counted. Custom foods are untouched. Needs
+// RYFT_TEST_POSTGRES_URL.
+func TestBarcodeAnswerIsTheSameWhetherTheGapIsCounted(t *testing.T) {
+	rig := newNutritionRig(t, withCatalogGaps)
+	plain := newNutritionRigOnPool(t, rig.pool) // the same database, no counter
+	named, older := rig.account(), rig.account()
+	if err := rig.st.GrantConsent(context.Background(), older, "2026-10-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	enableDiary(t, rig, named, older)
+	known, unknown := fixtureEAN13("400917345101"), fixtureEAN13("400917345202")
+	seedPublicFood(t, rig.pool, publicFood{name: "Gapmarker Quark", brand: "Marke G", barcodes: []fixtureBarcode{{known, "DE"}}})
+	lookup := func(r *nutritionRig, user uuid.UUID, code string) (int, string) {
+		t.Helper()
+		resp := r.do(user, http.MethodPost, nutritionPrefix+"/foods/barcode", model.FoodBarcodeQuery{Barcode: code, Market: "DE"})
+		return resp.Code, resp.Body.String()
+	}
+	sketch := func() []byte {
+		t.Helper()
+		var regs []byte
+		_ = rig.pool.QueryRow(context.Background(), `SELECT registers FROM nutrition.catalog_gaps WHERE gtin=$1`, "0"+unknown).Scan(&regs)
+		return regs
+	}
+
+	offCode, offBody := lookup(rig, named, unknown) // the switch is absent
+	if sketch() != nil {
+		t.Fatal("counted with the switch absent")
+	}
+	enableCatalogGaps(t, rig)
+	counted := gapMetric("counted")
+	onCode, onBody := lookup(rig, named, unknown)
+	if gapMetric("counted")-counted != 1 || sketch() == nil {
+		t.Fatal("the miss was not counted with the switch on")
+	}
+	noConsentCode, noConsentBody := lookup(rig, older, unknown)
+	plainCode, plainBody := lookup(plain, named, unknown)
+	for name, got := range map[string][2]any{"counted": {onCode, onBody}, "no consent": {noConsentCode, noConsentBody},
+		"no counter": {plainCode, plainBody}} {
+		if got[0] != offCode || got[1] != offBody {
+			t.Errorf("%s: %v %v, the uncounted answer is %d %s", name, got[0], got[1], offCode, offBody)
+		}
+	}
+	if offCode != http.StatusOK || !strings.Contains(offBody, `"matches":[]`) {
+		t.Fatalf("the miss answered %d %s", offCode, offBody)
+	}
+
+	before := gapMetric("counted")
+	if code, _ := lookup(rig, named, known); code != http.StatusOK {
+		t.Fatalf("hit: %d", code)
+	}
+	if gapMetric("counted") != before {
+		t.Error("a hit was counted")
+	}
+	var rows int
+	if err := rig.pool.QueryRow(context.Background(), `SELECT count(*) FROM nutrition.catalog_gaps`).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("%d gap rows (%v), want the one miss", rows, err)
 	}
 }

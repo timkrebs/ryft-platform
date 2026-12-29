@@ -283,6 +283,10 @@ func (h *handler) nutritionBarcode(ctx context.Context, user uuid.UUID, in model
 			result = "hit"
 		}
 		metrics.NutritionBarcode.WithLabelValues(result).Inc()
+		// A valid code that matched nothing, and only that, is offered to the gap list (D474); out is not touched.
+		if len(out.Matches) == 0 {
+			h.gaps.observe(ctx, user, out.GTIN)
+		}
 	}
 	return out, err
 }

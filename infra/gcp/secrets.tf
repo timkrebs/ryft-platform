@@ -55,6 +55,11 @@ locals {
     "waitlist-client-id"        = ["ryft-api"]
     "waitlist-client-secret"    = ["ryft-api"]
     "waitlist-sender-object-id" = ["ryft-api"]
+    # The catalog gap list's HMAC key (D474, migration 0131), read by api alone as NUTRITION_GAP_KEY: the base64 of
+    # 32 random bytes. Container only. The owner adds a version at activation and replaces it at least every three
+    # months (destroying the old one ends any linkability of the stored sketches); deploy/run/api.yaml pins it
+    # in the activation PR.
+    "nutrition-gap-key" = ["ryft-api"]
   }
 
   # Retired secrets, on their way out (docs/OPERATIONS.md -> GCP, step 11.6). prevent_destroy on

@@ -17,6 +17,13 @@ var (
 		Name: "ryft_nutrition_barcode_lookups_total",
 		Help: "Successful local barcode lookups by match outcome.",
 	}, []string{"result"})
+	// NutritionCatalogGaps counts the unknown barcodes offered to the gap list (D474) by a closed outcome:
+	// counted, off (the switch), no_consent, restricted (an in-store or coupon code, never counted), error. No
+	// barcode, account or policy version is a label.
+	NutritionCatalogGaps = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_nutrition_catalog_gap_total",
+		Help: "Unknown barcodes offered to the catalog gap list, by outcome.",
+	}, []string{"result"})
 )
 
 // NutritionDBDuration records the database path for frequently used Nutrition operations.
