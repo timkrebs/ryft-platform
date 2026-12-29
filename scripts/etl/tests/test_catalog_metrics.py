@@ -1,9 +1,11 @@
-"""The pure parts of catalog_metrics.py over a fake row source: percentages and their formatting, optional tables
-(release history, review queue, gap counter) tolerated when absent, refused queries, growth, latency and the
-Markdown. Standard library only, no database: the report itself runs in nutrition-de-report.yml."""
+"""The pure parts of catalog_metrics.py over a fake row source: percentages and their formatting, optional objects
+(release history, review queue, the catalog gap function) tolerated when absent, refused queries, growth, latency
+and the Markdown; and that every nutrition object the module names is created by a migration. Standard library only,
+no database: the report itself runs in nutrition-de-report.yml."""
 
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -32,9 +34,7 @@ def rows(**overrides) -> dict:
         "last_release": [("6f1c0d1e-0000-4000-8000-000000000001", "027bc8b2", NOW - timedelta(days=1), RELEASE)],
         "release_history": [(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc), RELEASE)],
         "review": [("bls", "atwater_deviation", 12), ("off", "unverified_100g_basis", 252280)],
-        "review_unresolved": [("off", "unverified_100g_basis", 100)],
-        "gap": [(1000, 37)],
-        "gap_market": [(400, 10)],
+        "gaps": [("10-19", 2), ("5-9", 7), ("500+", 1)],
         "tables": [("foods", 14 * 1024**2), ("barcodes", 11 * 1024**2)],
         "database": [(700 * 1024**2,)],
     }
@@ -43,12 +43,12 @@ def rows(**overrides) -> dict:
 
 
 class FakeSource:
-    """fetch/exists/columns as catalog_metrics.Database has them, from fixed rows."""
+    """fetch/exists/function_exists as catalog_metrics.Database has them, from fixed rows."""
 
-    def __init__(self, data: dict, relations=(metrics.RELEASES_TABLE, metrics.REVIEW_TABLE), columns=None,
-                 refused=()):
+    def __init__(self, data: dict, relations=(metrics.RELEASES_TABLE, metrics.REVIEW_TABLE),
+                 functions=(metrics.GAP_SIGNATURE,), refused=()):
         self.data, self.relations, self.refused = data, set(relations), set(refused)
-        self.table_columns = columns or {}
+        self.functions = set(functions)
         self.calls: list[tuple] = []
 
     def fetch(self, name, params=None):
@@ -60,12 +60,12 @@ class FakeSource:
     def exists(self, relation):
         return relation in self.relations
 
-    def columns(self, relation):
-        return set(self.table_columns.get(relation, ()))
+    def function_exists(self, signature):
+        return signature in self.functions
 
 
-def report_of(source, latency=None, previous=None, min_lookups=metrics.MIN_LOOKUPS) -> dict:
-    facts = metrics.gather(source, "DE", min_lookups)
+def report_of(source, latency=None, previous=None) -> dict:
+    facts = metrics.gather(source, "DE")
     return metrics.build(facts, "DE", latency or {"status": "not_measured", "note": "run with --with-latency"},
                          previous)
 
@@ -115,7 +115,9 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(m["review"]["by_reason"][0], {"provider": "bls", "reason": "atwater_deviation", "rows": 12})
         self.assertEqual(m["storage"], {"tables": {"barcodes": 11 * 1024**2, "foods": 14 * 1024**2},
                                         "nutrition_bytes": 25 * 1024**2, "database_bytes": 700 * 1024**2})
-        self.assertEqual(m["unknown_barcodes"], {"status": "not_measured", "note": "gap counter off"})
+        self.assertEqual(m["unknown_barcodes"]["status"], "not_measured")
+        self.assertIn("no total lookup count", m["unknown_barcodes"]["note"])
+        self.assertEqual(m["catalog_gaps"]["gtins"], 10)
         # The market is passed as a parameter, never formatted into the SQL.
         self.assertIn(("market_products", {"market": "DE"}), source.calls)
 
@@ -131,24 +133,26 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(metrics.release_numbers({"merge": {"inserted": True, "updated": "7"}})["new"], None)
 
     def test_tables_before_their_migration_are_tolerated(self):
-        source = FakeSource(rows(), relations=())
+        source = FakeSource(rows(), relations=(), functions=())
         m = report_of(source)["metrics"]
         self.assertEqual(m["last_release"]["status"], "n/a")
         self.assertIn("0130", m["last_release"]["note"])
         self.assertEqual(m["review"]["status"], "n/a")
+        self.assertEqual(m["catalog_gaps"], {"status": "n/a",
+                                             "note": "no nutrition.etl_catalog_gaps (before migration 0131)"})
         self.assertEqual(m["growth"]["months"], [])
         names = {name for name, _ in source.calls}
-        self.assertFalse(names & {"last_release", "release_history", "review", "review_unresolved", "gap"})
+        self.assertFalse(names & {"last_release", "release_history", "review", "gaps"})
 
     def test_no_active_release(self):
         m = report_of(FakeSource(rows(last_release=[], release_history=[])))["metrics"]
         self.assertEqual(m["last_release"], {"status": "n/a", "note": "no active OFF release for DE"})
 
-    def test_a_resolution_column_is_honoured(self):
-        source = FakeSource(rows(), columns={metrics.REVIEW_TABLE: {"provider", "reason", "resolved_at"}})
-        m = report_of(source)["metrics"]
-        self.assertEqual(m["review"]["open"], 100)
-        self.assertIn(("review_unresolved", None), source.calls)
+    def test_every_review_row_is_open(self):
+        # 0129 stores no resolution or decision for import_review: a row is open while it exists.
+        self.assertNotIn("WHERE", metrics.QUERIES["review"])
+        m = report_of(FakeSource(rows()))["metrics"]
+        self.assertEqual(m["review"]["open"], 12 + 252280)
 
     def test_refused_optional_queries_are_named_not_zero(self):
         source = FakeSource(rows(), refused={"database", "review", "release_history"})
@@ -161,33 +165,80 @@ class GatherTests(unittest.TestCase):
 
 
 class GapTests(unittest.TestCase):
-    def gaps(self, columns, data=None, min_lookups=metrics.MIN_LOOKUPS):
-        relations = (metrics.RELEASES_TABLE, metrics.REVIEW_TABLE, metrics.GAP_TABLE)
-        source = FakeSource(rows(**(data or {})), relations=relations, columns={metrics.GAP_TABLE: columns})
-        return report_of(source, min_lookups=min_lookups)["metrics"]["unknown_barcodes"], source
+    def test_buckets_from_the_k_anonymous_function(self):
+        source = FakeSource(rows())
+        result = report_of(source)["metrics"]["catalog_gaps"]
+        self.assertEqual(result, {"status": "measured", "k": 5, "gtins": 10, "by_accounts": {
+            "5-9": 7, "10-19": 2, "20-49": 0, "50-99": 0, "100-249": 0, "250-499": 0, "500+": 1}})
+        self.assertEqual(list(result["by_accounts"]), list(metrics.GAP_BUCKETS))  # 0131's order, not the rows'
+        self.assertIn(("gaps", {"k": 5}), source.calls)
 
-    def test_measured_with_enough_lookups(self):
-        result, source = self.gaps({"day", "lookups", "unknown"})
-        self.assertEqual(result, {"status": "measured", "lookups": 1000, "unknown": 37, "pct": 3.7})
-        self.assertIn(("gap", {"market": "DE"}), source.calls)
+    def test_only_the_function_and_only_aggregates(self):
+        query = metrics.QUERIES["gaps"]
+        self.assertIn("nutrition.etl_catalog_gaps(%(k)s)", query)
+        self.assertNotIn("nutrition.catalog_gaps", query)  # never the table itself
+        self.assertNotIn("gtin", query.lower())  # the GTIN the function returns stays in the database
+        self.assertGreaterEqual(metrics.GAP_K, 5)  # 0131 refuses less
 
-    def test_per_market_when_the_table_has_a_market(self):
-        result, source = self.gaps({"day", "market", "lookups", "unknown"})
-        self.assertEqual(result["pct"], 2.5)
-        self.assertIn(("gap_market", {"market": "DE"}), source.calls)
+    def test_nothing_listed_is_zero_not_an_error(self):
+        result = report_of(FakeSource(rows(gaps=[])))["metrics"]["catalog_gaps"]
+        self.assertEqual((result["status"], result["gtins"]), ("measured", 0))
+        self.assertEqual(set(result["by_accounts"].values()), {0})
 
-    def test_fewer_lookups_than_k_is_not_a_measurement(self):
-        result, _ = self.gaps({"lookups", "unknown"}, {"gap": [(99, 3)]})
-        self.assertEqual(result["status"], "not_measured")
-        self.assertEqual(result["note"], "gap counter has 99 lookups, fewer than 100")
-        result, _ = self.gaps({"lookups", "unknown"}, {"gap": [(99, 3)]}, min_lookups=50)
-        self.assertEqual(result["status"], "measured")
+    def test_refused_is_named(self):
+        result = report_of(FakeSource(rows(), refused={"gaps"}))["metrics"]["catalog_gaps"]
+        self.assertEqual(result, {"status": "n/a", "note": "not readable (42501)"})
 
-    def test_another_shape_is_not_read(self):
-        result, source = self.gaps({"day", "count"})
-        self.assertEqual(result["status"], "not_measured")
-        self.assertIn("has no lookups, unknown", result["note"])
-        self.assertNotIn("gap", {name for name, _ in source.calls})
+    def test_the_unknown_share_is_never_measured(self):
+        m = report_of(FakeSource(rows()))["metrics"]
+        self.assertEqual(m["unknown_barcodes"]["status"], "not_measured")
+        self.assertNotIn("pct", m["unknown_barcodes"])
+
+
+MIGRATIONS = ETL_DIR.parent.parent / "backend" / "internal" / "db" / "migrations"
+CREATED = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?(TABLE|VIEW|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+                     r"nutrition\.([a-z_][a-z0-9_]*)", re.IGNORECASE)
+NAMED = re.compile(r"\bnutrition\.([a-z_][a-z0-9_]*)")
+
+
+class SchemaDriftTests(unittest.TestCase):
+    """Every nutrition table, view and function the module names is created by a migration (the report once read a
+    gap table that never existed)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.created: dict[str, set[str]] = {}
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            for kind, name in CREATED.findall(path.read_text(encoding="utf-8")):
+                cls.created.setdefault(kind.upper(), set()).add(name)
+        cls.module = Path(metrics.__file__).read_text(encoding="utf-8")
+
+    def test_the_migrations_are_found(self):
+        self.assertTrue(MIGRATIONS.is_dir(), MIGRATIONS)
+        self.assertIn("foods", self.created.get("TABLE", set()))
+
+    def test_every_named_object_exists(self):
+        named = set(NAMED.findall(self.module))
+        self.assertTrue({"foods", "import_review", "etl_catalog_gaps"} <= named)
+        everything = set().union(*self.created.values())
+        self.assertEqual(sorted(named - everything), [])
+
+    def test_the_gap_function_returns_what_the_report_reads(self):
+        self.assertIn("etl_catalog_gaps", self.created["FUNCTION"])
+        source = (MIGRATIONS / "0131_catalog_gaps.sql").read_text(encoding="utf-8")
+        signature = re.search(r"FUNCTION nutrition\.etl_catalog_gaps\(p_k integer\)\s+RETURNS TABLE \(([^)]*)\)",
+                              source)
+        self.assertIsNotNone(signature)
+        self.assertIn("accounts text", signature.group(1))
+        self.assertIn("GRANT EXECUTE ON FUNCTION nutrition.etl_catalog_gaps(integer) TO ryft_nutrition_etl", source)
+        self.assertEqual(metrics.GAP_SIGNATURE, "nutrition.etl_catalog_gaps(integer)")
+        for bucket in metrics.GAP_BUCKETS:
+            self.assertIn(f"'{bucket}'", source)
+
+    def test_an_invented_name_is_caught(self):
+        everything = set().union(*self.created.values())
+        self.assertNotIn("barcode_lookup_gaps", everything)
+        self.assertEqual(NAMED.findall("FROM nutrition.barcode_lookup_gaps"), ["barcode_lookup_gaps"])
 
 
 class GrowthTests(unittest.TestCase):
@@ -264,7 +315,10 @@ class RenderTests(unittest.TestCase):
                          "| … source off | 44,010 |",
                          "| Complete core nutrients (energy, protein, fat, carbohydrate) | 93.91 % (48,000 of 51,114) |",
                          "| Ambiguous barcodes (GTIN with a conflict) | 0.50 % (220 of 44,000) |",
-                         "| Unknown barcode lookups | not_measured: gap counter off |",
+                         "| Unknown barcode lookups (share) | not_measured: no total lookup count is stored "
+                         "(0131 keeps misses only) |",
+                         "| Unknown barcodes with at least 5 accounts (GTINs, last 3 months) | 10 |",
+                         "| 5-9 | 7 |",
                          "| Open review rows | 252,292 |",
                          "| Search, warm: mean / p95 | 14.0 / 20.0 ms (3 runs) |",
                          "| Nutrition tables | 25.0 MiB |",
@@ -284,9 +338,8 @@ class RenderTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     def test_arguments(self):
         args = metrics.arguments(["report", "--json", "m.json", "--markdown", "m.md", "--dsn", "postgres://x"])
-        self.assertEqual((args.market, args.role, args.min_lookups, args.with_latency),
-                         ("DE", "ryft_nutrition_etl", 100, False))
-        for bad in (["--market", "de"], ["--market", "DEU"], ["--min-lookups", "0"]):
+        self.assertEqual((args.market, args.role, args.with_latency), ("DE", "ryft_nutrition_etl", False))
+        for bad in (["--market", "de"], ["--market", "DEU"], ["--min-lookups", "100"]):
             with self.subTest(bad=bad), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 metrics.arguments(["report", "--json", "m.json", "--markdown", "m.md", *bad])
 

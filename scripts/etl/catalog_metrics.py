@@ -14,9 +14,11 @@ ryft_nutrition_etl: it sees the public catalog only, by its row-level security) 
 - the share of active foods with all four core nutrients (energy kcal, protein, fat, carbohydrate). A nutrient counts
   only when a value row exists: an unknown value has no row and never counts as 0 (D474 point 3);
 - the share of ambiguous barcodes (GTINs with a `conflict` row) and the open conflicts (GTIN and market);
-- the share of unknown barcode lookups, from the gap aggregate GAP_TABLE when it exists and holds at least
-  --min-lookups lookups, else "not measured: gap counter off";
-- the open review rows (`nutrition.import_review`) per provider and reason;
+- the unknown barcodes the catalog should gain: only through nutrition.etl_catalog_gaps(5) (migration 0131, the
+  ETL role's one read of nutrition.catalog_gaps, k >= 5), as the number of listed GTINs per accounts bucket, never a
+  GTIN. No total lookup count is stored, so the share of unknown barcode lookups is "not measured";
+- the open review rows (`nutrition.import_review`) per provider and reason: 0129 stores no resolution or decision,
+  so every row is open;
 - storage: the nutrition tables and the database;
 - growth per month from the release history, and per 30 days against --previous (an earlier report of this tool).
 
@@ -47,11 +49,13 @@ ETL_ROLE = "ryft_nutrition_etl"
 MARKET = "DE"
 STATEMENT_TIMEOUT = "120s"
 CORE_NUTRIENTS = ("energy_kcal", "protein", "fat", "carbohydrate")  # carbohydrate: carbohydrates or _total
-# The gap aggregate the API may count unknown barcode lookups into (no GTIN, no account: per day and market). The
-# metric reads `lookups` and `unknown` and, when the table has it, filters by `market`. Absent: "gap counter off".
-GAP_TABLE = "nutrition.barcode_lookup_gaps"
-GAP_COLUMNS = {"lookups", "unknown"}
-MIN_LOOKUPS = 100
+# The catalog gaps (0131): read only through this function (ETL role, k-anonymous, the last three months, all markets
+# together), never the table nutrition.catalog_gaps. It returns (gtin, accounts, months_seen); the report keeps only
+# the number of GTINs per `accounts` bucket. 0131 stores misses only, no lookup total: no share of unknown lookups.
+GAP_FUNCTION = "nutrition.etl_catalog_gaps"
+GAP_SIGNATURE = f"{GAP_FUNCTION}(integer)"
+GAP_K = 5
+GAP_BUCKETS = ("5-9", "10-19", "20-49", "50-99", "100-249", "250-499", "500+")  # 0131's labels, in order
 REVIEW_TABLE = "nutrition.import_review"
 RELEASES_TABLE = "nutrition.catalog_releases"
 # The warm latency probe: a few of catalog_probe's terms, German, one dropped run and LATENCY_RUNS measured each.
@@ -88,24 +92,21 @@ QUERIES = {
             count(*) FILTER (WHERE %(market)s = ANY(f.markets)
                              AND k.energy_kcal AND k.protein AND k.fat AND k.carbohydrate)
         FROM nutrition.foods f LEFT JOIN known k ON k.food_id = f.id WHERE {ACTIVE_PUBLIC}""",
+    # 0129's queue has no resolution state: a row is open while it exists (each OFF promote purges stale ones, 0130).
     "review": f"SELECT provider, reason, count(*) FROM {REVIEW_TABLE} GROUP BY 1, 2 ORDER BY 1, 2",
-    "review_unresolved": f"""SELECT provider, reason, count(*) FROM {REVIEW_TABLE} WHERE resolved_at IS NULL
-        GROUP BY 1, 2 ORDER BY 1, 2""",
     "last_release": f"""SELECT id::text, revision, promoted_at, counts FROM {RELEASES_TABLE}
         WHERE provider = 'off' AND market = %(market)s AND state = 'active' ORDER BY promoted_at DESC NULLS LAST
         LIMIT 1""",
     "release_history": f"""SELECT promoted_at, counts FROM {RELEASES_TABLE}
         WHERE provider = 'off' AND market = %(market)s AND promoted_at IS NOT NULL ORDER BY promoted_at, id""",
-    "gap": f"SELECT coalesce(sum(lookups), 0), coalesce(sum(unknown), 0) FROM {GAP_TABLE}",
-    "gap_market": f"""SELECT coalesce(sum(lookups), 0), coalesce(sum(unknown), 0) FROM {GAP_TABLE}
-        WHERE market = %(market)s""",
+    # Aggregated in the statement: no GTIN leaves the database.
+    "gaps": f"SELECT g.accounts, count(*) FROM {GAP_FUNCTION}(%(k)s) g GROUP BY g.accounts",
     "tables": """SELECT c.relname, pg_total_relation_size(c.oid) FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'nutrition' AND c.relkind IN ('r', 'p')
         ORDER BY c.relname""",
     "database": "SELECT pg_database_size(current_database())",
     "exists": "SELECT to_regclass(%(relation)s) IS NOT NULL",
-    "columns": """SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%(relation)s) AND attnum > 0
-        AND NOT attisdropped ORDER BY attname""",
+    "function_exists": "SELECT to_regprocedure(%(signature)s) IS NOT NULL",
 }
 
 
@@ -228,9 +229,10 @@ def load_previous(path: Path, market: str) -> dict:
 # --- gather: every number from one row source (the database, or a fake in the tests) ---------------------------------
 
 
-def gather(source, market: str, min_lookups: int = MIN_LOOKUPS) -> dict:
+def gather(source, market: str) -> dict:
     """Facts from `source`: fetch(name, params) -> rows (raises Unavailable for a refused optional query),
-    exists(relation) -> bool, columns(relation) -> set. Optional tables are looked up first, never assumed."""
+    exists(relation) -> bool, function_exists(signature) -> bool. Optional objects are looked up first, never
+    assumed."""
     params = {"market": market}
     moment, version = source.fetch("clock")[0]
     metrics: dict = {}
@@ -250,7 +252,9 @@ def gather(source, market: str, min_lookups: int = MIN_LOOKUPS) -> dict:
                                  "market": {"foods": market_foods, "complete": market_complete,
                                             "pct": share(market_complete, market_foods)}}
     metrics["last_release"], metrics["growth"] = _releases(source, params)
-    metrics["unknown_barcodes"] = _gaps(source, params, min_lookups)
+    metrics["unknown_barcodes"] = {"status": "not_measured",
+                                   "note": "no total lookup count is stored (0131 keeps misses only)"}
+    metrics["catalog_gaps"] = _gaps(source)
     metrics["review"] = _review(source)
     metrics["storage"] = _storage(source)
     return {"generated_at": moment.astimezone(timezone.utc).isoformat(timespec="seconds"), "postgres": version,
@@ -277,30 +281,26 @@ def _releases(source, params) -> tuple[dict, dict]:
     return last, {"months": monthly(history)}
 
 
-def _gaps(source, params, min_lookups: int) -> dict:
-    off = {"status": "not_measured", "note": "gap counter off"}
-    if not source.exists(GAP_TABLE):
-        return off
-    columns = source.columns(GAP_TABLE)
-    if not GAP_COLUMNS <= columns:
-        return {**off, "note": f"gap counter off ({GAP_TABLE} has no {', '.join(sorted(GAP_COLUMNS - columns))})"}
+def _gaps(source) -> dict:
+    """GTINs etl_catalog_gaps(GAP_K) lists, per accounts bucket. None listed is still a measurement: the counter may
+    be off (its switch) or no GTIN reached k, and the report cannot tell which."""
+    if not source.function_exists(GAP_SIGNATURE):
+        return {"status": "n/a", "note": f"no {GAP_FUNCTION} (before migration 0131)"}
     try:
-        ((lookups, unknown),) = source.fetch("gap_market" if "market" in columns else "gap", params)
+        rows = source.fetch("gaps", {"k": GAP_K})
     except Unavailable as refused:
-        return {**off, "note": f"gap counter not readable ({refused})"}
-    lookups, unknown = int(lookups), int(unknown)
-    if lookups < min_lookups:
-        return {**off, "note": f"gap counter has {lookups:,} lookups, fewer than {min_lookups:,}"}
-    return {"status": "measured", "lookups": lookups, "unknown": unknown, "pct": share(unknown, lookups)}
+        return {"status": "n/a", "note": f"not readable ({refused})"}
+    counted = {bucket: int(n) for bucket, n in rows}
+    by_accounts = {bucket: counted.get(bucket, 0) for bucket in GAP_BUCKETS}
+    by_accounts.update({bucket: counted[bucket] for bucket in sorted(set(counted) - set(GAP_BUCKETS))})
+    return {"status": "measured", "k": GAP_K, "gtins": sum(counted.values()), "by_accounts": by_accounts}
 
 
 def _review(source) -> dict:
     if not source.exists(REVIEW_TABLE):
         return {"status": "n/a", "note": f"no {REVIEW_TABLE} (before migration 0129)"}
-    # 0129's queue has no resolution state: every row is open. A later `resolved_at` is honoured.
-    name = "review_unresolved" if "resolved_at" in source.columns(REVIEW_TABLE) else "review"
     try:
-        rows = source.fetch(name)
+        rows = source.fetch("review")
     except Unavailable as refused:
         return {"status": "n/a", "note": f"not readable ({refused})"}
     by_reason = [{"provider": provider, "reason": reason, "rows": rows_} for provider, reason, rows_ in rows]
@@ -358,8 +358,10 @@ def render(report: dict) -> str:
              ["Ambiguous barcodes (GTIN with a conflict)", share_text(ambiguous["gtins"], ambiguous["of"])],
              [f"… sold in {market}", share_text(ambiguous["market"]["gtins"], ambiguous["market"]["of"])],
              ["Open conflicts (GTIN x market)", count_text(m["open_conflicts"]["gtin_markets"])]]
-    unknown = m["unknown_barcodes"]
-    rows.append(["Unknown barcode lookups", _status(unknown) or share_text(unknown["unknown"], unknown["lookups"])])
+    rows.append(["Unknown barcode lookups (share)", _status(m["unknown_barcodes"]) or "n/a"])
+    gaps = m["catalog_gaps"]
+    rows.append([f"Unknown barcodes with at least {GAP_K} accounts (GTINs, last 3 months)",
+                 _status(gaps) or count_text(gaps["gtins"])])
     review = m["review"]
     rows.append(["Open review rows", _status(review) or count_text(review["open"])])
     latency = m["latency"]
@@ -378,6 +380,10 @@ def render(report: dict) -> str:
         out += ["", "<details><summary>Open review rows by reason</summary>", "",
                 probe.table(["Provider", "Reason", "Rows"],
                             [[e["provider"], e["reason"], count_text(e["rows"])] for e in review["by_reason"]]),
+                "", "</details>"]
+    if gaps.get("gtins"):
+        out += ["", "<details><summary>Unknown barcodes by accounts (k-anonymous buckets)</summary>", "",
+                probe.table(["Accounts", "GTINs"], [[b, count_text(n)] for b, n in gaps["by_accounts"].items()]),
                 "", "</details>"]
     if latency.get("terms"):
         out += ["", probe.table(["Search term (warm)", "p50 ms", "p95 ms", "Runs"],
@@ -436,11 +442,11 @@ class Database:
     def exists(self, relation: str) -> bool:
         return bool(self.fetch("exists", {"relation": relation})[0][0])
 
-    def columns(self, relation: str) -> set[str]:
-        return {name for (name,) in self.fetch("columns", {"relation": relation})}
+    def function_exists(self, signature: str) -> bool:
+        return bool(self.fetch("function_exists", {"signature": signature})[0][0])
 
 
-def snapshot(dsn: str, role: str, market: str, min_lookups: int) -> dict:
+def snapshot(dsn: str, role: str, market: str) -> dict:
     import psycopg
     from psycopg import sql
 
@@ -451,7 +457,7 @@ def snapshot(dsn: str, role: str, market: str, min_lookups: int) -> dict:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             conn.execute(sql.SQL("SET LOCAL statement_timeout = {}").format(sql.Literal(STATEMENT_TIMEOUT)))
             conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
-            facts = gather(Database(conn), market, min_lookups)
+            facts = gather(Database(conn), market)
             raise psycopg.Rollback()  # nothing to keep: ends the transaction, the block returns normally
     return facts
 
@@ -483,7 +489,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         raise ValueError(f"set --dsn or {DSN_ENV}")
     previous = load_previous(args.previous, args.market) if args.previous else None
     started = time.monotonic()
-    facts = snapshot(args.dsn, args.role, args.market, args.min_lookups)
+    facts = snapshot(args.dsn, args.role, args.market)
     latency = measure_latency(args.dsn, args.market) if args.with_latency else \
         {"status": "not_measured", "note": "run with --with-latency"}
     report = build(facts, args.market, latency, previous)
@@ -507,13 +513,9 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     report.add_argument("--markdown", type=Path, required=True)
     report.add_argument("--with-latency", action="store_true", help="also time the search warm (as ryft_api)")
     report.add_argument("--previous", type=Path, help="an earlier report of this tool: the growth per 30 days")
-    report.add_argument("--min-lookups", type=int, default=MIN_LOOKUPS,
-                        help=f"lookups the gap counter needs before its share is reported (default {MIN_LOOKUPS})")
     args = parser.parse_args(argv)
     if len(args.market) != 2 or not args.market.isascii() or not args.market.isupper():
         parser.error("--market is two capital letters")
-    if args.min_lookups < 1:
-        parser.error("--min-lookups is at least 1")
     return args
 
 

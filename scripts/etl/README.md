@@ -361,7 +361,7 @@ and writes nothing.
 
 ```bash
 python catalog_metrics.py report --market DE --json metrics.json --markdown metrics.md \
-  [--with-latency] [--previous last-month.json] [--min-lookups 100]     # --dsn or RYFT_CATALOG_METRICS_DSN
+  [--with-latency] [--previous last-month.json]     # --dsn or RYFT_CATALOG_METRICS_DSN
 ```
 
 | Metric | Source | When it is not measured |
@@ -372,8 +372,9 @@ python catalog_metrics.py report --market DE --json metrics.json --markdown metr
 | New / updated in the last release | `catalog_releases.counts` of the market's active OFF release (`merge.inserted`, `merge.updated`) | n/a without the table (before 0130) or an active release |
 | Complete core nutrients | share of active foods with a value for energy (kcal), protein, fat and carbohydrate (`carbohydrates` or `carbohydrates_total`); also per nutrient. An unknown value has no row and never counts as 0 | – |
 | Ambiguous barcodes | share of GTINs with a `validation_status = 'conflict'` row; open conflicts as GTIN × market | – |
-| Unknown barcodes | `unknown / lookups` from the gap aggregate `nutrition.barcode_lookup_gaps` (columns `lookups`, `unknown`, optional `market`) with at least `--min-lookups` lookups | "not measured: gap counter off" (no table, another shape, too few lookups, or not readable) |
-| Open review rows | `nutrition.import_review` per provider and reason (all rows are open; a later `resolved_at` is honoured) | n/a without the table (before 0129) |
+| Unknown barcode lookups (share) | none: 0131 stores misses only, no total lookup count | always "not measured" |
+| Unknown barcodes (catalog gaps) | only `nutrition.etl_catalog_gaps(5)` (0131; the ETL role's one read, k ≥ 5, the last three calendar months, all markets): the number of GTINs it lists per accounts bucket (`5-9` … `500+`), aggregated in the statement, never a GTIN; never the table `nutrition.catalog_gaps`. 0 listed: the counter is off or no GTIN reached k | n/a without the function (before 0131) or not readable |
+| Open review rows | `nutrition.import_review` per provider and reason; 0129 stores no resolution or decision, so every row is open (stale rows are purged by each OFF promote, 0130) | n/a without the table (before 0129) |
 | Search speed | `--with-latency`: warm mean and p95 of `nutrition.search_foods_v2` over 4 fixed terms × 20 runs, as `ryft_api` in the store's transaction (`catalog_probe.timed`) | without the flag, or when the session cannot become `ryft_api` (an ETL login cannot) |
 | Storage | `pg_total_relation_size` of every `nutrition` table, `pg_database_size` | a refused size is named, never 0 |
 | Growth | per month from the promoted releases (new, updated, retired, net); per 30 days against `--previous` (an earlier report of this tool, same market) | no history; reports less than a day apart |

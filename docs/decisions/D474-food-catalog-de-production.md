@@ -174,7 +174,9 @@ holds: search needs no migration; 0131 is this section's.
     small-range estimator) does not overshoot a handful of accounts (a register collision only lowers it): four
     accounts are never listed, five are unless two share a register (pinned in Go by
     `TestGapEstimateCalibration`, in SQL by `TestCatalogGapReportKeepsK`). The CLI is `nutrition-import -gaps
-    [-gap-k N]` (an existing admin command; no Python next to the ETL scripts).
+    [-gap-k N]` (an existing admin command; no Python next to the ETL scripts). The quality metrics report
+    (`scripts/etl/catalog_metrics.py`) reads the same function with k = 5 and keeps only the number of GTINs per
+    bucket; with no total lookup count stored, it reports the share of unknown lookups as "not measured".
 22. **Nothing in logs or labels.** The count logs nothing (its error can carry its arguments); its metric
     `ryft_nutrition_catalog_gap_total` has one closed label (`counted`, `off`, `no_consent`, `restricted`, `error`).
     `TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs` now covers a counted miss.
