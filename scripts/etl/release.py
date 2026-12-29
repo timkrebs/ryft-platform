@@ -66,7 +66,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from comparison import MARKET_SQL, merge_order, withheld
+from comparison import MARKET_SQL, merge_order, unique_reviews, withheld
 from transform import source_revision
 
 PROVIDERS = ("off",)
@@ -509,11 +509,13 @@ _STAGED_COLUMNS = ", ".join(("release_id", "batch_no") + ROW_COLUMNS + ("compare
 STAGE_ROWS_COPY_SQL = f"COPY etl_release_batch ({_STAGED_COLUMNS}) FROM STDIN"
 STAGE_ROWS_SQL = (f"INSERT INTO nutrition.catalog_release_rows ({_STAGED_COLUMNS}) "
                   f"SELECT {_STAGED_COLUMNS} FROM etl_release_batch")
+# One row per (release, product, reason), the newest fields winning as in the review queue: a batch is deduplicated
+# first (comparison.unique_reviews: one upsert cannot touch a row twice), a later batch's row replaces an earlier one.
 STAGE_REVIEWS_SQL = """
 INSERT INTO nutrition.catalog_release_reviews (release_id, external_id, reason, fields)
 SELECT %(id)s, r.external_id, r.reason, r.fields
 FROM jsonb_to_recordset(%(items)s) r(external_id text, reason text, fields jsonb)
-ON CONFLICT DO NOTHING
+ON CONFLICT (release_id, external_id, reason) DO UPDATE SET fields = excluded.fields
 """
 STAGE_REJECTED_SQL = """
 INSERT INTO nutrition.catalog_release_rejected (release_id, external_id)
@@ -627,7 +629,7 @@ def stage_batch(conn, release: Release, lease: uuid.UUID, batch_no: int, foods: 
                                        "dataset version")
             if reviews:
                 payload = [{"external_id": external_id, "reason": reason, "fields": fields}
-                           for external_id, reason, fields in reviews]
+                           for external_id, reason, fields in unique_reviews(reviews)]
                 cursor.execute(STAGE_REVIEWS_SQL, {"id": release.id, "items": Jsonb(payload)})
             if rejected:
                 cursor.execute(STAGE_REJECTED_SQL, {"id": release.id, "codes": list(rejected)})

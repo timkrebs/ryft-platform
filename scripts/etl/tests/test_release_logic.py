@@ -7,6 +7,8 @@ import uuid
 from collections import Counter
 from types import SimpleNamespace
 
+import comparison
+import release as release_module
 from comparison import Item
 from release import (COMPLETE, INCREMENTAL, LEASE_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, RELEASE_DUPLICATES,
                      RETIRE_SHARE_CAP, STORED_LABEL_KEYS, ReadCursor, Release, ReleaseKey, ReleaseRefused,
@@ -238,6 +240,20 @@ class DriftTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIsNotNone(reason)
                 self.assertIn(expected, reason)
+
+
+class ReviewDedupeTests(unittest.TestCase):
+    """CR11: both write paths keep one review row per product and reason with the newest fields (the last read)."""
+
+    def test_the_release_path_shares_the_batch_paths_helper(self):
+        self.assertIs(release_module.unique_reviews, comparison.unique_reviews)
+        items = [("1", "atwater_deviation", {"n": 1}), ("2", "atwater_deviation", {"n": 2}),
+                 ("1", "atwater_deviation", {"n": 3}), ("1", "change_needs_review", {"n": 4})]
+        self.assertEqual(comparison.unique_reviews(items), [("1", "atwater_deviation", {"n": 3}),
+                                                            ("2", "atwater_deviation", {"n": 2}),
+                                                            ("1", "change_needs_review", {"n": 4})])
+        # A later batch's row replaces an earlier one's too (the same key across batches).
+        self.assertIn("DO UPDATE SET fields = excluded.fields", release_module.STAGE_REVIEWS_SQL)
 
 
 class ScopeTests(unittest.TestCase):

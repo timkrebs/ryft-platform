@@ -152,6 +152,21 @@ class BatchErrorTests(unittest.TestCase):
         with self.assertRaises(psycopg.errors.QueryCanceled):  # transient: the rerun resumes, the release stays
             stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], [], ReadCursor(), {})
 
+    def test_a_batch_stages_one_review_per_product_and_reason_the_last_fields_win(self):
+        """CR11: as the batch path (import_pg.write_reviews), never the first one read."""
+        conn = mock.MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.rowcount = 1
+        reviews = [("1", "atwater_deviation", {"name": "erste"}), ("2", "atwater_deviation", {"name": "andere"}),
+                   ("1", "atwater_deviation", {"name": "letzte"})]
+        stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], reviews, ReadCursor(), {})
+        (params,) = [call.args[1] for call in cursor.execute.call_args_list
+                     if "catalog_release_reviews" in call.args[0]]
+        self.assertEqual(params["items"].obj, [{"external_id": "1", "reason": "atwater_deviation",
+                                                "fields": {"name": "letzte"}},
+                                               {"external_id": "2", "reason": "atwater_deviation",
+                                                "fields": {"name": "andere"}}])
+
 
 class ProgressTests(unittest.TestCase):
     """RB4: a staging run reports every PROGRESS_BATCHES batches and once at the end, counts and elapsed only."""
@@ -557,6 +572,21 @@ class ReleasePostgresTests(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseLocked, "roll back after it ends"):
             rollback(self.db, "off", MARKET, 0.5)
         self.assertEqual(self.progress(running.id)[0], "staging")
+
+    def test_a_product_reviewed_in_two_batches_keeps_the_last_fields(self):
+        """CR11: the staged review row, and the queue row its promote writes, hold the fields read last."""
+        goods = [self.row(f"Gelesen Testprodukt {index}") for index in range(2)]
+        first = self.row("Erste Lesung Kekse", nutriments=BAD)
+        last = self.row("Letzte Lesung Kekse", code=first["code"], nutriments=BAD)
+        release = self.staged(key_for(), [[*goods, first], [last]])
+        self.assertEqual(self.db.execute("SELECT reason, fields->>'name' FROM nutrition.catalog_release_reviews "
+                                         "WHERE release_id=%s AND external_id=%s",
+                                         (release.id, first["code"])).fetchall(),
+                         [("atwater_deviation", "Letzte Lesung Kekse")])
+        self.promote(release)
+        self.assertEqual(self.db.execute("SELECT fields->>'name' FROM nutrition.import_review WHERE provider='off' "
+                                         "AND external_id=%s", (first["code"],)).fetchall(),
+                         [("Letzte Lesung Kekse",)])
 
     def test_only_the_active_and_the_previous_release_keep_their_rows(self):
         rows = [self.row("Aufbewahrt Testprodukt")]

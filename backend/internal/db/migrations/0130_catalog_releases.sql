@@ -180,6 +180,8 @@ GRANT UPDATE (manifest_sha256, state, rows_read, batches_done, staged_rows, read
     ON nutrition.catalog_releases TO ryft_nutrition_etl;
 GRANT SELECT, INSERT, DELETE ON nutrition.catalog_release_rows, nutrition.catalog_release_reviews,
     nutrition.catalog_release_rejected, nutrition.catalog_release_seen TO ryft_nutrition_etl;
+-- A product's review row of a release holds the newest fields its staging read (an upsert, as import_review does).
+GRANT UPDATE (fields) ON nutrition.catalog_release_reviews TO ryft_nutrition_etl;
 DROP POLICY IF EXISTS etl_releases ON nutrition.catalog_releases;
 CREATE POLICY etl_releases ON nutrition.catalog_releases FOR ALL TO ryft_nutrition_etl USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS etl_release_rows ON nutrition.catalog_release_rows;
