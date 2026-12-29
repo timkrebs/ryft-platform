@@ -76,7 +76,7 @@ class ChangedPartsTests(unittest.TestCase):
     def test_each_part_is_named_in_the_closed_order(self):
         old = stored_of(self.food, checksum=b"x" * 32, name="Alter Name", brand="Andere",
                         package=(decimal(1000, comparison.SIX), "g"), variant="light", food_form="raw",
-                        markets=("AT", "DE"), nutrients={("energy_kcal", "g"): decimal(171)})
+                        markets=("AT",), nutrients={("energy_kcal", "g"): decimal(171)})
         self.assertEqual(changed_parts(old, self.food),
                          ["nutrients", "pack_size", "variant", "form", "name", "brand", "markets"])
         self.assertEqual(changed_parts(stored_of(self.food, checksum=b"x" * 32), self.food), ["other"])
@@ -102,6 +102,26 @@ class ChangedPartsTests(unittest.TestCase):
         gone = replace(old, markets=(), retired=("AT", "DE"))
         self.assertEqual(comparison.written_markets(gone, both, "DE"), ("DE",))
         self.assertEqual(comparison.written_markets(gone, both, None), ())
+
+    def test_an_update_never_takes_a_market_away_and_a_market_run_adds_only_its_own(self):
+        """Only etl_retire_unseen removes a market. A DE run keeps AT whose tag is gone and does not add AT that is
+        newly tagged; a run without a market keeps the stored markets and adds the tagged ones."""
+        de_only = product(ean("400000001004"))
+        both = product(ean("400000001005"), countries=("en:germany", "en:austria"))
+        self.assertEqual((de_only.markets, both.markets), (["DE"], ["AT", "DE"]))
+        tag_gone = stored_of(de_only, checksum=b"x" * 32, name="Alter Name", markets=("AT", "DE"))
+        newly_tagged = stored_of(both, checksum=b"x" * 32, name="Alter Name", markets=("DE",))
+        only_at = stored_of(both, checksum=b"x" * 32, name="Alter Name", markets=("AT",))
+        for old, food, market, written, parts in (
+                (tag_gone, de_only, "DE", ("AT", "DE"), ["name"]),
+                (tag_gone, de_only, None, ("AT", "DE"), ["name"]),
+                (newly_tagged, both, "DE", ("DE",), ["name"]),
+                (newly_tagged, both, "AT", ("AT", "DE"), ["name", "markets"]),
+                (newly_tagged, both, None, ("AT", "DE"), ["name", "markets"]),
+                (only_at, both, "DE", ("AT", "DE"), ["name", "markets"])):  # DE added, AT kept
+            with self.subTest(stored=old.markets, release=food.markets, market=market):
+                self.assertEqual(comparison.written_markets(old, food, market), written)
+                self.assertEqual(changed_parts(old, food, market), parts)
 
     def test_amounts_compare_as_the_columns_store_them(self):
         self.assertEqual(decimal("170.000000000"), decimal(170.0))
@@ -340,13 +360,16 @@ class MigrationTests(unittest.TestCase):
         self.assertLess(merge.index("INSERT INTO nutrition.food_changes"),
                         merge.index("DELETE FROM nutrition.nutrient_values"))
 
-    def test_the_merge_leaves_retired_markets_out_before_it_writes_markets_or_barcodes(self):
+    def test_the_merge_keeps_stored_markets_before_it_writes_markets_or_barcodes(self):
         merge = MERGE_SQL.read_text(encoding="utf-8")
-        keep = merge.index("nutrition.etl_retired_markets(d.source_id)")
+        keep = merge.index("nutrition.etl_retired_markets(x.source_id)")
         self.assertLess(merge.index("CREATE TEMP TABLE etl_delta"), keep)
         self.assertLess(keep, merge.index("UPDATE nutrition.foods f"))
         self.assertLess(keep, merge.index("INSERT INTO nutrition.barcodes"))
-        self.assertIn("m IS NOT DISTINCT FROM d.change_market", merge)  # the run's own market is kept
+        self.assertLess(keep, merge.index("DELETE FROM nutrition.barcodes"))  # the stored rows are read first
+        self.assertIn("THEN m = x.change_market", merge)  # a market run adds its own market only
+        self.assertIn("unnest(f.markets || w.added)", merge)  # the food keeps its stored markets
+        self.assertIn("unnest(d.barcode_markets) market", merge)  # the barcode rows follow the same rule
         self.assertIn("nutrition.etl_retired_markets(s.id)", comparison.STORED_SQL)
         self.assertRegex(self.sql, r"GRANT EXECUTE ON FUNCTION nutrition\.etl_retired_markets\(uuid\) TO ryft_nutrition_etl")
 

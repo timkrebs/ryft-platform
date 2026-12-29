@@ -289,6 +289,11 @@ market again and a retirement (of any market: DE, then AT, then DE again) is wha
 inactive any other way, for example by hand, stays inactive. Unscoped OFF runs (no `--market`) neither retire nor
 restore.
 
+**Markets on update.** An update never takes a market away: the food keeps its stored markets and the source keeps
+its barcode rows' markets; only the retirement above removes one. A market run adds its own market only, so a DE
+run (partial or complete) neither adds nor removes AT or CH, whatever the country tags say. A run without a market
+(BLS, USDA, OFF without `--market`) adds the tagged markets, except one a retirement took from that source.
+
 **Barcode conflicts.** The same GTIN from two OFF codes (for example a UPC-12 and its EAN-13) is two foods, never
 merged. After each merge, `nutrition.etl_refresh_barcode_conflicts` marks every public barcode row of a GTIN with
 more than one active food in the same market as `validation_status='conflict'` (else `valid`). The same GTIN on one
@@ -326,7 +331,9 @@ rejected in `catalog_release_rejected`, so the promotion's `etl_mark_rejected` r
 every batch, and promotes the release in one transaction (`release.py`). It is the only OFF write: an OFF `--write`
 without `--market`, and any `--source all --write`, is refused. A market's first promotion needs
 `--first-release-backup <backup ID or PITR timestamp>` (there is no release to roll back to yet). `--stage-only`,
-`--promote`, `--rollback`, `--status`, resume, the lock and the optional extract storage (`catalog_storage.py`,
+`--incremental` (an incremental release: only new and changed products reach the catalog, nothing is retired; with a
+market write and with `--promote` of such a release), `--new-release`, `--promote`, `--rollback`, `--status`, resume,
+the lock and the optional extract storage (`catalog_storage.py`,
 `RYFT_ETL_STORAGE`, off by default) are in
 [OPERATIONS.md → Nutrition catalog: import, release, rollback](../../docs/OPERATIONS.md#nutrition-catalog-import-release-rollback).
 

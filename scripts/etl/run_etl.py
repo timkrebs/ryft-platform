@@ -173,7 +173,8 @@ def arguments() -> argparse.Namespace:
                               "is retired (only a complete release retires); with a market write, and with --promote "
                               "of such a release")
     group.add_argument("--new-release", action="store_true",
-                         help="abandon an open release of another input, or stage a failed or rolled-back one again")
+                         help="abandon an open release of another input, stage a validated one of the same input "
+                              "again (after a refused promote), or stage a failed or rolled-back one again")
     group.add_argument("--from-storage", action="store_true",
                          help="read the market extract from storage (RYFT_ETL_STORAGE) by --off-revision and "
                               "--input-sha256, after checking its manifest and sha256")
@@ -198,14 +199,14 @@ def database_configured() -> bool:
 
 def comparison_reader(stack: ExitStack, conn):
     """The connection the import comparison reads from: the write's own, or for a dry run with a database configured a
-    connection whose every transaction is read-only. Without a database a dry run compares nothing."""
+    connection of its own. Every comparison read is a read-only transaction (comparison.read_only: BEGIN, then SET
+    TRANSACTION READ ONLY), never a session setting, which over the session pooler a backend handed on without a reset
+    would leave to the next client. Without a database a dry run compares nothing."""
     if conn is not None:
         return conn
     if not database_configured():
         return None
-    reader = stack.enter_context(connect())
-    reader.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-    return reader
+    return stack.enter_context(connect())
 
 
 def comparer_for(reader, provider: str, scope: Scope, max_share: float, tag: str | None = None,
@@ -425,7 +426,10 @@ def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str,
                 comparer: Comparer | None = None) -> None:
     """One batch: the comparison (when given), the merge of what it lets through, the review rows, the market. Each
     write its own transaction under the import lock. A food the comparison holds back for review is not merged, but
-    a market run still records it as seen: it is on sale."""
+    a market run still records it as seen: it is on sale. run() calls it (through `process`) only for OFF and never
+    with a connection there (an OFF write is a catalog release, write_release), so in production it only compares.
+    With a connection it is reached by the tests: BLS through `process` (test_bls), and the merge and 0129's market
+    functions through sync_market and `retirement` (test_market, test_conditions)."""
     written, extra = foods, []
     if comparer is not None:
         comparer.add(foods)

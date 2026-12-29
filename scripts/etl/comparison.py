@@ -175,10 +175,15 @@ def package(food: Food) -> tuple[Decimal | None, str | None]:
 
 
 def written_markets(stored: Stored, food: Food, market: str | None) -> tuple[str, ...]:
-    """The markets the merge writes for an update (merge_catalog.sql): the release's, without those a retirement
-    took from this source, except the run's own market (its etl_mark_seen gives that one back). A DE run, or a run
-    without a market, never writes back a market another market's run retired."""
-    return tuple(sorted({m for m in food.markets if m == market or m not in stored.retired}))
+    """The food's markets the merge writes for an update (merge_catalog.sql). An update never removes a market (only
+    etl_retire_unseen does): the stored ones stay. A market run adds its own market when the release tags it, and
+    nothing else, so a DE run leaves AT as it is, tagged or not. A run without a market adds the release's markets
+    except those a retirement took from this source (only that market's own run gives one back)."""
+    if market is not None:
+        added = {market} & set(food.markets)
+    else:
+        added = {m for m in food.markets if m not in stored.retired}
+    return tuple(sorted(set(stored.markets) | added))
 
 
 def changed_parts(stored: Stored, food: Food, market: str | None = None) -> list[str]:
@@ -282,6 +287,17 @@ def merge_order(foods: list[Food]) -> list[Food]:
         if current is None or key < current[0]:
             chosen[(food.provider, food.external_id)] = (key, food)
     return [food for _, food in sorted(chosen.values(), key=lambda pair: pair[0][3])]
+
+
+def unique_reviews(items: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """One item per (external ID, reason), the review queue's key (and so per kind, which the reason decides): the
+    last one's fields, in the order the keys first appear. The same product twice in one batch (OFF has duplicate
+    codes) would otherwise reach one upsert twice, which PostgreSQL refuses for the whole statement. Both write paths
+    use it: the batch path (import_pg.write_reviews) and the release's staging (release.stage_batch)."""
+    found: dict[tuple[str, str], dict] = {}
+    for external_id, reason, fields in items:
+        found[(external_id, reason)] = fields
+    return [(external_id, reason, fields) for (external_id, reason), fields in found.items()]
 
 
 # --- Catalog reads (read-only) -----------------------------------------------------------------------------------

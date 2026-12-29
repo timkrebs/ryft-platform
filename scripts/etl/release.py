@@ -44,7 +44,11 @@ A release is one (provider, market, revision, input SHA-256, dataset version, sc
   against the live catalog (`added`: no source row; `unchanged`: the same checksum; `updated`: another one), no
   carried code's checksum moved, the market has the active foods the comparison counted; then the merge's outcomes
   are the predicted ones and the retirement takes no more foods than the comparison showed. Any difference refuses
-  the promote, which rolls back as one transaction and leaves the release `validated`.
+  the promote, which rolls back as one transaction and leaves the release `validated`. A release without a stored
+  comparison has nothing to check against and is refused the same way (restage it).
+- The rollback's checks, in its own transaction: the target is chosen and the market checked for a running release
+  under the promote's import lock, and after the merge no row of the target may be a conflict and the catalog must
+  hold the target's content for every code (VERIFY_SQL); either failing rolls the rollback back with an error.
 - Scope (part of the identity): a `complete` release retires what it did not read; an `incremental` one stages and
   promotes the same way (only new and changed products reach the catalog) but never retires: its promote records no
   seen run and calls no retirement. At its validation it keeps the market's active codes it did not read as carried
@@ -66,7 +70,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from comparison import MARKET_SQL, merge_order, withheld
+from comparison import MARKET_SQL, merge_order, unique_reviews, withheld
 from transform import source_revision
 
 PROVIDERS = ("off",)
@@ -431,7 +435,9 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
                     raise ReleaseLocked(f"release {current.id} for {scope} is held by another run until "
                                         f"{current.lease_until.isoformat(timespec='seconds')} (the release lock); "
                                         f"wait for it (at most {LEASE_SECONDS} s after a run that died) and rerun")
-                if key.matches(current):
+                # The same identity resumes (or waits, validated, for its promote); --new-release on a validated one
+                # stages it again from scratch (a refused promote's way forward: a fresh comparison, refuse_drift).
+                if key.matches(current) and not (new_release and current.state == "validated"):
                     cursor.execute(f"UPDATE nutrition.catalog_releases SET lease_id=%s, lease_until={_lease_sql()}, "
                                    "lease_holder=%s, updated_at=now() WHERE id=%s", (lease, holder, current.id))
                     action = "resume" if current.state == "staging" else "validated"
@@ -509,11 +515,13 @@ _STAGED_COLUMNS = ", ".join(("release_id", "batch_no") + ROW_COLUMNS + ("compare
 STAGE_ROWS_COPY_SQL = f"COPY etl_release_batch ({_STAGED_COLUMNS}) FROM STDIN"
 STAGE_ROWS_SQL = (f"INSERT INTO nutrition.catalog_release_rows ({_STAGED_COLUMNS}) "
                   f"SELECT {_STAGED_COLUMNS} FROM etl_release_batch")
+# One row per (release, product, reason), the newest fields winning as in the review queue: a batch is deduplicated
+# first (comparison.unique_reviews: one upsert cannot touch a row twice), a later batch's row replaces an earlier one.
 STAGE_REVIEWS_SQL = """
 INSERT INTO nutrition.catalog_release_reviews (release_id, external_id, reason, fields)
 SELECT %(id)s, r.external_id, r.reason, r.fields
 FROM jsonb_to_recordset(%(items)s) r(external_id text, reason text, fields jsonb)
-ON CONFLICT DO NOTHING
+ON CONFLICT (release_id, external_id, reason) DO UPDATE SET fields = excluded.fields
 """
 STAGE_REJECTED_SQL = """
 INSERT INTO nutrition.catalog_release_rejected (release_id, external_id)
@@ -627,7 +635,7 @@ def stage_batch(conn, release: Release, lease: uuid.UUID, batch_no: int, foods: 
                                        "dataset version")
             if reviews:
                 payload = [{"external_id": external_id, "reason": reason, "fields": fields}
-                           for external_id, reason, fields in reviews]
+                           for external_id, reason, fields in unique_reviews(reviews)]
                 cursor.execute(STAGE_REVIEWS_SQL, {"id": release.id, "items": Jsonb(payload)})
             if rejected:
                 cursor.execute(STAGE_REJECTED_SQL, {"id": release.id, "codes": list(rejected)})
@@ -815,20 +823,40 @@ WHERE c.id = r.release_id AND c.provider = %(provider)s AND c.market = %(market)
 """
 
 
+RESTAGE = "stage it again (--write --stage-only --new-release with the same revision and input)"
+
+
 def refuse_drift(release_id: uuid.UUID, reason: str | None) -> None:
     if reason is not None:
         raise ReleaseRefused(f"the catalog changed since release {release_id} was staged in a way its comparison did "
-                             f"not predict: {reason}; nothing promoted. Read --status and the comparison, then stage "
-                             "it again (--write --stage-only --new-release with the same revision and input)")
+                             f"not predict: {reason}; nothing promoted. Read --status and the comparison, then "
+                             f"{RESTAGE}")
 
 
-def verify_release(conn, release_id: uuid.UUID, provider: str = "off") -> dict:
-    """The release's codes and how many of them the catalog holds with other content (read-only). After a rollback
-    `differ` is 0: the target's content is back."""
-    with conn.transaction(), conn.cursor() as cursor:
-        cursor.execute(VERIFY_SQL, {"run": release_id, "provider": provider})
-        codes, differ = cursor.fetchone()
-    return {"codes": int(codes), "differ": int(differ)}
+def require_comparison(release_id: uuid.UUID, comparison: dict | None) -> None:
+    """A promote checks the catalog against the release's stored comparison; a release without one (staged before
+    the comparison was stored, or by hand) has nothing to check against, so it is never promoted as it is."""
+    if comparison is None:
+        raise ReleaseRefused(f"release {release_id} has no stored comparison, so its promote cannot check that the "
+                             f"catalog is still the one it was staged against; nothing promoted. Restage: {RESTAGE}, "
+                             "read the new comparison, then promote that one")
+
+
+def rollback_drift(merged: Mapping[str, int], verify: Mapping[str, int]) -> str | None:
+    """A rollback, before its commit: the merge took every row of the target (no conflict), and the catalog holds the
+    target's content for every code it has (VERIFY_SQL's `differ` is 0). Else why not."""
+    if conflicts := merged.get("conflict", 0):
+        return f"the merge left {conflicts} rows as conflicts"
+    if differ := verify.get("differ", 0):
+        return f"{differ} of the target's {verify.get('codes', 0)} codes hold other content after the merge"
+    return None
+
+
+def refuse_rollback(release_id: uuid.UUID, reason: str | None) -> None:
+    if reason is not None:
+        raise ReleaseRefused(f"the rollback to release {release_id} would not restore its content: {reason}; nothing "
+                             "rolled back. Read --status and the target's counts before anything else (OPERATIONS.md, "
+                             "Nutrition catalog, Rollback)")
 
 
 def check_backup_ref(value: str | None) -> str | None:
@@ -856,12 +884,40 @@ def is_first_promotion(conn, provider: str, market: str) -> bool:
 
 
 def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_share: float, *,
-            rollback: bool = False, backup_ref: str | None = None, progress=None) -> dict:
-    """Make a release the catalog, in ONE transaction (see the module doc). A promotion of the release that is
-    already active changes nothing and says so (`unchanged`): a repeated promote, or a replay, promotes once. A
-    refusal of the retirement (the share guard) rolls everything back and leaves the release as it was. The first
-    promotion of a (provider, market) needs `backup_ref`, the way back that no earlier release offers. `progress`,
-    when given, is called with each step's name as the step finishes (counts and timing only, never row data)."""
+            backup_ref: str | None = None, progress=None) -> dict:
+    """Make a validated release the catalog, in ONE transaction (see the module doc). A promotion of the release that
+    is already active changes nothing and says so (`unchanged`): a repeated promote, or a replay, promotes once. A
+    release without a stored comparison is refused (require_comparison). A refusal of the retirement (the share
+    guard) or of a prediction check rolls everything back and leaves the release as it was. The first promotion of a
+    (provider, market) needs `backup_ref`, the way back that no earlier release offers. `progress`, when given, is
+    called with each step's name as the step finishes (counts and timing only, never row data)."""
+    return _promote(conn, release_id, lease, max_retire_share, backup_ref=backup_ref, progress=progress)
+
+
+def _rollback_target(cursor, provider: str, market: str) -> tuple[Release, Release]:
+    """(the active release, the one a rollback promotes again), read under the promote's import lock: refused while a
+    run holds an open release of the market (its promotion would undo the rollback) and when there is nothing to go
+    back to."""
+    busy = _fetch(cursor, "provider=%s AND market=%s AND state IN ('staging','validated') AND lease_until > now()",
+                  (provider, market))
+    if busy is not None:
+        raise ReleaseLocked(f"release {busy.id} is held by a run (the release lock): roll back after it ends")
+    active = _fetch(cursor, "provider=%s AND market=%s AND state='active'", (provider, market))
+    if active is None:
+        raise ReleaseRefused(f"no active release for {provider}/{market}: nothing to roll back")
+    target = _fetch(cursor, "provider=%s AND market=%s AND state='superseded' AND rows_purged_at IS NULL "
+                            "ORDER BY superseded_at DESC, created_at DESC LIMIT 1", (provider, market))
+    if target is None:
+        raise ReleaseRefused(f"no previous release of {provider}/{market} with its staged rows: nothing to roll "
+                             "back to (before the first release: the dump or backup its promotion recorded, "
+                             "counts.first_release_backup in --status; OPERATIONS.md, The first release)")
+    return active, target
+
+
+def _promote(conn, release_id: uuid.UUID | None, lease: uuid.UUID | None, max_retire_share: float, *,
+             rollback_of: tuple[str, str] | None = None, backup_ref: str | None = None, progress=None) -> dict:
+    """promote(), or with `rollback_of` (provider, market) the rollback: its target is chosen (and the market checked
+    for a running release) in the same transaction, under the same lock, as the promotion that makes it active."""
     step = progress or (lambda _name: None)
     if max_retire_share is None or not 0 <= max_retire_share <= RETIRE_SHARE_CAP:
         raise ReleaseRefused(f"the retire share is from 0 to {RETIRE_SHARE_CAP} (the database caps it there too)")
@@ -872,10 +928,17 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
 
     from import_pg import IMPORT_LOCK, MERGE_SQL, STAGING_SQL
 
+    rollback = rollback_of is not None
     expected = "superseded" if rollback else "validated"
+    back = {}
     try:
         with conn.transaction(), conn.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
+            if rollback:
+                active, target = _rollback_target(cursor, *rollback_of)
+                release_id = target.id
+                back = {"revision": target.key.revision, "input_sha256": target.key.input_sha256,
+                        "from_release": str(active.id), "from_revision": active.key.revision}
             cursor.execute("""SELECT provider, market, state, dataset_version, rows_purged_at IS NOT NULL, lease_id,
                 coalesce(lease_until > now(), false), comparison, scope
                 FROM nutrition.catalog_releases WHERE id=%s FOR UPDATE""", (release_id,))
@@ -902,11 +965,13 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
                 first = bool(cursor.fetchone()[0])
                 if first and backup_ref is None:
                     raise first_release_refusal(f"{provider}/{market}")
-            # The prediction checks (a release staged with the comparison; never a rollback, the way back): before
-            # the merge the catalog is the one the comparison read (each staged row's class, the carried checksums,
-            # the market's active foods), after it the merge did what it predicted, after the retirement no more
-            # foods left the market than it showed. A refusal rolls the whole promote back.
-            check = comparison is not None and not rollback
+            # The prediction checks (every promote; never a rollback, the way back, which checks its own outcome
+            # below): before the merge the catalog is the one the comparison read (each staged row's class, the
+            # carried checksums, the market's active foods), after it the merge did what it predicted, after the
+            # retirement no more foods left the market than it showed. A refusal rolls the whole promote back.
+            check = not rollback
+            if check:
+                require_comparison(release_id, comparison)
             compared = {}
             if check:
                 cursor.execute(COMPARED_SQL, params)
@@ -929,6 +994,13 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             merged = dict(cursor.fetchall())
             if check:
                 refuse_drift(release_id, merge_drift(compared, merged))
+            if rollback:
+                # The rollback's own check, before anything else of it is written and long before its commit: no
+                # row of the target stayed a conflict, and the catalog now holds the target's content.
+                cursor.execute(VERIFY_SQL, params)
+                codes, differ = cursor.fetchone()
+                back["verify"] = {"codes": int(codes), "differ": int(differ)}
+                refuse_rollback(release_id, rollback_drift(merged, back["verify"]))
             step("merge")
             cursor.execute(MARK_SEEN_SQL, params)
             restored = int(cursor.fetchone()[0])
@@ -983,32 +1055,17 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
     except psycopg.errors.InvalidParameterValue as refused:
         raise ReleaseRefused(f"retirement refused, nothing promoted: {refused.diag.message_primary or 'refused'}") from None
     return {"outcome": "rolled_back_to" if rollback else "promoted", "release_id": str(release_id), "state": "active",
-            "superseded": str(previous[0]) if previous else None, "purged_releases": len(purged_ids), **counts}
+            "superseded": str(previous[0]) if previous else None, "purged_releases": len(purged_ids), **counts, **back}
 
 
 def rollback(conn, provider: str, market: str, max_retire_share: float, progress=None) -> dict:
-    """Promote the newest superseded release that still has its rows again; the active one becomes rolled_back.
-    Refused while a run holds an open release of the market (its promotion would undo the rollback). The kept
-    release's rejected codes are recorded again, so its retirement reasons are its own. Before the first release has
-    been superseded there is nothing to roll back to: the way back is the backup its promotion recorded."""
-    with conn.transaction(), conn.cursor() as cursor:
-        busy = _fetch(cursor, "provider=%s AND market=%s AND state IN ('staging','validated') AND lease_until > now()",
-                      (provider, market))
-        if busy is not None:
-            raise ReleaseLocked(f"release {busy.id} is held by a run (the release lock): roll back after it ends")
-        active = _fetch(cursor, "provider=%s AND market=%s AND state='active'", (provider, market))
-        if active is None:
-            raise ReleaseRefused(f"no active release for {provider}/{market}: nothing to roll back")
-        target = _fetch(cursor, "provider=%s AND market=%s AND state='superseded' AND rows_purged_at IS NULL "
-                                "ORDER BY superseded_at DESC, created_at DESC LIMIT 1", (provider, market))
-        if target is None:
-            raise ReleaseRefused(f"no previous release of {provider}/{market} with its staged rows: nothing to roll "
-                                 "back to (before the first release: the dump or backup its promotion recorded, "
-                                 "counts.first_release_backup in --status; OPERATIONS.md, The first release)")
-    result = promote(conn, target.id, None, max_retire_share, rollback=True, progress=progress)
-    return {**result, "revision": target.key.revision, "input_sha256": target.key.input_sha256,
-            "from_release": str(active.id), "from_revision": active.key.revision,
-            "verify": verify_release(conn, target.id, provider)}
+    """Promote the newest superseded release that still has its rows again; the active one becomes rolled_back. One
+    transaction under the import lock: the choice of the target, the refusal while a run holds an open release of
+    the market (its promotion would undo the rollback), the merge, and its check (rollback_drift: no conflict, and
+    `verify.differ` 0, else everything rolls back with an error). The kept release's rejected codes are recorded
+    again, so its retirement reasons are its own. Before the first release has been superseded there is nothing to
+    roll back to: the way back is the backup its promotion recorded."""
+    return _promote(conn, None, None, max_retire_share, rollback_of=(provider, market), progress=progress)
 
 
 def find_validated(conn, key: ReleaseKey) -> Release:

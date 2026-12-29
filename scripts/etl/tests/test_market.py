@@ -11,8 +11,10 @@ import sys
 import unittest
 import uuid
 from argparse import Namespace
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import duckdb
 import psycopg
@@ -22,7 +24,7 @@ from identity import food_uuid
 from import_pg import mark_seen, retire_unseen, unique_reviews, write_reviews
 from off_de_report import BARCODE_SQL
 from off_market import fold
-from run_etl import Scope, check_off_arguments, process, retirement
+from run_etl import Scope, check_off_arguments, comparison_reader, process, retirement
 from test_quality import REVIEW_FIELDS, check_digit, ean, off_row
 from transform import off_food, off_version
 
@@ -198,6 +200,19 @@ class DryRunTests(unittest.TestCase):
 
 def random_ean() -> str:
     return ean("29" + "".join(random.choices("0123456789", k=10)))  # 2x: restricted circulation, no real product
+
+
+class ComparisonReaderTests(unittest.TestCase):
+    def test_the_dry_run_reader_sets_nothing_for_the_session(self):
+        """Over the session pooler a session setting can outlive this client on a backend handed on without a reset.
+        The reader's connection gets none: every comparison read is its own read-only transaction
+        (comparison.read_only, tests/test_review.py)."""
+        fake = mock.MagicMock()
+        fake.__enter__.return_value = fake
+        with ExitStack() as stack, mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://fixture"}), \
+                mock.patch("run_etl.connect", return_value=fake):
+            self.assertIs(comparison_reader(stack, None), fake)
+        fake.execute.assert_not_called()
 
 
 def random_upc() -> str:

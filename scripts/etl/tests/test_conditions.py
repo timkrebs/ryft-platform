@@ -1,19 +1,27 @@
 """The conditions of an import against a real catalog (D474, Data and identity): stable IDs, what users saved, private
 foods, market scope, nothing changed outside the comparison, the review decisions and the verified guard.
 
-PostgreSQL only (RYFT_ETL_TEST_DATABASE_URL, the ETL step in CI). Own fixture foods with random codes; every row is
-removed afterwards."""
+ConditionTests drive the batch path (run_etl.process, the merge batch by batch). That is how BLS and USDA write; an
+OFF write there is only these tests' way to reach the merge and 0129's market functions, because run() sends every
+OFF write through a catalog release (check_off_arguments refuses the rest). ReleaseConditionTests hold the same
+requirements on that release path (release.py: stage, validate, promote, rollback), the one OFF takes in production.
 
+PostgreSQL only (RYFT_ETL_TEST_DATABASE_URL, the ETL step in CI). Own fixture foods with random codes; every row is
+removed afterwards, and so is every OFF release of DE and AT."""
+
+import hashlib
 import os
 import unittest
 import uuid
 
 import psycopg
 
-from comparison import Comparer, compare_release
+from comparison import MARKET_SQL, Comparer, compare_release
 from identity import food_uuid
 from import_pg import load_batch, mark_seen
-from run_etl import Scope, process, retirement
+from release import (COMPLETE, INCREMENTAL, NO_RETIREMENT, ReleaseKey, open_release, promote, release_lease, rollback,
+                     validate_release)
+from run_etl import Scope, Tally, process, retirement, stage_market
 from test_bls import CURATION, csv_row
 from test_market import random_ean
 from test_quality import off_row
@@ -32,19 +40,27 @@ SNAPSHOT = (
 FAT = {"energy-kcal": 250, "proteins": 10, "carbohydrates": 30, "fat": 10}  # 40 + 120 + 90; 170 -> 250: review
 SMALL = {"energy-kcal": 180, "proteins": 10, "carbohydrates": 12.5, "fat": 10}  # 40 + 50 + 90; +10 kcal: no review
 BLS_CODE = "H999901"
+RELEASE_MARKETS = ("DE", "AT")
 
 
-@unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
-class ConditionTests(unittest.TestCase):
+class CatalogFixtures(unittest.TestCase):
+    """The fixtures of both condition suites (no tests of its own)."""
+
     def setUp(self):
         self.db = self.enterContext(psycopg.connect(os.environ["RYFT_ETL_TEST_DATABASE_URL"], autocommit=True))
         self.version = off_version("py-etl-test", uuid.uuid4().hex + "0" * 8)
         self.codes, self.users, self.custom = [], [], []
         self.addCleanup(self.wipe)
+        self.wipe_releases()
         self.db.execute("SET ROLE ryft_nutrition_etl")
 
-    def wipe(self):
+    def wipe_releases(self):
         self.db.execute("RESET ROLE")
+        self.db.execute("DELETE FROM nutrition.catalog_releases WHERE provider='off' AND market = ANY(%s)",
+                        (list(RELEASE_MARKETS),))
+
+    def wipe(self):
+        self.wipe_releases()
         ids = [food_uuid("off", code) for code in self.codes] + [food_uuid("bls", BLS_CODE)] + self.custom
         external = [*self.codes, BLS_CODE]
         self.db.execute("DELETE FROM nutrition.review_decisions WHERE external_id = ANY(%s)", (external,))
@@ -130,6 +146,33 @@ class ConditionTests(unittest.TestCase):
 
     def status(self, code):
         return self.as_owner("SELECT status, quality FROM nutrition.foods WHERE id=%s", (food_uuid("off", code),))[0]
+
+    def markets_of(self, code):
+        """(the food's markets, its barcode rows' markets, the retirements recorded for its source)."""
+        food_id = food_uuid("off", code)
+        (markets,) = self.as_owner("SELECT markets FROM nutrition.foods WHERE id=%s", (food_id,))[0]
+        barcodes = [m for (m,) in self.as_owner(
+            "SELECT market FROM nutrition.barcodes WHERE food_id=%s ORDER BY market", (food_id,))]
+        (retired,) = self.as_owner("""SELECT count(*) FROM nutrition.market_retirements r
+            JOIN nutrition.food_sources s ON s.id=r.source_id WHERE s.provider='off' AND s.external_id=%s""", (code,))[0]
+        return markets, barcodes, retired
+
+    def private_food(self, name, brand):
+        """A member's own food in DE, with an `off` source row of its own: (food ID, its source's external ID)."""
+        user, food, source = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        self.users.append(user)
+        self.custom.append(food)
+        self.as_owner("INSERT INTO public.users (id,name) VALUES (%s, 'ETL condition fixture')", (user,))
+        self.as_owner("""INSERT INTO nutrition.foods (id, owner_user_id, canonical_name, brand, food_type, quality, markets)
+            VALUES (%s, %s, %s, %s, 'custom', 'user_reported', '{DE}')""", (food, user, name, brand))
+        self.as_owner("""INSERT INTO nutrition.food_sources (id, food_id, provider, external_id, dataset_version,
+            license_identifier) VALUES (%s, %s, 'off', %s, 'custom', 'ODbL-1.0')""", (source, food, f"custom-{source}"))
+        return food, f"custom-{source}"
+
+
+@unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
+class ConditionTests(CatalogFixtures):
+    """The batch path (run_etl.process)."""
 
     # --- identity and what users saved ------------------------------------------------------------------------------
 
@@ -221,14 +264,7 @@ class ConditionTests(unittest.TestCase):
 
     def test_private_foods_are_untouched_and_never_matched(self):
         product = self.row("Mein Müsli", brands="Hausmarke")
-        user, food, source = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        self.users.append(user)
-        self.custom.append(food)
-        self.as_owner("INSERT INTO public.users (id,name) VALUES (%s, 'ETL condition fixture')", (user,))
-        self.as_owner("""INSERT INTO nutrition.foods (id, owner_user_id, canonical_name, brand, food_type, quality, markets)
-            VALUES (%s, %s, 'Mein Müsli', 'Hausmarke', 'custom', 'user_reported', '{DE}')""", (food, user))
-        self.as_owner("""INSERT INTO nutrition.food_sources (id, food_id, provider, external_id, dataset_version,
-            license_identifier) VALUES (%s, %s, 'off', %s, 'custom', 'ODbL-1.0')""", (source, food, f"custom-{source}"))
+        food, external_id = self.private_food("Mein Müsli", "Hausmarke")
         before = self.snapshot([food])
         self.run_off([product])
         self.next_version()
@@ -236,7 +272,7 @@ class ConditionTests(unittest.TestCase):
                                                nutriments=FAT)])
         self.assertEqual(self.snapshot([food]), before)
         self.assertNotIn(str(food), {entry.stable_id for entry in comparison.items})
-        self.assertNotIn(f"custom-{source}", {entry.external_id for entry in comparison.items})
+        self.assertNotIn(external_id, {entry.external_id for entry in comparison.items})
         self.assertNotEqual(food_uuid("off", product["code"]), food)
 
     def test_a_de_partial_run_does_not_touch_at_and_changes_only_what_the_comparison_lists(self):
@@ -268,6 +304,47 @@ class ConditionTests(unittest.TestCase):
         self.assertNotIn(at["code"], {entry.external_id for entry in comparison.items})
         self.assertEqual(self.as_owner("SELECT markets FROM nutrition.foods WHERE id=%s",
                                        (food_uuid("off", both["code"]),))[0][0], ["AT", "DE"])
+
+    def test_a_de_run_neither_takes_at_away_nor_adds_it(self):
+        """Only a complete market run, through etl_retire_unseen and its share guard, takes a market away. A DE run,
+        partial or complete, keeps AT (and its barcode rows, with no retirement recorded) on a food whose AT tag is
+        gone, and does not add AT to a food newly tagged AT. A run without a market adds the tagged AT and still
+        removes nothing."""
+        lost = self.row("AT weg Testprodukt", ("en:germany", "en:austria"))
+        gained = self.row("AT neu Testprodukt")
+        self.run_off([lost, gained])
+        self.assertEqual((self.markets_of(lost["code"]), self.markets_of(gained["code"])),
+                         ((["AT", "DE"], ["AT", "DE"], 0), (["DE"], ["DE"], 0)))
+
+        def release(suffix, lost_countries, gained_countries):
+            self.next_version()
+            return [self.row(f"AT weg Testprodukt {suffix}", lost_countries, code=lost["code"]),
+                    self.row(f"AT neu Testprodukt {suffix}", gained_countries, code=gained["code"])]
+
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                rows = release(f"de{int(complete)}", ("en:germany",), ("en:germany", "en:austria"))
+                dry = compare_release(self.db, "off", "DE", [off_food(row, self.version) for row in rows], complete)
+                if complete:
+                    result, comparison, scope = self.complete_de(rows)
+                    self.assertEqual(retirement(self.db, scope, result, 0.5)["unseen_foods"], 0)
+                else:
+                    _, comparison = self.run_off(rows, Scope(uuid.uuid4(), "DE", complete=False))
+                self.assertEqual([line for line in comparison.lines() if line["external_id"] in self.codes],
+                                 [line for line in dry.lines() if line["external_id"] in self.codes])
+                for entry in comparison.items:
+                    if entry.external_id in (lost["code"], gained["code"]):
+                        self.assertEqual((entry.klass, entry.parts), ("updated", ("name",)))  # `markets` unchanged
+                self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+                self.assertEqual(self.markets_of(gained["code"]), (["DE"], ["DE"], 0))
+
+        # A run without a market: the tagged AT is added; the AT of the other food, no longer tagged, stays.
+        rows = release("ohne", ("en:germany",), ("en:germany", "en:austria"))
+        _, comparison = self.run_off(rows)
+        parts = {entry.external_id: entry.parts for entry in comparison.items}
+        self.assertEqual((parts[lost["code"]], parts[gained["code"]]), (("name",), ("name", "markets")))
+        self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+        self.assertEqual(self.markets_of(gained["code"]), (["AT", "DE"], ["AT", "DE"], 0))
 
     # --- review decisions ---------------------------------------------------------------------------------------------
 
@@ -373,6 +450,196 @@ class ConditionTests(unittest.TestCase):
                 VALUES ('duplicate', 'off', 'x', 'hold', 'n')""")
         with self.assertRaisesRegex(psycopg.errors.InvalidParameterValue, "without an address"):
             self.db.execute("SELECT nutrition.etl_review_decide('duplicate', 'off', 'x', 'hold', 'a@b')")
+
+
+@unittest.skipUnless(os.getenv("RYFT_ETL_TEST_DATABASE_URL"), "requires a disposable migrated PostgreSQL database")
+class ReleaseConditionTests(CatalogFixtures):
+    """The same requirements on the path every OFF write takes (release.py, as run_etl.write_release drives it):
+    stable IDs, what users saved, private foods, a DE release that leaves AT alone (CR1: an AT tag that disappears or
+    appears), every changed row in the comparison, and an incremental release that retires nothing."""
+
+    def public_others(self, market):
+        """The market's other public OFF foods in this database (the retirement's scope, comparison.MARKET_SQL): a
+        release counts them as read, so they are never ours to retire."""
+        return sorted({external_id for external_id, _ in self.db.execute(MARKET_SQL, {"market": market}).fetchall()
+                       if external_id not in self.codes})
+
+    def release_off(self, rows, market="DE", scope=COMPLETE):
+        """One OFF release of `market` as write_release runs it: a new revision, opened, every row compared with the
+        catalog before it is staged (only what the merge changes is staged, the rest carried), validated with its
+        comparison stored, promoted (a market's first promotion with a backup reference). Returns (the promote's
+        result, the comparison, the release)."""
+        self.next_version()
+        revision = self.version.rsplit(":", 1)[-1]
+        key = ReleaseKey("off", market, revision, hashlib.sha256(revision.encode()).hexdigest(), self.version, scope)
+        lease = uuid.uuid4()
+        action, release = open_release(self.db, key, lease)
+        self.assertEqual(action, "new")
+        others = self.public_others(market)
+        comparer = Comparer(self.db, "off", market, scope == COMPLETE, 0.5)
+        comparer.accepted.update(others)
+        stage_market(self.db, release, lease, iter([rows]), key.dataset_version, Tally(), comparer=comparer)
+        comparison = comparer.finish()
+        self.assertIsNone(validate_release(self.db, release, lease, 0.7, comparison.summary())[0])
+        release_lease(self.db, release.id, lease)
+        if scope == COMPLETE:
+            mark_seen(self.db, release.id, "off", market, others)
+        result = promote(self.db, release.id, None, 0.5, backup_ref="test-backup")
+        self.assertEqual(result["outcome"], "promoted")
+        return result, comparison, release
+
+    def ours(self, comparison):
+        """Our codes' entries of a comparison: external ID -> (class, parts, reasons)."""
+        return {entry.external_id: (entry.klass, entry.parts, entry.reasons) for entry in comparison.items
+                if entry.external_id in self.codes}
+
+    def changed_ids(self, before, after):
+        return {food_id for food_id in set(before) | set(after) if before.get(food_id) != after.get(food_id)}
+
+    def listed_ids(self, comparison):
+        return {str(food_uuid(provider, external_id)) for provider, external_id in comparison.changed()
+                if external_id in self.codes}
+
+    def test_ids_favourites_portions_and_meal_snapshots_survive_releases_and_a_retirement(self):
+        product = self.row("Freigabe Testprodukt", serving_size="30 g")
+        keeps = [self.row(f"Freigabe Bleibt {n}") for n in range(3)]
+        result, comparison, _ = self.release_off([product, *keeps])
+        self.assertEqual(result["merge"].get("inserted"), 4)
+        for row in (product, *keeps):  # the food and its source share the stable ID of (provider, code)
+            stable = food_uuid("off", row["code"])
+            self.assertEqual(self.as_owner("SELECT food_id, id FROM nutrition.food_sources WHERE provider='off' "
+                                           "AND external_id=%s", (row["code"],)), [(stable, stable)])
+        food_id = food_uuid("off", product["code"])
+        item, portion = self.user_saves(product["code"])
+        before = self.saved(item, portion)
+        self.assertEqual(before[1:], (1, 1))
+
+        # The next release renames it and changes the brand, same serving: the same ID, `updated`, the history row
+        # in the release's market; the unchanged ones are carried, never merged again.
+        renamed = self.row("Freigabe Testprodukt neu", code=product["code"], serving_size="30 g", brands="Andere")
+        result, comparison, _ = self.release_off([renamed, *keeps])
+        self.assertEqual((result["merge"].get("updated"), result["merge"].get("unchanged", 0)), (1, 0))
+        self.assertEqual(self.ours(comparison)[product["code"]][:2], ("updated", ("name", "brand")))
+        (entry,) = [entry for entry in comparison.items if entry.external_id == product["code"]]
+        self.assertEqual(entry.stable_id, str(food_id))
+        history = self.db.execute("""SELECT c.food_id, c.parts, c.to_revision, c.market FROM nutrition.food_changes c
+            JOIN nutrition.food_sources s ON s.id=c.source_id WHERE s.external_id=%s""", (product["code"],)).fetchall()
+        self.assertEqual(history, [(food_id, ["name", "brand"], self.version.rsplit(":", 1)[-1], "DE")])
+        self.assertEqual(self.saved(item, portion), before)  # favourite, portion ID and the nutrient snapshot
+
+        # A complete release that no longer reads it: retired (inactive, never deleted); what users saved stays.
+        result, comparison, _ = self.release_off(keeps)
+        self.assertEqual(result["retirement"]["foods_inactivated"], 1)
+        self.assertEqual(self.ours(comparison)[product["code"]], ("deactivated", ("markets",), ("not_sold",)))
+        self.assertEqual(self.status(product["code"])[0], "inactive")
+        self.assertEqual(self.saved(item, portion), before)
+
+        # Back in the next release: the same food again, its market restored, no second source.
+        result, comparison, _ = self.release_off([renamed, *keeps])
+        self.assertEqual((result["restored"], self.status(product["code"])[0]), (1, "active"))
+        self.assertEqual(self.as_owner("""SELECT count(DISTINCT s.food_id), count(*) FROM nutrition.food_sources s
+            WHERE s.provider='off' AND s.external_id=%s""", (product["code"],)), [(1, 1)])
+        self.assertEqual(self.markets_of(product["code"])[:2], (["DE"], ["DE"]))
+        self.assertEqual(self.saved(item, portion), before)
+
+    def test_private_foods_are_untouched_by_releases_and_their_retirement(self):
+        product = self.row("Mein Müsli", brands="Hausmarke")
+        food, external_id = self.private_food("Mein Müsli", "Hausmarke")
+        before = self.snapshot([food])
+        self.release_off([product])
+        # A complete release with a change waiting for review: the market's retirement runs, the private food (in DE,
+        # with an `off` source of its own) is neither compared, carried, retired nor matched.
+        _, comparison, release = self.release_off([self.row("Mein Müsli", code=product["code"], brands="Hausmarke",
+                                                            nutriments=FAT)])
+        self.assertEqual(self.snapshot([food]), before)
+        self.assertNotIn(str(food), {entry.stable_id for entry in comparison.items})
+        self.assertNotIn(external_id, {entry.external_id for entry in comparison.items})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.catalog_release_seen WHERE release_id=%s "
+                                         "AND external_id=%s", (release.id, external_id)).fetchone(), (0,))
+        self.assertNotEqual(food_uuid("off", product["code"]), food)
+
+    def test_a_de_release_leaves_at_alone_whether_the_at_tag_disappears_or_appears(self):
+        """CR1 on the release path: a DE release, complete or incremental, and a rollback of one, never takes AT away
+        (with its barcode rows, and with no retirement recorded) from a food whose AT tag is gone, never adds AT to
+        a food newly tagged AT, and never touches a food sold only in AT (written by an AT release)."""
+        lost = self.row("AT weg Freigabe", ("en:germany", "en:austria"))
+        gained = self.row("AT neu Freigabe")
+        at_only = self.row("Nur AT Freigabe", ("en:austria",))
+        self.release_off([lost, gained])
+        self.release_off([at_only, lost], market="AT")
+        self.assertEqual((self.markets_of(lost["code"]), self.markets_of(gained["code"]),
+                          self.markets_of(at_only["code"])),
+                         ((["AT", "DE"], ["AT", "DE"], 0), (["DE"], ["DE"], 0), (["AT"], ["AT"], 0)))
+        at_id = food_uuid("off", at_only["code"])
+        at_before = self.snapshot([at_id])
+
+        targets = {}
+        for scope in (COMPLETE, INCREMENTAL):
+            with self.subTest(scope=scope):
+                rows = [self.row(f"AT weg Freigabe {scope}", ("en:germany",), code=lost["code"]),
+                        self.row(f"AT neu Freigabe {scope}", ("en:germany", "en:austria"), code=gained["code"])]
+                result, comparison, release = self.release_off(rows, scope=scope)
+                targets[scope] = release
+                ours = self.ours(comparison)
+                self.assertEqual({code: ours[code][:2] for code in (lost["code"], gained["code"])},
+                                 {lost["code"]: ("updated", ("name",)), gained["code"]: ("updated", ("name",))})
+                self.assertNotIn(at_only["code"], ours)
+                if scope == COMPLETE:
+                    self.assertEqual(result["retirement"]["unseen_foods"], 0)
+                else:
+                    self.assertEqual(result["retirement"], {"skipped": NO_RETIREMENT})
+                self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+                self.assertEqual(self.markets_of(gained["code"]), (["DE"], ["DE"], 0))
+                self.assertEqual(self.snapshot([at_id]), at_before)
+
+        # The way back re-merges the complete release's rows (their market DE): AT stays as it is.
+        mark_seen(self.db, targets[COMPLETE].id, "off", "DE", self.public_others("DE"))
+        back = rollback(self.db, "off", "DE", 0.5)
+        self.assertEqual((back["release_id"], back["verify"]["differ"]), (str(targets[COMPLETE].id), 0))
+        self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+        self.assertEqual(self.markets_of(gained["code"]), (["DE"], ["DE"], 0))
+        self.assertEqual(self.snapshot([at_id]), at_before)
+
+    def test_every_row_a_release_changes_is_in_its_comparison(self):
+        de, both, same, gone = (self.row("Nur DE Freigabe"), self.row("Beide Freigabe", ("en:germany", "en:austria")),
+                                self.row("Gleich Freigabe"), self.row("Geht Freigabe"))
+        at = self.row("Nur AT Freigabe", ("en:austria",))
+        self.release_off([de, both, same, gone])
+        self.release_off([at, both], market="AT")
+        rows = [self.row("Nur DE Freigabe", code=de["code"], nutriments=SMALL),
+                self.row("Beide Freigabe neu", ("en:germany", "en:austria"), code=both["code"]), same,
+                self.row("Neu Freigabe")]
+        ids = [food_uuid("off", code) for code in self.codes]
+        before = self.snapshot(ids)
+        _, comparison, _ = self.release_off(rows)
+        after = self.snapshot(ids)
+        listed = self.listed_ids(comparison)
+        self.assertEqual(self.changed_ids(before, after), listed)  # nothing changed outside it, nothing listed unchanged
+        self.assertEqual(listed, {str(food_uuid("off", row["code"])) for row in (de, both, gone, rows[3])})
+        self.assertEqual(self.ours(comparison)[gone["code"]][0], "deactivated")
+        self.assertEqual(self.ours(comparison)[same["code"]][0], "unchanged")
+        self.assertNotIn(at["code"], self.ours(comparison))
+        self.assertEqual(self.markets_of(both["code"])[0], ["AT", "DE"])
+
+    def test_an_incremental_release_retires_nothing(self):
+        changed, *kept = [self.row(f"Inkrement Freigabe {n}") for n in range(3)]
+        self.release_off([changed, *kept])
+        others = self.public_others("DE")
+        ids = [food_uuid("off", code) for code in self.codes]
+        before = self.snapshot(ids)
+        renamed = self.row("Inkrement Freigabe neu", code=changed["code"])
+        result, comparison, release = self.release_off([renamed], scope=INCREMENTAL)
+        after = self.snapshot(ids)
+        self.assertEqual(result["retirement"], {"skipped": NO_RETIREMENT})
+        self.assertEqual(comparison.summary()["counts"]["deactivated"], 0)
+        self.assertEqual(self.changed_ids(before, after), self.listed_ids(comparison))
+        self.assertEqual(self.listed_ids(comparison), {str(food_uuid("off", changed["code"]))})
+        for row in kept:  # not read: still active in DE, no retirement recorded
+            self.assertEqual((self.status(row["code"])[0], self.markets_of(row["code"])), ("active", (["DE"], ["DE"], 0)))
+        (stored,) = self.db.execute("SELECT comparison FROM nutrition.catalog_releases WHERE id=%s",
+                                    (release.id,)).fetchone()
+        self.assertEqual({key: stored["retirement"][key] for key in ("skipped", "kept_unread")},
+                         {"skipped": NO_RETIREMENT, "kept_unread": len(kept) + len(others)})
 
 
 if __name__ == "__main__":

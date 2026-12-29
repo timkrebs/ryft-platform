@@ -28,8 +28,8 @@ from download import off_parquet_sha256
 from identity import food_uuid
 from import_pg import mark_seen
 from off_market import AcceptedSplit
-from release import (COMPLETE, INCREMENTAL, NO_RETIREMENT, BatchInvalid, ReadCursor, Release, ReleaseKey,
-                     ReleaseLocked, ReleaseRefused, fail_release, is_first_promotion, open_release, promote,
+from release import (COMPLETE, INCREMENTAL, NO_RETIREMENT, BatchInvalid, ReadCursor, Release, ReleaseError,
+                     ReleaseKey, ReleaseLocked, ReleaseRefused, fail_release, is_first_promotion, open_release, promote,
                      release_lease, restore_tally, rollback, stage_batch, status, validate_release, written_counts)
 from run_etl import Tally, check_release_arguments, stage_market
 from test_market import offline_env, random_ean, run_cli
@@ -152,6 +152,74 @@ class BatchErrorTests(unittest.TestCase):
         with self.assertRaises(psycopg.errors.QueryCanceled):  # transient: the rerun resumes, the release stays
             stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], [], ReadCursor(), {})
 
+    def test_a_batch_stages_one_review_per_product_and_reason_the_last_fields_win(self):
+        """CR11: as the batch path (import_pg.write_reviews), never the first one read."""
+        conn = mock.MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.rowcount = 1
+        reviews = [("1", "atwater_deviation", {"name": "erste"}), ("2", "atwater_deviation", {"name": "andere"}),
+                   ("1", "atwater_deviation", {"name": "letzte"})]
+        stage_batch(conn, Release(uuid.uuid4(), key_for(), "staging"), uuid.uuid4(), 0, [], reviews, ReadCursor(), {})
+        (params,) = [call.args[1] for call in cursor.execute.call_args_list
+                     if "catalog_release_reviews" in call.args[0]]
+        self.assertEqual(params["items"].obj, [{"external_id": "1", "reason": "atwater_deviation",
+                                                "fields": {"name": "letzte"}},
+                                               {"external_id": "2", "reason": "atwater_deviation",
+                                                "fields": {"name": "andere"}}])
+
+
+def release_row(state: str, *, lease_live: bool = False) -> tuple:
+    """A catalog_releases row as RELEASE_SELECT reads it."""
+    revision = uuid.uuid4().hex + "0" * 8
+    return (uuid.uuid4(), "off", MARKET, revision, "a" * 64, off_version("py-etl-test", revision), state, 0, 0, 0, "",
+            {}, uuid.uuid4() if lease_live else None, lease_live, None, None, None, {"counts": {}}, COMPLETE)
+
+
+class RollbackTransactionTests(unittest.TestCase):
+    """CR4, CR7: a rollback's choice of target, its busy check, its merge and the merge's checks are one transaction
+    under the import lock; a conflict or content it did not restore rolls it back before anything else is written.
+    No database: the statements are recorded (the PostgreSQL proof is in ReleasePostgresTests)."""
+
+    def refused_rollback(self, fetched, merged=()):
+        """rollback() on a recording connection, which must refuse: (the error, the statements, transactions)."""
+        conn = mock.MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        executed = []
+        cursor.execute.side_effect = lambda statement, *args, **kwargs: executed.append(statement)
+        cursor.fetchone.side_effect = fetched
+        cursor.fetchall.return_value = list(merged)
+        cursor.nextset.return_value = False
+        with self.assertRaises(ReleaseError) as raised:
+            rollback(conn, "off", MARKET, 0.5)
+        return raised.exception, executed, conn.transaction.call_count
+
+    def test_the_busy_check_runs_under_the_promote_lock(self):
+        error, executed, transactions = self.refused_rollback([release_row("staging", lease_live=True)])
+        self.assertIsInstance(error, ReleaseLocked)
+        self.assertIn("roll back after it ends", str(error))
+        self.assertEqual(transactions, 1)  # no transaction of its own between the check and the promote
+        self.assertEqual(len(executed), 2)
+        self.assertIn("pg_advisory_xact_lock", executed[0])  # the lock first, then the check
+        self.assertIn("state IN ('staging','validated') AND lease_until > now()", executed[1])
+
+    def test_a_conflict_or_unrestored_content_rolls_the_rollback_back(self):
+        target = ("off", MARKET, "superseded", "v", False, None, False, {"counts": {}}, COMPLETE)
+        for merged, verify, expected in (
+                ([("updated", 1), ("conflict", 1), ("duplicates", 0)], (3, 0), "the merge left 1 rows as conflicts"),
+                ([("updated", 1), ("unchanged", 2), ("duplicates", 0)], (3, 1),
+                 "1 of the target's 3 codes hold other content")):
+            with self.subTest(expected=expected):
+                error, executed, transactions = self.refused_rollback(
+                    [None, release_row("active"), release_row("superseded"), target, verify], merged)
+                self.assertIsInstance(error, ReleaseRefused)
+                self.assertRegex(str(error), f"would not restore its content: {expected}.*nothing rolled back")
+                self.assertEqual(transactions, 1)
+                self.assertIn("pg_advisory_xact_lock", executed[0])
+                self.assertTrue(any("INSERT INTO etl_batch" in statement for statement in executed))  # merged here
+                self.assertIn("count(*) FILTER (WHERE NOT matched)", executed[-1])  # VERIFY_SQL, then the refusal
+                self.assertFalse([statement for statement in executed
+                                  if "etl_retire_unseen" in statement or "SET state=" in statement])
+
 
 class ProgressTests(unittest.TestCase):
     """RB4: a staging run reports every PROGRESS_BATCHES batches and once at the end, counts and elapsed only."""
@@ -217,23 +285,30 @@ class ReleasePostgresTests(unittest.TestCase):
             self.codes.append(code)
         return off_row(name, code=code, countries=countries, **extra)
 
-    def stage(self, release, lease, batches, key):
+    def comparer(self, key, max_share=0.5):
+        return Comparer(self.db, "off", MARKET, key.scope == COMPLETE, max_share)
+
+    def stage(self, release, lease, batches, key, comparer=None):
         split = AcceptedSplit()
         tally = Tally(accepted_hook=split.add)
         restore_tally(release.tally, tally, split)
-        stage_market(self.db, release, lease, iter(batches), key.dataset_version, tally, split)
+        stage_market(self.db, release, lease, iter(batches), key.dataset_version, tally, split, comparer=comparer)
         return tally
 
-    def staged(self, key, batches, max_review_share=0.7):
-        """A release staged and validated in one go, under a lease of its own (given back)."""
+    def uncompared(self, key, batches):
+        """A release staged and validated without the comparison (as no run does any more): nothing stored."""
         lease = uuid.uuid4()
         action, release = open_release(self.db, key, lease)
         self.assertEqual(action, "new")
         self.stage(release, lease, batches, key)
-        reason, _ = validate_release(self.db, release, lease, max_review_share)
-        self.assertIsNone(reason)
+        self.assertIsNone(validate_release(self.db, release, lease, 0.7)[0])
         release_lease(self.db, release.id, lease)
         return release
+
+    def staged(self, key, batches):
+        """A release staged and validated in one go as write_release does it (compared, its comparison stored),
+        under a lease of its own (given back)."""
+        return self.compared(key, batches)[0]
 
     def others(self):
         """The other active OFF foods of CH in this database (none, unless another suite left some)."""
@@ -252,7 +327,7 @@ class ReleasePostgresTests(unittest.TestCase):
         lease = uuid.uuid4()
         action, release = open_release(self.db, key, lease)
         self.assertEqual(action, "new")
-        comparer = Comparer(self.db, "off", MARKET, key.scope == COMPLETE, max_share)
+        comparer = self.comparer(key, max_share)
         split = AcceptedSplit()
         stage_market(self.db, release, lease, iter(batches), key.dataset_version, Tally(accepted_hook=split.add),
                      split, comparer=comparer)
@@ -310,8 +385,8 @@ class ReleasePostgresTests(unittest.TestCase):
         lease = uuid.uuid4()
         action, release = open_release(self.db, key, lease)
         self.assertEqual(action, "new")
-        with self.assertRaises(Killed):
-            self.stage(release, lease, killed(batches, after=2), key)
+        with self.assertRaises(Killed):  # compared as write_release does it, batch by batch
+            self.stage(release, lease, killed(batches, after=2), key, self.comparer(key))
         self.assertEqual(self.catalog(), {})  # two batches staged, the catalog unchanged
         self.assertEqual(self.progress(release.id), ("staging", 2, 5, 4, 4))
         self.assertEqual(self.db.execute("SELECT count(*) FROM nutrition.import_review WHERE external_id=%s",
@@ -323,10 +398,14 @@ class ReleasePostgresTests(unittest.TestCase):
         lease = uuid.uuid4()
         action, resumed = open_release(self.db, key, lease)
         self.assertEqual((action, resumed.id, resumed.rows_read, resumed.batches_done), ("resume", release.id, 5, 2))
-        tally = self.stage(resumed, lease, batches, key)  # the whole source again: 5 rows skipped, 2 staged
+        # The whole source again: 5 rows skipped (still compared: the comparison covers every row), 2 staged.
+        comparer = self.comparer(key)
+        tally = self.stage(resumed, lease, batches, key, comparer)
         self.assertEqual((tally.outcomes["processed"], tally.outcomes["accepted"], tally.review_queue), (7, 6, 1))
         self.assertEqual(self.progress(release.id), ("staging", 3, 7, 6, 6))
-        self.assertEqual(validate_release(self.db, resumed, lease, 0.7)[0], None)
+        summary = comparer.finish().summary()
+        self.assertEqual(summary["counts"]["added"], 6)
+        self.assertEqual(validate_release(self.db, resumed, lease, 0.7, summary)[0], None)
         self.assertEqual(self.catalog(), {})  # validated is not promoted
 
         self.see_others(release.id)
@@ -456,7 +535,9 @@ class ReleasePostgresTests(unittest.TestCase):
         added = self.row("Dazu Testprodukt", last_modified_t=1_750_000_000)
         current = self.staged(key_for(), [[kept, renamed, added]])
         result = self.promote(current)
-        self.assertEqual(result["merge"], {"inserted": 1, "updated": 1, "unchanged": 1, "duplicates": 0})
+        # `kept` is carried (its content in `previous`), so the merge sees only the new and the changed one.
+        self.assertEqual({outcome: result["merge"].get(outcome, 0) for outcome in ("inserted", "updated", "unchanged")},
+                         {"inserted": 1, "updated": 1, "unchanged": 0})
         self.assertEqual(result["retirement"]["unseen_foods"], 1)
         ids = {name: food_uuid("off", row["code"]) for name, row in
                (("kept", kept), ("changed", changed), ("gone", gone), ("added", added))}
@@ -465,8 +546,8 @@ class ReleasePostgresTests(unittest.TestCase):
 
         self.see_others(previous.id)
         back = rollback(self.db, "off", MARKET, 0.5)
-        self.assertEqual((back["outcome"], back["release_id"], back["from_release"]),
-                         ("rolled_back_to", str(previous.id), str(current.id)))
+        self.assertEqual((back["outcome"], back["release_id"], back["from_release"], back["verify"]),
+                         ("rolled_back_to", str(previous.id), str(current.id), {"codes": 3, "differ": 0}))
         # Older source dates are no conflict in a rollback: the earlier name is back.
         self.assertEqual(back["merge"], {"updated": 1, "unchanged": 2, "duplicates": 0})
         self.assertEqual((back["restored"], back["retirement"]["unseen_foods"]), (1, 1))
@@ -558,10 +639,76 @@ class ReleasePostgresTests(unittest.TestCase):
             rollback(self.db, "off", MARKET, 0.5)
         self.assertEqual(self.progress(running.id)[0], "staging")
 
+    def test_a_rollback_whose_merge_conflicts_rolls_back_with_an_error(self):
+        """CR4: the rollback checks its merge in its own transaction. Here the catalog holds `changed` at the target's
+        dataset version with another checksum (a conflict for the merge): nothing is rolled back."""
+        kept, changed, gone = self.three()
+        previous = self.staged(key_for(), [[kept, changed, gone]])
+        self.promote(previous)
+        renamed, added = self.newer(changed)
+        current = self.staged(key_for(), [[kept, renamed, added]])
+        self.promote(current)
+        before = self.catalog()
+        self.db.execute("RESET ROLE")
+        try:
+            self.db.execute("UPDATE nutrition.food_sources SET dataset_version=%s WHERE provider='off' "
+                            "AND external_id=%s", (previous.key.dataset_version, changed["code"]))
+        finally:
+            self.db.execute("SET ROLE ryft_nutrition_etl")
+        self.see_others(previous.id)
+        with self.assertRaisesRegex(ReleaseRefused, "would not restore its content: the merge left 1 rows as "
+                                                    "conflicts.*nothing rolled back"):
+            rollback(self.db, "off", MARKET, 0.5)
+        self.assertEqual(self.catalog(), before)
+        self.assertEqual((self.progress(current.id)[0], self.progress(previous.id)[0]), ("active", "superseded"))
+
+    def test_a_release_without_a_stored_comparison_is_refused_until_staged_again(self):
+        """CR3: its promote has nothing to check the catalog against. --new-release stages the same identity again."""
+        rows = [self.row("Ohne Vergleich Testprodukt")]
+        key = key_for()
+        release = self.uncompared(key, [rows])
+        self.see_others(release.id)
+        with self.assertRaisesRegex(ReleaseRefused, f"release {release.id} has no stored comparison.*nothing "
+                                                    "promoted.*--new-release with the same revision and input"):
+            promote(self.db, release.id, None, 0.5, backup_ref="test-backup")
+        self.assertEqual((self.progress(release.id)[0], self.catalog()), ("validated", {}))
+        lease = uuid.uuid4()
+        self.assertEqual(open_release(self.db, key, lease)[0], "validated")  # without the flag: it waits as it is
+        release_lease(self.db, release.id, lease)
+        lease = uuid.uuid4()
+        action, again = open_release(self.db, key, lease, new_release=True)
+        self.assertEqual(action, "new")
+        self.assertNotEqual(again.id, release.id)
+        self.assertEqual(self.progress(release.id)[0::4], ("failed", 0))  # abandoned, its rows purged
+        comparer = self.comparer(key)
+        self.stage(again, lease, [rows], key, comparer)
+        self.assertIsNone(validate_release(self.db, again, lease, 0.7, comparer.finish().summary())[0])
+        release_lease(self.db, again.id, lease)
+        self.assertEqual(self.promote(again)["outcome"], "promoted")
+        self.assertEqual(len(self.catalog()), 1)
+
+    def test_a_product_reviewed_in_two_batches_keeps_the_last_fields(self):
+        """CR11: the staged review row, and the queue row its promote writes, hold the fields read last."""
+        goods = [self.row(f"Gelesen Testprodukt {index}") for index in range(2)]
+        first = self.row("Erste Lesung Kekse", nutriments=BAD)
+        last = self.row("Letzte Lesung Kekse", code=first["code"], nutriments=BAD)
+        release = self.staged(key_for(), [[*goods, first], [last]])
+        self.assertEqual(self.db.execute("SELECT reason, fields->>'name' FROM nutrition.catalog_release_reviews "
+                                         "WHERE release_id=%s AND external_id=%s",
+                                         (release.id, first["code"])).fetchall(),
+                         [("atwater_deviation", "Letzte Lesung Kekse")])
+        self.promote(release)
+        self.assertEqual(self.db.execute("SELECT fields->>'name' FROM nutrition.import_review WHERE provider='off' "
+                                         "AND external_id=%s", (first["code"],)).fetchall(),
+                         [("Letzte Lesung Kekse",)])
+
     def test_only_the_active_and_the_previous_release_keep_their_rows(self):
-        rows = [self.row("Aufbewahrt Testprodukt")]
+        code = random_ean()
         releases = []
-        for _ in range(3):
+        for index in range(3):
+            # A newer version each time, so every release stages its own row (an unchanged one would be carried,
+            # its content kept with the release that staged it: test_a_release_stores_its_comparison...).
+            rows = [self.row(f"Aufbewahrt Testprodukt {index}", code=code, last_modified_t=1_700_000_000 + index)]
             release = self.staged(key_for(), [rows])
             self.promote(release)
             releases.append(release)

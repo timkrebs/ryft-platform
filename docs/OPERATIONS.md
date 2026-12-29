@@ -215,7 +215,8 @@ meals included: the owner's call, never a routine rollback.
 staged, checks that the skipped rows are the same ones (a digest over their codes), and goes on from the last
 completed batch. The summary's `resumed_at_row` says where. A different input for an open release is refused
 ("is open for off/DE with another input"); `--new-release` abandons the open one (`failed`, its rows purged) and
-starts again. A replay of a revision already active reports `"outcome": "unchanged"` and writes nothing. A replay of a
+starts again. On a `validated` release of the same revision and input, `--new-release` does the same: it stages it
+again from the start with a fresh comparison (the way forward after a refused promote, below). A replay of a revision already active reports `"outcome": "unchanged"` and writes nothing. A replay of a
 revision that a newer release superseded is refused ("superseded by a newer release: to go back to it use
 --rollback"): staged again, its older rows would meet the newer ones as conflicts and leave a mix of both. Go back
 with `--rollback`; `--new-release` stages it anyway as a new release, only on purpose.
@@ -292,6 +293,10 @@ plan (Supabase → Organization → Billing) before step 3, and stop if it is no
   retirement, `the retirement takes <n> foods out of the market, the comparison showed <m>`. The whole promote rolls
   back and the release stays `validated`. Do not retry it as it is. Stage it again (`--new-release` with the same
   revision and input; with storage on, from the same extract), read the new comparison, then promote that one.
+- *no stored comparison* (`has no stored comparison, so its promote cannot check …; nothing promoted`): the release
+  was validated without the comparison its promote checks against (staged before the comparison was stored). It is
+  never promoted as it is; the release stays `validated`. Stage it again as above (`--write --stage-only
+  --new-release` with the same revision and input), read the comparison, then promote.
 - *a release waits for its promote* (the scheduled run only, `"outcome": "waiting"`): a validated release of
   another revision is open. The scheduled run never abandons it and ends without writing. Promote it, or abandon it
   with `--new-release` by hand.
@@ -299,8 +304,13 @@ plan (Supabase → Organization → Billing) before step 3, and stop if it is no
 **Rollback.** `--rollback` makes the newest superseded release active again in one transaction. Its complete
 content is merged back: its staged rows, plus the rows its carried codes refer to (older `source_updated_at` wins in
 this mode only). Its rejected codes are recorded again, the foods only the rolled-back release added are retired by
-the same market retirement, and the rolled-back release ends `rolled_back`. The line's `verify` counts the target's
-codes and how many the catalog now holds with other content: `differ` must be `0`. Then compare to confirm: a dry run
+the same market retirement, and the rolled-back release ends `rolled_back`. The choice of the target, the check for a
+running release and the merge are one transaction under the import lock, and the rollback checks its own merge before
+it commits: a row of the target left as a conflict, or a code the catalog does not hold with the target's content
+(`verify.differ` above `0`), rolls the whole rollback back with an error (`would not restore its content: <reason>;
+nothing rolled back`); the active release stays active. Read `--status` and stop there: that is no routine case. The
+line's `verify` counts the target's codes and how many the catalog holds with other content (`differ` is `0` on
+success). Then compare to confirm: a dry run
 of the target's input (`J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<its
 revision>`) must show what it showed while that release was active: its accepted products `unchanged`, the same
 `held_back`, nothing `deactivated`. A

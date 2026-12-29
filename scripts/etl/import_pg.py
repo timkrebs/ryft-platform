@@ -15,7 +15,8 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
 from categorizer import normalize
-from comparison import changed_parts, read_stored
+# unique_reviews: one review item per product and reason, the last one's fields (shared with release.stage_batch).
+from comparison import changed_parts, read_stored, unique_reviews
 from identity import IMPORT_LOCK, IMPORT_NAMESPACE, food_uuid  # noqa: F401 (IMPORT_NAMESPACE: the tests' import)
 # ATTRIBUTIONS: the provider's citation on every source row it writes (transform.ATTRIBUTIONS).
 from transform import ATTRIBUTIONS, Food, Portion, modifications, source_revision
@@ -102,7 +103,7 @@ def source_portion_uuid(namespace: uuid.UUID, key: str, portion: Portion) -> uui
 def staging_row(food: Food, ordinal: int, changes: list[str] | None = None, market: str | None = None) -> tuple:
     """One etl_batch row. `changes` are the parts an update changes (comparison.changed_parts, read in the batch's
     transaction), for the change history (nutrition.food_changes). `market` is the run's market: the history's, and
-    the one retired market an update may write back (merge_catalog.sql)."""
+    the only market an update of that run adds (merge_catalog.sql)."""
     off = food.provider == "off"
     if off:
         url, license_id, food_type = (
@@ -183,16 +184,6 @@ FROM jsonb_to_recordset(%(items)s) r(external_id text, reason text, fields jsonb
 ON CONFLICT (provider, external_id, reason)
 DO UPDATE SET revision=excluded.revision, fields=excluded.fields, run_id=excluded.run_id, last_seen_at=now()
 """
-
-
-def unique_reviews(items: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
-    """One item per (external ID, reason), the review queue's key (and so per kind, which the reason decides): the
-    last one's fields, in the order the keys first appear. The same product twice in one batch (OFF has duplicate
-    codes) would otherwise reach one upsert twice, which PostgreSQL refuses for the whole statement."""
-    found: dict[tuple[str, str], dict] = {}
-    for external_id, reason, fields in items:
-        found[(external_id, reason)] = fields
-    return [(external_id, reason, fields) for (external_id, reason), fields in found.items()]
 
 
 def write_reviews(conn: psycopg.Connection, provider: str, revision: str, run: uuid.UUID,

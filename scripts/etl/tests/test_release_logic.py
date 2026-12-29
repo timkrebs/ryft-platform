@@ -7,12 +7,14 @@ import uuid
 from collections import Counter
 from types import SimpleNamespace
 
+import comparison
+import release as release_module
 from comparison import Item
 from release import (COMPLETE, INCREMENTAL, LEASE_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, RELEASE_DUPLICATES,
                      RETIRE_SHARE_CAP, STORED_LABEL_KEYS, ReadCursor, Release, ReleaseKey, ReleaseRefused,
                      check_backup_ref, check_database_size, check_release, lease_blocks, merge_drift, plan_batch,
-                     pre_promote_drift, promote, restore_tally, retire_drift, review_share, run_holder, split_carried,
-                     stored_comparison, tally_state)
+                     pre_promote_drift, promote, refuse_rollback, require_comparison, restore_tally, retire_drift,
+                     review_share, rollback, rollback_drift, run_holder, split_carried, stored_comparison, tally_state)
 
 
 def rows(*codes):
@@ -136,6 +138,8 @@ class PromoteGuardTests(unittest.TestCase):
         for share in (0.51, 1.0, -0.1, float("nan"), None):
             with self.subTest(share=share), self.assertRaisesRegex(ReleaseRefused, "from 0 to 0.5"):
                 promote(None, uuid.uuid4(), None, share)
+            with self.subTest(share=share, rollback=True), self.assertRaisesRegex(ReleaseRefused, "from 0 to 0.5"):
+                rollback(None, "off", "DE", share)
 
     def test_a_backup_reference_is_an_id_or_a_timestamp(self):
         for good in ("2026-12-28T21:00:00Z", "backup-123", "pitr:2026-12-28T21:00:00+01:00", "a" * 200):
@@ -238,6 +242,45 @@ class DriftTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIsNotNone(reason)
                 self.assertIn(expected, reason)
+
+    def test_a_release_without_a_stored_comparison_is_never_promoted(self):
+        """CR3: nothing to check the catalog against, so the promote refuses and says how to restage."""
+        release_id = uuid.uuid4()
+        require_comparison(release_id, {"counts": {}})
+        require_comparison(release_id, {})  # stored, if empty: the checks still run against it
+        with self.assertRaisesRegex(ReleaseRefused, rf"release {release_id} has no stored comparison.*nothing "
+                                                    r"promoted.*--write --stage-only --new-release with the same "
+                                                    r"revision and input"):
+            require_comparison(release_id, None)
+
+    def test_a_rollback_refuses_a_conflict_or_content_it_did_not_restore(self):
+        """CR4: checked in the rollback's transaction, before its commit."""
+        self.assertIsNone(rollback_drift({"updated": 1, "unchanged": 2, "duplicates": 0}, {"codes": 3, "differ": 0}))
+        self.assertIsNone(rollback_drift({"conflict": 0}, {"codes": 0, "differ": 0}))
+        for merged, verify, expected in (
+                ({"updated": 1, "conflict": 2}, {"codes": 3, "differ": 0}, "the merge left 2 rows as conflicts"),
+                ({"updated": 1, "conflict": 1}, {"codes": 3, "differ": 1}, "the merge left 1 rows as conflicts"),
+                ({"updated": 1}, {"codes": 3, "differ": 1}, "1 of the target's 3 codes hold other content")):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, rollback_drift(merged, verify))
+                with self.assertRaisesRegex(ReleaseRefused, f"would not restore its content: {expected}.*nothing "
+                                                            "rolled back"):
+                    refuse_rollback(uuid.uuid4(), rollback_drift(merged, verify))
+        refuse_rollback(uuid.uuid4(), None)
+
+
+class ReviewDedupeTests(unittest.TestCase):
+    """CR11: both write paths keep one review row per product and reason with the newest fields (the last read)."""
+
+    def test_the_release_path_shares_the_batch_paths_helper(self):
+        self.assertIs(release_module.unique_reviews, comparison.unique_reviews)
+        items = [("1", "atwater_deviation", {"n": 1}), ("2", "atwater_deviation", {"n": 2}),
+                 ("1", "atwater_deviation", {"n": 3}), ("1", "change_needs_review", {"n": 4})]
+        self.assertEqual(comparison.unique_reviews(items), [("1", "atwater_deviation", {"n": 3}),
+                                                            ("2", "atwater_deviation", {"n": 2}),
+                                                            ("1", "change_needs_review", {"n": 4})])
+        # A later batch's row replaces an earlier one's too (the same key across batches).
+        self.assertIn("DO UPDATE SET fields = excluded.fields", release_module.STAGE_REVIEWS_SQL)
 
 
 class ScopeTests(unittest.TestCase):
