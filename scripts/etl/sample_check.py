@@ -11,13 +11,22 @@ count side by side, never merged into one number. Duplicate GTINs are listed sep
 recorded). The real run asks, per unique GTIN, `POST /v1/nutrition/foods/barcode`, `GET /v1/nutrition/foods/{id}` and
 `POST /v1/nutrition/foods/search` (market DE, language de) and classifies the barcode as correct, ambiguous, unknown or
 wrong. The report holds GTINs, retailers, classes, reasons, kcal values and catalog food IDs; it never holds the
-search text, the token or an account ID. Standard library only (plus `transform.gtin` from this folder).
+search text, the token or an account ID. Standard library only (plus `transform.gtin` and `off_market.variant_key`
+from this folder).
+
+Two reports of the same survey, one before and one after a catalog promote, are compared offline:
+
+    python sample_check.py compare --before before.local.json --after after.local.json [--reasons reasons.local.csv]
+
+Per GTIN: a verified match kept, improved, worse, new or lost. Exit 1 when a verified match got worse and the reasons
+file records no reason for that GTIN.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import http.client
 import json
 import os
@@ -35,8 +44,12 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+from off_market import variant_key
 from transform import gtin as transform_gtin
 
+# v3 (additive to v2): catalog (label, dataset versions), survey.sha256, and per item kcal_deviation,
+# within_tolerance, survey_variant, catalog_variant and sources: what `compare` reads.
+SCHEMA = "ryft.sample_check.v3"
 TOKEN_ENV = "RYFT_SAMPLE_TOKEN"
 MARKET = "DE"
 LANGUAGE = "de"
@@ -80,6 +93,11 @@ TEMPLATE = Path(__file__).resolve().with_name("sample_check.template.csv")
 
 KCAL_PATTERN = re.compile(r"^\d{1,4}(?:[.,]\d{1,2})?$")
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# The operator's name for the catalog a run checked (the release ID or revision `run_etl.py --status` prints), and
+# what a source's provider and dataset version may look like before the report keeps them.
+CATALOG_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
+SOURCE_FIELD_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/ +-]{0,199}$")
+VARIANT_PATTERN = re.compile(r"^[a-z0-9_.,]{1,120}$")  # the catalog's variant key (0129's CHECK)
 
 
 class SurveyError(Exception):
@@ -141,6 +159,7 @@ class Survey:
     rows: list[Row] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
     lines: int = 0
+    sha256: str = ""  # of the file's bytes: `compare` tells whether two reports checked the same survey
 
 
 def _clean(value: str) -> str:
@@ -227,12 +246,13 @@ def read_survey(path: Path, delimiter: str = ",", today: date | None = None) -> 
     """Reads the survey. Blank lines and lines starting with `#` are skipped; the first other line is the header."""
     today = today or date.today()
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise SurveyError("the survey must be UTF-8") from exc
     except OSError as exc:
         raise SurveyError(f"cannot read the survey: {exc.strerror}") from exc
-    survey = Survey()
+    survey = Survey(sha256=hashlib.sha256(raw).hexdigest())
     header: list[str] | None = None
     for line_no, line in enumerate(text.splitlines(), start=1):
         if line.strip() == "" or line.lstrip().startswith("#"):
@@ -607,6 +627,33 @@ class Result:
     name_search: str = "not_applicable"  # found | not_found | not_applicable
     name_search_rank: int | None = None
     retailers: list[str] = field(default_factory=list)  # every retailer it was recorded at (information only)
+    # v3: catalog - label in kcal, only where both are per 100 of the same unit (else None), and whether that is
+    # within the tolerance; the variant key of the survey's name and variant (off_market.variant_key) and the
+    # catalog's, when the detail serves one; the matched food's sources ("provider dataset_version").
+    kcal_deviation: Decimal | None = None
+    within_tolerance: bool | None = None
+    survey_variant: str | None = None
+    catalog_variant: str | None = None
+    sources: list[str] = field(default_factory=list)
+
+
+def detail_sources(detail: dict) -> list[str]:
+    """The matched food's sources as "provider dataset_version", sorted; a value of another shape is left out."""
+    out = set()
+    for source in detail.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        provider, version = source.get("provider"), source.get("dataset_version")
+        if isinstance(provider, str) and isinstance(version, str) and SOURCE_FIELD_PATTERN.fullmatch(provider) \
+                and SOURCE_FIELD_PATTERN.fullmatch(version):
+            out.add(f"{provider} {version}")
+    return sorted(out)
+
+
+def detail_variant(detail: dict) -> str | None:
+    """The catalog's variant key, if the detail serves one (the v1 contract does not yet: then None)."""
+    value = detail.get("variant")
+    return value if isinstance(value, str) and VARIANT_PATTERN.fullmatch(value) else None
 
 
 def check_item(api: Api, item: Item, pct: Decimal) -> Result:
@@ -614,12 +661,19 @@ def check_item(api: Api, item: Item, pct: Decimal) -> Result:
     out = api.barcode(row.gtin)
     ids = [match["id"].lower() for match in out["matches"]]
     result = Result(row.gtin14, row.retailer, row.product_type, "unknown", "no_match", ids, row.kcal,
-                    row.reference_unit, retailers=item.retailers)
+                    row.reference_unit, retailers=item.retailers,
+                    survey_variant=variant_key(f"{row.product_name} {row.variant}"))
     if out["conflicted"] or len(ids) > 1:
         result.klass, result.reason = "ambiguous", "truncated" if out.get("truncated") is True else "conflicted"
     elif len(ids) == 1:
-        klass, reason, catalog = energy_check(api.detail(ids[0]), row.kcal, row.reference_unit, pct)
+        detail = api.detail(ids[0])
+        klass, reason, catalog = energy_check(detail, row.kcal, row.reference_unit, pct)
         result.klass, result.reason, result.catalog_kcal = klass, reason, catalog
+        if reason in ("kcal_within_tolerance", "kcal_out_of_tolerance"):  # the same basis: a comparable number
+            result.kcal_deviation = catalog - row.kcal
+            result.within_tolerance = reason == "kcal_within_tolerance"
+        result.catalog_variant = detail_variant(detail)
+        result.sources = detail_sources(detail)
     _check_name_search(api, row, result)
     return result
 
@@ -701,18 +755,22 @@ def _number(value: Decimal | None):
 
 
 def build_report(survey: Survey, items: list[Item], results: list[Result], api_url: str, pct: Decimal,
-                 requests: int) -> dict:
+                 requests: int, catalog_label: str | None = None) -> dict:
     # Retailers with at least one checked GTIN, in plan order; a GTIN counts at the retailer it was first recorded.
     checked_retailers = [retailer for retailer in RETAILERS if any(r.retailer == retailer for r in results)]
     dates = sorted(row.survey_date for row in survey.rows)
     parts = urllib.parse.urlsplit(api_url)
     return {
-        "schema": "ryft.sample_check.v2",
+        "schema": SCHEMA,
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "api": f"{parts.scheme}://{parts.netloc}",
         "market": MARKET,
         "language": LANGUAGE,
         "requests": requests,
+        # Which catalog was checked: the operator's label (--catalog-label) and every source version the matched
+        # foods carried (catalog metadata, the same for every account).
+        "catalog": {"label": catalog_label,
+                    "dataset_versions": sorted({source for r in results for source in r.sources})},
         "tolerance": {"pct": _number(pct), "min_kcal": _number(MIN_TOLERANCE_KCAL),
                       "rule": "|catalog - label| <= max(pct % of label, min_kcal), same reference amount and unit",
                       "note": "a review heuristic for this survey, not the EU legal tolerance"},
@@ -721,6 +779,7 @@ def build_report(survey: Survey, items: list[Item], results: list[Result], api_u
             "valid_rows": len(survey.rows),
             "rejected_rows": survey.rejected,
             "unique_gtins": len(items),
+            "sha256": survey.sha256,
             "first_date": dates[0] if dates else None,
             "last_date": dates[-1] if dates else None,
         },
@@ -739,7 +798,9 @@ def _result_json(r: Result) -> dict:
     return {"gtin": r.gtin, "retailer": r.retailer, "product_type": r.product_type, "retailers": r.retailers,
             "class": r.klass, "reason": r.reason, "food_ids": r.food_ids, "label_kcal": _number(r.label_kcal),
             "catalog_kcal": _number(r.catalog_kcal), "reference": f"100 {r.reference_unit}",
-            "name_search": r.name_search, "name_search_rank": r.name_search_rank}
+            "name_search": r.name_search, "name_search_rank": r.name_search_rank,
+            "kcal_deviation": _number(r.kcal_deviation), "within_tolerance": r.within_tolerance,
+            "survey_variant": r.survey_variant, "catalog_variant": r.catalog_variant, "sources": r.sources}
 
 
 def _pct(value) -> str:
@@ -804,6 +865,237 @@ def _write_report(path: Path, report: dict) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Compare: two reports of the same survey, before and after a catalog promote. Offline, no token, deterministic.
+
+COMPARE_VERDICTS = ("kept", "improved", "worse", "new", "lost", "unchanged")
+# What a verified match turned into, by the after report's reason.
+WRONG_PROBLEMS = {"kcal_out_of_tolerance": "kcal_out_of_tolerance", "reference_unit_mismatch": "reference_mismatch",
+                  "reference_amount_differs": "reference_mismatch", "no_energy": "no_energy"}
+MAX_REASON_CHARS = 300
+
+
+class CompareError(Exception):
+    """A report or the reasons file cannot be compared (exit 2). The message names the file, never its content."""
+
+
+def load_report(path: Path, label: str) -> dict:
+    """A sample_check report of this schema, with unique GTIN-14 items of a known class."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise CompareError(f"--{label}: cannot read {path.name}: {exc.strerror}") from None
+    except ValueError:  # also UnicodeDecodeError
+        raise CompareError(f"--{label}: {path.name} is not a JSON report") from None
+    if not isinstance(report, dict):
+        raise CompareError(f"--{label}: {path.name} is not a sample_check report")
+    schema = report.get("schema")
+    if schema != SCHEMA:
+        shown = schema if isinstance(schema, str) and re.fullmatch(r"[a-z0-9_.]{1,60}", schema) else "unknown"
+        raise CompareError(f"--{label}: schema {shown}; compare reads {SCHEMA} only (run the check again with this "
+                           "version of sample_check.py)")
+    items = report.get("items")
+    if not isinstance(items, list) or not isinstance(report.get("tolerance"), dict) or \
+            not isinstance(report.get("catalog"), dict) or not isinstance(report.get("survey"), dict):
+        raise CompareError(f"--{label}: {path.name} lacks items, tolerance, catalog or survey")
+    seen = set()
+    for item in items:
+        gtin = item.get("gtin") if isinstance(item, dict) else None
+        if not isinstance(gtin, str) or not re.fullmatch(r"[0-9]{14}", gtin):
+            raise CompareError(f"--{label}: an item without a GTIN-14")
+        if gtin in seen:
+            raise CompareError(f"--{label}: GTIN {gtin} appears twice")
+        if item.get("class") not in CLASSES or not isinstance(item.get("food_ids"), list):
+            raise CompareError(f"--{label}: GTIN {gtin} has no known class or no food_ids")
+        seen.add(gtin)
+    return report
+
+
+def read_reasons(path: Path) -> dict[str, str]:
+    """The owner's recorded reasons, `gtin,reason` per line (an optional header `gtin,reason`; blank lines and `#`
+    comments skipped). The GTIN is normalised as the survey's is, so 13 or 14 digits name the same pack."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise CompareError(f"--reasons: cannot read {path.name}: {exc.strerror}") from None
+    except UnicodeDecodeError:
+        raise CompareError("--reasons: the file must be UTF-8") from None
+    reasons: dict[str, str] = {}
+    first = True
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        try:
+            records = list(csv.reader([line], strict=True))
+        except csv.Error:
+            records = []
+        if len(records) != 1 or len(records[0]) != 2:
+            raise CompareError(f"--reasons line {line_no}: two fields expected, gtin,reason (quote a reason with a "
+                               "comma)")
+        raw_gtin, reason = records[0][0].strip(), _clean(records[0][1])
+        if first and raw_gtin.casefold() == "gtin" and reason.casefold() == "reason":
+            first = False
+            continue
+        first = False
+        gtin14, problem = normalize_gtin(raw_gtin)
+        if problem:
+            raise CompareError(f"--reasons line {line_no}: {problem}")
+        if reason == "":
+            raise CompareError(f"--reasons line {line_no}: reason_missing")
+        if len(reason) > MAX_REASON_CHARS:
+            raise CompareError(f"--reasons line {line_no}: the reason is longer than {MAX_REASON_CHARS} characters")
+        if gtin14 in reasons:
+            raise CompareError(f"--reasons line {line_no}: GTIN {gtin14} has a reason already")
+        reasons[gtin14] = reason
+    return reasons
+
+
+def _variant_mismatch(item: dict) -> bool:
+    survey, catalog = item.get("survey_variant"), item.get("catalog_variant")
+    return bool(survey) and bool(catalog) and survey != catalog
+
+
+def worse_problems(before: dict, after: dict) -> list[str]:
+    """Why a verified match (`correct` before) is no longer one, or [] when it was kept."""
+    problems = []
+    if after["class"] == "unknown":
+        problems.append("match_lost")
+    elif after["class"] == "ambiguous":
+        problems.append("now_ambiguous")
+    elif after["class"] == "wrong":
+        problems.append(WRONG_PROBLEMS.get(after.get("reason"), "wrong"))
+    if after["class"] in ("correct", "wrong") and sorted(after["food_ids"]) != sorted(before["food_ids"]):
+        problems.append("food_changed")
+    if _variant_mismatch(after) and not _variant_mismatch(before):
+        problems.append("variant_mismatch")
+    return problems
+
+
+def _side(item: dict | None) -> dict | None:
+    if item is None:
+        return None
+    return {"class": item["class"], "reason": item.get("reason"), "food_ids": list(item["food_ids"]),
+            "kcal_deviation": item.get("kcal_deviation")}
+
+
+def _catalog(report: dict) -> dict:
+    catalog = report["catalog"]
+    versions = catalog.get("dataset_versions")
+    return {"label": catalog.get("label"), "dataset_versions": versions if isinstance(versions, list) else [],
+            "generated_at": report.get("generated_at")}
+
+
+def compare(before: dict, after: dict, reasons: dict[str, str]) -> dict:
+    """Every GTIN of either report, by GTIN: kept (verified before and still), improved (verified only after),
+    worse (verified before, not after: with its problems and the recorded reason or None), new (only after), lost
+    (only before) and unchanged (verified in neither). Pure and deterministic."""
+    if before.get("market") != after.get("market"):
+        raise CompareError("the two reports are of different markets")
+    tolerance = [(report["tolerance"].get("pct"), report["tolerance"].get("min_kcal")) for report in (before, after)]
+    if tolerance[0] != tolerance[1]:
+        raise CompareError("the two reports use different kcal tolerances: run them with the same "
+                           "--kcal-tolerance-pct")
+    by_before = {item["gtin"]: item for item in before["items"]}
+    by_after = {item["gtin"]: item for item in after["items"]}
+    entries = []
+    for gtin in sorted(set(by_before) | set(by_after)):
+        old, new = by_before.get(gtin), by_after.get(gtin)
+        problems: list[str] = []
+        if new is None:
+            verdict = "lost"
+        elif old is None:
+            verdict = "new"
+        elif old["class"] == "correct":
+            problems = worse_problems(old, new)
+            verdict = "worse" if problems else "kept"
+        else:
+            verdict = "improved" if new["class"] == "correct" else "unchanged"
+        cell = new or old
+        entry = {"gtin": gtin, "retailer": cell.get("retailer"), "product_type": cell.get("product_type"),
+                 "verdict": verdict, "problems": problems, "before": _side(old), "after": _side(new)}
+        if verdict == "worse":
+            entry["reason"] = reasons.get(gtin)
+        entries.append(entry)
+
+    def tally(part: list[dict]) -> dict:
+        counts = {verdict: sum(1 for e in part if e["verdict"] == verdict) for verdict in COMPARE_VERDICTS}
+        counts["worse_without_reason"] = sum(1 for e in part if e["verdict"] == "worse" and e["reason"] is None)
+        return counts
+
+    keys = [(retailer, kind) for retailer in RETAILERS for kind in PRODUCT_TYPES]
+    keys += sorted({(e["retailer"], e["product_type"]) for e in entries} - set(keys), key=str)
+    worse = {e["gtin"] for e in entries if e["verdict"] == "worse"}
+    surveys = [report["survey"].get("sha256") for report in (before, after)]
+    return {"before": _catalog(before), "after": _catalog(after),
+            "same_survey": bool(surveys[0]) and surveys[0] == surveys[1],
+            "cells": [{"retailer": retailer, "product_type": kind,
+                       **tally([e for e in entries if (e["retailer"], e["product_type"]) == (retailer, kind)])}
+                      for retailer, kind in keys],
+            "overall": tally(entries), "entries": entries,
+            "unused_reasons": sorted(gtin for gtin in reasons if gtin not in worse)}
+
+
+def _deviation(side: dict | None) -> str:
+    value = None if side is None else side.get("kcal_deviation")
+    return "n/a" if not isinstance(value, (int, float)) or isinstance(value, bool) else f"{value:+} kcal"
+
+
+def _counts_text(counts: dict) -> str:
+    return (f"kept {counts['kept']} | improved {counts['improved']} | worse {counts['worse']} "
+            f"(without a reason {counts['worse_without_reason']}) | new {counts['new']} | lost {counts['lost']} | "
+            f"unchanged {counts['unchanged']}")
+
+
+def compare_lines(result: dict) -> list[str]:
+    lines = []
+    for name in ("before", "after"):
+        catalog = result[name]
+        lines.append(f"{name.upper()} catalog {catalog['label'] or 'unlabelled'} "
+                     f"({len(catalog['dataset_versions'])} dataset versions), report of {catalog['generated_at']}")
+    if not result["same_survey"]:
+        lines.append("WARN the reports come from different survey files: new and lost GTINs are survey changes, "
+                     "not catalog changes")
+    for cell in result["cells"]:
+        lines.append(f"COMPARE {cell['retailer']} / {cell['product_type']}: {_counts_text(cell)}")
+    lines.append(f"COMPARE overall: {_counts_text(result['overall'])}")
+    for entry in result["entries"]:
+        where = f"{entry['gtin']} ({entry['retailer']} / {entry['product_type']})"
+        if entry["verdict"] == "worse":
+            after = entry["after"]
+            recorded = f"reason recorded: {entry['reason']}" if entry["reason"] else "NO REASON RECORDED"
+            lines.append(f"WORSE {where}: {', '.join(entry['problems'])}; before correct "
+                         f"{_deviation(entry['before'])}, after {after['class']}/{after['reason']} "
+                         f"{_deviation(after)}; {recorded}")
+        elif entry["verdict"] == "lost" and entry["before"]["class"] == "correct":
+            lines.append(f"LOST {where}: verified before, not in the after report")
+    for gtin in result["unused_reasons"]:
+        lines.append(f"NOTE a reason is recorded for {gtin}, which did not get worse")
+    missing = result["overall"]["worse_without_reason"]
+    lines.append(f"RESULT {'FAIL' if missing else 'PASS'}: {missing} verified matches got worse without a recorded "
+                 "reason")
+    return lines
+
+
+def compare_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="sample_check.py compare",
+                                     description="Compare two sample_check reports of the same survey, before and "
+                                                 "after a catalog promote (offline). Exit 1 when a verified match "
+                                                 "got worse without a recorded reason, 2 on an input error.")
+    parser.add_argument("--before", type=Path, required=True, help="the report before the promote")
+    parser.add_argument("--after", type=Path, required=True, help="the report after the promote")
+    parser.add_argument("--reasons", type=Path, help="a CSV gtin,reason: why a verified match may get worse")
+    args = parser.parse_args(argv)
+    try:
+        before, after = load_report(args.before, "before"), load_report(args.after, "after")
+        reasons = read_reasons(args.reasons) if args.reasons else {}
+        result = compare(before, after, reasons)
+    except CompareError as exc:
+        print(f"sample_check compare: {exc}", file=sys.stderr)
+        return 2
+    print("\n".join(compare_lines(result)))
+    return 1 if result["overall"]["worse_without_reason"] else 0
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # CLI
 
 
@@ -831,11 +1123,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="relative tolerance in percent of the label (default 5; at least 2 kcal); "
                              "a review heuristic, not the EU legal tolerance")
     parser.add_argument("--delimiter", choices=[",", ";"], default=",", help="the CSV delimiter (default ,)")
+    parser.add_argument("--catalog-label", type=_catalog_label,
+                        help="which catalog this run checks, e.g. the active release ID from `run_etl.py --status` "
+                             "(kept in the report's `catalog.label`; `compare` prints it)")
     return parser.parse_args(argv)
+
+
+def _catalog_label(raw: str) -> str:
+    if not CATALOG_LABEL_PATTERN.fullmatch(raw):
+        raise argparse.ArgumentTypeError("1 to 100 of A-Z a-z 0-9 . _ : / -, starting with a letter or digit")
+    return raw
 
 
 def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, sleep=time.sleep,
          min_interval: float = MIN_INTERVAL_S, today: date | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["compare"]:
+        return compare_main(argv[1:])
     args = parse_args(argv)
     env = os.environ if env is None else env
     try:
@@ -884,7 +1188,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, sl
         print(f"sample_check: {exc} (after {len(results)} of {len(checked)} GTINs; no report written)",
               file=sys.stderr)
         return 3
-    report = build_report(survey, items, results, base, args.kcal_tolerance_pct, api.requests)
+    report = build_report(survey, items, results, base, args.kcal_tolerance_pct, api.requests, args.catalog_label)
     _write_report(args.out, report)
     print(text_summary(report))
     print(f"Report: {args.out}")
