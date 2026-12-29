@@ -163,9 +163,20 @@ func TestGapCountableSkipsRestrictedCodes(t *testing.T) {
 		{"04006040197012", true},  // EAN-13 400…, Germany
 		{"00012345678905", true},  // UPC-12 number system 0
 		{"00312345678906", true},  // UPC-12 number system 3
-		{"09780306406157", true},  // ISBN (978)
-		{"00000096385074", true},  // GTIN-8 9638507…
-		{"00000040170725", true},  // GTIN-8 4017072…
+		{"00000040170725", true},  // GTIN-8 4017072…, not a PZN8
+		{"00000055123457", true},  // GTIN-8 5512345…, not a PZN8
+		{"04151000000004", true},  // next to the NTIN range
+		{"07681000000003", true},  // next to the Swiss medicines range
+		{"09760000000006", true},  // next to Bookland
+		{"04150123456782", false}, // German NTIN: 4150 + a PZN (a pharmacy product)
+		{"14150123456789", false}, // a case of an NTIN item (GTIN-14 indicator 1)
+		{"07680123450123", false}, // Swiss medicine (Swissmedic)
+		{"03400930000000", false}, // French medicine (CIP 13)
+		{"09780306406157", false}, // ISBN (978)
+		{"09791234567896", false}, // ISBN (979) / ISMN
+		{"09771234567003", false}, // ISSN (977), a periodical
+		{"00000096385074", false}, // GTIN-8 9638507… that is also a valid PZN8
+		{"0400604019701x", false}, // not digits
 		{"10012345678902", true},  // GTIN-14, packaging indicator 1
 		{"02917345001010", false}, // EAN-13 29…, variable measure
 		{"02000000000000", false}, // EAN-13 20…, in-store

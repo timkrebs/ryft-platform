@@ -325,7 +325,7 @@ func TestCatalogGapReportKeepsK(t *testing.T) {
 	r := newGapRig(t)
 	r.flag(true, 100)
 	ctx := t.Context()
-	const five, four, split = "04006040197012", "00012345678905", "09780306406157"
+	const five, four, split = "04006040197012", "00012345678905", "05449000000996"
 	other, err := nutrition.NewGapKey(bytes.Repeat([]byte{0x43}, 32))
 	if err != nil {
 		t.Fatal(err)
