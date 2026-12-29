@@ -295,6 +295,33 @@ class HelperTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLOUD_RUN_JOB": "nutrition-etl-job"}), self.assertRaisesRegex(ValueError, "Cloud Run"):
             off_de_report.local_dsn("postgres://u:p@localhost:5432/x")
 
+    def test_measure_judges_the_libpq_environment(self):
+        for env in ({"PGHOST": "db.example.com"}, {"PGHOSTADDR": "10.0.0.5"}, {"PGSERVICE": "prod"},
+                    {"PGSERVICEFILE": "/tmp/pg_service.conf"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), self.assertRaises(ValueError):
+                off_de_report.local_dsn("dbname=x user=u")
+        with self.assertRaisesRegex(ValueError, "service"):
+            off_de_report.local_dsn("service=prod")
+        with mock.patch.dict(os.environ, {"PGHOST": "db.example.com"}):
+            # an explicit local host in the string wins over the environment
+            self.assertEqual(off_de_report.local_dsn("host=localhost dbname=x"), "host=localhost dbname=x")
+        with mock.patch.dict(os.environ, {"PGHOST": "/var/run/postgresql"}):
+            self.assertEqual(off_de_report.local_dsn("dbname=x"), "dbname=x")
+
+    def test_measure_checks_the_reached_target_before_writing(self):
+        def conn(host, hostaddr=""):
+            return mock.Mock(info=mock.Mock(host=host, hostaddr=hostaddr, port=5432, dbname="x"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            off_de_report.check_target(conn("localhost", "127.0.0.1"), "admin")
+            off_de_report.check_target(conn("/tmp"), "writer")
+            for remote in (conn("db.example.com"), conn("localhost", "10.0.0.5")):
+                with self.subTest(host=remote.info.host, hostaddr=remote.info.hostaddr), \
+                        self.assertRaisesRegex(ValueError, "not a database on localhost"):
+                    off_de_report.check_target(remote, "admin")
+        self.assertIn("admin target: host=localhost hostaddr=127.0.0.1 port=5432 dbname=x", err.getvalue())
+        self.assertIn("admin target: host=db.example.com", err.getvalue())
+
     def test_measure_requires_the_throwaway_flag(self):
         with TemporaryDirectory(dir="/tmp") as directory:
             path = Path(directory) / "report.json"

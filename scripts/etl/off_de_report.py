@@ -435,12 +435,35 @@ def local_dsn(dsn: str) -> str:
     if os.environ.get("CLOUD_RUN_JOB") or os.environ.get("K_SERVICE"):
         raise ValueError("measure runs only on a CI runner or a workstation, never on Cloud Run")
     params = conninfo_to_dict(dsn)
-    hosts = [host for host in str(params.get("host") or "").split(",") if host]
-    addresses = [address for address in str(params.get("hostaddr") or "").split(",") if address]
-    if any(not (host in LOCAL_HOSTS or host.startswith("/")) for host in hosts) or \
-            any(address not in LOCAL_HOSTS for address in addresses):
+    # libpq fills what the string leaves out from PGHOST, PGHOSTADDR and a service file, so the string
+    # alone is not the target: judge the values libpq will use, and refuse services outright.
+    if params.get("service") or os.environ.get("PGSERVICE") or os.environ.get("PGSERVICEFILE"):
+        raise ValueError("measure writes catalog rows: a libpq service can point anywhere, name localhost explicitly")
+    host = params["host"] if "host" in params else os.environ.get("PGHOST", "")
+    hostaddr = params["hostaddr"] if "hostaddr" in params else os.environ.get("PGHOSTADDR", "")
+    if not local_target(str(host or ""), str(hostaddr or "")):
         raise ValueError("measure writes catalog rows: use a throwaway database on localhost")
     return dsn
+
+
+def local_target(host: str, hostaddr: str) -> bool:
+    hosts = [item for item in host.split(",") if item]
+    addresses = [item for item in hostaddr.split(",") if item]
+    return all(item in LOCAL_HOSTS or item.startswith("/") for item in hosts) and \
+        all(item in LOCAL_HOSTS for item in addresses)
+
+
+def check_target(conn, label: str) -> None:
+    """Print the server libpq actually reached and refuse anything but localhost, before any write."""
+    info = conn.info
+    try:
+        hostaddr = info.hostaddr or ""
+    except Exception:  # libpq < 12 has no PQhostaddr; the host check still applies
+        hostaddr = ""
+    print(f"{label} target: host={info.host} hostaddr={hostaddr or '-'} port={info.port} dbname={info.dbname}",
+          file=sys.stderr, flush=True)
+    if not local_target(info.host or "", hostaddr):
+        raise ValueError(f"measure writes catalog rows: {label} reached {info.host}, not a database on localhost")
 
 
 @dataclass(frozen=True)
@@ -570,6 +593,8 @@ def run_measure(args: argparse.Namespace) -> dict:
             psycopg.connect(dsn, autocommit=True, application_name="off-de-report-etl") as writer, \
             TemporaryDirectory(prefix="ryft-off-de-", dir="/tmp") as directory, \
             connection(Path(directory), args.memory_mb) as db:
+        check_target(admin, "admin")
+        check_target(writer, "writer")
         admin.execute("INSERT INTO users (id, name) VALUES (%s, 'off-de-report') ON CONFLICT (id) DO NOTHING",
                       (PROBE_ACCOUNT,))
         writer.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(ETL_ROLE)))
