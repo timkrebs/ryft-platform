@@ -40,6 +40,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction, and after Restore purchases (`409 plus_purchase_not_found`: "Plus could not be confirmed with the App Store", offer Restore purchases) (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
+| Nutrition — scan a barcode, link a code to an own food (D477) | public matches and the account's own linked foods for a code; one food shown for review only when both lists together hold exactly one; link, repeat and undo | `POST /v1/nutrition/foods/barcode` with `include_own: true` → `matches`, `own_matches`; `POST /v1/nutrition/foods/custom`, then `POST /v1/nutrition/foods/barcode/links` → `FoodBarcodeLink`; `DELETE /v1/nutrition/foods/barcode/links/{id}` (**Private barcodes** under Nutrition) |
 | Hydration sticker / quick add (D390–D395, not served yet) | sticker setup, drink logging, daily total and guide value | `GET` / `PUT /v1/hydration/tags/{tag_id}`, `POST /v1/hydration/logs`, `GET /v1/hydration/daily?date=YYYY-MM-DD` |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304, D309) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
 | Insights | cards; charts behind them | `GET /v1/insights`, `GET /v1/trends?metric=…` |
@@ -1204,6 +1205,237 @@ HTTP/1.1 204 No Content
 ```
 
 **Old builds** send no `language` and get the same items as before, plus the optional labels, which they ignore. Search and detail still return every field they returned before.
+
+### Private barcodes (D477)
+
+Added 2026-12-29 (D477, migration 0134). Additive: no v1 field is renamed, removed or retyped, and a build that sends nothing new gets the same bytes as before. When a scan finds no public food, the user can link the code to one of their **own** foods (`POST /v1/nutrition/foods/custom`). The next scan of that code by the same account shows that food. The link is private to the account. It never changes the public catalog.
+
+**Why a separate link, not a `barcode` on `/foods/custom`.**
+- The user can also link an **existing** own food, and can **undo** a link. Both need a link resource of their own.
+- `POST /foods/custom` replays by `client_request_id` and a hash of the request. That route is unchanged, so every stored hash and every old build's replay stay as they are.
+- The food and the code live separately. Unlinking keeps the food (it stays in Own and in old diary items). A food that is gone takes its links with it.
+
+**Routes.** All three need the normal account bearer and the applicable App Attest token. Every request and response carries `Cache-Control: no-store`. The barcode is only ever in a request or response body, never in a URL.
+
+| Route | Body | Answer | Gate |
+| --- | --- | --- | --- |
+| `POST /v1/nutrition/foods/barcode` | `FoodBarcodeQuery`, optional `include_own` | `200 FoodBarcodeResult`, with `own_matches` when `include_own` is `true` | Diary gate (`nutrition.diary_enabled` or `nutrition.enabled`), as today. No consent check: it is a read. |
+| `POST /v1/nutrition/foods/barcode/links` | `FoodBarcodeLinkInput` | `201 FoodBarcodeLink`; a repeat `200`, the same body, `X-RYFT-Already-Stored: true` | Diary gate and current health consent, checked again inside the write transaction. |
+| `DELETE /v1/nutrition/foods/barcode/links/{id}` | none | `204`, always, for a valid UUID | None: an erasure route. No flag, no consent. It also works for a blocked account and during a maintenance pause, like the other `DELETE`s. |
+
+**Lookup with `include_own`.** `FoodBarcodeQuery.include_own` is an optional bool and defaults to `false`.
+- `false` or absent: the answer is byte for byte today's. `own_matches` is absent.
+- `true`: the answer adds `own_matches`. The field is always present then, as `[]` when the account has no link of that GTIN. Each entry is a `FoodBarcodeOwnMatch`: the linked food as a `FoodSummary` (`id`, `name`, `brand`, `type`, `quality`) plus `link_id` (UUID), `market` (two capital letters, the market the link was made for) and `linked_at` (RFC 3339, UTC). The selection fields (`subtitle`, `default_portion`, `last_used_portion`, `reference_portion`, `favorited`) are absent, as on `matches`. Get them from `GET /v1/nutrition/foods/{id}`.
+- `own_matches` lists the caller's links of the GTIN for **every** market, ordered by: the query's `market` first, then the newest link first (`linked_at`), then food ID, then link ID. Without a `market` in the query, the order starts with the newest link. One food linked for two markets appears twice, once per link. A link whose food is no longer active is not listed.
+- `own_matches` is **never truncated**. The write allows at most 20 links per account and GTIN, so every link stays reachable however long `matches` is.
+- `gtin`, `matches`, `conflicted`, `truncated` and the limit of 20 keep their meaning, and they count **public** foods only. A private link never sets `conflicted` or `truncated`, and never appears in `matches`.
+- The lookup never saves a meal, with or without `include_own`.
+- The `422` for an invalid `barcode` or `market` is unchanged.
+
+**Which result the app shows.** Count the distinct food IDs in `matches` and `own_matches` together.
+- Exactly one food: show it for review, as with a single public match today.
+- Two or more: let the user choose, own foods marked as their own.
+- None: offer to create an own food and link it, or to link an existing one.
+- Nothing is picked or merged automatically. That includes a later catalog import that adds a public product with the same code: both are then listed, and the user chooses.
+
+**Creating a link.** `POST /v1/nutrition/foods/barcode/links` with `FoodBarcodeLinkInput`:
+- `barcode` (string, required): checked like the lookup's (an EAN-8, UPC-A, EAN-13 or GTIN-14, ASCII digits only, no spaces, with a valid check digit). Only the 14-digit `gtin` form is stored. The original string is not stored.
+- `market` (string, required): two capital letters, normally the lookup's `market`. An empty or invalid market answers `422`.
+- `food_id` (UUID, required): one of the caller's own active foods. A missing or nil ID answers `422`.
+- The link's key is `(account, gtin, market, food)`. The same request a second time stores nothing and answers `200` with the stored link and `X-RYFT-Already-Stored: true` (see [Repeats after a lost answer](#repeats-after-a-lost-answer)). Treat `200` and `201` alike. Concurrent identical requests store one link.
+
+| Status | When | Body |
+| --- | --- | --- |
+| `201` | A new link was stored. | `FoodBarcodeLink` |
+| `200` + `X-RYFT-Already-Stored: true` | The link already existed. A repeat is answered before the limits and the food are checked, so a repeat at the limit is still `200`, and so is a repeat whose food has since become inactive (such a link is not listed in `own_matches` and does not count toward the limits). | `FoodBarcodeLink` (the stored one, its first `linked_at`) |
+| `400` | Not JSON, more than one value, or an unknown field. | error body, `"bad json: …"` |
+| `403 consent_required` | No current health consent, also when it was withdrawn during the write. Nothing is stored. | error body with `code` |
+| `404` | The nutrition flags are off for the account. Or `food_id` is not the caller's own active food: a public food, another account's food, an unknown ID and an inactive food all get the same answer. | error body, no `code` (today's text is `"not found"`) |
+| `409` | The account already has 20 links on this GTIN (all markets together), or 1000 links in total. Nothing is stored. Unlink one first. | the existing nutrition conflict body, no `code` (today's text is `"nutrition revision or request conflicts with a saved record"`) |
+| `422` | Invalid `barcode`, `market` or `food_id`. | the existing nutrition input body, no `code` (today's text is `"invalid nutrition input"`) |
+
+Branch on the status, not the text. On this route a `409` always means a limit.
+
+**Removing a link.** `DELETE /v1/nutrition/foods/barcode/links/{id}` has no body and answers `204` for any valid UUID. It is idempotent: a repeat, an unknown ID and another account's link ID all answer the same `204`, and nothing of another account is deleted. A malformed ID answers `404`. The food stays. The path carries only the random link ID, never the code.
+
+**When the creation partly succeeded.** A new own food plus its link is two requests: `POST /foods/custom`, then `POST /foods/barcode/links`. If the food was stored but the link answer was lost or refused (a timeout, `403`, `503`), resume like this:
+1. Send `POST /foods/custom` again with the **same** `client_request_id` and body. The server returns the same food ID and stores no second food.
+2. Then send the link `POST` again with that `food_id`.
+
+The account ends up with exactly one food and one link. Keep both steps in the outbox in this order. Never create a second food to retry a link.
+
+**Privacy.**
+- A link belongs to the account and is read only by its owner. Another account's link is never visible, and the server never reveals that it exists. Account B's lookup of a code that only A linked answers like an unknown code. B's link to A's food is the `404` of an unknown food. B's `DELETE` of A's link ID is the usual `204`, and A's link stays.
+- Links are never in the public catalog, the public `nutrition.barcodes` table, the catalog export, the barcode conflict reports, search, or the list of unknown codes the catalog team uses to plan imports. Once the account has linked a code, its later scans of that code no longer count toward that list (the scan that missed before the link was made may already have counted). A link never changes what any other account's scans count.
+- The barcode never appears in a URL, a log line or a metric label. The access log shows the route pattern (`/v1/nutrition/foods/barcode/links`) for the link `POST` and only the `/v1/nutrition` prefix for the `DELETE`; neither holds anything private, and no body is logged.
+
+**Lifecycle.**
+- Unlinking deletes the link. The food stays.
+- When the food is deleted, its links go with it. Today that happens only through account deletion: there is no route to delete a food.
+- `DELETE /v1/me` deletes every link.
+- `GET /v1/me/nutrition-export` lists the links as `barcode_links` on its first page (below).
+
+**Old builds and older servers.**
+- Old builds send no `include_own` and call no link route. Their answers are unchanged, byte for byte.
+- An older server reads request bodies strictly, so an unknown field is a `400`. A lookup with `include_own` (also with `false`) answers `400` with the text `"bad json: json: unknown field \"include_own\""` and no `code`. Send the field only when it is `true`. After such a `400`, repeat the lookup without `include_own`, show public matches only, and don't offer linking until the next launch.
+- An older server has no link routes. `POST` and `DELETE` on `/v1/nutrition/foods/barcode/links…` answer `404` (`"not found"`, the router's answer). The app can't tell that `404` from a refused food by the status alone, so it decides from the lookup: offer linking only after a lookup with `include_own: true` returned `200` with `own_matches` present. If a `DELETE` answers `404` for a valid UUID, the server has no such route and stores no link. Drop the undo.
+
+<!-- type: model.FoodBarcodeQuery -->
+```json
+{"barcode": "4012345678901", "market": "DE", "include_own": true}
+```
+
+One public and one own match for the same code. This is two foods, so the user chooses:
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04012345678901",
+  "matches": [
+    {"id": "3b8f2c1d-5e6a-4f7b-8c9d-0e1f2a3b4c51", "name": "Milch 1,5 %", "brand": "Hofmolkerei", "type": "branded", "quality": "source_reported"}
+  ],
+  "conflicted": false,
+  "truncated": false,
+  "own_matches": [
+    {"id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "name": "Haferdrink ungesüßt", "brand": "", "type": "custom", "quality": "user_reported", "link_id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "market": "DE", "linked_at": "2026-12-29T08:14:03Z"}
+  ]
+}
+```
+
+Own matches only, with the public catalog not knowing the code. The `DE` link comes first for a `DE` query, even though the `AT` link is newer:
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04099999123452",
+  "matches": [],
+  "conflicted": false,
+  "truncated": false,
+  "own_matches": [
+    {"id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "name": "Haferdrink ungesüßt", "brand": "", "type": "custom", "quality": "user_reported", "link_id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "market": "DE", "linked_at": "2026-12-20T07:41:12Z"},
+    {"id": "e8f90a1b-2c3d-4e5f-8a6b-7c8d9e0f1a33", "name": "Haferdrink Barista", "brand": "", "type": "custom", "quality": "user_reported", "link_id": "f1e2d3c4-b5a6-4978-8a6b-5c4d3e2f1a44", "market": "AT", "linked_at": "2026-12-27T18:02:55Z"}
+  ]
+}
+```
+
+A conflicted public code plus an own link. `conflicted` is about the two public foods only:
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04012345678901",
+  "matches": [
+    {"id": "3b8f2c1d-5e6a-4f7b-8c9d-0e1f2a3b4c51", "name": "Milch 1,5 %", "brand": "Hofmolkerei", "type": "branded", "quality": "source_reported"},
+    {"id": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "name": "Fettarme H-Milch 1,5 %", "brand": "Hofmolkerei", "type": "branded", "quality": "source_reported"}
+  ],
+  "conflicted": true,
+  "truncated": false,
+  "own_matches": [
+    {"id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "name": "Haferdrink ungesüßt", "brand": "", "type": "custom", "quality": "user_reported", "link_id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "market": "DE", "linked_at": "2026-12-29T08:14:03Z"}
+  ]
+}
+```
+
+A truncated public list plus an own link. The real answer has 20 entries in `matches`; the example shows 2. `own_matches` is complete:
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{
+  "gtin": "04012345678901",
+  "matches": [
+    {"id": "3b8f2c1d-5e6a-4f7b-8c9d-0e1f2a3b4c51", "name": "Milch 1,5 %", "brand": "Hofmolkerei", "type": "branded", "quality": "source_reported"},
+    {"id": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "name": "Fettarme H-Milch 1,5 %", "brand": "Hofmolkerei", "type": "branded", "quality": "source_reported"}
+  ],
+  "conflicted": true,
+  "truncated": true,
+  "own_matches": [
+    {"id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "name": "Haferdrink ungesüßt", "brand": "", "type": "custom", "quality": "user_reported", "link_id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "market": "DE", "linked_at": "2026-12-29T08:14:03Z"}
+  ]
+}
+```
+
+An unknown code with `include_own: true`. Both lists are present and empty. This is also what another account sees for a code only this account linked:
+
+<!-- type: model.FoodBarcodeResult -->
+```json
+{"gtin": "00012345678905", "matches": [], "conflicted": false, "truncated": false, "own_matches": []}
+```
+
+Linking a code to an own food:
+
+<!-- type: model.FoodBarcodeLinkInput -->
+```json
+{"barcode": "4099999123452", "market": "DE", "food_id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22"}
+```
+
+The answer, `201 Created`:
+
+<!-- type: model.FoodBarcodeLink -->
+```json
+{"id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "food_id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "gtin": "04099999123452", "market": "DE", "linked_at": "2026-12-20T07:41:12Z"}
+```
+
+The same request again, after a lost answer. Same body, the first `linked_at`:
+
+```http
+POST /v1/nutrition/foods/barcode/links HTTP/2
+Host: api.ryftlab.de
+Authorization: Bearer eyJhbGciOiJFUzI1NiIsImtpZCI6…
+Content-Type: application/json
+
+{"barcode": "4099999123452", "market": "DE", "food_id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22"}
+
+HTTP/2 200
+content-type: application/json
+cache-control: no-store
+x-ryft-already-stored: true
+
+{"id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "food_id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "gtin": "04099999123452", "market": "DE", "linked_at": "2026-12-20T07:41:12Z"}
+```
+
+`404`, a `food_id` that is not the caller's own active food (or the flags are off):
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "01a1c3d4-0477-7404-8000-000000000404" }
+```
+
+`409`, 20 links on this GTIN or 1000 in the account:
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "01a1c3d4-0477-7409-8000-000000000409" }
+```
+
+`422`, an invalid barcode, market or food ID:
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "01a1c3d4-0477-7422-8000-000000000422" }
+```
+
+Removing a link:
+
+```http
+DELETE /v1/nutrition/foods/barcode/links/c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6
+Authorization: Bearer <access token>
+
+HTTP/1.1 204 No Content
+```
+
+**Export.** The first page of `GET /v1/me/nutrition-export` (no `after`) always carries `barcode_links`, as `[]` when there are none. Later pages and older servers omit it, so decode it as optional. Each entry is a `NutritionBarcodeLinkExport`: `id`, `food_id`, `food_name` (the food's name, `""` if it can't be read; the ID stays), `gtin` (14 digits), `market` and `linked_at` (UTC). Entries are ordered by `linked_at`, then `id`. They are read in the same consistent snapshot as the first page.
+
+<!-- type: model.NutritionMealExportPage -->
+```json
+{
+  "meals": [],
+  "next_after": null,
+  "favorites": [],
+  "barcode_links": [
+    {"id": "c2a7e1f0-3b4d-4c5e-9f60-718293a4b5c6", "food_id": "9d4e5f60-7182-4a93-b4c5-d6e7f8091a22", "food_name": "Haferdrink ungesüßt", "gtin": "04099999123452", "market": "DE", "linked_at": "2026-12-20T07:41:12Z"}
+  ]
+}
+```
 
 ### Nutrition-to-Recovery
 
@@ -9463,6 +9695,57 @@ struct NutritionFavorite: Decodable {
     let favoritedAt: Date
 }
 
+// Private barcodes (D477). New fields only: the app's NutritionBarcodeQuery gains includeOwn, its
+// NutritionBarcodeResult gains ownMatches, its NutritionMealExportPage gains barcodeLinks.
+struct FoodBarcodeQuery: Encodable {   // POST /v1/nutrition/foods/barcode
+    let barcode: String
+    var market: String? = nil
+    var includeOwn: Bool? = nil        // send only true (an older server answers 400 to the field, also to false)
+}
+
+struct FoodBarcodeOwnMatch: Decodable {   // the caller's own linked food; no selection fields (fetch the detail)
+    let id: UUID
+    let name: String
+    let brand: String
+    let type: String
+    let quality: String
+    let linkId: UUID
+    let market: String
+    let linkedAt: Date
+}
+
+// Use the app's existing public match model (NutritionFoodMatch) for Match.
+struct FoodBarcodeResult<Match: Decodable>: Decodable {
+    let gtin: String
+    let matches: [Match]                // public foods only, at most 20
+    let conflicted: Bool                // public foods only
+    let truncated: Bool                 // public foods only
+    let ownMatches: [FoodBarcodeOwnMatch]?   // nil unless includeOwn was true ([] then when none); never truncated
+}
+
+struct FoodBarcodeLinkInput: Encodable {   // POST /v1/nutrition/foods/barcode/links → 201, or 200 + X-RYFT-Already-Stored on a repeat
+    let barcode: String
+    let market: String
+    let foodId: UUID
+}
+
+struct FoodBarcodeLink: Decodable {
+    let id: UUID
+    let foodId: UUID
+    let gtin: String
+    let market: String
+    let linkedAt: Date
+}
+
+struct NutritionBarcodeLinkExport: Decodable {
+    let id: UUID
+    let foodId: UUID
+    let foodName: String
+    let gtin: String
+    let market: String
+    let linkedAt: Date
+}
+
 // Use the app's existing meal model for Meal.
 struct NutritionMealExportPage<Meal: Decodable>: Decodable {
     let meals: [Meal]
@@ -9470,6 +9753,7 @@ struct NutritionMealExportPage<Meal: Decodable>: Decodable {
     let favorites: [NutritionFavorite]?
     let recognitionMemory: [RecognitionMemoryRow]?
     let recognitionCorrectionContributions: [RecognitionCorrectionContribution]?
+    let barcodeLinks: [NutritionBarcodeLinkExport]?   // D477: first page only
 }
 
 // The operator export includes memory and correctionContributions arrays using the same row types.
@@ -10865,6 +11149,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-29 | **[Private barcodes](#private-barcodes-d477)** (D477, migration 0134; platform branch `feat/private-barcodes`; app request "Personal barcode lookup"). Additive: no v1 field is renamed, removed or retyped. **Fields:** `FoodBarcodeQuery.include_own` (optional bool); `FoodBarcodeResult.own_matches` (`[FoodBarcodeOwnMatch]`: the `FoodSummary` fields plus `link_id`, `market`, `linked_at`), present exactly when `include_own` is `true`, `[]` when none, never truncated; `NutritionMealExportPage.barcode_links` (`[NutritionBarcodeLinkExport]`: `id`, `food_id`, `food_name`, `gtin`, `market`, `linked_at`), first page only, `[]` when none. **Routes:** `POST /v1/nutrition/foods/barcode/links` (`FoodBarcodeLinkInput` → `201 FoodBarcodeLink`; a repeat `200` with `X-RYFT-Already-Stored: true`; `403 consent_required`, `404` for any food that is not the caller's own active food, `409` over 20 links per GTIN or 1000 per account, `422`); `DELETE /v1/nutrition/foods/barcode/links/{id}` (`204` for any valid UUID, no flag, no consent). No new `code`. **Behaviour:** `matches`, `conflicted`, `truncated` and their limit of 20 still count public foods only; a private link is visible only to its owner, never in the public catalog, its export or the gap list, and another account's lookup answers as for an unknown code. Nothing is picked or merged automatically. `POST /foods/custom` is unchanged. **Old builds** send no `include_own` and get today's bytes. **Older servers** answer `include_own` with `400` (strict body) and the link routes with `404`: offer linking only after a lookup returned `own_matches`. **Swift:** `FoodBarcodeQuery.includeOwn`, `FoodBarcodeResult.ownMatches`, `FoodBarcodeOwnMatch`, `FoodBarcodeLinkInput`, `FoodBarcodeLink`, `NutritionBarcodeLinkExport`, optional `NutritionMealExportPage.barcodeLinks`. Go: `model.FoodBarcodeOwnMatch`, `FoodBarcodeLinkInput`, `FoodBarcodeLink`, `NutritionBarcodeLinkExport` and the three new fields (types first; the handlers serve them in the same PR). |
 | 2026-12-28 | **[Nutrition food selection](#nutrition-food-selection): German spelling variants in search** (platform PR `feat/food-catalog-de-search`). No shape change: no field is added, renamed, removed or retyped. **Behaviour:** `POST /v1/nutrition/foods/search` also looks up generic foods under the catalog's spelling of a known variant (`Brokkoli` finds `Broccoli roh`, `Jogurt` finds `Joghurt`) and under the umlaut spelling of `ae`/`oe`/`ue` (`Moehre` finds `Möhre`, `Muesli` finds `Müsli`). A variant is tried before the German–English pair. Raw, cooked and prepared foods stay separate results; the order is otherwise unchanged. **Old builds** get more results for those spellings and nothing else. **Swift:** none. |
 | 2026-12-28 | **[Nutrition food selection](#nutrition-food-selection): plain foods before dishes** (D473, migration 0128; platform PR `feat/food-search-ranking`). No shape change: no field is added, renamed, removed or retyped. **Behaviour:** `POST /v1/nutrition/foods/search` ranks plain foods before prepared dishes (BLS groups X and Y). An exact name match, a dish included, still comes first. A name written without its spaces counts as the same name (`Haferflocken` finds `Hafer Flocken`). Favourites and recent use no longer lift a dish above plain foods. **Old builds** see the new order and nothing else. **Swift:** none. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |

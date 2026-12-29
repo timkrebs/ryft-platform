@@ -142,6 +142,9 @@ var apiControls = controls.Table{
 	"DELETE /v1/users/goal-profile":             narrow,
 	"PUT /v1/coaching/feedback/{date}":          plain,
 	"GET /v1/coaching/daily-briefing":           plain,
+	// Private barcode links (D477): the link is a diary write like /foods/custom, the DELETE an erasure.
+	"POST /v1/nutrition/foods/barcode/links":        plain,
+	"DELETE /v1/nutrition/foods/barcode/links/{id}": narrow,
 	// Hydration.
 	"PUT /v1/hydration/tags/{id}":          plain,
 	"POST /v1/hydration/tags/{id}/restore": plain,

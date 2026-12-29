@@ -688,7 +688,8 @@ birth years are excluded from logs, error strings and metric labels.
 The existing route histograms and counters cover Nutrition requests, including daily summary failures.
 `ryft_nutrition_db_duration_seconds` tracks the database path for `search`, `barcode` and `daily`.
 `ryft_nutrition_search_results` records result counts and `ryft_nutrition_barcode_lookups_total` records hit,
-miss and conflict outcomes. The one-shot import emits duration, reason counts and checkpointed outcomes and
+miss and conflict outcomes, and `own` when only the account's private barcode links answer (no public match;
+D477). Its `result` label names no barcode; the link routes log only the `/v1/nutrition` prefix or their pattern. The one-shot import emits duration, reason counts and checkpointed outcomes and
 supports a catalog source count with `-stats`. Application telemetry omits query terms, barcodes, notes,
 photos and individual nutrient snapshots. Managed dashboards and hosted access-log retention are rollout
 checks. See [Nutrition security and privacy](architecture/nutrition/05-security-and-privacy.md).

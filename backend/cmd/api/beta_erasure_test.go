@@ -97,6 +97,20 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			}
 			erase(nutritionPrefix+"/foods/"+food.ID.String()+"/favorite", "SELECT count(*) FROM nutrition.food_favorites WHERE user_id=$1 AND food_id=$2", food.ID)
 
+			// D477: the private barcode link's DELETE needs no flag.
+			const linkRows = "SELECT count(*) FROM nutrition.barcode_links WHERE user_id=$1 AND id=$2"
+			seedLink := func(food uuid.UUID) uuid.UUID {
+				t.Helper()
+				link, _, err := rig.st.LinkFoodBarcode(ctx, user, currentGrant(t, rig.st, user),
+					model.FoodBarcodeLinkInput{Barcode: "4099999123452", Market: "DE", FoodID: food})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return link.ID
+			}
+			link := seedLink(food.ID)
+			erase(nutritionPrefix+"/foods/barcode/links/"+link.String(), linkRows, link)
+
 			rig.sql("INSERT INTO nutrition.glucose_samples(user_id,measured_at,glucose_mg_dl) VALUES($1,now(),90)", user)
 			erase(nutritionPrefix+"/glucose", "SELECT count(*) FROM nutrition.glucose_samples WHERE user_id=$1")
 
@@ -145,8 +159,15 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			grant := currentGrant(t, rig.st, user)
 			const healthConsent = "SELECT count(*) FROM consents WHERE user_id=$1 AND id=$2 AND kind='health_processing'"
 			assertCount(1, healthConsent+" AND revoked_at IS NULL", grant.ID)
+			ownFood, err := rig.st.CreateCustomFood(ctx, user, grant, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Link fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			link = seedLink(ownFood.ID)
 			request(http.MethodDelete, "/v1/me/consent", nil, 204)
 			assertCount(1, healthConsent+" AND revoked_at IS NOT NULL", grant.ID)
+			// After the withdrawal (and with the flags off) the link's DELETE still erases it.
+			erase(nutritionPrefix+"/foods/barcode/links/"+link.String(), linkRows, link)
 
 			user = rig.account(true)
 			rig.sql("UPDATE users SET beta_access_at=now() WHERE id=$1", user)

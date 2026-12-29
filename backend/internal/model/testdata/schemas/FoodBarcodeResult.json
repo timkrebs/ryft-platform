@@ -14,6 +14,13 @@
       "nullable": true,
       "type": "array"
     },
+    "own_matches": {
+      "items": {
+        "$ref": "FoodBarcodeOwnMatch"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "truncated": {
       "type": "boolean"
     }

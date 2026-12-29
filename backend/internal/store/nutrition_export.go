@@ -46,6 +46,11 @@ func (s *Store) ExportNutritionMeals(ctx context.Context, user, after uuid.UUID,
 		if err != nil {
 			return err
 		}
+		// D477: the private barcode links, in the first page's snapshot.
+		page.BarcodeLinks, err = exportBarcodeLinks(ctx, tx, user)
+		if err != nil {
+			return err
+		}
 		// D404: share the first page's snapshot with the recognition export rows.
 		page.RecognitionMemory, err = exportRecognitionMemory(ctx, tx, user)
 		if err != nil {

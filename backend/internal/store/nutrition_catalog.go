@@ -58,7 +58,8 @@ func (s *Store) HasNutritionData(ctx context.Context, user uuid.UUID) (bool, err
 			OR EXISTS (SELECT FROM nutrition.goal_revisions WHERE user_id=$1)
 			OR EXISTS (SELECT FROM nutrition.glucose_samples WHERE user_id=$1)
 			OR EXISTS (SELECT FROM nutrition.n2r_profiles WHERE user_id=$1)
-			OR EXISTS (SELECT FROM nutrition.food_favorites WHERE user_id=$1)`, user).Scan(&exists)
+			OR EXISTS (SELECT FROM nutrition.food_favorites WHERE user_id=$1)
+			OR EXISTS (SELECT FROM nutrition.barcode_links WHERE user_id=$1)`, user).Scan(&exists)
 	})
 	return exists, err
 }
@@ -102,7 +103,9 @@ func (s *Store) searchFoods(ctx context.Context, user uuid.UUID, q model.FoodSea
 	return page, err
 }
 
-// LookupFoodBarcode returns distinct visible foods for a validated identifier.
+// LookupFoodBarcode returns distinct visible foods for a validated identifier. Matches, Conflicted and Truncated
+// come from nutrition.barcodes only; the account's own links (D477) are read on every lookup for OwnLinked and
+// answered as OwnMatches only when the query asks for them.
 func (s *Store) LookupFoodBarcode(ctx context.Context, user uuid.UUID, q model.FoodBarcodeQuery) (model.FoodBarcodeResult, error) {
 	gtin, err := nutrition.GTIN(q.Barcode)
 	out := model.FoodBarcodeResult{GTIN: gtin, Matches: []model.FoodSummary{}}
@@ -110,20 +113,34 @@ func (s *Store) LookupFoodBarcode(ctx context.Context, user uuid.UUID, q model.F
 		return out, nutrition.ErrInvalid
 	}
 	defer observeNutritionDB("barcode", time.Now())
-	err = s.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, nutritionBarcodeSQL, gtin, q.Market, user)
 		if err != nil {
 			return err
 		}
 		out.Matches, err = pgx.CollectRows(rows, scanFoodSummary)
+		if err != nil {
+			return err
+		}
 		out.Conflicted = len(out.Matches) > 1
 		if len(out.Matches) > 20 {
 			out.Matches = out.Matches[:20]
 			out.Truncated = true
 		}
-		return err
+		own, err := ownBarcodeLinks(ctx, tx, user, gtin, q.Market)
+		if err != nil {
+			return err
+		}
+		out.OwnLinked = len(own) > 0
+		if q.IncludeOwn {
+			out.OwnMatches = own
+		}
+		return nil
 	})
-	return out, err
+	if err != nil {
+		return model.FoodBarcodeResult{GTIN: gtin, Matches: []model.FoodSummary{}}, err
+	}
+	return out, nil
 }
 
 // Food loads an active food and its full reference profile.
