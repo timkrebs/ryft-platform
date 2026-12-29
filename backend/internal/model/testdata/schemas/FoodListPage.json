@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "foods": {
+      "items": {
+        "$ref": "FoodSummary"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "next_cursor": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "foods",
+    "kind",
+    "next_cursor"
+  ],
+  "title": "FoodListPage",
+  "type": "object"
+}

@@ -128,6 +128,30 @@ type FoodSearchPage struct {
 	NextOffset *int          `json:"next_offset"`
 }
 
+// Food list kinds for GET /v1/nutrition/food-lists/{kind} (D476).
+const (
+	FoodListRecent    = "recent"
+	FoodListFavorites = "favorites"
+	FoodListCustom    = "custom"
+)
+
+// FoodListQuery reads one page of one of the account's food lists (D476).
+type FoodListQuery struct {
+	Kind     string
+	Language string
+	Market   string
+	Limit    int
+	Cursor   string
+}
+
+// FoodListPage is one page of an account food list in its stable order. NextCursor is
+// opaque, bound to the account and the kind, and null on the last page.
+type FoodListPage struct {
+	Kind       string        `json:"kind"`
+	Foods      []FoodSummary `json:"foods"`
+	NextCursor *string       `json:"next_cursor"`
+}
+
 // FoodBarcodeQuery looks up a GTIN string with an optional market preference.
 type FoodBarcodeQuery struct {
 	Barcode string `json:"barcode"`

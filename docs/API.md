@@ -39,6 +39,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Profile — Privacy: the coach's notes (export; D366, not served yet) | every note the coach wrote for the account, as history and as the data export; deleted with a withdrawal of either consent and with the account | `GET /v1/coach/notes?from&to` (**Coach — the note** below); whatever the flag, outside the beta gate |
 | RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction, and after Restore purchases (`409 plus_purchase_not_found`: "Plus could not be confirmed with the App Store", offer Restore purchases) (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
+| Nutrition — food picker shortcuts (D476) | Recent, Favourites and Own foods of the account, each with its portions and macros as in search, one page at a time | `GET /v1/nutrition/food-lists/{kind}` (`recent`, `favorites`, `custom`) → `FoodListPage` (**Food lists** under Nutrition food selection); behind the diary flag; a `404` without a `code` means no account lists: use what the open diary has loaded |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
 | Hydration sticker / quick add (D390–D395, not served yet) | sticker setup, drink logging, daily total and guide value | `GET` / `PUT /v1/hydration/tags/{tag_id}`, `POST /v1/hydration/logs`, `GET /v1/hydration/daily?date=YYYY-MM-DD` |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304, D309) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
@@ -1204,6 +1205,147 @@ HTTP/1.1 204 No Content
 ```
 
 **Old builds** send no `language` and get the same items as before, plus the optional labels, which they ignore. Search and detail still return every field they returned before.
+
+<a id="food-lists"></a>
+**Food lists (Recent, Favourites, Own).** Added 2026-12-29 (D476). Additive: one new route and one new type, `FoodListPage`. No field is renamed, removed or retyped. `GET /v1/nutrition/food-lists/{kind}` returns one page of one of the signed-in account's own food lists. The food picker uses it for its shortcuts on any device, including a fresh install. `kind` is a closed set:
+
+| `kind` | Contains | Order |
+| --- | --- | --- |
+| `recent` | The foods of the caller's saved meal items from the last 90 days, one entry per food. | The latest eating time of that food's items (`consumed_at`), newest first, then food ID descending. |
+| `favorites` | Every food the caller has favourited and can still see, whether or not it was ever logged. | When it was favourited, newest first, then food ID descending. |
+| `custom` | The caller's own active custom foods (`type` `custom`), whether or not they were ever logged. Recipes are not included. | When the food was created, newest first, then food ID descending. |
+
+Any other `kind` returns `404`.
+
+- **`recent` in detail.** The 90-day window applies to the time the item was saved, as for `last_used_portion`. The food's position comes from the latest eating time (`consumed_at` of its meal) among the items in that window. So a meal saved today for last Tuesday counts, and it is positioned at last Tuesday. Only saved meal items count. A search, a barcode lookup or a photo draft never adds a food. A food appears once, however often it was logged.
+- **Removal.** Every list reads the current state, and nothing is cached on the server. Each of these takes effect on the next read: un-favouriting (`DELETE …/favorite`), deleting a meal, removing an item with `PATCH /meals/{id}`, the catalog delisting a food (it becomes inactive), and a food the caller can no longer see. For `recent`, a food whose last entry was deleted falls back to its next most recent remaining entry in the window. If none remains, it drops out. A food that is delisted or no longer visible leaves all three lists. Historical meals, their item snapshots and the day totals never change because of a list.
+- **Entries.** Each `foods[]` entry is a search hit (`FoodSummary`) with the same fields and the same calculator as `POST /foods/search`. `name` and `subtitle` are localized as on detail: `language`, then its base language, then the canonical name. `brand`, `type` and `quality` are as stored. `default_portion`, `last_used_portion` and `reference_portion` follow the table under **Search** and keep their meaning. `last_used_portion` is the caller's latest selection of the food. If its portion has since changed or been retired, the server returns the saved grams or millilitres (`unit` `g`/`ml`, no `portion_id`), but only when the item recorded them. Otherwise the field is absent. A macro the catalog doesn't know is absent, never `0`. `favorited` is always present (`true`/`false`) on every kind. Decode the other optional fields as optional, as for search.
+- **What a list never carries.** No meal ID, eating or saving time, quantity history, item count or note. A list is a picker shortcut. It is not a diary or an export source. For the diary, use `GET /meals`. For the export, use `GET /v1/me/nutrition-export`.
+
+Query parameters (all optional):
+
+| Parameter | Rule |
+| --- | --- |
+| `language` | A language tag, validated exactly as on search and detail (case-insensitive). An invalid tag returns `422`. It only localizes `name`, `subtitle` and portion labels. |
+| `market` | Two letters (ISO 3166-1 alpha-2, case-insensitive), validated as on search. Anything else returns `422`. It is accepted for parity with search. It neither filters nor reorders: the order is the account's own. |
+| `limit` | A decimal integer from 1 to 50. The default is 20. `0`, a negative number, more than 50 or a non-integer returns `422`. The picker's first page of 12 is `limit=12`. |
+| `cursor` | The previous page's `next_cursor`, passed unchanged. Absent means the first page. |
+
+**Answer.** `200` with `FoodListPage`: `kind` (the path's `kind`, echoed), `foods` (an array, `[]` when empty, never `null`) and `next_cursor` (a string, or `null` on the last page). Responses carry `Cache-Control: no-store`.
+
+**Pagination.** `next_cursor` is opaque: never parse it, build it or store it beyond the list it came from. It is bound to the account and the `kind`, and it holds only a position in the list: no time, no food ID, nothing of the diary. The order is stable: the list's timestamp, then the food ID breaks ties. Each page reads the current state, so pages walked one after another give every food once only while the list does not change. A change in between (a meal saved or deleted, a favourite added or removed, an item leaving the 90-day window) shifts the positions, so a later page can repeat or miss a food. After any change, reload from page 1 and drop the cursor. A page starts at most 5,000 foods deep: the page that starts there has `next_cursor: null`, even if more foods follow. An empty list is `{"kind": "…", "foods": [], "next_cursor": null}`.
+
+**Status codes.**
+
+| Status | When | Do |
+| --- | --- | --- |
+| `200` | A page, possibly empty. | Show it. Keep `next_cursor` only for this list on this account. |
+| `401` | No or an invalid bearer. | The usual sign-in handling. |
+| `404` (no `code`) | Both diary flags are off (`nutrition.diary_enabled` and `nutrition.enabled`), an unknown `kind`, or an older server without the route. | Treat as "no account lists". Fall back to what the open diary has already loaded. |
+| `422` (no `code`) | An invalid `limit`, `language` or `market`, or a malformed `cursor`, or a cursor from another `kind` or another account. | The existing error body, without a `code`: match on the status. If the request had a `cursor`, drop it and reload page 1. |
+
+**Access.** The route needs the normal account bearer and the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`). It needs no Plus, no AI consent and not the pilot. The lists are owner reads, like `GET /meals`, so they stay readable after the account withdraws health-data consent. The writes that change them are unchanged. `PUT …/favorite`, `POST /foods/custom`, `POST /meals` and `PATCH /meals/{id}` each check the current consent again inside their write transaction. A withdrawal before the commit returns `403 consent_required`, and the list is unchanged. `DELETE …/favorite` and meal deletion keep working with the flags off and without consent.
+
+```http
+GET /v1/nutrition/food-lists/recent?language=de-DE&limit=2
+Authorization: Bearer <access token>
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Cache-Control: no-store
+```
+
+A first `recent` page with more to come:
+
+<!-- type: model.FoodListPage -->
+```json
+{
+  "kind": "recent",
+  "foods": [
+    {
+      "id": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01",
+      "name": "Apfel, roh, mit Schale",
+      "brand": "",
+      "type": "generic",
+      "quality": "verified",
+      "subtitle": "Roh, mit Schale",
+      "default_portion": {"portion_id": "a7e40c6e-bfb4-47eb-ad64-aea61136db04", "quantity": 1, "unit": "portion", "label": "1 mittelgroßer Apfel", "short_label": "Mittel", "gram_weight": 182, "kcal": 94.64, "protein_g": 0.4732, "carbs_g": 25.1342, "fat_g": 0.3094},
+      "last_used_portion": {"portion_id": "5d0b8c1e-2f47-4a6b-8e13-91c2d4e5f602", "quantity": 1, "unit": "portion", "label": "1 kleiner Apfel", "short_label": "Klein", "gram_weight": 149, "kcal": 77.48, "protein_g": 0.3874, "carbs_g": 20.5769, "fat_g": 0.2533},
+      "reference_portion": {"quantity": 100, "unit": "g", "gram_weight": 100, "kcal": 52, "protein_g": 0.26, "carbs_g": 13.81, "fat_g": 0.17},
+      "favorited": false
+    },
+    {
+      "id": "3e8a1f27-9b4c-4d6e-8a10-2c5d7e9f1b02",
+      "name": "Haferflocken",
+      "brand": "",
+      "type": "generic",
+      "quality": "verified",
+      "last_used_portion": {"quantity": 60, "unit": "g", "gram_weight": 60, "kcal": 222.6, "protein_g": 8.04, "carbs_g": 35.16, "fat_g": 4.2},
+      "reference_portion": {"quantity": 100, "unit": "g", "gram_weight": 100, "kcal": 371, "protein_g": 13.4, "carbs_g": 58.6, "fat_g": 7},
+      "favorited": true
+    }
+  ],
+  "next_cursor": "AgEAAAACm3Kx0Pq9ZtE"
+}
+```
+
+Here `last_used_portion` of the oats is a saved gram amount: the portion the user chose was later retired, and the item recorded 60 g.
+
+The last page of `favorites` (`GET /v1/nutrition/food-lists/favorites?cursor=…`). The second entry is one of the caller's own custom foods:
+
+<!-- type: model.FoodListPage -->
+```json
+{
+  "kind": "favorites",
+  "foods": [
+    {
+      "id": "6b2e7d14-3c58-4f9a-a0b2-7e8f9a0b1c03",
+      "name": "Apfelsaft",
+      "brand": "",
+      "type": "generic",
+      "quality": "verified",
+      "reference_portion": {"quantity": 100, "unit": "ml", "volume_ml": 100, "kcal": 46},
+      "favorited": true
+    },
+    {
+      "id": "b4c7d2e9-1a3f-4b58-9c60-7d8e9f0a1b05",
+      "name": "Proteinriegel Erdnuss",
+      "brand": "Eigenmarke",
+      "type": "custom",
+      "quality": "user_reported",
+      "reference_portion": {"quantity": 100, "unit": "g", "gram_weight": 100, "kcal": 380, "protein_g": 30, "carbs_g": 35},
+      "favorited": true
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+The protein bar has no `fat_g`: its label gave none, so the value is unknown, not zero.
+
+An empty `custom` list:
+
+<!-- type: model.FoodListPage -->
+```json
+{"kind": "custom", "foods": [], "next_cursor": null}
+```
+
+A cursor from another list or another account, or a malformed one:
+
+```http
+GET /v1/nutrition/food-lists/custom?cursor=AgEAAAACm3Kx0Pq9ZtE
+Authorization: Bearer <access token>
+
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000476" }
+```
+
+Builds that don't call the food lists are unaffected. Search, detail, favourites and meals are unchanged.
 
 ### Nutrition-to-Recovery
 
@@ -9392,6 +9534,29 @@ struct FoodPortionSelection: Codable {   // model.FoodPortionSelection (Nutritio
     var fatG: Double? = nil
 }
 
+struct FoodSummary: Codable {   // model.FoodSummary (a search hit, also a food-list entry); the app's NutritionFoodMatch is the same shape: use it
+    let id: UUID
+    let name: String
+    let brand: String                       // "" for a generic food
+    let type: String                        // generic, branded, custom, ...
+    let quality: String
+    var subtitle: String? = nil
+    var defaultPortion: FoodPortionSelection? = nil
+    var lastUsedPortion: FoodPortionSelection? = nil
+    var referencePortion: FoodPortionSelection? = nil
+    var favorited: Bool? = nil              // always present on search, detail and the food lists
+}
+
+enum FoodListKind: String, Codable {   // GET /v1/nutrition/food-lists/{kind} (D476): closed; the path segment and FoodListPage.kind
+    case recent, favorites, custom
+}
+
+struct FoodListPage: Decodable {   // model.FoodListPage (D476): one page in the list's stable order
+    let kind: FoodListKind
+    let foods: [FoodSummary]                // [] when empty
+    let nextCursor: String?                 // opaque; null on the last page; bound to the account and the kind
+}
+
 struct NutritionRecognitionCandidate: Codable {   // a catalog food from local matching, never an id the model made up
     let foodId: UUID
     let name: String
@@ -10865,6 +11030,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-29 | **Nutrition: account food lists for the food picker (D476; migration 0133, an index only; platform branch `feat/food-lists`; app request "Food picker shortcuts", 2026-12-28). Additive: one new route and one new type, no v1 field is renamed, removed or retyped.** New: `GET /v1/nutrition/food-lists/{kind}` with `kind` `recent` / `favorites` / `custom` (closed; any other is `404`), query `language`, `market` (validated as on search, neither filters nor reorders), `limit` 1–50 (default 20) and `cursor`; answers `FoodListPage` (`kind`, `foods` `[FoodSummary]`, `next_cursor` string or `null`), `Cache-Control: no-store`. **Behaviour:** `recent` = the foods of saved meal items from the last 90 days (save time, as `last_used_portion`), one per food, ordered by its latest `consumed_at` then food ID descending; `favorites` by favourite time; `custom` = the caller's own active custom foods by creation time, recipes out. Un-favouriting, meal deletion, item removal by `PATCH`, delisting and invisible foods drop out on the next read; meals and totals never change. Entries are search hits with the same fields and calculator (`favorited` always present). The cursor is opaque and bound to the account and kind; pages read the current state, so reload page 1 after a change. `422` without a `code` for an invalid `limit`, `language`, `market` or cursor (malformed, another kind's or another account's): drop the cursor and reload page 1. Diary gate (`404` with both flags off, as on older servers); readable after a consent withdrawal like `GET /meals`; the writes keep their in-transaction consent check; no Plus, no AI consent; no meal IDs, times or quantities. Nothing changes for search, detail, favourites or meals. **Old builds** don't call it. **Swift:** `FoodSummary` (the app's `NutritionFoodMatch`), `FoodListKind`, `FoodListPage`. Go: `model.FoodListPage`, `model.FoodListQuery`, `model.FoodListRecent` / `FoodListFavorites` / `FoodListCustom`. See Nutrition food selection → [Food lists](#food-lists). |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
 | 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |

@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "Cursor": {
+      "type": "string"
+    },
+    "Kind": {
+      "type": "string"
+    },
+    "Language": {
+      "type": "string"
+    },
+    "Limit": {
+      "type": "integer"
+    },
+    "Market": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "Cursor",
+    "Kind",
+    "Language",
+    "Limit",
+    "Market"
+  ],
+  "title": "FoodListQuery",
+  "type": "object"
+}
