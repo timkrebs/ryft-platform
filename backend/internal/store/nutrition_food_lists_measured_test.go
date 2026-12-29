@@ -153,6 +153,7 @@ func TestFoodListsMeasured(t *testing.T) {
 				samples[19].Round(time.Microsecond), samples[37].Round(time.Microsecond))
 		}
 	}
+	t.Fatal("TEMPORARY: fail so CI prints the measurement above (reverted in the next commit)")
 }
 
 // probeFoodListSQL runs EXPLAIN ANALYZE 41 times, logs p50/p95 of the execution time (the first run warms the
