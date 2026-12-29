@@ -102,7 +102,7 @@ def source_portion_uuid(namespace: uuid.UUID, key: str, portion: Portion) -> uui
 def staging_row(food: Food, ordinal: int, changes: list[str] | None = None, market: str | None = None) -> tuple:
     """One etl_batch row. `changes` are the parts an update changes (comparison.changed_parts, read in the batch's
     transaction), for the change history (nutrition.food_changes). `market` is the run's market: the history's, and
-    the one retired market an update may write back (merge_catalog.sql)."""
+    the only market an update of that run adds (merge_catalog.sql)."""
     off = food.provider == "off"
     if off:
         url, license_id, food_type = (

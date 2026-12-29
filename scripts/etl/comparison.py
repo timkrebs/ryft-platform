@@ -175,10 +175,15 @@ def package(food: Food) -> tuple[Decimal | None, str | None]:
 
 
 def written_markets(stored: Stored, food: Food, market: str | None) -> tuple[str, ...]:
-    """The markets the merge writes for an update (merge_catalog.sql): the release's, without those a retirement
-    took from this source, except the run's own market (its etl_mark_seen gives that one back). A DE run, or a run
-    without a market, never writes back a market another market's run retired."""
-    return tuple(sorted({m for m in food.markets if m == market or m not in stored.retired}))
+    """The food's markets the merge writes for an update (merge_catalog.sql). An update never removes a market (only
+    etl_retire_unseen does): the stored ones stay. A market run adds its own market when the release tags it, and
+    nothing else, so a DE run leaves AT as it is, tagged or not. A run without a market adds the release's markets
+    except those a retirement took from this source (only that market's own run gives one back)."""
+    if market is not None:
+        added = {market} & set(food.markets)
+    else:
+        added = {m for m in food.markets if m not in stored.retired}
+    return tuple(sorted(set(stored.markets) | added))
 
 
 def changed_parts(stored: Stored, food: Food, market: str | None = None) -> list[str]:
