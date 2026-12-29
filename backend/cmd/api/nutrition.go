@@ -127,6 +127,7 @@ func (h *handler) nutritionRoutes(mux routeMux) {
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
 	register("GET", "/foods/{id}", h.nutritionFoodDetail)
 	register("GET", "/foods/{id}/portions", nutritionByID(h.st.FoodPortions))
+	register("GET", "/food-lists/{kind}", h.nutritionFoodList)
 	register("PUT", "/foods/{id}/favorite", diaryWrite(h.nutritionFoodFavorite))
 	erasure("/foods/{id}/favorite", h.nutritionFoodFavorite)
 	register("POST", "/foods/custom", diaryWrite(diaryBody(h, h.st.CreateCustomFood)))
@@ -262,6 +263,30 @@ func (h *handler) nutritionFoodFavorite(w http.ResponseWriter, r *http.Request) 
 		err = h.st.PutFoodFavorite(r.Context(), u.ID, id, u.Consent)
 	}
 	h.nutritionWriteAnswer(w, r, http.StatusNoContent, nil, err)
+}
+
+// nutritionFoodList answers one page of the account's recent, favourite or custom foods (D476). A read: no consent
+// check, as GET /meals; the diary gate applies. An unknown kind is 404, a bad query value or cursor 422.
+func (h *handler) nutritionFoodList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	in := model.FoodListQuery{Kind: r.PathValue("kind"), Language: q.Get("language"), Market: q.Get("market"), Cursor: q.Get("cursor")}
+	switch in.Kind {
+	case model.FoodListRecent, model.FoodListFavorites, model.FoodListCustom:
+	default:
+		httpx.NotFound(w, r)
+		return
+	}
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 {
+			nutritionAnswer(w, r, 0, nil, nutrition.ErrInvalid)
+			return
+		}
+		in.Limit = n
+	}
+	out, err := h.st.FoodList(r.Context(), userOf(r).ID, in)
+	nutritionAnswer(w, r, http.StatusOK, out, err)
 }
 
 func (h *handler) searchNutritionFoods(ctx context.Context, user uuid.UUID, in model.FoodSearch) (model.FoodSearchPage, error) {

@@ -113,6 +113,7 @@ var apiControls = controls.Table{
 	"POST /v1/nutrition/foods/barcode":          plain,
 	"GET /v1/nutrition/foods/{id}":              plain,
 	"GET /v1/nutrition/foods/{id}/portions":     plain,
+	"GET /v1/nutrition/food-lists/{kind}":       plain,
 	"PUT /v1/nutrition/foods/{id}/favorite":     plain,
 	"DELETE /v1/nutrition/foods/{id}/favorite":  narrow,
 	"POST /v1/nutrition/foods/custom":           plain,

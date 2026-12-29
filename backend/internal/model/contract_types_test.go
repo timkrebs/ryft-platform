@@ -196,6 +196,8 @@ var contractTypes = map[string]reflect.Type{
 	"FoodDetail":                reflect.TypeOf(FoodDetail{}),
 	"FoodSearch":                reflect.TypeOf(FoodSearch{}),
 	"FoodSearchPage":            reflect.TypeOf(FoodSearchPage{}),
+	"FoodListPage":              reflect.TypeOf(FoodListPage{}),
+	"FoodListQuery":             reflect.TypeOf(FoodListQuery{}),
 	"FoodBarcodeQuery":          reflect.TypeOf(FoodBarcodeQuery{}),
 	"FoodBarcodeResult":         reflect.TypeOf(FoodBarcodeResult{}),
 	"FoodNutrientWrite":         reflect.TypeOf(FoodNutrientWrite{}),

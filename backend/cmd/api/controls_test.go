@@ -112,7 +112,7 @@ func pathOf(pattern string) (method, path string) {
 	if !ok {
 		return http.MethodGet, "/v1/no-such-route"
 	}
-	repl := strings.NewReplacer("{provider}", "garmin", "{date}", "2026-12-20", "{day}", "2026-12-20")
+	repl := strings.NewReplacer("{provider}", "garmin", "{date}", "2026-12-20", "{day}", "2026-12-20", "{kind}", "recent")
 	path = repl.Replace(path)
 	for strings.Contains(path, "{") {
 		i, j := strings.Index(path, "{"), strings.Index(path, "}")
