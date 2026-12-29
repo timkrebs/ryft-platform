@@ -9,18 +9,22 @@
 # the real release path into its own throwaway Postgres and measures times, counts, storage and search latency
 # (scripts/etl/catalog_probe.py). It runs on a dispatch with mode catalog-at-size, and on a pull request when this
 # file or catalog_probe.py changes (the job `changes` decides). Either way it downloads the pinned OFF Parquet from
-# Hugging Face and scans it: one to two hours of runner time per run.
+# Hugging Face and scans it: one to two hours of runner time per run. At its end it also writes the quality metrics
+# (scripts/etl/catalog_metrics.py) of the catalog it built.
+# The job metrics runs catalog_metrics.py on a throwaway database with BLS written (no download, minutes): on a
+# dispatch with mode metrics, and on a pull request when this file or catalog_metrics.py changes. It has no schedule
+# and reads no production database.
 name: nutrition-de-report
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "report: the dry-run report and the measured batch. catalog-at-size: the full import and probe."
+        description: "report: the dry-run report and the measured batch. catalog-at-size: the full import, probe and metrics. metrics: the quality metrics on BLS."
         required: false
         default: report
         type: choice
-        options: [report, catalog-at-size]
+        options: [report, catalog-at-size, metrics]
       revision:
         description: "OFF dataset revision (40 hex). Empty: report resolves the newest once; catalog-at-size pins 027bc8b2…"
         required: false
@@ -39,6 +43,8 @@ on:
       - .github/workflows/nutrition-de-report.yml
       - scripts/etl/catalog_probe.py
       - scripts/etl/tests/test_catalog_probe.py
+      - scripts/etl/catalog_metrics.py
+      - scripts/etl/tests/test_catalog_metrics.py
       - scripts/etl/off_de_report.py
       - scripts/etl/tests/test_off_de_report.py
       - scripts/etl/extract.py
@@ -179,14 +185,16 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  # Whether this run needs the hour-long import: a dispatch in mode catalog-at-size always; a pull request only when
-  # its merge commit changes this file or the probe against the base (the merge commit's first parent).
+  # Whether this run needs the hour-long import (at_size) and the metrics job: a dispatch in its mode always; a pull
+  # request only when its merge commit changes this file or the job's script against the base (the merge commit's
+  # first parent).
   changes:
-    if: github.event_name == 'pull_request' || inputs.mode == 'catalog-at-size'
+    if: github.event_name == 'pull_request' || inputs.mode == 'catalog-at-size' || inputs.mode == 'metrics'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       at_size: ${{ steps.gate.outputs.at_size }}
+      metrics: ${{ steps.gate.outputs.metrics }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -198,17 +206,29 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          at_size=true
+          at_size=false
+          metrics=false
           if [ "$EVENT" = pull_request ]; then
             changed=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -qxE '\.github/workflows/nutrition-de-report\.yml|scripts/etl/catalog_probe\.py' <<<"$changed"; then
-              at_size=false
+            if grep -qxE '\.github/workflows/nutrition-de-report\.yml|scripts/etl/catalog_probe\.py' <<<"$changed"; then
+              at_size=true
             fi
+            if grep -qxE '\.github/workflows/nutrition-de-report\.yml|scripts/etl/(tests/test_)?catalog_metrics\.py' <<<"$changed"; then
+              metrics=true
+            fi
+          elif [ "$MODE" = catalog-at-size ]; then
+            at_size=true
+          elif [ "$MODE" = metrics ]; then
+            metrics=true
           fi
-          echo "at_size=$at_size" >> "$GITHUB_OUTPUT"
-          echo "catalog-at-size: $at_size"
+          {
+            echo "at_size=$at_size"
+            echo "metrics=$metrics"
+          } >> "$GITHUB_OUTPUT"
+          echo "catalog-at-size: $at_size, metrics: $metrics"
 
   # BLS and the whole accepted OFF DE subset in a fresh database, through the real CLI and release path as the ETL
   # role: BLS written as ci.yml does; the OFF dry run (the full scan of food.parquet at the pinned revision, downloaded
@@ -350,6 +370,14 @@ jobs:
         timeout-minutes: 20
         run: |
           "$PYTHON" catalog_probe.py probe --out "$RUNNER_TEMP/catalog-at-size/probe.json"
+      # The quality metrics of the catalog just built: one read-only snapshot as ryft_nutrition_etl (the superuser
+      # switches to it), the warm search latency as ryft_api. Into the same artifact.
+      - name: Quality metrics
+        timeout-minutes: 10
+        run: |
+          dir="$RUNNER_TEMP/catalog-at-size"
+          RYFT_CATALOG_METRICS_DSN="$RYFT_CATALOG_DSN" "$PYTHON" catalog_metrics.py report --market DE \
+            --with-latency --json "$dir/metrics.json" --markdown "$dir/metrics.md"
       - name: Job summary
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -363,11 +391,114 @@ jobs:
           else
             echo "## Catalog at size: no report (see the log)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -f "$dir/metrics.md" ]; then
+            cat "$dir/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Catalog quality metrics: no report (the step failed or did not run)" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         with:
           name: catalog-at-size
           path: ${{ runner.temp }}/catalog-at-size
+          retention-days: 30
+          if-no-files-found: warn
+
+  # The quality metrics (scripts/etl/catalog_metrics.py) prepared as a job: its tests, then a fresh, migrated
+  # database with BLS written as the ETL login (as ci.yml does), then one report with the warm search latency and a
+  # second one against the first (--previous). Aggregates only; no secret, no cloud credential, no production
+  # database: the only database is the service container below.
+  metrics:
+    needs: changes
+    if: needs.changes.outputs.metrics == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+        env: { POSTGRES_PASSWORD: pw }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      RYFT_CATALOG_SERVER_DSN: postgres://postgres:pw@localhost:5432/postgres
+      RYFT_CATALOG_METRICS_DSN: postgres://postgres:pw@localhost:5432/catalog_metrics
+      CATALOG_ETL_LOGIN: ryft_metrics_etl
+    defaults:
+      run:
+        shell: bash
+        working-directory: scripts/etl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 10
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Python venv
+        timeout-minutes: 10
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ryft-metrics-venv"
+          python="$RUNNER_TEMP/ryft-metrics-venv/bin/python"
+          "$python" -m pip install -r requirements.txt
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/catalog-metrics"
+      - name: catalog_metrics tests
+        timeout-minutes: 5
+        run: |
+          "$PYTHON" -m unittest -v tests.test_catalog_metrics
+      - name: Migrate a fresh database
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          "$PYTHON" -c 'import os, psycopg; psycopg.connect(os.environ["RYFT_CATALOG_SERVER_DSN"], autocommit=True).execute("CREATE DATABASE catalog_metrics")'
+          (cd ../../backend && DATABASE_URL="$RYFT_CATALOG_METRICS_DSN" go run ./cmd/migrate)
+      - name: BLS write
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          ETL_PASSWORD="$password" "$PYTHON" - <<'EOF'
+          import os, psycopg
+          from psycopg import sql
+          login = sql.Identifier(os.environ["CATALOG_ETL_LOGIN"])
+          with psycopg.connect(os.environ["RYFT_CATALOG_METRICS_DSN"], autocommit=True) as db:
+              db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(login, sql.Literal(os.environ["ETL_PASSWORD"])))
+              db.execute(sql.SQL("GRANT ryft_nutrition_etl TO {}").format(login))
+              db.execute(sql.SQL("GRANT TEMPORARY ON DATABASE catalog_metrics TO {}").format(login))
+          EOF
+          DATABASE_URL="postgres://$CATALOG_ETL_LOGIN@localhost:5432/catalog_metrics" PGPASSWORD="$password" \
+            "$PYTHON" run_etl.py --source bls --write
+      - name: Quality metrics
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/catalog-metrics"
+          "$PYTHON" catalog_metrics.py report --market DE --with-latency --json "$dir/metrics.json" \
+            --markdown "$dir/metrics.md"
+          "$PYTHON" catalog_metrics.py report --market DE --previous "$dir/metrics.json" \
+            --json "$dir/metrics-again.json" --markdown "$dir/metrics-again.md"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          dir="$RUNNER_TEMP/catalog-metrics"
+          if [ -f "$dir/metrics.md" ]; then
+            cat "$dir/metrics.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Catalog quality metrics: no report (see the log)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        with:
+          name: catalog-metrics
+          path: ${{ runner.temp }}/catalog-metrics
           retention-days: 30
           if-no-files-found: warn

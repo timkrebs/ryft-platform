@@ -349,3 +349,47 @@ the exported source's alone), and every table it does not name (meals, favorites
 queue). The view runs with the caller's rights (`security_invoker`, `security_barrier`), so the ETL role's own
 row-level security applies as well. Only `ryft_nutrition_etl` may read it. An OFF export is under ODbL (attribution, share-alike) and a BLS export needs the BLS citation. Both are in
 the rows' `attribution`.
+
+## Quality metrics
+
+*This section is in English.*
+
+`catalog_metrics.py report` writes the catalog's quality metrics as one JSON (`ryft.catalog_metrics.v1`) and a
+Markdown summary. It reads one snapshot in a `REPEATABLE READ, READ ONLY` transaction with a statement timeout, as
+`ryft_nutrition_etl` (`--role`; the session switches to it, so the ETL role's grants and row-level security apply),
+and writes nothing.
+
+```bash
+python catalog_metrics.py report --market DE --json metrics.json --markdown metrics.md \
+  [--with-latency] [--previous last-month.json] [--min-lookups 100]     # --dsn or RYFT_CATALOG_METRICS_DSN
+```
+
+| Metric | Source | When it is not measured |
+| --- | --- | --- |
+| Active foods, per provider | active public foods; per `food_sources.provider` (a food with two providers counts under each) | – |
+| Unique barcodes | distinct GTIN of active public foods, all markets and the market | – |
+| Products in the market | active public foods whose `markets` contain it | – |
+| New / updated in the last release | `catalog_releases.counts` of the market's active OFF release (`merge.inserted`, `merge.updated`) | n/a without the table (before 0130) or an active release |
+| Complete core nutrients | share of active foods with a value for energy (kcal), protein, fat and carbohydrate (`carbohydrates` or `carbohydrates_total`); also per nutrient. An unknown value has no row and never counts as 0 | – |
+| Ambiguous barcodes | share of GTINs with a `validation_status = 'conflict'` row; open conflicts as GTIN × market | – |
+| Unknown barcodes | `unknown / lookups` from the gap aggregate `nutrition.barcode_lookup_gaps` (columns `lookups`, `unknown`, optional `market`) with at least `--min-lookups` lookups | "not measured: gap counter off" (no table, another shape, too few lookups, or not readable) |
+| Open review rows | `nutrition.import_review` per provider and reason (all rows are open; a later `resolved_at` is honoured) | n/a without the table (before 0129) |
+| Search speed | `--with-latency`: warm mean and p95 of `nutrition.search_foods_v2` over 4 fixed terms × 20 runs, as `ryft_api` in the store's transaction (`catalog_probe.timed`) | without the flag, or when the session cannot become `ryft_api` (an ETL login cannot) |
+| Storage | `pg_total_relation_size` of every `nutrition` table, `pg_database_size` | a refused size is named, never 0 |
+| Growth | per month from the promoted releases (new, updated, retired, net); per 30 days against `--previous` (an earlier report of this tool, same market) | no history; reports less than a day apart |
+
+A query the role may not run is reported as not readable (with its SQLSTATE) and the other metrics still run; a
+statement timeout fails the report. Output holds counts, shares, sizes, times, reason codes and release IDs: no
+product name, no GTIN, no account data.
+
+**The job.** `.github/workflows/nutrition-de-report.yml` runs it in two places, never on a schedule and never
+against production: at the end of `catalog-at-size` (the catalog at full size, with `--with-latency`; `metrics.json`
+and `metrics.md` in the `catalog-at-size` artifact and the job summary), and in the job `metrics` (dispatch with
+`mode=metrics`, or a pull request that changes the workflow or the script): a throwaway database with BLS written,
+one report with latency and one against it with `--previous` (artifact `catalog-metrics`).
+
+```bash
+gh workflow run nutrition-de-report.yml -f mode=metrics
+```
+
+Tests: `tests/test_catalog_metrics.py` (standard library, a fake row source; no database).
