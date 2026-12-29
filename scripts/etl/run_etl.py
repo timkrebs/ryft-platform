@@ -173,7 +173,8 @@ def arguments() -> argparse.Namespace:
                               "is retired (only a complete release retires); with a market write, and with --promote "
                               "of such a release")
     group.add_argument("--new-release", action="store_true",
-                         help="abandon an open release of another input, or stage a failed or rolled-back one again")
+                         help="abandon an open release of another input, stage a validated one of the same input "
+                              "again (after a refused promote), or stage a failed or rolled-back one again")
     group.add_argument("--from-storage", action="store_true",
                          help="read the market extract from storage (RYFT_ETL_STORAGE) by --off-revision and "
                               "--input-sha256, after checking its manifest and sha256")
