@@ -128,6 +128,57 @@ def manifest_for(path: Path, revision=REVISION, created_at=None) -> dict:
                           tool_version="py-etl4:off:off2", created_at=created_at)
 
 
+class ManifestKeyOrderTests(unittest.TestCase):
+    """Regression: check_manifest reads a manifest as a mapping. Neither the order of its top-level keys nor the order
+    of `schema`'s keys may matter (a JSON object is unordered; manifest_bytes sorts them, another writer may not), so
+    the same manifest passes in every key order, and a wrong value fails in every key order. Only `columns`, a list,
+    keeps an order: the file's."""
+
+    def manifest(self, work: Path) -> dict:
+        schema = {"code": "VARCHAR", "countries_tags": "VARCHAR[]", "categories_tags": "VARCHAR[]",
+                  "brands": "VARCHAR"}  # the file's order, not alphabetical
+        return build_manifest(extract(work), provider="off", market="DE", revision=REVISION, source="test",
+                              source_sha256="b" * 64, rows=3, schema=schema, tool_version="test")
+
+    @staticmethod
+    def orderings(mapping: dict) -> list[list[str]]:
+        keys = list(mapping)
+        return [keys, keys[::-1], sorted(keys), sorted(keys, reverse=True), keys[3:] + keys[:3]]
+
+    def texts(self, manifest: dict):
+        """The manifest as JSON text in many key orders, never sorted by the serialiser."""
+        for top in self.orderings(manifest):
+            for inner in self.orderings(manifest["schema"]):
+                reordered = {key: manifest[key] for key in top}
+                reordered["schema"] = {key: manifest["schema"][key] for key in inner}
+                yield top, inner, json.dumps(reordered)
+
+    def test_every_key_order_passes_and_reads_the_same_manifest(self):
+        with TemporaryDirectory() as work:
+            manifest = self.manifest(Path(work))
+            checked = 0
+            for top, inner, text in self.texts(manifest):
+                with self.subTest(top=top[:3], inner=inner):
+                    parsed = json.loads(text)
+                    self.assertEqual(list(parsed), top)  # the order really differs on the way in
+                    result = catalog_storage.check_manifest(parsed, "off", "DE", REVISION, manifest["sha256"])
+                    self.assertEqual(result, manifest)
+                    self.assertEqual(result["columns"], ["code", "countries_tags", "categories_tags", "brands"])
+                    self.assertEqual(catalog_storage.manifest_bytes(result), catalog_storage.manifest_bytes(manifest))
+                    checked += 1
+            self.assertEqual(checked, 25)
+
+    def test_a_wrong_value_fails_in_every_key_order(self):
+        with TemporaryDirectory() as work:
+            manifest = self.manifest(Path(work))
+            for change, message in (({"revision": "c" * 40}, "revision differ"), ({"rows": -1}, "size, rows"),
+                                    ({"columns": ["code", "countries_tags", "categories_tags"]}, "size, rows")):
+                for top, inner, text in self.texts({**manifest, **change}):
+                    with self.subTest(change=change, top=top[:3], inner=inner), \
+                            self.assertRaisesRegex(IntegrityError, message):
+                        catalog_storage.check_manifest(json.loads(text), "off", "DE", REVISION, manifest["sha256"])
+
+
 class SignatureTests(unittest.TestCase):
     def test_sigv4_matches_the_published_aws_example(self):
         # AWS Signature Version 4, "Example: GET Object" (S3 API reference), with its documented keys.
