@@ -42,17 +42,16 @@ func (s *Store) PurgeCatalogGaps(ctx context.Context) (int, error) {
 }
 
 // CatalogGapRow is one line of the gap list: a GTIN whose estimated distinct accounts in the window reached k, as a
-// bucket, and the months (of three) it was seen in.
+// bucket. Nothing per month: a single month's sketch can be below k.
 type CatalogGapRow struct {
-	GTIN       string `json:"gtin"`
-	Accounts   string `json:"accounts"`
-	MonthsSeen int    `json:"months_seen"`
+	GTIN     string `json:"gtin"`
+	Accounts string `json:"accounts"`
 }
 
 // CatalogGaps is the prioritized gap list for k (at least 5; the database refuses less). Only the ETL role may run
 // it (the operator's `nutrition-import -gaps`).
 func (s *Store) CatalogGaps(ctx context.Context, k int) ([]CatalogGapRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT gtin, accounts, months_seen FROM nutrition.etl_catalog_gaps($1)`, k)
+	rows, err := s.pool.Query(ctx, `SELECT gtin, accounts FROM nutrition.etl_catalog_gaps($1)`, k)
 	if err != nil {
 		return nil, err
 	}

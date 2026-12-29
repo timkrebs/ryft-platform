@@ -443,7 +443,7 @@ keys are never merged, so the months around a rotation under-count; nothing is e
 NUTRITION_IMPORT_DATABASE_URL=$(gcloud secrets versions access <N> --secret=nutrition-etl-db --project=ryftlab-prod) \
   go -C backend run ./cmd/nutrition-import -gaps -gap-k 5
 ```
-It prints `gtin accounts months_seen`, the most accounts first; `accounts` is a bucket (`5-9`, `10-19`, `20-49`,
+It prints `gtin accounts`, the most accounts first, and nothing per month; `accounts` is a bucket (`5-9`, `10-19`, `20-49`,
 `50-99`, `100-249`, `250-499`, `500+`), never a count. The same from psql: `SELECT * FROM nutrition.etl_catalog_gaps(5);`.
 Keep the output out of tickets and chats beyond the GTINs to import.
 

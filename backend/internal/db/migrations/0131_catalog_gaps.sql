@@ -22,7 +22,9 @@
 --    only the window, so a missed purge never shows an older month either.
 -- 4. nutrition.etl_catalog_gaps is the only read: for the ETL role (the operator's CLI, `nutrition-import -gaps`),
 --    never the api. It lists a GTIN only when its estimated distinct accounts in the window reach p_k (at least 5),
---    as a bucket, never a count, with the months it was seen. ryft_api can count and purge but read nothing.
+--    as a bucket, never a count, and nothing per month: a month's own sketch can be below k (one account's lookup),
+--    so the list says neither in which month nor in how many months a GTIN was seen. ryft_api can count and purge
+--    but read nothing.
 --
 -- Lock reasoning: a new, empty table and new functions; no existing table is altered or scanned.
 
@@ -94,7 +96,7 @@ GRANT EXECUTE ON FUNCTION nutrition.api_purge_catalog_gaps() TO ryft_api;
 -- counts linear counting does not overshoot (a collision only lowers it): four accounts never reach 5
 -- (internal/nutrition TestGapEstimateCalibration pins this estimator in Go).
 CREATE OR REPLACE FUNCTION nutrition.etl_catalog_gaps(p_k integer)
-    RETURNS TABLE (gtin text, accounts text, months_seen integer)
+    RETURNS TABLE (gtin text, accounts text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 #variable_conflict use_column
@@ -119,17 +121,14 @@ BEGIN
         SELECT s.code, max(CASE WHEN s.empty > 0 AND s.raw <= 640 THEN 256 * ln(256::float8 / s.empty)
                                 ELSE s.raw END) AS n
         FROM sketch s GROUP BY s.code
-    ), seen AS (
-        SELECT w.code, count(DISTINCT w.month)::integer AS months FROM win w GROUP BY w.code
     )
     SELECT e.code,
            CASE WHEN e.n < 10 THEN '5-9' WHEN e.n < 20 THEN '10-19' WHEN e.n < 50 THEN '20-49'
                 WHEN e.n < 100 THEN '50-99' WHEN e.n < 250 THEN '100-249' WHEN e.n < 500 THEN '250-499'
-                ELSE '500+' END,
-           s.months
-    FROM est e JOIN seen s ON s.code = e.code
+                ELSE '500+' END
+    FROM est e
     WHERE e.n >= p_k
-    ORDER BY e.n DESC, s.months DESC, e.code;
+    ORDER BY e.n DESC, e.code;
 END
 $$;
 REVOKE ALL ON FUNCTION nutrition.etl_catalog_gaps(integer) FROM PUBLIC;

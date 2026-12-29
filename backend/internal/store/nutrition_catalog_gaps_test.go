@@ -283,7 +283,7 @@ func TestCatalogGapRetentionAndRoles(t *testing.T) {
 	var listed []string
 	for _, g := range gaps {
 		listed = append(listed, g.GTIN)
-		if g.Accounts != "500+" || g.MonthsSeen != 1 {
+		if g.Accounts != "500+" {
 			t.Errorf("%+v", g)
 		}
 	}
@@ -353,7 +353,7 @@ func TestCatalogGapReportKeepsK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gaps) != 1 || gaps[0] != (CatalogGapRow{GTIN: five, Accounts: "5-9", MonthsSeen: 1}) {
+	if len(gaps) != 1 || gaps[0] != (CatalogGapRow{GTIN: five, Accounts: "5-9"}) {
 		t.Errorf("gap list %+v, want only %s as 5-9", gaps, five)
 	}
 	if gaps, err := r.etl.CatalogGaps(ctx, 6); err != nil || len(gaps) != 0 {

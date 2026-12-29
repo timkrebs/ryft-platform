@@ -36,14 +36,14 @@ func TestGapsSettings(t *testing.T) {
 
 func TestPrintGaps(t *testing.T) {
 	var b strings.Builder
-	if err := printGaps(&b, []store.CatalogGapRow{{GTIN: "04006040197012", Accounts: "20-49", MonthsSeen: 3},
-		{GTIN: "00012345678905", Accounts: "5-9", MonthsSeen: 1}}); err != nil {
+	if err := printGaps(&b, []store.CatalogGapRow{{GTIN: "04006040197012", Accounts: "20-49"},
+		{GTIN: "00012345678905", Accounts: "5-9"}}); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-	if len(lines) != 3 || strings.Fields(lines[0])[0] != "gtin" ||
-		strings.Join(strings.Fields(lines[1]), " ") != "04006040197012 20-49 3" ||
-		strings.Join(strings.Fields(lines[2]), " ") != "00012345678905 5-9 1" {
+	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "gtin accounts" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "04006040197012 20-49" ||
+		strings.Join(strings.Fields(lines[2]), " ") != "00012345678905 5-9" {
 		t.Errorf("table:\n%s", b.String())
 	}
 }

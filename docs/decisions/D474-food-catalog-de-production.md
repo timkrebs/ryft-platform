@@ -216,9 +216,11 @@ holds: search needs no migration; 0131 is this section's.
 21. **k-anonymity in the database, k = 5.** `nutrition.etl_catalog_gaps(k)` (ETL role only; the api can count and
     purge but read nothing, the ETL role can read the report but not the table: tested) lists a GTIN only when its
     estimated distinct accounts over the window reach k, and prints a bucket (`5-9`, `10-19`, `20-49`, `50-99`,
-    `100-249`, `250-499`, `500+`) and the months seen, never a count. k below 5 is refused. Linear counting (HLL's
-    small-range estimator) does not overshoot a handful of accounts (a register collision only lowers it): four
-    accounts are never listed, five are unless two share a register (pinned in Go by
+    `100-249`, `250-499`, `500+`), never a count, and nothing per month (a month's own sketch can be below k: a
+    "months seen" could tell which month one account looked a code up, so it is not reported; the function's two
+    columns are tested). k below 5 is refused. Linear counting (HLL's small-range estimator) does not overshoot a
+    handful of accounts (a register collision only lowers it): four accounts are never listed, five are unless two
+    share a register (pinned in Go by
     `TestGapEstimateCalibration`, in SQL by `TestCatalogGapReportKeepsK`). The CLI is `nutrition-import -gaps
     [-gap-k N]` (an existing admin command; no Python next to the ETL scripts). The quality metrics report
     (`scripts/etl/catalog_metrics.py`) reads the same function with k = 5 and keeps only the number of GTINs per
@@ -245,5 +247,5 @@ holds: search needs no migration; 0131 is this section's.
     count without the key. Only the owner and Supabase have that access; it ends with the backup window. (b) While
     a key version exists, its holder (api's runtime, whoever can read the secret) has the weak membership test of
     point 17 against the stored months. (c) The database owner can read the raw sketches in the SQL editor, below k;
-    k binds the report, not the owner. (d) `months_seen` tells that a listed GTIN was looked up in a given month,
-    never by whom or how often. (e) A counted miss adds a database round trip of at most 500 ms to that lookup.
+    k binds the report, not the owner. (d) The report has no month column, so it cannot reveal a single account's
+    month; the per-month rows remain visible to the database owner only, as in (c). (e) A counted miss adds a database round trip of at most 500 ms to that lookup.

@@ -65,6 +65,10 @@ func TestCatalogGapsClosed(t *testing.T) {
 	if err := Migrate(t.Context(), pool, quiet); err != nil {
 		t.Fatal(err)
 	}
+	// The report is a GTIN and a bucket, nothing per month: one month's sketch can be below k.
+	if got := scalar[string](t, pool, `SELECT pg_get_function_result('nutrition.etl_catalog_gaps(integer)'::regprocedure)`); got != "TABLE(gtin text, accounts text)" {
+		t.Errorf("etl_catalog_gaps returns %s", got)
+	}
 	const table = "nutrition.catalog_gaps"
 	if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass`, table) {
 		t.Fatal("missing RLS")
