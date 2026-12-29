@@ -191,8 +191,14 @@ holds: search needs no migration; 0131 is this section's.
     any rank, so a sketch says nothing about any given account. With the key a holder could only test a necessary
     condition (register[slot(a)] ≥ rank(a): a definite "not counted" or a weak "maybe"). The key is a Secret Manager
     secret read by api alone (`nutrition-gap-key`, prepared container, no version); the report needs no key.
-    **Rotating it at least once per retention window and destroying the old version ends linkability** of every
-    sketch it fed: what is left is anonymous. Sketches carry `key_id` (an HMAC of a fixed label, revealing nothing)
+    **The data is pseudonymous, not anonymous, while the key version that fed it exists.** The key holder (the
+    api's runtime, whoever can read the secret) together with the database owner can often single out an account:
+    compute its slot, read the raw registers (below k, point 24 (c)), and set them next to the api's access lines
+    and the WAL/backups' commit times (point 24 (a)). So the sketches are personal data under the GDPR until that
+    version is destroyed. **Rotate the key monthly** (a new version at the start of each calendar month, the old one
+    destroyed once the api serves the new pin), so each version feeds one month's sketches and becomes anonymous as
+    soon as it is gone; three months (the window) is the outer limit, not the target. Only after destruction is what
+    is left anonymous. Sketches carry `key_id` (an HMAC of a fixed label, revealing nothing)
     and are never merged across keys, so a rotation under-counts and never counts an account twice (tested).
     Absent key: the counter is off.
 18. **Consent, checked at the moment of counting, fail closed.** The counting statement itself
@@ -206,13 +212,20 @@ holds: search needs no migration; 0131 is this section's.
     100 and an empty allow-list counts everyone with consent; absent, disabled, any other rollout or any allow-list
     (alone or next to 100) is off, for the listed accounts too (tested). There is no staged test: a sketch fed only
     by a few known accounts would pass k and protect none of them, and a check at read time could not tell such a
-    month from a full one, so the check is on the write and every stored register comes from the whole population. Turning it off writes nothing more and deletes nothing; months go by retention
-    only (tested). Like every flag it appears in `GET /v1/config`'s open `flags` map once created; the app ignores it.
+    month from a full one, so the check is on the write and every stored register comes from the whole population.
+    Turning it off writes nothing more and deletes nothing; months go by retention only (tested). Like every flag it appears in `GET /v1/config`'s open `flags` map once created; the app ignores it.
 20. **Retention: three calendar months (UTC), the current one included,** fixed in the migration.
     `nutrition.api_purge_catalog_gaps` runs in every api tick (step `catalog gap retention`, on or off, like D396's
     hydration retention) and the report reads only the window, so a missed purge never shows an older month (tested).
-    An account's deletion cannot remove its slot from a sketch; the slot is not linkable without the key, and the
-    month ages out within the window.
+    **Deletion and consent withdrawal cannot remove what was already counted.** A withdrawal stops further counts
+    (point 18) and an account's deletion removes the account, but neither can take its rank out of a sketch: a
+    register keeps a maximum, not the accounts behind it, and without the key no one can tell which register is
+    the account's. What was counted stays until its month leaves the window, at most three calendar months, plus
+    the backup and PITR window (point 24 (a)). An export cannot include it either: the controller cannot attribute
+    it to the requester without the key and the database together (Art. 11 GDPR; Art. 15 and 20 then do not
+    reach it), and is not obliged to hold extra data to do so. The privacy text must say all of this: that counts
+    made before a withdrawal or deletion are not removed, how long they remain, and why they are not part of an
+    export (point 23).
 21. **k-anonymity in the database, k = 5.** `nutrition.etl_catalog_gaps(k)` (ETL role only; the api can count and
     purge but read nothing, the ETL role can read the report but not the table: tested) lists a GTIN only when its
     estimated distinct accounts over the window reach k, and prints a bucket (`5-9`, `10-19`, `20-49`, `50-99`,
@@ -220,27 +233,35 @@ holds: search needs no migration; 0131 is this section's.
     "months seen" could tell which month one account looked a code up, so it is not reported; the function's two
     columns are tested). k below 5 is refused. Linear counting (HLL's small-range estimator) does not overshoot a
     handful of accounts (a register collision only lowers it): four accounts are never listed, five are unless two
-    share a register (pinned in Go by
-    `TestGapEstimateCalibration`, in SQL by `TestCatalogGapReportKeepsK`). The CLI is `nutrition-import -gaps
+    share a register (pinned in Go by `TestGapEstimateCalibration`, in SQL by `TestCatalogGapReportKeepsK`). The CLI is `nutrition-import -gaps
     [-gap-k N]` (an existing admin command; no Python next to the ETL scripts). The quality metrics report
     (`scripts/etl/catalog_metrics.py`) reads the same function with k = 5 and keeps only the number of GTINs per
     bucket; with no total lookup count stored, it reports the share of unknown lookups as "not measured".
 22. **Nothing in logs or labels.** The count logs nothing (its error can carry its arguments); its metric
     `ryft_nutrition_catalog_gap_total` has one closed label (`counted`, `off`, `no_consent`, `restricted`, `error`).
     `TestNutritionLookupsKeepQueriesAndBarcodesOutOfLogs` now covers a counted miss.
-23. **Legal and privacy preconditions for activation (the owner's; none is met, nothing here decides them):**
-    - the privacy text names the aggregate counting of unknown barcodes, its purpose (improving the catalog) and its
-      form (no account stored, a monthly aggregate, k, retention), with its `PRIVACY_POLICY_VERSION` in the same PR;
-      that version is `NUTRITION_GAP_MIN_POLICY_VERSION`. The wording is the owner's;
-    - the legal basis: the owner (with a lawyer) decides between Art. 6(1)(f) GDPR (legitimate interest, with a
-      balancing test and an objection path) and consent (Art. 6(1)(a)); whether a scanned product is health data
-      (Art. 9) in this context is part of that call. The consent-version gate here works for either;
-    - a DPIA screening (Art. 35) for the new processing, recorded with the decision;
-    - retention three months, the key rotated at least per window and the old version destroyed;
-    - k at least 5 for any list that leaves the operator;
-    - no transfer: the list stays with the operator; no processor, analytics tool or third party receives the table,
-      the sketches or the list; the GTINs to import go to the ETL only;
-    - the records of processing (Art. 30) gain the entry.
+23. **Legal and privacy preconditions for activation (the owner's; none is met, nothing here decides them). All of
+    them hold before the switch goes on; any one missing keeps it off:**
+    - **Art. 9 first:** either a separate opt-in for this counting (its own consent, not the existing
+      `health_processing` grant, so the version gate alone is not enough and the counting statement needs a consent
+      kind of its own, a code change), or a lawyer's written view that the
+      scanned products, in this context and with point 15's exclusions, are not special-category data (Art. 9 GDPR).
+      Without one of the two in writing, it stays off. The legal basis under Art. 6 (legitimate interest with a
+      balancing test and an objection path, or consent) is decided in the same step and recorded;
+    - a DPIA screening (Art. 35) for the new processing, recorded with the decision; a full DPIA if the screening
+      says so;
+    - the privacy text and its `PRIVACY_POLICY_VERSION` in the same PR (web/ and `config.env`); that version is
+      `NUTRITION_GAP_MIN_POLICY_VERSION`. It names the aggregate counting of unknown barcodes, its purpose (improving
+      the catalog), its form (no account stored, a monthly aggregate, pseudonymous until the key version is
+      destroyed, k, retention), and point 20: counts made before a withdrawal or deletion are not removed, they
+      remain up to three months plus the backup window, and they are not part of an export (Art. 11). The wording
+      is the owner's;
+    - the records of processing (Art. 30) gain the entry before the first count;
+    - no new processor: the counting runs on the existing api and database (Supabase, already a processor); no
+      processor, analytics tool or third party receives the table, the sketches or the list; the list stays with
+      the operator and the GTINs to import go to the ETL only;
+    - retention three months, the key rotated monthly (point 17) and each old version destroyed;
+    - k at least 5 for any list that leaves the operator.
 24. **Residual risks, accepted for review by the owner:** (a) the database's write-ahead log, PITR and backups keep
     each sketch update with its commit time for their retention; read next to the api's access lines (account and
     time of each `/v1/nutrition` call), someone with database-level access could guess which account made which

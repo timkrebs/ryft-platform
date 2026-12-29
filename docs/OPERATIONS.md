@@ -433,7 +433,9 @@ before that: destroy the key's version (below); to delete the sketches too, the 
 **Retention** is three calendar months (UTC), the current one included, fixed in migration 0131: the api's tick
 (`catalog gap retention`, every 15 minutes, switch on or off) deletes older months, and the report never reads them.
 
-**Rotate the key** at least every three months, and at once when it may have leaked: add a new version (step 2), move
+**Rotate the key** monthly (at the start of each calendar month; three months is the outer limit), and at once when
+it may have leaked: until its version is destroyed the sketches it fed are pseudonymous, not anonymous (D474 point
+17). add a new version (step 2), move
 the pin in `api.yaml` (a PR), then destroy the old version
 (`gcloud secrets versions destroy <old> --secret=nutrition-gap-key --project=ryftlab-prod`). Sketches of different
 keys are never merged, so the months around a rotation under-count; nothing is ever over-counted.
