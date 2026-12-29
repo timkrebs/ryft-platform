@@ -17,7 +17,8 @@
 --    foods and other providers are out of scope by the functions' own predicates. The ETL role still has no UPDATE
 --    on foods.status: SECURITY DEFINER functions own every status change and record each retirement, so a product
 --    that comes back (or a rerun) restores exactly what was retired. Only a retirement's record makes a food active
---    again: a food made inactive any other way stays inactive.
+--    again: a food made inactive any other way stays inactive. Only a run of the market restores it: the merge of
+--    any other run (another market, or none) leaves a retired market out of the food and its barcode rows.
 -- 5. Barcode conflicts: one GTIN on several active public foods in the same market marks their barcode rows there
 --    `conflict` (0043's validation_status, never set before). Nothing is merged; the API's lookup returns every
 --    match and conflicted=true as before. No backfill: each written or retired GTIN is refreshed as the ETL meets it.
@@ -134,6 +135,16 @@ AS $$
     SELECT NOT EXISTS (SELECT FROM nutrition.food_sources s WHERE s.food_id = p_food
                        AND (s.provider NOT IN ('off', 'usda', 'bls')
                             OR s.license_identifier NOT IN ('ODbL-1.0', 'CC0-1.0', 'CC-BY-4.0')))
+$$;
+
+-- The markets a source was retired from and has not got back, sorted. The merge leaves them out of the markets and
+-- barcode rows of a food it updates, except the run's own market (its etl_mark_seen restores that one right after):
+-- a DE run, or a run without a market, never writes back a market another market's run took away. The comparison
+-- reads it for the same `markets` part. The ETL role has no privilege on market_retirements itself.
+CREATE OR REPLACE FUNCTION nutrition.etl_retired_markets(p_source uuid) RETURNS text[]
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT ARRAY(SELECT r.market FROM nutrition.market_retirements r WHERE r.source_id = p_source ORDER BY r.market)
 $$;
 
 -- 5. One GTIN on two or more active public foods in one market: every public barcode row of it in that market is
@@ -356,12 +367,14 @@ $$;
 
 REVOKE ALL ON FUNCTION nutrition.etl_food_off_only(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION nutrition.etl_food_exportable(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION nutrition.etl_retired_markets(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION nutrition.etl_refresh_barcode_conflicts(text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION nutrition.etl_mark_seen(uuid, text, text, text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION nutrition.etl_mark_rejected(uuid, text, text, text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION nutrition.etl_retire_unseen(uuid, text, text, double precision) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION nutrition.etl_food_off_only(uuid) TO ryft_nutrition_etl;
 GRANT EXECUTE ON FUNCTION nutrition.etl_food_exportable(uuid) TO ryft_nutrition_etl;
+GRANT EXECUTE ON FUNCTION nutrition.etl_retired_markets(uuid) TO ryft_nutrition_etl;
 GRANT EXECUTE ON FUNCTION nutrition.etl_refresh_barcode_conflicts(text[]) TO ryft_nutrition_etl;
 GRANT EXECUTE ON FUNCTION nutrition.etl_mark_seen(uuid, text, text, text[]) TO ryft_nutrition_etl;
 GRANT EXECUTE ON FUNCTION nutrition.etl_mark_rejected(uuid, text, text, text[]) TO ryft_nutrition_etl;

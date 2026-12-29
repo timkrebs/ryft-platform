@@ -340,20 +340,58 @@ class RunTests(unittest.TestCase):
             self.run_cli("--source", "bls", "--bls-csv", str(path), "--write")
         self.load_batch.assert_not_called()
 
-    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
-        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
+    def record_loads(self) -> list[tuple[str, str | None]]:
+        """load_batch replaced by a double of its signature (conn, foods, market=None): (source tag, market) per
+        non-empty batch."""
         written = []
 
-        def load(conn, foods):
+        def load(conn, foods, market=None):
             if foods:
-                written.append(next(tag for tag in ORDER if f":{tag}" in foods[0].version))
+                written.append((next(tag for tag in ORDER if f":{tag}" in foods[0].version), market))
             return {}
 
         self.load_batch.side_effect = load
+        return written
+
+    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
+        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
+        loads = self.record_loads()
         lines = self.usda_sources()
+        written = [tag for tag, _ in loads]
         self.assertEqual(list(dict.fromkeys(written)), list(ORDER[:2]))  # each kind once, in this order
         self.assertEqual(written, sorted(written, key=ORDER.index))  # and never interleaved
+        self.assertEqual({market for _, market in loads}, {None})  # --market is OFF-only
         self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
+
+    def test_an_off_market_run_hands_the_market_to_every_batch_it_writes(self):
+        """`--source off --market DE`: load_batch gets "DE" (the change history's market, and the one retired market
+        an update may write back), and the market steps get the run: seen rows, rejected rows, the retirement."""
+        loads = self.record_loads()
+        mark_seen = self.patch("run_etl.mark_seen", return_value=0)
+        mark_rejected = self.patch("run_etl.mark_rejected", return_value=0)
+        write_reviews = self.patch("run_etl.write_reviews", return_value=0)
+        retire = self.patch("run_etl.retire_unseen", return_value={"unseen_foods": 0})
+        for size, complete in ((("--limit", "100"), False), (("--full",), True)):
+            with self.subTest(complete=complete):
+                for double in (mark_seen, mark_rejected, write_reviews, retire):
+                    double.reset_mock()
+                loads.clear()
+                [line] = self.run_cli("--source", "off", "--market", "DE", *size, "--off-parquet", str(self.parquet),
+                                      "--write")
+                self.assertEqual(loads, [("off", "DE")])  # the fixture's one DE row, accepted, in one batch
+                self.assertEqual((line["market"], line["scope"]), ("DE", "complete" if complete else "partial"))
+                ((_, run, provider, market, seen),) = [call.args for call in mark_seen.call_args_list]
+                self.assertEqual((run is None, provider, market, seen), (not complete, "off", "DE", ["012345678905"]))
+                self.assertEqual({call.args[1] for call in write_reviews.call_args_list}, {"off"})
+                if complete:
+                    ((_, rejected_run, provider, market, _),) = [call.args for call in mark_rejected.call_args_list]
+                    self.assertEqual((rejected_run, provider, market), (run, "off", "DE"))
+                    retire.assert_called_once_with(mock.ANY, run, "off", "DE", run_etl.MAX_RETIRE_SHARE)
+                    self.assertEqual(line["retirement"]["unseen_foods"], 0)
+                else:
+                    mark_rejected.assert_not_called()
+                    retire.assert_not_called()
+                    self.assertEqual(line["retirement"]["skipped"], "partial run (--limit)")
 
     # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
 
