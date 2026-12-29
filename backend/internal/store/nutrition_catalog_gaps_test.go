@@ -137,7 +137,7 @@ func nonZero(regs []byte) int {
 }
 
 // The switch (flags class): absent, disabled, or a partial rollout is off and writes nothing; on (rollout 100) counts;
-// an allow-list counts its accounts only. Turning it off writes nothing more and deletes nothing.
+// an allow-list counts nobody (migrate_catalog_gaps_test pins every combination). Turning it off writes nothing more and deletes nothing.
 func TestCatalogGapSwitch(t *testing.T) {
 	r := newGapRig(t)
 	a, b := r.account(gapNaming), r.account(gapNaming)
@@ -154,15 +154,15 @@ func TestCatalogGapSwitch(t *testing.T) {
 		t.Fatalf("a partial rollout is off: %s, %d rows", got, r.rows())
 	}
 	r.flag(true, 0, b)
-	if got := r.count(a, gtin); got != CatalogGapOff {
-		t.Errorf("an account off the allow-list: %s", got)
-	}
-	if got := r.count(b, gtin); got != CatalogGapCounted || nonZero(r.registers(gtin)) != 1 {
-		t.Fatalf("the allow-listed account: %s", got)
+	if got := r.count(b, gtin); got != CatalogGapOff || r.rows() != 0 {
+		t.Fatalf("an allow-list counts nobody, not even its account: %s, %d rows", got, r.rows())
 	}
 	r.flag(true, 100)
-	if got := r.count(a, gtin); got != CatalogGapCounted || nonZero(r.registers(gtin)) != 2 {
+	if got := r.count(a, gtin); got != CatalogGapCounted || nonZero(r.registers(gtin)) != 1 {
 		t.Fatalf("on: %s", got)
+	}
+	if got := r.count(b, gtin); got != CatalogGapCounted || nonZero(r.registers(gtin)) != 2 {
+		t.Fatalf("on, a second account: %s", got)
 	}
 	before := r.registers(gtin)
 	r.flag(false, 100)

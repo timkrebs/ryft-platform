@@ -177,7 +177,9 @@ holds: search needs no migration; 0131 is this section's.
     whether it is counted, skipped or fails (tested), and a count waits at most 500 ms. Search, custom foods
     (`POST /foods/custom`) and every other route are untouched; `docs/API.md` is unchanged (no shape, no status, no
     header). GS1 restricted and coupon numbers (in-store and variable-measure codes carry a weight or a price) are
-    never counted.
+    never counted, and neither are special-category ranges: medicines (the German NTIN 4150 + PZN, Swiss 7680,
+    French CIP 13 3400, and a GTIN-8 that is also a valid PZN8) and books and periodicals (Bookland 977, 978, 979),
+    at any packaging indicator (`GapCountable`, its table test).
 16. **Distinct accounts without the account: a HyperLogLog per (GTIN, calendar month, key).** 256 one-byte registers.
     The api computes HMAC-SHA256(`NUTRITION_GAP_KEY`, account id): the first 8 bits pick the register, the leading
     zeros of the next 56 plus one are the rank; the database keeps the highest rank per register. The row is
@@ -201,8 +203,10 @@ holds: search needs no migration; 0131 is this section's.
     build the counter unless the text in force is of that version or later. Policy versions compare as dates (`C`
     collation). If a later text ever drops the purpose, unset the version in the same PR.
 19. **The switch is the flag `nutrition.catalog_gaps`,** read in the counting statement: enabled with `rollout_pct`
-    100 counts everyone with consent; its allow-list counts its accounts (a staged test); absent, disabled or any
-    other rollout is off (tested). Turning it off writes nothing more and deletes nothing; months go by retention
+    100 and an empty allow-list counts everyone with consent; absent, disabled, any other rollout or any allow-list
+    (alone or next to 100) is off, for the listed accounts too (tested). There is no staged test: a sketch fed only
+    by a few known accounts would pass k and protect none of them, and a check at read time could not tell such a
+    month from a full one, so the check is on the write and every stored register comes from the whole population. Turning it off writes nothing more and deletes nothing; months go by retention
     only (tested). Like every flag it appears in `GET /v1/config`'s open `flags` map once created; the app ignores it.
 20. **Retention: three calendar months (UTC), the current one included,** fixed in the migration.
     `nutrition.api_purge_catalog_gaps` runs in every api tick (step `catalog gap retention`, on or off, like D396's

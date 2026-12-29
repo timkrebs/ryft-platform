@@ -1,6 +1,61 @@
 package db
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// 0131 (D474 point 19): only the full rollout counts. An allow-list, alone or next to rollout 100, counts nobody,
+// not even the listed account: a sketch of a few known accounts would pass k and protect none of them.
+func TestCatalogGapCountsOnlyAtFullRollout(t *testing.T) {
+	pool := freshDB(t, true)
+	ctx := t.Context()
+	if err := Migrate(ctx, pool, quiet); err != nil {
+		t.Fatal(err)
+	}
+	user := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id) VALUES ($1)`, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2027-01-15')`, user); err != nil {
+		t.Fatal(err)
+	}
+	count := func() string {
+		t.Helper()
+		return scalar[string](t, pool, `SELECT nutrition.api_count_catalog_gap($1, '04006040197012', '\x0102030405060708'::bytea, 7, 3, '2027-01-15')`, user)
+	}
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		pct     int
+		allow   []uuid.UUID
+		want    string
+	}{
+		{"allow-list only", true, 0, []uuid.UUID{user}, "off"},
+		{"allow-list next to a partial rollout", true, 50, []uuid.UUID{user}, "off"},
+		{"allow-list next to rollout 100", true, 100, []uuid.UUID{user}, "off"},
+		{"allow-list of another account next to rollout 100", true, 100, []uuid.UUID{uuid.New()}, "off"},
+		{"rollout 100, disabled", false, 100, nil, "off"},
+		{"rollout 99", true, 99, nil, "off"},
+		{"rollout 100, no allow-list", true, 100, nil, "counted"},
+	} {
+		if tc.allow == nil {
+			tc.allow = []uuid.UUID{}
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO feature_flags (key, enabled, rollout_pct, allow_user_ids)
+			VALUES ('nutrition.catalog_gaps', $1, $2, $3)
+			ON CONFLICT (key) DO UPDATE SET enabled = EXCLUDED.enabled, rollout_pct = EXCLUDED.rollout_pct,
+				allow_user_ids = EXCLUDED.allow_user_ids`, tc.enabled, tc.pct, tc.allow); err != nil {
+			t.Fatal(err)
+		}
+		got := count()
+		rows := scalar[int](t, pool, `SELECT count(*)::int FROM nutrition.catalog_gaps`)
+		if got != tc.want || (tc.want == "off") != (rows == 0) {
+			t.Errorf("%s: %s with %d rows, want %s", tc.name, got, rows, tc.want)
+		}
+	}
+}
 
 // 0131 (D474): the gap table has RLS and no grant to any role; the api may count and purge, the ETL role may read
 // the report, and nothing else; the three functions are SECURITY DEFINER with a fixed search_path. Needs

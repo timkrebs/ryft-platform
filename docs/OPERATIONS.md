@@ -403,9 +403,11 @@ the reasons are D474 → Catalog gaps.
 
 **It counts only when all of these hold**, each checked fresh: `NUTRITION_GAP_KEY` set (api start), the
 `NUTRITION_GAP_MIN_POLICY_VERSION` set and `PRIVACY_POLICY_VERSION` of that version or later (api start), the flag
-`nutrition.catalog_gaps` enabled with `rollout_pct` 100 (or the account on its allow-list; any other rollout is off)
-and the account's consent in force of that version or later (both in the counting statement). In-store and
-variable-measure codes (prefix 2, 02, 04, 05, 98, 99, GTIN-8 0/2, indicator 9) are never counted.
+`nutrition.catalog_gaps` enabled with `rollout_pct` 100 and an empty allow-list (an allow-list, any other rollout or
+both count nobody: there is no staged test, since k protects no one in a sketch of a few known accounts) and the
+account's consent in force of that version or later (both in the counting statement). In-store and variable-measure
+codes (prefix 2, 02, 04, 05, 98, 99, GTIN-8 0/2, indicator 9), medicines (4150 NTIN, 7680, 3400, a GTIN-8 that is a
+valid PZN8) and books and periodicals (977, 978, 979) are never counted.
 
 **Before activation (the owner, in this order; none of it is done):**
 1. The legal and privacy preconditions in D474 → Catalog gaps, point 23: the privacy text that names the counting and
@@ -421,7 +423,7 @@ variable-measure codes (prefix 2, 02, 04, 05, 98, 99, GTIN-8 0/2, indicator 9) a
    `scripts/check_cloudrun.py`; `make cloudrun-check`. After the deploy the api's start line `catalog gaps` says
    `key: true`, the version and `named: true`.
 4. The switch (admin API, docs → Feature flags): `PUT /v1/admin/flags/nutrition.catalog_gaps` with
-   `{"enabled": true, "rollout_pct": 100}`. Watch `ryft_nutrition_catalog_gap_total` (OBSERVABILITY → Nutrition).
+   `{"enabled": true, "rollout_pct": 100, "allow_user_ids": []}`. Watch `ryft_nutrition_catalog_gap_total` (OBSERVABILITY → Nutrition).
 
 **Stop at once:** `PUT /v1/admin/flags/nutrition.catalog_gaps` with `{"enabled": false, "rollout_pct": 0}` (the next
 lookup counts nothing; nothing is deleted). The stored months then age out by retention. To end any linkability

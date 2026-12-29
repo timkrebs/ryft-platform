@@ -11,10 +11,12 @@
 --    finer than the month. key_id is the key's public id (an HMAC output): sketches of different keys are never
 --    merged, so a rotation can only under-count.
 -- 2. nutrition.api_count_catalog_gap is the api's only access. It counts only while, in this statement, the switch
---    `nutrition.catalog_gaps` is enabled with rollout_pct 100 (or lists the account: a staged test) AND the
---    account's consent in force (the newest unrevoked health_processing grant, store.userColumns' selection) is of
---    p_min_policy or later. Otherwise it writes nothing and says why ('off', 'no_consent'). p_user is read for those
---    two checks only and is stored nowhere.
+--    `nutrition.catalog_gaps` is enabled with rollout_pct 100 and an empty allow-list AND the account's consent in
+--    force (the newest unrevoked health_processing grant, store.userColumns' selection) is of p_min_policy or later.
+--    Otherwise it writes nothing and says why ('off', 'no_consent'). p_user is read for those two checks only and is
+--    stored nowhere. There is no staged test on an allow-list, and the check is on the write, not the read: a sketch
+--    fed by a handful of listed accounts would pass k with every one of them known, and a read-side check could not
+--    tell such a month from a full one. So every stored register comes from the whole consenting population.
 -- 3. Retention: three calendar months (UTC), the current one included. nutrition.api_purge_catalog_gaps deletes
 --    every older month; the api's tick calls it every 15 minutes whether the switch is on or off. The report reads
 --    only the window, so a missed purge never shows an older month either.
@@ -50,7 +52,7 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM public.feature_flags f
                    WHERE f.key = 'nutrition.catalog_gaps' AND f.enabled
-                     AND (f.rollout_pct = 100 OR p_user = ANY (f.allow_user_ids))) THEN
+                     AND f.rollout_pct = 100 AND cardinality(f.allow_user_ids) = 0) THEN
         RETURN 'off';
     END IF;
     IF p_min_policy IS NULL OR p_min_policy !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR NOT COALESCE((
