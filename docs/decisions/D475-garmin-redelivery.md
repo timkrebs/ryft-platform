@@ -20,7 +20,9 @@ design, review and the synthetic ranking report are in `docs/work/2026-12-28-gar
    (`connect-garmin-backfill-{sleep,hrv}-url`, the method and a template with `{start}`/`{end}` in Unix seconds,
    half-open) and the three limits (`connect-garmin-backfill-{max-days,max-age-days,spacing}`) live in Secret
    Manager. They are pinned by version number in `config.env`, api only, pilot only, all limits or none.
-   Unpinned means the route answers `not_configured`. Git holds names only.
+   Unpinned means the route answers `not_configured`. A missing or unusable value among the five (once any is set)
+   turns the whole route off (`not_configured`) with one start-up warning naming the variable; it never stops the
+   api. Git holds names only.
 5. **The owner's client** `cmd/garmin-backfill` splits the range into chunks and prints the checks, chunks, calls and
    time. With `-request` it asks chunk by chunk, prints states and counts only, and stops on the first state other
    than `accepted`.

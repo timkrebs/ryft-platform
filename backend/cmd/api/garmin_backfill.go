@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
 	"github.com/timkrebs/ryft/internal/controls"
@@ -32,6 +34,14 @@ type backfiller interface {
 	Covers(kind string, permissions []string) bool
 	BackfillConfigured(kind string) bool
 	Backfill(ctx context.Context, kind string, start, end time.Time, access string) (garmin.BackfillAnswer, error)
+}
+
+// warnBackfillConfig logs one warning per unusable backfill variable (config.GarminBackfill.Problems): its name and
+// reason class, never its value. The api starts; the route answers not_configured.
+func warnBackfillConfig(log *slog.Logger, b config.GarminBackfill) {
+	for _, p := range b.Problems {
+		log.Warn("garmin backfill disabled", "variable", p.Key, "reason", p.Reason)
+	}
 }
 
 // backfillCallBudget bounds the one call (the provider client's own timeout is 10 s at most).

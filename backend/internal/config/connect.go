@@ -50,12 +50,14 @@ type Connect struct {
 }
 
 // GarminBackfill configures POST /v1/admin/users/{id}/garmin/backfill. Templates holds the kinds whose request is
-// pinned (CONNECT_GARMIN_BACKFILL_SLEEP_URL, CONNECT_GARMIN_BACKFILL_HRV_URL from Secret Manager; an absent one leaves
-// that kind not_configured). The limits have no default: Limits is false until all three are set, and the route then
-// answers not_configured. Nothing here is ever logged or answered.
+// pinned (CONNECT_GARMIN_BACKFILL_SLEEP_URL, CONNECT_GARMIN_BACKFILL_HRV_URL from Secret Manager). The limits have no
+// default. The five are all or none (loadGarminBackfill): Limits is false and Templates empty unless all five are
+// usable, and the route then answers not_configured. No value here is ever logged or answered; Problems names the
+// unusable variables only.
 type GarminBackfill struct {
 	Templates  map[string]BackfillTemplate // by connect kind ("sleep", "hrv")
-	Limits     bool                        // all three limits are set
+	Problems   []BackfillProblem           // the unusable variables when some are set but the set is unusable
+	Limits     bool                        // all five are set and usable
 	MaxDays    int                         // CONNECT_GARMIN_BACKFILL_MAX_DAYS: the longest range of one request
 	MaxAgeDays int                         // CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS: the oldest first day, at most MaxBackfillAgeDays
 	Spacing    time.Duration               // CONNECT_GARMIN_BACKFILL_SPACING (seconds): between two calls to the provider
@@ -79,50 +81,84 @@ const (
 	maxBackfillSpacing = 24 * 60 * 60
 )
 
-// loadGarminBackfill reads the backfill pins and limits. A malformed pin or limit refuses the start (a broken pin is a
-// deploy error); the error names the variable only, never its value.
-func loadGarminBackfill() (GarminBackfill, error) {
+// The reason classes of an unusable backfill value (BackfillProblem.Reason).
+const (
+	BackfillMissing         = "missing"
+	BackfillNotANumber      = "not_a_number"
+	BackfillOutOfRange      = "out_of_range"
+	BackfillInvalidTemplate = "invalid_template"
+)
+
+// BackfillKeys are the five backfill variables (each from its own Secret Manager secret on Cloud Run).
+var BackfillKeys = []string{"CONNECT_GARMIN_BACKFILL_SLEEP_URL", "CONNECT_GARMIN_BACKFILL_HRV_URL", "CONNECT_GARMIN_BACKFILL_MAX_DAYS",
+	"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS", "CONNECT_GARMIN_BACKFILL_SPACING"}
+
+// BackfillProblem is one unusable backfill value: its variable and a reason class, never the value.
+type BackfillProblem struct{ Key, Reason string }
+
+// loadGarminBackfill reads the backfill pins and limits. It never refuses the start: the feature is all or none. With
+// none of the five set it is off, silently (not_configured). With any set, every one must be usable, or the whole
+// feature is off (no template, no limits: the route answers not_configured) and Problems lists each unusable one
+// (missing, not_a_number, out_of_range, invalid_template), for the api to warn once per variable at start.
+func loadGarminBackfill() GarminBackfill {
 	b := GarminBackfill{Templates: map[string]BackfillTemplate{}}
 	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
-	for kind, key := range map[string]string{"sleep": "CONNECT_GARMIN_BACKFILL_SLEEP_URL", "hrv": "CONNECT_GARMIN_BACKFILL_HRV_URL"} {
-		raw := strings.TrimSpace(os.Getenv(key))
+	if !slices.ContainsFunc(BackfillKeys, func(k string) bool { return strings.TrimSpace(os.Getenv(k)) != "" }) {
+		return b
+	}
+	var problems []BackfillProblem
+	bad := func(key, reason string) { problems = append(problems, BackfillProblem{Key: key, Reason: reason}) }
+	for _, kt := range []struct{ kind, key string }{{"sleep", BackfillKeys[0]}, {"hrv", BackfillKeys[1]}} {
+		raw := strings.TrimSpace(os.Getenv(kt.key))
 		if raw == "" {
+			bad(kt.key, BackfillMissing)
 			continue
 		}
 		t, ok := parseBackfillTemplate(raw, cloud)
 		if !ok {
-			return GarminBackfill{}, errors.New(key)
+			bad(kt.key, BackfillInvalidTemplate)
+			continue
 		}
-		b.Templates[kind] = t
+		b.Templates[kt.kind] = t
 	}
-	set := 0
 	for _, l := range []struct {
 		key      string
 		dest     *int
 		min, max int
 	}{
-		{"CONNECT_GARMIN_BACKFILL_MAX_DAYS", &b.MaxDays, 1, MaxBackfillAgeDays},
-		{"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS", &b.MaxAgeDays, 1, MaxBackfillAgeDays},
-		{"CONNECT_GARMIN_BACKFILL_SPACING", nil, 1, maxBackfillSpacing},
+		{BackfillKeys[2], &b.MaxDays, 1, MaxBackfillAgeDays},
+		{BackfillKeys[3], &b.MaxAgeDays, 1, MaxBackfillAgeDays},
+		{BackfillKeys[4], nil, 1, maxBackfillSpacing},
 	} {
 		raw := strings.TrimSpace(os.Getenv(l.key))
 		if raw == "" {
+			bad(l.key, BackfillMissing)
 			continue
 		}
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < l.min || n > l.max {
-			return GarminBackfill{}, fmt.Errorf("%s must be a whole number from %d to %d", l.key, l.min, l.max)
+		switch {
+		case err != nil && !integerText.MatchString(raw):
+			bad(l.key, BackfillNotANumber)
+			continue
+		case err != nil || n < l.min || n > l.max:
+			bad(l.key, BackfillOutOfRange)
+			continue
 		}
 		if l.dest != nil {
 			*l.dest = n
 		} else {
 			b.Spacing = time.Duration(n) * time.Second
 		}
-		set++
 	}
-	b.Limits = set == 3
-	return b, nil
+	if len(problems) > 0 {
+		return GarminBackfill{Templates: map[string]BackfillTemplate{}, Problems: problems}
+	}
+	b.Limits = true
+	return b
 }
+
+// integerText is an optionally signed run of digits: one that does not fit an int is out of range, not "not a number".
+var integerText = regexp.MustCompile(`^[+-]?[0-9]+$`)
 
 // parseBackfillTemplate reads "<METHOD> <url-template>": GET or POST, then a URL with {start} and {end} exactly once
 // each, outside the host. With both replaced by digits it must be https (http only off Cloud Run, as the other
@@ -234,10 +270,7 @@ func LoadConnect(service string) (Connect, error) {
 	}
 	// The key is read whatever is served: the api pins it, and tokens queued earlier still have to be opened.
 	c.DataKey = os.Getenv("DATA_ENCRYPTION_KEY")
-	var err error
-	if c.GarminBackfill, err = loadGarminBackfill(); err != nil {
-		return c, err
-	}
+	c.GarminBackfill = loadGarminBackfill()
 	if len(c.Providers) == 0 {
 		return c, nil
 	}

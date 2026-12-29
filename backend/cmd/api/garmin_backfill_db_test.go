@@ -35,15 +35,27 @@ type bfPG struct {
 	from, to string
 }
 
-func newBFPG(t *testing.T) *bfPG {
+func newBFPG(t *testing.T) *bfPG { return newBFPGWith(t, nil) }
+
+// newBFPGWith is newBFPG with the backfill config that load gives for the fake provider's URL (nil: a usable one); the
+// provider's endpoints come from it as connectRegistry makes them.
+func newBFPGWith(t *testing.T, load func(srvURL string) config.GarminBackfill) *bfPG {
 	t.Helper()
 	pool := testPool(t)
 	ctx := t.Context()
 	st := store.New(pool)
 	prov := &bfProvider{status: http.StatusAccepted}
 	srv := providertest.Server(t, prov)
-	p := garmin.New(garmin.Config{Client: srv.Client(), Backfill: map[string]garmin.BackfillEndpoint{
-		connect.KindSleep: {Method: http.MethodPost, URL: srv.URL + "/redeliver?a={start}&b={end}"}}})
+	gb := config.GarminBackfill{Limits: true, MaxDays: 3, MaxAgeDays: 111, Spacing: 33 * time.Second, // invented limits
+		Templates: map[string]config.BackfillTemplate{connect.KindSleep: {Method: http.MethodPost, URL: srv.URL + "/redeliver?a={start}&b={end}"}}}
+	if load != nil {
+		gb = load(srv.URL)
+	}
+	endpoints := map[string]garmin.BackfillEndpoint{}
+	for kind, tm := range gb.Templates {
+		endpoints[kind] = garmin.BackfillEndpoint{Method: tm.Method, URL: tm.URL}
+	}
+	p := garmin.New(garmin.Config{Client: srv.Client(), Backfill: endpoints})
 	reg, err := connect.NewRegistry(p)
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +66,7 @@ func newBFPG(t *testing.T) *bfPG {
 	}
 	h := quietHandler()
 	h.st = st
-	cfg := config.Connect{Providers: []string{"garmin"}, GarminPreview: true, Caps: map[string]int{"garmin": 1},
-		GarminBackfill: config.GarminBackfill{Limits: true, MaxDays: 3, MaxAgeDays: 111, Spacing: 33 * time.Second}} // invented limits
+	cfg := config.Connect{Providers: []string{"garmin"}, GarminPreview: true, Caps: map[string]int{"garmin": 1}, GarminBackfill: gb}
 	h.conn = newConnectAPI(st, reg, cfg, key, config.Beta{PrivacyPolicyVersion: bfPolicy}, nil, h.log)
 
 	user := uuid.New()

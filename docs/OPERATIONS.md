@@ -6357,7 +6357,7 @@ owner's agreement:
   space, then an `https` URL with `{start}` and `{end}` exactly once each, outside the host. The api
   fills them with **Unix seconds**, half-open: `{start}` is 00:00 of the first day in the account's
   zone, `{end}` is 00:00 of the day after the last day. The template must take Unix seconds. A type
-  without its secret is `not_configured`. A malformed value stops the api at start (a deploy error).
+  without its secret is `not_configured`.
 - Limits (secrets, api only, pinned by version in `deploy/run/config.env` like the templates; the
   values come from the owner's agreement and are never in git): `connect-garmin-backfill-max-days` →
   `CONNECT_GARMIN_BACKFILL_MAX_DAYS` (days per request), `connect-garmin-backfill-max-age-days` →
@@ -6365,9 +6365,16 @@ owner's agreement:
   over 400 days ago), `connect-garmin-backfill-spacing` → `CONNECT_GARMIN_BACKFILL_SPACING` (seconds
   between two calls). The pins are `CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION`,
   `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION` and `CONNECT_GARMIN_BACKFILL_SPACING_VERSION`. All
-  three or the route answers `not_configured`. A value outside the api's start-up range stops the
-  **whole api** at start, not just the route, and CI cannot see secret values.
-- **Before pinning a limit version**, check the secret's value is a plain integer in our start-up range
+  three or the route answers `not_configured`.
+- **A bad value never stops the api.** The five values (two templates, three limits) are all or none:
+  once any is pinned, a missing one, a malformed template (method, `https`, host, `{start}`/`{end}`
+  once each), a limit that is not an integer or is outside the range below turns the **whole
+  backfill route** off: it answers `not_configured` for both types, everything else serves. The api
+  logs one warning per bad value at start, `garmin backfill disabled` with `variable` (the env name,
+  its secret is the lower-case kebab form, `CONNECT_GARMIN_BACKFILL_SPACING` → `connect-garmin-backfill-spacing`) and `reason` (`missing`,
+  `not_a_number`, `out_of_range` or `invalid_template`), never the value. None pinned is silent.
+  CI cannot see secret values, so after a pin check the start-up logs for that warning.
+- **Before pinning a limit version**, check the secret's value is a plain integer in our range
   (`internal/config/connect.go`; RYFT's bounds, not the provider's): `MAX_DAYS` 1–399,
   `MAX_AGE_DAYS` 1–399, `SPACING` 1–86400 seconds. Check it without printing the value, for example
   `gcloud secrets versions access <n> --secret=connect-garmin-backfill-spacing | awk '/^[0-9]+$/ && $0 >= 1 && $0 <= 86400 {print "ok"}'`
