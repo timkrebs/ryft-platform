@@ -316,9 +316,87 @@ jobs:
           python="$RUNNER_TEMP/ryft-nutrition-etl/bin/python"
           "$python" -m pip install -r requirements.txt
           RYFT_ETL_TEST_DATABASE_URL="$RYFT_TEST_POSTGRES_URL" "$python" -m unittest discover -s tests -v
+      # Food search on the real BLS 4.0 extract: a database of its own on the job's Postgres, migrated,
+      # written by the ETL CLI (the previous step's venv) under a login that holds ryft_nutrition_etl and
+      # TEMP, as scripts/etl/README.md sets it up (a random password, no literal). Then
+      # TestNutritionSearchBLSVariants by name: its log has the counts before (translation alias only)
+      # and after (spelling variants) per query; a skip, or no pass, fails the step.
+      - name: Nutrition search on the BLS import, variants
+        timeout-minutes: 15
+        shell: bash
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          db=ryft_bls_search
+          etl_login=ryft_bls_search_etl
+          url="${RYFT_TEST_POSTGRES_URL%/postgres}/$db"
+          docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+          DATABASE_URL="$url" go run ./cmd/migrate
+          etl_password=$(openssl rand -hex 24)
+          echo "::add-mask::$etl_password"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -d "$db" -v ON_ERROR_STOP=1 \
+            -v login="$etl_login" -v pw="$etl_password" -v db="$db" <<'SQL'
+          CREATE ROLE :"login" LOGIN PASSWORD :'pw';
+          GRANT ryft_nutrition_etl TO :"login";
+          GRANT TEMPORARY ON DATABASE :"db" TO :"login";
+          SQL
+          import_log="$RUNNER_TEMP/bls-import.log"
+          (cd ../scripts/etl && DATABASE_URL="postgres://$etl_login@localhost:5432/$db" PGPASSWORD="$etl_password" \
+            "$RUNNER_TEMP/ryft-nutrition-etl/bin/python" run_etl.py --source bls --write) | tee "$import_log"
+          echo "BLS import summary: $(tail -n 1 "$import_log")"
+          log="$RUNNER_TEMP/bls-search.log"
+          RYFT_BLS_SEARCH_POSTGRES_URL="$url" go test -count=1 -v -run '^TestNutritionSearchBLSVariants$' ./cmd/api/ \
+            | tee "$log"
+          if grep -q -- '--- SKIP' "$log"; then
+            echo "::error title=BLS search test::TestNutritionSearchBLSVariants skipped"
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS: TestNutritionSearchBLSVariants' "$log"; then
+            echo "::error title=BLS search test::TestNutritionSearchBLSVariants did not pass (or -run matched nothing)"
+            exit 1
+          fi
       - name: The emulator's log
         if: failure()
         run: docker logs pubsub 2>&1 | tail -200
+      # D473 (migration 0128): plain foods before prepared dishes, compound spellings and the narrow
+      # search's index use, measured on the real BLS 4.0 import in a database of its own (the ETL
+      # venv is the step "Nutrition ETL fixtures and PostgreSQL COPY"'s). A skip fails the step.
+      - name: Nutrition ranking on the BLS import
+        timeout-minutes: 15
+        shell: bash
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          db=ryft_bls_rank
+          etl_login=ryft_bls_rank_etl
+          url="${RYFT_TEST_POSTGRES_URL%/postgres}/$db"
+          docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+          DATABASE_URL="$url" go run ./cmd/migrate
+          etl_password=$(openssl rand -hex 24)
+          echo "::add-mask::$etl_password"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -d "$db" -v ON_ERROR_STOP=1 \
+            -v login="$etl_login" -v pw="$etl_password" -v db="$db" <<'SQL'
+          CREATE ROLE :"login" LOGIN PASSWORD :'pw';
+          GRANT ryft_nutrition_etl TO :"login";
+          GRANT TEMPORARY ON DATABASE :"db" TO :"login";
+          SQL
+          import_log="$RUNNER_TEMP/bls-rank-import.log"
+          (cd ../scripts/etl && DATABASE_URL="postgres://$etl_login@localhost:5432/$db" PGPASSWORD="$etl_password" \
+            "$RUNNER_TEMP/ryft-nutrition-etl/bin/python" run_etl.py --source bls --write) | tee "$import_log"
+          echo "BLS import summary: $(tail -n 1 "$import_log")"
+          log="$RUNNER_TEMP/bls-rank.log"
+          RYFT_BLS_SEARCH_POSTGRES_URL="$url" go test -count=1 -v -run '^TestNutritionSearchBLSRanking$' ./cmd/api/ \
+            | tee "$log"
+          if grep -q -- '--- SKIP' "$log"; then
+            echo "::error title=BLS ranking test::TestNutritionSearchBLSRanking skipped"
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS: TestNutritionSearchBLSRanking' "$log"; then
+            echo "::error title=BLS ranking test::TestNutritionSearchBLSRanking did not pass (or -run matched nothing)"
+            exit 1
+          fi
       # The per-package table in the job summary, and total.txt (internal/) next to the profile.
       - run: ../scripts/coverage.sh report coverage/coverage.out coverage
       # Every run uploads; the newest one from main is the baseline of the next pull request.

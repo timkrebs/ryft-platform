@@ -89,7 +89,7 @@ Die CSV hat die Spalten `bls_code,name_de,name_en` gefolgt von den 36 Registerco
 
 **Dry-Run.** Die Zeile `bls` enthält zusätzlich zu den üblichen Zählern `bls_full` (`true`), `aliases_added`, `skipped_twin`, `twin_mismatch` (BLS-Code → erwarteter und gefundener Name), `twin_candidates` (BLS-Code → Name und `usda:<fdc_id>`, nach der Regel unter `twins` oben (`transform.twin_keys`), nur zur Prüfung), `stale_twins` (Zwillingscodes der Kuratierung, die in der CSV vorkommen; mit Datenbankverbindung (`--write`) zusätzlich `imported`, ob schon eine `bls`-Quelle für den Code existiert, sonst `null`; nur lesend: Ein nach einem Schreiblauf ergänzter Zwilling lässt den früheren Import stehen und wird von Hand zurückgezogen), `staple_nutrient_drift` (Staple-Code → Nährstoff → `[kuratiert, CSV]`, wenn beide um mehr als 1 % abweichen oder die CSV den Wert nicht hat) und `staples_missing` (kuratierte BLS-Codes, die in der CSV nicht vorkamen, bei `--limit` erwartbar). Übersprungene Zwillinge stehen in `counts.skipped` und zählen weder als akzeptiert noch als abgelehnt.
 
-**Energieprüfung (D313, `bls2`).** Der BLS-Kohlenhydratwert `CHO` ist die verfügbare Kohlenhydratmenge ohne Ballaststoffe, und der BLS-Brennwert `ENERCC` rechnet Ballaststoffe mit 2 kcal/g (Verordnung (EU) Nr. 1169/2011, Anhang XIV). Die Atwater-Summe `Protein × 4 + CHO × 4 + Fett × 9` lässt sie aus und verfehlte bei ballaststoffreichem Gemüse, Obst und Pilzen den Brennwert um mehr als 30 %. Für BLS-Zeilen (und nur für sie: USDAs `carbohydrates_total` enthält die Ballaststoffe schon, OFF bleibt unverändert) gilt deshalb zusätzlich: Die Zeile besteht die Atwater-Prüfung, wenn `|Summe + Ballaststoffe × 2 − Brennwert|` höchstens 30 % des Brennwerts **oder** höchstens 2 kcal beträgt (BLS rundet kcal auf ganze Zahlen; bei Kaffee und Tee mit 0 bis 2 kcal ist 30 % von fast nichts kleiner als die Rundung). Die Regel kommt erst nach den bisherigen Wegen (30 % ohne Ballaststoffe, Alkohol, Ballaststoffe ab 15 g), keine bisher angenommene Zeile wird anders entschieden und trägt dieselben Warnungen. Nicht aufgeweicht sind organische Säuren (3 kcal/g, keine Spalte im Auszug), Polyole und Süßstoffe (in `CHO`, aber 2,4 kcal/g) und fehlende Fettwerte (`-`, `missing_or_invalid_macro`). Mit dem Datenstand vom 2026-11-27: von 7.140 Zeilen vorher 7.026 angenommen, 94 abgelehnt (91 `atwater_deviation`, 3 `missing_or_invalid_macro`), 20 übersprungen; jetzt 7.105 angenommen, 15 abgelehnt (12 `atwater_deviation`, 3 `missing_or_invalid_macro`), 20 übersprungen. Die 79 zurückgewonnenen Zeilen, so wie die Regel sie entscheidet (die 2-kcal-Grenze gilt auch mit dem Ballaststoffterm): 72 liegen mit dem Ballaststoffterm innerhalb der 30 % (20 nur dort, 52 zusätzlich innerhalb von 2 kcal), 7 bestehen nur durch die 2-kcal-Grenze (Kaffee, Tee und andere Getränke nahe 0 kcal). Bleiben: 6 organische Säuren (Rhabarbersaft, Zitronen- und Limettensaft-Konzentrat, Milch-, Citronen-, Essigsäure), 6 Polyole und Süßstoffe, 3 Zusatzstoffe ohne Fettwert.
+**Energieprüfung (D313, `bls2`).** Der BLS-Kohlenhydratwert `CHO` ist die verfügbare Kohlenhydratmenge ohne Ballaststoffe, und der BLS-Brennwert `ENERCC` rechnet Ballaststoffe mit 2 kcal/g (Verordnung (EU) Nr. 1169/2011, Anhang XIV). Die Atwater-Summe `Protein × 4 + CHO × 4 + Fett × 9` lässt sie aus und verfehlte bei ballaststoffreichem Gemüse, Obst und Pilzen den Brennwert um mehr als 30 %. Für BLS-Zeilen (und nur für sie: USDAs `carbohydrates_total` enthält die Ballaststoffe schon, OFF bleibt unverändert) gilt deshalb zusätzlich: Die Zeile besteht die Atwater-Prüfung, wenn `|Summe + Ballaststoffe × 2 − Brennwert|` höchstens 30 % des Brennwerts **oder** höchstens 2 kcal beträgt (BLS rundet kcal auf ganze Zahlen; bei Kaffee und Tee mit 0 bis 2 kcal ist 30 % von fast nichts kleiner als die Rundung). Die Regel kommt erst nach den bisherigen Wegen (30 % ohne Ballaststoffe, Alkohol, Ballaststoffe ab 15 g), keine bisher angenommene Zeile wird anders entschieden und trägt dieselben Warnungen. Nicht aufgeweicht sind organische Säuren (3 kcal/g, keine Spalte im Auszug), Polyole und Süßstoffe (in `CHO`, aber 2,4 kcal/g) und fehlende Fettwerte (`-`, `missing_or_invalid_macro`). Mit dem Datenstand vom 2026-11-27: von 7.140 Zeilen vorher 7.026 angenommen, 94 abgelehnt (91 `atwater_deviation`, 3 `missing_or_invalid_macro`), 20 übersprungen; mit D313 7.105 angenommen, 15 abgelehnt (12 `atwater_deviation`, 3 `missing_or_invalid_macro`), 20 übersprungen. Seit die Massenprüfung für BLS die Ballaststoffe mitzählt (`validate`, `bls=True`), gilt: 7.104 angenommen, 16 abgelehnt (12 `atwater_deviation`, 3 `missing_or_invalid_macro`, 1 `macro_mass_exceeds_105_g`: H764400), 20 übersprungen; `tests/test_bls_precheck.py` und `tests/test_followups.py` pinnen diese Zahlen. Die 79 zurückgewonnenen Zeilen, so wie die Regel sie entscheidet (die 2-kcal-Grenze gilt auch mit dem Ballaststoffterm): 72 liegen mit dem Ballaststoffterm innerhalb der 30 % (20 nur dort, 52 zusätzlich innerhalb von 2 kcal), 7 bestehen nur durch die 2-kcal-Grenze (Kaffee, Tee und andere Getränke nahe 0 kcal). Bleiben: 6 organische Säuren (Rhabarbersaft, Zitronen- und Limettensaft-Konzentrat, Milch-, Citronen-, Essigsäure), 6 Polyole und Süßstoffe, 3 Zusatzstoffe ohne Fettwert.
 
 **Tests.** `tests/test_followups.py` braucht nur die Standardbibliothek: Es prüft die Energieregel (Einheitenfälle und die eingecheckte CSV mit den Zahlen oben, keine vorher angenommene Zeile wird abgelehnt), die Voreinstellungen, die neuen Köpfe und die Form von `unmapped_heads`. `tests/test_bls.py` baut die Arbeitsmappen zur Laufzeit mit `zipfile`. Er prüft Konverter, Fail-closed-Fälle, Umrechnung und Byte-Identität, den Transform (Aliase, Formen, Zwillinge, Staples), die CLI und, mit `RYFT_ETL_TEST_DATABASE_URL`, den Import samt Wiederholung gegen PostgreSQL. Ein Speichertest erzeugt ein Blatt in Originalgröße (7.140 Zeilen, 418 Spalten) und verlangt, dass der Konverter in einem Unterprozess unter 512 MiB bleibt.
 
@@ -198,6 +198,244 @@ export PGPASSWORD_SECRET=nutrition-db-password:1
 bash deploy_job.sh --plan
 ```
 
-Nach Prüfung von Zielprojekt, Datenbank und Secret-Version mit `bash deploy_job.sh --apply` bereitstellen. Das Skript konfiguriert `nutrition-etl-job` mit zwei vCPUs, 4 GiB RAM, einem Task, einem Retry und 1800 Sekunden Timeout je Versuch. Cloud Scheduler startet den Job standardmäßig am ersten Tag jedes Monats um 04:00 UTC mit den Standardargumenten `--source all --full` ohne `--write` (D318): Der geplante Lauf ist ein Dry-Run, gibt je USDA-Art `sha256` und Zähler aus und schreibt nichts. Ein Schreiblauf ist immer ausdrücklich, je Quelle, mit `gcloud run jobs execute … --args=…` (ersetzt die Standardargumente) und den Digest-Flags des Dry-Runs (siehe „Schreiben nur gegen das geprüfte ZIP“); ohne `--foundation-sha256` bzw. `--sr-legacy-sha256` verweigert jeder USDA-Schreiblauf den Start, auch mit lokalem ZIP (D323). OFF wird damit nicht mehr monatlich geschrieben: Den OFF-Schreiblauf startet der Betreiber nach dem geplanten Dry-Run ausdrücklich (`--args=--source,off,…,--write`; siehe `infra/gcp/README.md`, Nutrition, Schritt 5). `SCHEDULE`, `SCHEDULE_TIME_ZONE` und `SCHEDULER_REGION` sind optional. `--plan` gibt die Kommandos aus, ohne GCP zu kontaktieren.
+Nach Prüfung von Zielprojekt, Datenbank und Secret-Version mit `bash deploy_job.sh --apply` bereitstellen. Das Skript konfiguriert `nutrition-etl-job` mit zwei vCPUs, 4 GiB RAM, einem Task, einem Retry und 1800 Sekunden Timeout je Versuch. Cloud Scheduler startet den Job standardmäßig am ersten Tag jedes Monats um 04:00 UTC mit den Standardargumenten `--source all --full` ohne `--write` (D318): Der geplante Lauf ist ein Dry-Run, gibt je USDA-Art `sha256` und Zähler aus und schreibt nichts. Ein Schreiblauf ist immer ausdrücklich, je Quelle, mit `gcloud run jobs execute … --args=…` (ersetzt die Standardargumente) und den Digest-Flags des Dry-Runs (siehe „Schreiben nur gegen das geprüfte ZIP“); ohne `--foundation-sha256` bzw. `--sr-legacy-sha256` verweigert jeder USDA-Schreiblauf den Start, auch mit lokalem ZIP (D323). OFF wird damit nicht mehr monatlich geschrieben: Den OFF-Schreiblauf startet der Betreiber nach dem geplanten Dry-Run ausdrücklich, mit der Revision, die der Dry-Run unter `revision` ausgab (`--args=--source,off,--market,DE,--full,--off-revision,<sha>,--write`; ohne `--off-revision` verweigert der Lauf den Start, D474; siehe `infra/gcp/README.md`, Nutrition, Schritt 5). `SCHEDULE`, `SCHEDULE_TIME_ZONE` und `SCHEDULER_REGION` sind optional. `--plan` gibt die Kommandos aus, ohne GCP zu kontaktieren.
 
 Der Job benötigt kein persistentes Volume. Der DuckDB-Speicherpuffer ist standardmäßig auf 768 MB begrenzt. Python-Prozess, HTTP-Puffer, `/tmp` und DuckDB-Spills benötigen zusätzlichen Container-Speicher. Ein vollständiger Import kann erhebliche Datenbank- und Netzwerkressourcen belegen. Cloud Build, Registry, Scheduler, Job und Datenbank können Kosten verursachen. Dauer und Ressourcenbedarf eines vollständigen Laufs sollten in Staging gemessen werden. [Cloud Run Preise](https://cloud.google.com/run/pricing) · [Cloud Scheduler Preise](https://cloud.google.com/scheduler/pricing)
+
+## OFF Deutschland: Bericht und Messung
+
+`off_de_report.py` beantwortet vor einem OFF-Import für Deutschland zwei Fragen: Was käme an, und was kostet es an Platz und Antwortzeit? Das Skript importiert nichts in einen echten Katalog. Es nutzt die Module der Pipeline (`off_projection`, `transform.off_food`, `transform.gtin`, `import_pg.load_batch`) und weicht damit nicht von ihr ab.
+
+**Deutschland heißt Verkaufsland.** Gezählt werden Zeilen, deren `countries_tags` `en:germany` enthält, nicht Barcodes mit dem GS1-Präfix 400 bis 440. Das Präfix nennt nur den Ort der GTIN-Vergabe. Zur Information zählt der Bericht, wie viele deutsche Zeilen ein solches Präfix tragen (`german_prefix_400_440`). Über die ganze Datei zählt er unter `whole_file` außerdem, wie viele Präfix-Zeilen nicht in Deutschland verkauft werden und wie viele deutsche Zeilen kein deutsches Präfix haben.
+
+**Feste Revision.** `--revision <sha>` (40 Hexzeichen) liest `resolve/<sha>/food.parquet`. Ohne die Option löst `download.resolve_off` die unveränderliche Revision einmal auf und gibt sie auf stderr aus, alle Lesezugriffe nutzen dann diese URL. Die Revision steht im JSON (`revision`). `measure` übernimmt sie aus dem Bericht und bricht ab, wenn es eine andere Quelle lesen würde. `--off-parquet` liest eine lokale Datei (Tests), ohne Netzwerk.
+
+```bash
+cd scripts/etl
+python off_de_report.py report --limit 20000              # Stichprobe: die ersten 20.000 deutschen Zeilen
+python off_de_report.py report --full --out /tmp/de.json  # alle deutschen Zeilen (HTTP-Range-Requests)
+```
+
+**Der Bericht** (ein JSON-Objekt) enthält:
+- `rows_in`, `accepted`, `rejected` und `reject_reasons`. Das sind die Codes des Transforms (`invalid_barcode_checksum`, `unverified_100g_basis`, …) und die Zeilen, die der SQL-Vorfilter von `off_rows` verwirft: `prefilter_no_code`, `prefilter_bad_length` (nicht 8 bis 14 Zeichen), `prefilter_non_digit`, `prefilter_obsolete`. Es gilt `accepted + rejected = rows_in`. `invalid_barcode_checksum_detail` teilt die Prüfziffernfehler auf (`check_digit`, `not_a_gtin_length` für 9 bis 11 Ziffern, `all_zeros`).
+- `duplicate_gtins`: Wie viele normalisierte GTIN-14 mehrere Zeilen oder mehrere Codes haben (mehrere Codes ergeben beim Barcode-Lookup mehrere Treffer). Dazu kommen die 20 häufigsten mit ihrer Zeilenzahl.
+- `private_label`: Anzahl und Anteil der angenommenen Zeilen, bei denen eine der Marken in `PRIVATE_LABELS` steht (Handelsmarken von REWE, EDEKA, Lidl, Kaufland, ALDI, dm und anderen). Die Liste ist eine Heuristik, sie steht mit Begründung in der Datei. Alnatura zählt bewusst nicht dazu.
+- `variants`: Produktgruppen mit derselben normalisierten Marke und demselben Namensstamm, die sich nur durch Fettstufe (`3,5 % Fett`, `light`, `fettarm`, `Halbfett`), Zuckerfreiheit (`zuckerfrei`, `ohne Zucker`, `zero`) oder Packungsgröße (`product_quantity` mit Einheit, sonst `quantity`, sonst eine Menge im Namen) unterscheiden. Gezählt wird je Dimension. Auch das ist eine Heuristik.
+- `leading_zeros`: der Parquet-Typ von `code` (`VARCHAR`, also Text), die Zahl der Codes mit führender Null, die Zahl der Codes, die als Ganzzahl Stellen verlören, und die Prüfung, dass `transform.gtin` jeden Code unverändert als Ende der GTIN-14 behält (`gtin_violations` muss 0 sein).
+
+Ausgegeben werden nur Zahlen und GTINs, keine Produktnamen. `measure` nennt zusätzlich das häufige Suchwort, das es für die Latenzprobe nutzt.
+
+**Messung** (`measure`) läuft nur gegen eine entbehrliche Datenbank auf `localhost`. Ohne `--throwaway-db`, mit einem entfernten Host oder auf Cloud Run bricht sie ab. Sie schreibt die ersten `--rows` deutschen Zeilen über `load_batch` als `ryft_nutrition_etl`, also über denselben Weg wie `run_etl.py --write`. Davor und danach misst sie `pg_total_relation_size` und `pg_indexes_size` je Tabelle in `nutrition`, `pg_database_size`, die erzeugten WAL-Bytes (Differenz von `pg_current_wal_lsn()`) und die Temp-Bytes (Differenz von `pg_stat_database.temp_bytes`). Daraus rechnet sie die Bytes je geschriebenem Lebensmittel und projiziert sie auf `accepted` des Berichts. Dem Spitzenbedarf (WAL plus Temp je Batch plus Staging-Tabelle) stellt sie 8 GiB Datenbankplatte gegenüber, die Rechnung steht unter `projection.arithmetic`. WAL zählt dabei voll, so als würde kein Segment während des Imports wiederverwendet. `pg_stat_database.temp_bytes` zählt nur Spill-Dateien von Sortierungen und Hashes, nicht den Speicher der TEMP-Tabelle `etl_batch`, in die COPY je Batch schreibt (sie entfällt beim Commit). Diesen Anteil schätzt die Messung als Bytes je Lebensmittel mal die Zahl der Lebensmittel im größten Batch (`staging_table_bytes_estimate`) und rechnet ihn zum Spitzenbedarf. Danach misst sie mit `EXPLAIN (ANALYZE, FORMAT JSON)` p50 und p95 über 40 Läufe (ein Aufwärmlauf wird verworfen) für den Barcode-Lookup des Stores (eine GTIN aus dem Batch und eine unbekannte) und für `nutrition.search_foods_v2` mit einer selektiven und einer breiten Anfrage. Gemessen wird wie in `nutrition_performance_test.go`: mit einem Testkonto in `users` und `ryft.nutrition_user`, als `ryft_api` und für die innere Abfrage der Funktion als Owner. Das JSON nennt die verwendeten Indizes.
+
+```bash
+python off_de_report.py measure --report /tmp/de.json --rows 20000 --throwaway-db \
+  --dsn postgres://postgres:pw@localhost:5432/postgres
+```
+
+**Workflow.** `.github/workflows/nutrition-de-report.yml` läuft bei Pull Requests, die das Skript, seinen Test, den Importpfad (`extract.py`, `transform.py`, `import_pg.py`, `merge_catalog.sql`, `requirements.txt`) oder die Migrationen ändern, und manuell (`gh workflow run nutrition-de-report.yml -f revision=<sha> -f limit=20000`). Er migriert zwei frische Datenbanken im Postgres-17-Service des Jobs, eine für den Fixture-Test von `tests/test_off_de_report.py` (ein übersprungener Test lässt den Schritt scheitern; in `ci.yml` wird die Messung mangels `RYFT_DE_REPORT_TEST_DSN` übersprungen) und eine für die Messung. Ein Pull Request führt nur diese Tests aus, ohne Netzwerk. Nur der manuelle Lauf führt den vollständigen deutschen Dry-Run (höchstens 60 Minuten) und den gemessenen Batch aus. Beide JSON-Dateien landen in der Job-Zusammenfassung und im Artefakt `off-de-report`. Der Workflow braucht keine Secrets und erreicht keine Produktion.
+
+## OFF market runs, retirement, review queue and provenance (D474, migration 0129)
+
+*This section is in English.*
+
+**Selecting a market.** `--source off --market DE` reads the rows whose `countries_tags` contain `en:germany`
+(`off_market.MARKET_TAGS`: DE, AT, CH, EU). The GS1 prefix of a barcode is never used: it names where the GTIN was
+issued, not where the product is sold. This is the same selection that `off_de_report.py` counts, and the shared
+helpers live in `off_market.py`. DuckDB reads only the projected columns (`extract.OFF_REQUIRED` + `OFF_OPTIONAL`,
+built by `extract.off_select`). A missing optional column is selected as `NULL`, never `*`. Without `--market` an OFF
+run selects every market in `MARKET_TAGS`, as it did before.
+
+**A pinned revision.** `--off-revision <40 hex>` reads `resolve/<sha>/food.parquet` and asks nothing about the latest
+revision. An OFF `--write` is refused before anything connects unless it names `--off-revision` (or a local
+`--off-parquet`, whose version is its sha256). The usual flow is a dry run, then noting `revision`, then the write
+with `--off-revision <that sha>`. `--off-revision` and `--off-parquet` are exclusive. The dataset version is
+`py-etl4:off:off2:<revision>`. `off2` is the transform version of this change, so every OFF row is `updated` once
+when it ships (the new fields change the checksum). After that a rerun reports `unchanged`.
+
+```bash
+python run_etl.py --source off --market DE --limit 5000            # bounded dry run, prints revision
+python run_etl.py --source off --market DE --off-revision <sha> --full --write
+```
+
+**The dry-run summary.** The `off` line adds `revision`, `market`, `scope` (`complete` without `--limit`, else
+`partial`), `retirement` (what was retired, or why nothing was, always with the share guard: `max_share`,
+`share_of` and `rejected_in_input`), `rejected_present` (rows read in the market but rejected), `review_queue` (rows
+queued for review),
+`reject_reasons` (counts per reason code) and `accepted_split`. That last one is a heuristic split of the accepted rows into
+`private_label` (any brand on `PRIVATE_LABELS`), `brand`, `no_brand`, and `drinks` (a 100 ml reference; it overlaps
+the other three), plus `by_private_label`. A write also prints `run_id`.
+
+**Market-scoped retirement.** It happens only after a complete (`--full`), written market run that accepted rows.
+Each batch tells the database which OFF rows it accepted (`nutrition.etl_mark_seen`) and which it read but rejected
+(`nutrition.etl_mark_rejected`). Then `nutrition.etl_retire_unseen` takes the market away from every public, active
+food whose sources are all OFF and that this run did not accept, and deletes that market's barcode rows. Each
+retirement records its reason: `rejected` (the run read the product but its label was contradictory or incomplete:
+such data never stays in the catalog) or `not_sold` (the run did not read it). A food left with no market becomes
+`inactive`. Nothing is deleted: the food, its
+sources, names and nutrients stay, and meal items keep their `food_id` and stored copies. Other providers, foods
+with any non-OFF source and custom foods are outside the functions' predicates. The ETL role has no UPDATE on
+`foods.status`: only these SECURITY DEFINER functions change it. A partial (`--limit`) run, a dry run and a run
+without `--market` retire nothing. The share guard (`--max-retire-share`, default 0.2, at most 0.5; the function
+refuses a larger share whoever calls it) makes the function refuse, changing nothing, when more than that share of
+the market's in-scope foods would go, rejected and not sold together. The run then fails with `retirement refused`
+and the message names both counts. A dry run prints the guard and the rejected rows of its input. With
+`DATABASE_URL` set, the dry run's comparison (below) also reads the catalog and lists the foods not sold as
+`deactivated`, or as `held_back` with `retire_refused` when the guard would refuse. The write reports
+`rejected_foods` and `not_sold_foods` from the database. Every retirement is
+recorded (`nutrition.market_retirements`), so a product that appears again in any later run of that market gets the
+market and its barcode rows back (`restored` in the summary). It becomes active again only if it is OFF-only, has a
+market again and a retirement (of any market: DE, then AT, then DE again) is what made it inactive. A food made
+inactive any other way, for example by hand, stays inactive. Unscoped OFF runs (no `--market`) neither retire nor
+restore.
+
+**Markets on update.** An update never takes a market away: the food keeps its stored markets and the source keeps
+its barcode rows' markets; only the retirement above removes one. A market run adds its own market only, so a DE
+run (partial or complete) neither adds nor removes AT or CH, whatever the country tags say. A run without a market
+(BLS, USDA, OFF without `--market`) adds the tagged markets, except one a retirement took from that source.
+
+**Barcode conflicts.** The same GTIN from two OFF codes (for example a UPC-12 and its EAN-13) is two foods, never
+merged. After each merge, `nutrition.etl_refresh_barcode_conflicts` marks every public barcode row of a GTIN with
+more than one active food in the same market as `validation_status='conflict'` (else `valid`). The same GTIN on one
+product in DE and another in AT is no conflict. The API's lookup returns every match with
+`conflicted=true`. GTIN-8/12/13/14 rules are the same in Python (`transform.gtin_check`) and Go
+(`nutrition.CheckGTIN`), and both read `tests/gtin_cases.json`.
+
+**Quality rules for OFF.** These are pure functions in `transform.py`, tested in `tests/test_quality.py`.
+- Captured: name, brand, variant (`fat_3.5`, `light`, `reduced_fat`, `half_fat`, `sugar_free`), pack size
+  (`package_quantity` in g or ml), nutrients, reference amount and unit.
+- Forms stay apart (`food_form` from whole words of the name: raw, cooked, dried, prepared, frozen, fried, baked;
+  the brand's words in the name are not read).
+- An unknown nutrient stays absent: a missing fat gives no row and is never stored as 0.
+- g and ml convert only with evidence, and only for drinks (a 100 ml basis or a drink tag): a label that states both
+  mass and volume of the pack, density 0.2 to 3.0 g/ml. A quantity text naming what a pack makes or is for
+  (`ergibt`, `für`, `makes`, `zubereitet`) or a multipack (`6 x 1 l`) is no evidence. For an OFF-only food the merge
+  takes each release's value, so a wrong density is replaced or cleared; any other food keeps a density it has.
+- `nutrition_data_per=100ml` means `reference_unit=ml` unless the pack is sold by mass. `100g` on a pack sold by
+  volume counts as ml only for a known drink.
+
+Contradictions go to the review queue with a reason code: `atwater_deviation`, `macro_mass_exceeds_105_g`,
+`energy_exceeds_950_kcal`, `conflicting_macros`, `unverified_100g_basis`, `sugars_exceed_carbohydrates`,
+`saturated_fat_exceeds_fat` or `energy_kj_kcal_mismatch`. Rows that are only incomplete (for example
+`missing_or_invalid_macro`, or `no_nutrition_data` for a product without any values) are counted and not queued.
+
+**Review queue.** `nutrition.import_review` holds one row per (provider, external ID, reason) with the revision, the
+run, first and last seen, and the label's minimal fields (name, brand, basis columns, key values per 100 g/ml). It
+holds catalog data only and no account data. The ETL writes it, and `ryft_api` has no privilege on it. A later
+revision with the same reason updates the row. Rows are purged by hand (`DELETE … WHERE last_seen_at < …`, as the
+database owner).
+
+**Provenance.** Each `food_sources` row records `provider`, `external_id`, `revision` (the OFF commit, the USDA
+ZIP's digest or the BLS input digest), `license_identifier`, `attribution` and `modifications`, our changes from a
+closed vocabulary (`transform.MODIFICATIONS`): `units_normalized`, `energy_kcal_from_kj`, `sodium_from_salt`,
+`ethanol_from_abv`, `curated_staple`, `curated_aliases`, `portion_labels`, `bls_energy_rule`, `form_from_name`,
+`variant_from_name`, `density_from_label`. Rows written before 0129 get `revision` from their dataset version the
+next time a run meets them.
+
+**Public export.** `nutrition.public_catalog_export` is the supported export path. As the ETL role:
+
+```sql
+COPY (SELECT * FROM nutrition.public_catalog_export WHERE provider = 'off') TO STDOUT WITH (FORMAT csv, HEADER);
+```
+
+It holds one row per public food and source: names, nutrients, GTINs, markets, pack, variant and the provenance
+above. It excludes by construction: custom and recipe foods (any `owner_user_id`), user and operator sources,
+inactive foods, rows without an `attribution`, sources without a redistribution licence (only `ODbL-1.0`, `CC0-1.0`
+and `CC-BY-4.0` pass), any food that also has a source which is not exportable (its food-level fields would not be
+the exported source's alone), and every table it does not name (meals, favorites, submissions, accounts, the review
+queue). The view runs with the caller's rights (`security_invoker`, `security_barrier`), so the ETL role's own
+row-level security applies as well. Only `ryft_nutrition_etl` may read it. An OFF export is under ODbL (attribution, share-alike) and a BLS export needs the BLS citation. Both are in
+the rows' `attribution`.
+
+## Import comparison, change history and review (D474, migration 0129)
+
+*This section is in English.*
+
+**The comparison.** Every write, and every dry run with `DATABASE_URL` set, compares the source with the catalog
+before anything is written (`comparison.py`). It only reads: a dry run uses a session whose transactions are all
+read-only, and a write reads inside read-only transactions before each batch's merge. Each food falls into one class:
+
+| Class | Meaning |
+|---|---|
+| `added` | not in the catalog: the merge inserts it under its stable ID (`identity.food_uuid`) |
+| `updated` | other content: `parts` says what changed (`nutrients`, `pack_size`, `variant`, `form`, `name`, `brand`, `markets`, or `other`; `formulation` is reserved) |
+| `unchanged` | same checksum: nothing is written, except a provenance backfill (`provenance_backfill`) or a market restore (`restore_market`) |
+| `held_back` | read but not applied: `rejected:<reason>` or `skipped` from the transform, `review_rejected` (a released reject), `needs_review:<kcal\|basis\|pack_size\|variant\|form>`, `stale_revision`, `id_occupied`, `retire_refused`, and for BLS and USDA `not_in_source` |
+| `deactivated` | an OFF food of the market that a complete market run did not accept: the retirement takes the market (`not_sold` or `rejected:<reason>`) |
+
+BLS and USDA never deactivate. A row that is missing from the source, or rejected by today's rules, is `held_back`
+and stays as it is (H764400 is the example: `docs/work/2026-12-28-food-catalog-de/report-phase2.md`). A GTIN shared
+with another active product is flagged `gtin_conflict` on its `added` or `updated` item and written anyway, since
+D474 point 5 keeps both products and marks the barcode rows. An OFF update of the same transform is held for review
+(`needs_review:…`, reason `change_needs_review` in `nutrition.import_review`) in these cases: kcal per 100 moves by
+more than 30 % and more than 20 kcal, the basis moves between g and ml, or a pack size, variant or form that both
+sides state differs. It is not merged until a released `accept` names that revision.
+
+Each source line of the report gains `comparison`, one JSON summary per source and market:
+
+```json
+{"provider": "off", "market": "DE", "complete": true,
+ "counts": {"added": 812, "updated": 1904, "unchanged": 161220, "held_back": 37, "deactivated": 41},
+ "duplicates": 3,
+ "reasons": {"added": {"gtin_conflict": 2}, "held_back": {"needs_review:kcal": 9, "rejected:atwater_deviation": 21,
+             "review_rejected": 1, "stale_revision": 6}, "deactivated": {"not_sold": 38, "rejected:atwater_deviation": 3}},
+ "parts": {"nutrients": 1210, "pack_size": 402, "name": 388, "brand": 97, "markets": 64},
+ "new_brands": 57, "new_private_labels": 1, "new_private_label_keys": ["k-classic"],
+ "retirement": {"active_foods": 163150, "unseen_foods": 41, "max_share": 0.2, "refused": false}}
+```
+
+`--compare-out <file.jsonl>` writes one line per food after each source's line: `provider`, `market`,
+`external_id`, `stable_id`, `class`, `parts`, `reasons`, `in_catalog`. The keys are sorted, and the lines are sorted
+by external ID, so two runs against the same catalog give identical files (`tests/test_comparison.py`). A run
+without a database refuses `--compare-out`. The entry point for a release path is
+`comparison.compare_release(conn, provider, market, foods, complete) -> Comparison`, which offers `summary()`,
+`lines()`, `write_jsonl()` and `changed()`.
+
+**Change history.** The merge writes `nutrition.food_changes`: one row per updated source and dataset version, with
+the food, the market of the run, the revision before and after, the parts, and old and new values for pack size,
+variant and kcal per 100 (each only when that part changed). A rerun adds nothing. The table holds catalog data only.
+The ETL role may read and insert, and the API role has no privilege.
+
+**Review.** `review.py` is the review process, run as the ETL role:
+
+```bash
+python review.py list [--kind KIND ...] [--limit 50] [--all] [--releases 3]
+python review.py show off 4001234567890
+python review.py decide off 4001234567890 [--kind KIND] --decision accept|reject|hold --note "label photo checked"
+python review.py release            # dry run: what would be released
+python review.py release --apply    # one transaction under the import lock
+```
+
+The kinds are:
+- `contradictory`: a queued contradiction.
+- `gtin_conflict`: barcode rows in `conflict`.
+- `implausible_kcal`: over 900 kcal per 100, or a queued `energy_exceeds_950_kcal`.
+- `reference_amount`: no 100 g or ml basis, a basis against the pack unit, or `unverified_100g_basis`.
+- `changed_product`: a held change.
+- `outdated`: not seen in the provider's newest N revisions.
+- `missing_variant`: same brand and base name, where one member lacks the variant or pack size the others state.
+- `duplicate`: same brand, name, variant and pack under several sources.
+
+Decisions are stored in `nutrition.review_decisions`, one per kind and product. Each holds the revision, the
+decision, a note (1 to 500 characters, no `@`, no personal data) and the time it was decided and released. No
+operator identity is stored. `decide` changes no catalog row. `release --apply` works as follows:
+- A reject inactivates a public food whose sources are all OFF, USDA or BLS, and refreshes its GTINs. A later run
+  holds the product back (`review_rejected`), and a returning product never reactivates it.
+- An accept of a `changed_product` lets the next run apply that revision.
+- `hold` stays open.
+
+**Never verified while unresolved.** A food (or a nutrient value) cannot be set to `quality='verified'` while it has
+an open barcode conflict, a review row without a released decision for its revision, or a held or unreleased
+decision. Triggers refuse it (SQLSTATE 23514), whoever writes. A conflict or review row that opens later sets a
+verified food back to `source_reported`. `nutrition.food_open_issues(food)` is the one definition.
+
+**New brands and private labels.** For OFF, the summary counts the brands among `added` foods that no public OFF
+food has yet (`new_brands`), and the private labels among them (`new_private_labels`, keys from
+`off_market.PRIVATE_LABELS`).
+
+**Conditions, tested against PostgreSQL** (`tests/test_conditions.py`, CI's ETL step):
+- Stable food IDs across a re-import.
+- Favourites, saved portions and meal-item nutrient snapshots survive an update and a retirement.
+- Private foods are untouched and never matched.
+- A DE partial run leaves AT as it is.
+- Every changed catalog row is in the comparison (a before and after snapshot).
+- The review release and the verified guard.

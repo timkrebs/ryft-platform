@@ -65,26 +65,52 @@ func Text(s string, limit int) bool {
 
 // GTIN validates the GS1 check digit and left-pads an EAN-8, UPC-A, EAN-13 or GTIN-14.
 func GTIN(s string) (string, error) {
+	gtin, reason := CheckGTIN(s)
+	if reason != GTINOK {
+		return "", ErrInvalid
+	}
+	return gtin, nil
+}
+
+// The reasons CheckGTIN gives, in the order it checks them. The Python ETL (scripts/etl/transform.py gtin_check)
+// gives the same for every input; scripts/etl/tests/gtin_cases.json pins both (D474).
+const (
+	GTINOK         = "ok"
+	GTINNonDigit   = "non_digit"
+	GTINLength     = "length"
+	GTINAllZeros   = "all_zeros"
+	GTINCheckDigit = "check_digit"
+)
+
+// CheckGTIN returns the 14-digit normal form of a GTIN-8, UPC-12, EAN-13 or GTIN-14 given as text, with GTINOK, or
+// "" and the first rule it breaks: only ASCII digits (whitespace is never trimmed), one of the four lengths, not all
+// zeros, the GS1 check digit. Leading zeros are kept.
+func CheckGTIN(s string) (string, string) {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return "", GTINNonDigit
+		}
+	}
 	switch len(s) {
 	case 8, 12, 13, 14:
 	default:
-		return "", ErrInvalid
+		return "", GTINLength
+	}
+	if strings.Trim(s, "0") == "" {
+		return "", GTINAllZeros
 	}
 	sum := 0
 	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return "", ErrInvalid
-		}
 		n := int(s[i] - '0')
 		if (len(s)-i)%2 == 0 {
 			n *= 3
 		}
 		sum += n
 	}
-	if sum%10 != 0 || strings.Trim(s, "0") == "" {
-		return "", ErrInvalid
+	if sum%10 != 0 {
+		return "", GTINCheckDigit
 	}
-	return strings.Repeat("0", 14-len(s)) + s, nil
+	return strings.Repeat("0", 14-len(s)) + s, GTINOK
 }
 
 // ValidName checks that a localized label can be indexed.

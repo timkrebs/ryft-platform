@@ -1,0 +1,6 @@
+date,retailer,gtin,product_type,brand,product_name,variant,kcal,reference_amount,reference_unit
+# EXAMPLE (invented; lines starting with # are never read; delete them or leave them in place)
+# Plan: REWE, EDEKA, Lidl, Aldi Nord, Aldi Süd, Kaufland; per retailer 25 private_label + 25 brand = 300 rows
+# EXAMPLE 2026-12-20,REWE,2000000000015,private_label,Beispielmarke,Beispieljoghurt Natur,"3,5 % Fett, 500 g",68,100,g
+# EXAMPLE 2026-12-20,Lidl,2000000000022,brand,Beispielhof,Beispielmilch,"1,5 % Fett, 1 l",47,100,ml
+# EXAMPLE 2026-12-21,Aldi Süd,2000000000039,private_label,Beispielmarke,Beispielhaferflocken,Kernig 500 g,372,100,g

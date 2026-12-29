@@ -240,7 +240,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, waitlistmail, wearables | 102 files (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, waitlistmail, wearables | 104 files (Postgres) |
 | `cmd/garmin-replay` | Command garmin-replay checks, replays and counts the effect of one account's Garmin rows that failed with parse (D468). | connect, connect/garmin, db, scoring, store | 1 file (Postgres) |
 | `cmd/garmin-shapes` | Command garmin-shapes replaces one account's retained delivery values with synthetic fixtures (D454). | connect, db, store | 1 file |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 25 files (Postgres) |
@@ -286,7 +286,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
 | `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 13 files |
 | `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, controls, events, flags, localday, logx, metrics, model, store | 15 files |
-| `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 4 files |
+| `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 5 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
 | `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 7 files |
 | `internal/observability/sentry` | reports scrubbed HTTP errors, panics and sampled traces to Sentry. | httpx | 1 file |

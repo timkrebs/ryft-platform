@@ -13,7 +13,10 @@ import duckdb
 from transform import OFF_MARKETS, STAPLES, USDA_NUTRIENTS
 
 OFF_REQUIRED = ("code", "countries_tags", "categories_tags", "product_name", "nutriments", "nutrition_data_per")
-OFF_OPTIONAL = ("lang", "brands", "no_nutrition_data", "product_quantity_unit", "serving_size", "last_modified_t")
+# The only Parquet columns a run reads (DuckDB projects them; the file has about 200). product_quantity and quantity
+# carry the pack size and the label's mass/volume pair (transform.off_package, evidenced_density).
+OFF_OPTIONAL = ("lang", "brands", "no_nutrition_data", "product_quantity_unit", "serving_size", "last_modified_t",
+                "product_quantity", "quantity")
 CSV = "read_csv(?, header=true, delim=',', all_varchar=true, max_line_size=131072, buffer_size=2097152)"
 
 
@@ -66,10 +69,9 @@ def off_projection(db: duckdb.DuckDBPyConnection, location: str) -> OffProjectio
     return OffProjection(location, columns, "obsolete" in schema)
 
 
-def off_rows(db: duckdb.DuckDBPyConnection, source: OffProjection | str, limit: int | None,
-             size: int) -> Iterator[list[dict]]:
-    """Batches of OFF rows. `source` is the checked projection (the same connection), or a location to check now."""
-    projection = source if isinstance(source, OffProjection) else off_projection(db, source)
+def off_select(projection: OffProjection, countries: list[str], limit: int | None) -> tuple[str, list]:
+    """The OFF query and its parameters: the projected columns only, the import's prefilter (a code of 8 to 14
+    digits, not obsolete) and the country of sale (`countries_tags` has any of `countries`, never the GS1 prefix)."""
     sql = f"""
         SELECT {", ".join(projection.columns)} FROM read_parquet(?)
         WHERE code IS NOT NULL AND length(code) BETWEEN 8 AND 14
@@ -78,10 +80,20 @@ def off_rows(db: duckdb.DuckDBPyConnection, source: OffProjection | str, limit: 
     """
     if projection.has_obsolete:
         sql += " AND NOT coalesce(TRY_CAST(obsolete AS BOOLEAN), false)"
-    params = [projection.location, list(OFF_MARKETS)]
+    params = [projection.location, list(countries)]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
+    return sql, params
+
+
+def off_rows(db: duckdb.DuckDBPyConnection, source: OffProjection | str, limit: int | None,
+             size: int, countries: list[str] | None = None) -> Iterator[list[dict]]:
+    """Batches of OFF rows. `source` is the checked projection (the same connection), or a location to check now.
+    `countries` are the OFF country tags to select (default: every market of OFF_MARKETS; a market run passes one,
+    off_market.market_tag("DE") = en:germany, the selection off_de_report.py counts)."""
+    projection = source if isinstance(source, OffProjection) else off_projection(db, source)
+    sql, params = off_select(projection, list(OFF_MARKETS) if countries is None else countries, limit)
     yield from batches(db.execute(sql, params), size)
 
 

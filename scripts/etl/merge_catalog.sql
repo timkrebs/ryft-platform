@@ -22,29 +22,102 @@ LEFT JOIN nutrition.foods occupied ON occupied.id=c.stable_id;
 CREATE TEMP TABLE etl_delta ON COMMIT DROP AS
 SELECT * FROM etl_merge WHERE outcome IN ('inserted', 'updated');
 
+-- The markets an update writes. Only a complete market run takes a market away (0129 etl_retire_unseen, with its
+-- share guard and a market_retirements record), so an update never removes one: it keeps what is stored and adds.
+--  * A market run (change_market, OFF with --market) adds its own market only, when the release tags it. Another
+--    market's tag is ignored, gained or lost: a DE run, partial or complete, leaves AT and CH as they are.
+--  * A run without a market (BLS, USDA, OFF without --market) adds the release's markets, except those a retirement
+--    took from this source (0129 etl_retired_markets): only that market's own run gives one back (etl_mark_seen,
+--    after this merge). A market the release no longer tags stays too: such a run cannot tell "no longer sold" from
+--    "not read", so it never decides that.
+-- `markets` is the food's (stored: foods.markets), `barcode_markets` this source's barcode rows (stored: the rows it
+-- has); a new food or a new source row writes the release's markets to both. comparison.written_markets is the
+-- same rule for the food.
+ALTER TABLE etl_delta ADD COLUMN barcode_markets text[];
+UPDATE etl_delta SET barcode_markets = markets;
+UPDATE etl_delta d
+SET markets = ARRAY(SELECT DISTINCT m FROM unnest(f.markets || w.added) m ORDER BY m),
+    barcode_markets = ARRAY(SELECT DISTINCT m FROM unnest(ARRAY(
+        SELECT b.market FROM nutrition.barcodes b WHERE b.food_id = w.food_id AND b.source_id = w.source_id) || w.added) m
+        ORDER BY m)
+FROM (SELECT x.source_id, x.food_id,
+             ARRAY(SELECT m FROM unnest(x.markets) m
+                   WHERE CASE WHEN x.change_market IS NOT NULL THEN m = x.change_market
+                              ELSE NOT (m = ANY(nutrition.etl_retired_markets(x.source_id))) END) AS added
+      FROM etl_delta x WHERE x.outcome = 'updated') w
+JOIN nutrition.foods f ON f.id = w.food_id
+WHERE d.outcome = 'updated' AND d.source_id = w.source_id;
+
+-- The change history (0129): one row per updated source and dataset version, written before the statements below
+-- overwrite the old values. The parts were read in this transaction (import_pg.batch_changes); a row staged without
+-- them says `other`. Old and new values only for the parts that changed: pack size, variant, kcal per 100.
+INSERT INTO nutrition.food_changes (source_id, dataset_version, food_id, provider, market, from_revision, to_revision,
+    parts, old_package_quantity, old_package_unit, new_package_quantity, new_package_unit, old_variant, new_variant,
+    old_kcal, new_kcal)
+SELECT d.source_id, d.version, d.food_id, d.provider, d.change_market,
+    coalesce(s.revision, regexp_replace(s.dataset_version, '^.*:', '')), d.revision, p.parts,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN f.package_quantity END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN f.package_unit END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN d.package_quantity END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN d.package_unit END,
+    CASE WHEN 'variant' = ANY(p.parts) THEN f.variant END,
+    CASE WHEN 'variant' = ANY(p.parts) THEN d.variant END,
+    CASE WHEN 'nutrients' = ANY(p.parts) THEN (SELECT v.amount FROM nutrition.nutrient_values v
+        WHERE v.food_id = d.food_id AND v.source_id = d.source_id AND v.code = 'energy_kcal'
+          AND v.reference_amount = 100 ORDER BY v.reference_unit LIMIT 1) END,
+    CASE WHEN 'nutrients' = ANY(p.parts) THEN (SELECT n.amount FROM jsonb_to_recordset(d.nutrients) n(code text, amount numeric)
+        WHERE n.code = 'energy_kcal' LIMIT 1) END
+FROM etl_delta d
+JOIN nutrition.food_sources s ON s.id = d.source_id
+JOIN nutrition.foods f ON f.id = d.food_id
+CROSS JOIN LATERAL (SELECT CASE WHEN cardinality(d.changes) > 0 THEN d.changes ELSE ARRAY['other'] END AS parts) p
+WHERE d.outcome = 'updated'
+ON CONFLICT (source_id, dataset_version) DO NOTHING;
+
 INSERT INTO nutrition.foods (id, canonical_name, brand, food_type, quality, markets, completeness,
-    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml)
+    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml,
+    package_quantity, package_unit, variant)
 SELECT food_id, name, brand, food_type, quality, markets, completeness,
-    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml
+    is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml,
+    package_quantity, package_unit, variant
 FROM etl_delta WHERE outcome='inserted';
 
 -- A row explicitly associated with another canonical food keeps that food's operator-owned attributes.
+-- The density of an OFF-only food is the label's evidence of this release (0129 etl_food_off_only sees every source):
+-- a value an older transform derived wrongly is replaced, and cleared when the label no longer gives one. Any other
+-- food keeps a density it has (curated, or from another source).
 UPDATE nutrition.foods f
 SET canonical_name=d.name, brand=d.brand, quality=d.quality, markets=d.markets,
     completeness=d.completeness, is_canonical_staple=d.is_canonical_staple,
     canonical_group_key=d.canonical_group_key, food_form=d.food_form, subtitles=d.subtitles,
-    density_g_ml=coalesce(f.density_g_ml,d.density_g_ml),updated_at=now()
+    density_g_ml=CASE WHEN d.provider='off' AND nutrition.etl_food_off_only(f.id) THEN d.density_g_ml
+                      ELSE coalesce(f.density_g_ml,d.density_g_ml) END,
+    package_quantity=d.package_quantity, package_unit=d.package_unit, variant=d.variant, updated_at=now()
 FROM etl_delta d WHERE d.outcome='updated' AND d.food_id=d.stable_id AND f.id=d.food_id;
 
+-- Provenance (0129): the revision the content was taken from, licence, attribution and our modifications.
 INSERT INTO nutrition.food_sources (
-    id,food_id,provider,external_id,dataset_version,source_url,license_identifier,source_updated_at,checksum,attribution
+    id,food_id,provider,external_id,dataset_version,source_url,license_identifier,source_updated_at,checksum,attribution,
+    revision,modifications
 )
-SELECT source_id,food_id,provider,external_id,version,source_url,license,source_updated_at,checksum,attribution
+SELECT source_id,food_id,provider,external_id,version,source_url,license,source_updated_at,checksum,attribution,
+    revision,modifications
 FROM etl_delta WHERE true
 ON CONFLICT (provider, external_id) DO UPDATE SET dataset_version=excluded.dataset_version,
     source_url=excluded.source_url, license_identifier=excluded.license_identifier,
     source_updated_at=coalesce(excluded.source_updated_at,nutrition.food_sources.source_updated_at),
-    checksum=excluded.checksum,attribution=excluded.attribution,imported_at=now();
+    checksum=excluded.checksum,attribution=excluded.attribution,revision=excluded.revision,
+    modifications=excluded.modifications,imported_at=now();
+
+-- An unchanged row keeps its dataset version, so its revision stays the one its content came from: a row written
+-- before 0129 gets it from that version (its last segment, as transform.source_revision). Attribution and the
+-- modifications follow the current code. Only rows that differ are written, so a rerun writes none.
+UPDATE nutrition.food_sources s
+SET revision=coalesce(s.revision, regexp_replace(s.dataset_version, '^.*:', '')),
+    attribution=m.attribution, modifications=m.modifications
+FROM etl_merge m
+WHERE m.outcome='unchanged' AND s.id=m.source_id
+  AND (s.revision IS NULL OR s.attribution IS DISTINCT FROM m.attribution OR s.modifications <> m.modifications);
 
 DELETE FROM nutrition.food_names n USING etl_delta d WHERE n.food_id=d.food_id AND n.source_id=d.source_id;
 DELETE FROM nutrition.nutrient_values n USING etl_delta d WHERE n.food_id=d.food_id AND n.source_id=d.source_id;
@@ -65,7 +138,7 @@ FROM etl_delta d CROSS JOIN LATERAL jsonb_to_recordset(d.nutrients) n(code text,
 
 INSERT INTO nutrition.barcodes (food_id, source_id, original_barcode, gtin, market)
 SELECT d.food_id, d.source_id, d.external_id, d.gtin, market
-FROM etl_delta d CROSS JOIN LATERAL unnest(d.markets) market WHERE d.gtin IS NOT NULL;
+FROM etl_delta d CROSS JOIN LATERAL unnest(d.barcode_markets) market WHERE d.gtin IS NOT NULL;
 
 CREATE TEMP TABLE etl_portions ON COMMIT DROP AS
 SELECT d.food_id, d.source_id, coalesce(prior.id, p.id) AS id,
@@ -138,6 +211,10 @@ UNION ALL
 SELECT d.food_id, d.source_id, 'ryft_nutrition', '1', p.key, d.confidence, p.value::numeric, 'python_etl'
 FROM etl_delta d CROSS JOIN LATERAL jsonb_each_text(d.score_profile) p WHERE true
 ON CONFLICT DO NOTHING;
+
+-- Same GTIN, different products (0129): every GTIN this batch wrote is checked against all public foods. Two or
+-- more active foods on one GTIN mark all their barcode rows `conflict` (never merged; the lookup lists each).
+SELECT nutrition.etl_refresh_barcode_conflicts(ARRAY(SELECT DISTINCT gtin FROM etl_delta WHERE gtin IS NOT NULL));
 
 SELECT outcome, count(*) FROM etl_merge GROUP BY outcome
 UNION ALL
