@@ -26,6 +26,32 @@ LEFT JOIN nutrition.foods occupied ON occupied.id=c.stable_id;
 CREATE TEMP TABLE etl_delta ON COMMIT DROP AS
 SELECT * FROM etl_merge WHERE outcome IN ('inserted', 'updated');
 
+-- The change history (0129): one row per updated source and dataset version, written before the statements below
+-- overwrite the old values. The parts were read in this transaction (import_pg.batch_changes); a row staged without
+-- them says `other`. Old and new values only for the parts that changed: pack size, variant, kcal per 100.
+INSERT INTO nutrition.food_changes (source_id, dataset_version, food_id, provider, market, from_revision, to_revision,
+    parts, old_package_quantity, old_package_unit, new_package_quantity, new_package_unit, old_variant, new_variant,
+    old_kcal, new_kcal)
+SELECT d.source_id, d.version, d.food_id, d.provider, d.change_market,
+    coalesce(s.revision, regexp_replace(s.dataset_version, '^.*:', '')), d.revision, p.parts,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN f.package_quantity END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN f.package_unit END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN d.package_quantity END,
+    CASE WHEN 'pack_size' = ANY(p.parts) THEN d.package_unit END,
+    CASE WHEN 'variant' = ANY(p.parts) THEN f.variant END,
+    CASE WHEN 'variant' = ANY(p.parts) THEN d.variant END,
+    CASE WHEN 'nutrients' = ANY(p.parts) THEN (SELECT v.amount FROM nutrition.nutrient_values v
+        WHERE v.food_id = d.food_id AND v.source_id = d.source_id AND v.code = 'energy_kcal'
+          AND v.reference_amount = 100 ORDER BY v.reference_unit LIMIT 1) END,
+    CASE WHEN 'nutrients' = ANY(p.parts) THEN (SELECT n.amount FROM jsonb_to_recordset(d.nutrients) n(code text, amount numeric)
+        WHERE n.code = 'energy_kcal' LIMIT 1) END
+FROM etl_delta d
+JOIN nutrition.food_sources s ON s.id = d.source_id
+JOIN nutrition.foods f ON f.id = d.food_id
+CROSS JOIN LATERAL (SELECT CASE WHEN cardinality(d.changes) > 0 THEN d.changes ELSE ARRAY['other'] END AS parts) p
+WHERE d.outcome = 'updated'
+ON CONFLICT (source_id, dataset_version) DO NOTHING;
+
 INSERT INTO nutrition.foods (id, canonical_name, brand, food_type, quality, markets, completeness,
     is_canonical_staple, canonical_group_key, food_form, subtitles, density_g_ml,
     package_quantity, package_unit, variant)

@@ -279,8 +279,10 @@ with any non-OFF source and custom foods are outside the functions' predicates. 
 without `--market` retire nothing. The share guard (`--max-retire-share`, default 0.2, at most 0.5; the function
 refuses a larger share whoever calls it) makes the function refuse, changing nothing, when more than that share of
 the market's in-scope foods would go, rejected and not sold together. The run then fails with `retirement refused`
-and the message names both counts. A dry run prints the guard and the rejected rows of its input; the foods not sold
-are known only against the catalog, so the write reports `rejected_foods` and `not_sold_foods`. Every retirement is
+and the message names both counts. A dry run prints the guard and the rejected rows of its input. With
+`DATABASE_URL` set, the dry run's comparison (below) also reads the catalog and lists the foods not sold as
+`deactivated`, or as `held_back` with `retire_refused` when the guard would refuse. The write reports
+`rejected_foods` and `not_sold_foods` from the database. Every retirement is
 recorded (`nutrition.market_retirements`), so a product that appears again in any later run of that market gets the
 market and its barcode rows back (`restored` in the summary). It becomes active again only if it is OFF-only, has a
 market again and a retirement (of any market: DE, then AT, then DE again) is what made it inactive. A food made
@@ -349,3 +351,97 @@ the exported source's alone), and every table it does not name (meals, favorites
 queue). The view runs with the caller's rights (`security_invoker`, `security_barrier`), so the ETL role's own
 row-level security applies as well. Only `ryft_nutrition_etl` may read it. An OFF export is under ODbL (attribution, share-alike) and a BLS export needs the BLS citation. Both are in
 the rows' `attribution`.
+
+## Import comparison, change history and review (D474, migration 0129)
+
+*This section is in English.*
+
+**The comparison.** Every write, and every dry run with `DATABASE_URL` set, compares the source with the catalog
+before anything is written (`comparison.py`). It only reads: a dry run uses a session whose transactions are all
+read-only, and a write reads inside read-only transactions before each batch's merge. Each food falls into one class:
+
+| Class | Meaning |
+|---|---|
+| `added` | not in the catalog: the merge inserts it under its stable ID (`identity.food_uuid`) |
+| `updated` | other content: `parts` says what changed (`nutrients`, `pack_size`, `variant`, `form`, `name`, `brand`, `markets`, or `other`; `formulation` is reserved) |
+| `unchanged` | same checksum: nothing is written, except a provenance backfill (`provenance_backfill`) or a market restore (`restore_market`) |
+| `held_back` | read but not applied: `rejected:<reason>` or `skipped` from the transform, `review_rejected` (a released reject), `needs_review:<kcal\|basis\|pack_size\|variant\|form>`, `stale_revision`, `id_occupied`, `retire_refused`, and for BLS and USDA `not_in_source` |
+| `deactivated` | an OFF food of the market that a complete market run did not accept: the retirement takes the market (`not_sold` or `rejected:<reason>`) |
+
+BLS and USDA never deactivate. A row that is missing from the source, or rejected by today's rules, is `held_back`
+and stays as it is (H764400 is the example: `docs/work/2026-12-28-food-catalog-de/report-phase2.md`). A GTIN shared
+with another active product is flagged `gtin_conflict` on its `added` or `updated` item and written anyway, since
+D474 point 5 keeps both products and marks the barcode rows. An OFF update of the same transform is held for review
+(`needs_review:…`, reason `change_needs_review` in `nutrition.import_review`) in these cases: kcal per 100 moves by
+more than 30 % and more than 20 kcal, the basis moves between g and ml, or a pack size, variant or form that both
+sides state differs. It is not merged until a released `accept` names that revision.
+
+Each source line of the report gains `comparison`, one JSON summary per source and market:
+
+```json
+{"provider": "off", "market": "DE", "complete": true,
+ "counts": {"added": 812, "updated": 1904, "unchanged": 161220, "held_back": 37, "deactivated": 41},
+ "duplicates": 3,
+ "reasons": {"added": {"gtin_conflict": 2}, "held_back": {"needs_review:kcal": 9, "rejected:atwater_deviation": 21,
+             "review_rejected": 1, "stale_revision": 6}, "deactivated": {"not_sold": 38, "rejected:atwater_deviation": 3}},
+ "parts": {"nutrients": 1210, "pack_size": 402, "name": 388, "brand": 97, "markets": 64},
+ "new_brands": 57, "new_private_labels": 1, "new_private_label_keys": ["k-classic"],
+ "retirement": {"active_foods": 163150, "unseen_foods": 41, "max_share": 0.2, "refused": false}}
+```
+
+`--compare-out <file.jsonl>` writes one line per food after each source's line: `provider`, `market`,
+`external_id`, `stable_id`, `class`, `parts`, `reasons`, `in_catalog`. The keys are sorted, and the lines are sorted
+by external ID, so two runs against the same catalog give identical files (`tests/test_comparison.py`). A run
+without a database refuses `--compare-out`. The entry point for a release path is
+`comparison.compare_release(conn, provider, market, foods, complete) -> Comparison`, which offers `summary()`,
+`lines()`, `write_jsonl()` and `changed()`.
+
+**Change history.** The merge writes `nutrition.food_changes`: one row per updated source and dataset version, with
+the food, the market of the run, the revision before and after, the parts, and old and new values for pack size,
+variant and kcal per 100 (each only when that part changed). A rerun adds nothing. The table holds catalog data only.
+The ETL role may read and insert, and the API role has no privilege.
+
+**Review.** `review.py` is the review process, run as the ETL role:
+
+```bash
+python review.py list [--kind KIND ...] [--limit 50] [--all] [--releases 3]
+python review.py show off 4001234567890
+python review.py decide off 4001234567890 [--kind KIND] --decision accept|reject|hold --note "label photo checked"
+python review.py release            # dry run: what would be released
+python review.py release --apply    # one transaction under the import lock
+```
+
+The kinds are:
+- `contradictory`: a queued contradiction.
+- `gtin_conflict`: barcode rows in `conflict`.
+- `implausible_kcal`: over 900 kcal per 100, or a queued `energy_exceeds_950_kcal`.
+- `reference_amount`: no 100 g or ml basis, a basis against the pack unit, or `unverified_100g_basis`.
+- `changed_product`: a held change.
+- `outdated`: not seen in the provider's newest N revisions.
+- `missing_variant`: same brand and base name, where one member lacks the variant or pack size the others state.
+- `duplicate`: same brand, name, variant and pack under several sources.
+
+Decisions are stored in `nutrition.review_decisions`, one per kind and product. Each holds the revision, the
+decision, a note (1 to 500 characters, no `@`, no personal data) and the time it was decided and released. No
+operator identity is stored. `decide` changes no catalog row. `release --apply` works as follows:
+- A reject inactivates a public food whose sources are all OFF, USDA or BLS, and refreshes its GTINs. A later run
+  holds the product back (`review_rejected`), and a returning product never reactivates it.
+- An accept of a `changed_product` lets the next run apply that revision.
+- `hold` stays open.
+
+**Never verified while unresolved.** A food (or a nutrient value) cannot be set to `quality='verified'` while it has
+an open barcode conflict, a review row without a released decision for its revision, or a held or unreleased
+decision. Triggers refuse it (SQLSTATE 23514), whoever writes. A conflict or review row that opens later sets a
+verified food back to `source_reported`. `nutrition.food_open_issues(food)` is the one definition.
+
+**New brands and private labels.** For OFF, the summary counts the brands among `added` foods that no public OFF
+food has yet (`new_brands`), and the private labels among them (`new_private_labels`, keys from
+`off_market.PRIVATE_LABELS`).
+
+**Conditions, tested against PostgreSQL** (`tests/test_conditions.py`, CI's ETL step):
+- Stable food IDs across a re-import.
+- Favourites, saved portions and meal-item nutrient snapshots survive an update and a retirement.
+- Private foods are untouched and never matched.
+- A DE partial run leaves AT as it is.
+- Every changed catalog row is in the comparison (a before and after snapshot).
+- The review release and the verified guard.
