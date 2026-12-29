@@ -1,7 +1,7 @@
 -- D474 (PR B): catalog releases. Additive only: five new tables and one function; nothing existing changes.
 -- Rollback is a revert of the code; an older ETL image names none of these objects and writes as before.
 --
--- 1. A release is one OFF market import: (provider, market, revision, input SHA-256, dataset version) with a state
+-- 1. A release is one OFF market import: (provider, market, revision, input SHA-256, dataset version, scope) with a state
 --    (staging -> validated -> active -> superseded | rolled_back, or failed). A run stages every batch into
 --    nutrition.catalog_release_rows (its review rows into catalog_release_reviews, the codes it read but rejected
 --    into catalog_release_rejected), each batch one transaction, checked as it lands. The catalog is not touched
@@ -29,6 +29,10 @@
 --    nutrition.catalog_release_seen (seen for the retirement, never rewritten), with the catalog's checksum and the
 --    release whose staged row holds that content (`from_release`), so a rollback to this release can still merge
 --    its complete content. The promote checks the prediction against the catalog and refuses a difference.
+-- 7. Scope: a `complete` release retires what it did not read (0129's etl_retire_unseen); an `incremental` one
+--    (part of the identity) stages and promotes the same way but never retires. At its validation it also keeps the
+--    market's active codes it did not read (catalog_release_seen), so a rollback to it restores the market as its
+--    promote left it.
 --
 -- Catalog data only: no account, no user, no meal in any of these tables. ryft_api has no privilege on them.
 -- Lock reasoning: new, empty tables and a new function; no existing table is altered or scanned.
@@ -40,6 +44,8 @@ CREATE TABLE IF NOT EXISTS nutrition.catalog_releases (
     revision text NOT NULL CHECK (length(revision) BETWEEN 1 AND 100),
     input_sha256 text NOT NULL CHECK (input_sha256 ~ '^[0-9a-f]{64}$'),
     dataset_version text NOT NULL CHECK (length(dataset_version) BETWEEN 1 AND 200),
+    -- Part of the identity, never updated: only a complete release retires (section 7).
+    scope text NOT NULL DEFAULT 'complete' CHECK (scope IN ('complete', 'incremental')),
     manifest_sha256 text CHECK (manifest_sha256 ~ '^[0-9a-f]{64}$'),
     state text NOT NULL DEFAULT 'staging'
         CHECK (state IN ('staging', 'validated', 'active', 'superseded', 'failed', 'rolled_back')),

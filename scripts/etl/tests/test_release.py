@@ -7,6 +7,7 @@ migrated database). The market is CH (en:switzerland), which no other test popul
 
 import hashlib
 import io
+import json
 import os
 import sys
 import unittest
@@ -22,17 +23,18 @@ import psycopg
 
 import catalog_storage
 import run_etl
+from comparison import Comparer
 from download import off_parquet_sha256
 from identity import food_uuid
 from import_pg import mark_seen
 from off_market import AcceptedSplit
-from release import (BatchInvalid, ReadCursor, Release, ReleaseKey, ReleaseLocked, ReleaseRefused, fail_release,
-                     is_first_promotion, open_release, promote, release_lease, restore_tally, rollback, stage_batch,
-                     status, validate_release)
+from release import (COMPLETE, INCREMENTAL, NO_RETIREMENT, BatchInvalid, ReadCursor, Release, ReleaseKey,
+                     ReleaseLocked, ReleaseRefused, fail_release, is_first_promotion, open_release, promote,
+                     release_lease, restore_tally, rollback, stage_batch, status, validate_release, written_counts)
 from run_etl import Tally, check_release_arguments, stage_market
 from test_market import offline_env, random_ean, run_cli
 from test_quality import off_row
-from transform import off_version
+from transform import off_food, off_version
 
 MARKET = "CH"
 TAG = "en:switzerland"
@@ -50,10 +52,10 @@ def killed(batches, after):
         yield batch
 
 
-def key_for(pipeline="py-etl-test"):
+def key_for(pipeline="py-etl-test", scope=COMPLETE):
     revision = uuid.uuid4().hex + "0" * 8
     return ReleaseKey("off", MARKET, revision, hashlib.sha256(revision.encode()).hexdigest(),
-                      off_version(pipeline, revision))
+                      off_version(pipeline, revision), scope)
 
 
 def write_parquet(path: Path, products) -> Path:
@@ -92,7 +94,10 @@ class ArgumentTests(unittest.TestCase):
                 (("--source", "off", "--market", "DE", "--off-revision", revision, "--full", "--write", "--stage-only",
                   "--input-sha256", "b" * 64, "--first-release-backup", "b1"), "belongs to a promotion"),
                 (("--source", "off", "--market", "DE", "--full", "--first-release-backup", "b1"),
-                 "belongs to a promotion")):
+                 "belongs to a promotion"),
+                (("--rollback", "--market", "DE", "--incremental"), "names an incremental release"),
+                (("--status", "--market", "DE", "--incremental"), "names an incremental release"),
+                (("--source", "off", "--market", "DE", "--full", "--incremental"), "belongs to an OFF market write")):
             with self.subTest(argv=argv), mock.patch.dict(os.environ, {"RYFT_ETL_STORAGE": "off"}), \
                     self.assertRaisesRegex(ValueError, message):
                 check_release_arguments(self.args(*argv))
@@ -103,6 +108,10 @@ class ArgumentTests(unittest.TestCase):
         check_release_arguments(self.args("--promote", "--market", "DE", "--off-revision", revision,
                                           "--input-sha256", "b" * 64, "--first-release-backup", "2026-12-28T21:00:00Z"))
         check_release_arguments(self.args("--rollback", "--market", "DE"))
+        check_release_arguments(self.args("--source", "off", "--market", "DE", "--off-revision", revision, "--full",
+                                          "--write", "--stage-only", "--incremental", "--input-sha256", "b" * 64))
+        check_release_arguments(self.args("--promote", "--market", "DE", "--off-revision", revision,
+                                          "--input-sha256", "b" * 64, "--incremental"))
 
     def test_the_share_flags(self):
         """The retire share stops at 0129's cap (0.5); the review share is a fraction of the rows (its default 0.7)."""
@@ -151,15 +160,17 @@ class ProgressTests(unittest.TestCase):
         lines = []
         release = Release(uuid.uuid4(), key_for(), "staging")
         batches = [[{"code": str(index)}] for index in range(run_etl.PROGRESS_BATCHES * 2 + 3)]
-        with mock.patch.object(run_etl, "stage_batch") as staged, \
+        with mock.patch.object(run_etl, "stage_batch", return_value=(0, 0)) as staged, \
                 mock.patch.object(run_etl, "off_food", side_effect=run_etl.Skip):
-            stage_market(None, release, uuid.uuid4(), iter(batches), "v", Tally(), report=lambda **f: lines.append(f))
+            written = stage_market(None, release, uuid.uuid4(), iter(batches), "v", Tally(),
+                                   report=lambda **f: lines.append(f))
         self.assertEqual(staged.call_count, len(batches))
+        self.assertEqual(written, {"staged": 0, "carried": 0})
         self.assertEqual([(line["phase"], line["batches_done"], line["rows_read"]) for line in lines],
                          [("stage", 25, 25), ("stage", 50, 50), ("staged", 53, 53)])
         for line in lines:
             self.assertEqual(set(line), {"phase", "release_id", "batches_done", "rows_read", "accepted", "rejected",
-                                         "elapsed_s"})  # no code, name or value of a product
+                                         "elapsed_s", "staged", "carried"})  # no code, name or value of a product
 
 
 class HuggingFaceDigestTests(unittest.TestCase):
@@ -224,13 +235,56 @@ class ReleasePostgresTests(unittest.TestCase):
         release_lease(self.db, release.id, lease)
         return release
 
-    def see_others(self, release_id):
-        """Every other active OFF food of CH in this database counts as seen by the release (never ours to retire)."""
-        others = [external_id for (external_id,) in self.db.execute(
+    def others(self):
+        """The other active OFF foods of CH in this database (none, unless another suite left some)."""
+        return [external_id for (external_id,) in self.db.execute(
             """SELECT s.external_id FROM nutrition.food_sources s JOIN nutrition.foods f ON f.id=s.food_id
                WHERE s.provider='off' AND f.status='active' AND %s = ANY(f.markets) AND NOT (s.external_id = ANY(%s))""",
             (MARKET, self.codes)).fetchall()]
-        mark_seen(self.db, release_id, "off", MARKET, others)
+
+    def see_others(self, release_id):
+        """Every other active OFF food of CH in this database counts as seen by the release (never ours to retire)."""
+        mark_seen(self.db, release_id, "off", MARKET, self.others())
+
+    def compared(self, key, batches, *, max_share=0.5):
+        """A release staged and validated as write_release does it: every batch compared with the catalog before it
+        is staged, only the changes staged, the comparison's summary stored. Returns the release and the summary."""
+        lease = uuid.uuid4()
+        action, release = open_release(self.db, key, lease)
+        self.assertEqual(action, "new")
+        comparer = Comparer(self.db, "off", MARKET, key.scope == COMPLETE, max_share)
+        split = AcceptedSplit()
+        stage_market(self.db, release, lease, iter(batches), key.dataset_version, Tally(accepted_hook=split.add),
+                     split, comparer=comparer)
+        summary = comparer.finish().summary()
+        reason, _ = validate_release(self.db, release, lease, 0.7, summary)
+        self.assertIsNone(reason)
+        release_lease(self.db, release.id, lease)
+        return release, summary
+
+    def fresh(self, key, batches):
+        """A fresh comparison of the same input with the catalog as it is now (read-only)."""
+        tally = Tally()
+        comparer = Comparer(self.db, "off", MARKET, key.scope == COMPLETE, 0.5)
+        comparer.add([food for batch in batches for food in tally.normalize(batch, off_food, key.dataset_version)])
+        comparer.add_rejected(tally.take_rejected_items())
+        return comparer.finish().summary()
+
+    def stored(self, release_id):
+        return self.db.execute("SELECT comparison FROM nutrition.catalog_releases WHERE id=%s",
+                               (release_id,)).fetchone()[0]
+
+    def checksum(self, code, checksum=None):
+        """The catalog's checksum of one of our sources; with `checksum`, set it (as another writer would)."""
+        self.db.execute("RESET ROLE")
+        try:
+            if checksum is not None:
+                self.db.execute("UPDATE nutrition.food_sources SET checksum=%s WHERE provider='off' AND external_id=%s",
+                                (checksum, code))
+            return bytes(self.db.execute("SELECT checksum FROM nutrition.food_sources WHERE provider='off' "
+                                         "AND external_id=%s", (code,)).fetchone()[0])
+        finally:
+            self.db.execute("SET ROLE ryft_nutrition_etl")
 
     def promote(self, release, share=0.5):
         """Promote as the owner would; the reference is only needed (and recorded) by a market's first promotion."""
@@ -534,6 +588,153 @@ class ReleasePostgresTests(unittest.TestCase):
         with self.assertRaises(psycopg.errors.InvalidParameterValue):  # the floor: never under 30 days
             self.db.execute("SELECT nutrition.etl_purge_reviews('off', 29)")
 
+    # The comparison before every write (D474, Operations and storage): stored with the release, re-checked at the
+    # promote, and the yardstick of a rollback.
+
+    def three(self):
+        return (self.row("Bleibt Testprodukt", last_modified_t=1_700_000_000),
+                self.row("Alt Testprodukt", last_modified_t=1_700_000_000),
+                self.row("Geht Testprodukt", last_modified_t=1_700_000_000))
+
+    def newer(self, changed):
+        return (self.row("Neu Benannt Testprodukt", code=changed["code"], last_modified_t=1_750_000_000),
+                self.row("Dazu Testprodukt", last_modified_t=1_750_000_000))
+
+    def test_a_release_stores_its_comparison_stages_only_the_changes_and_promotes_what_it_predicted(self):
+        kept, changed, gone = self.three()
+        first, summary = self.compared(key_for(), [[kept, changed, gone]])
+        self.assertEqual(self.stored(first.id), summary)
+        self.assertEqual(summary["counts"]["added"], 3)
+        self.assertEqual(written_counts(self.db, first.id), {"staged": 3, "staged_by_class": {"added": 3}, "carried": 0})
+        self.promote(first)
+
+        renamed, added = self.newer(changed)
+        second, summary = self.compared(key_for(), [[kept, renamed, added]])
+        stored = self.stored(second.id)
+        self.assertEqual(stored, summary)
+        self.assertEqual((stored["provider"], stored["market"], stored["complete"]), ("off", MARKET, True))
+        self.assertEqual({klass: stored["counts"][klass] for klass in ("added", "updated", "unchanged", "held_back")},
+                         {"added": 1, "updated": 1, "unchanged": 1, "held_back": 0})
+        self.assertEqual(stored["counts"]["deactivated"], 1 + len(self.others()))  # `gone`: not read
+        self.assertEqual(stored["parts"].get("name"), 1)
+        # Only what the merge changes is staged; the unchanged one is carried by its code, its content in `first`.
+        self.assertEqual(written_counts(self.db, second.id),
+                         {"staged": 2, "staged_by_class": {"added": 1, "updated": 1}, "carried": 1})
+        self.assertEqual(self.db.execute("SELECT external_id, from_release FROM nutrition.catalog_release_seen "
+                                         "WHERE release_id=%s", (second.id,)).fetchall(), [(kept["code"], first.id)])
+        self.assertEqual(status(self.db, "off", MARKET)[0]["comparison"]["counts"], stored["counts"])
+
+        result = self.promote(second)
+        self.assertEqual((result["merge"].get("inserted"), result["merge"].get("updated"),
+                          result["merge"].get("unchanged", 0)), (1, 1, 0))
+        self.assertEqual(result["retirement"]["unseen_foods"], 1)
+        self.assertEqual(self.catalog()[food_uuid("off", gone["code"])], ("Geht Testprodukt", "inactive", []))
+
+    def test_a_promote_refuses_a_catalog_that_drifted_from_the_stored_comparison(self):
+        kept, changed, gone = self.three()
+        first, _ = self.compared(key_for(), [[kept, changed, gone]])
+        self.promote(first)
+        renamed, added = self.newer(changed)
+        second, _ = self.compared(key_for(), [[kept, renamed, added]])
+        before = self.catalog()
+        original = self.checksum(changed["code"])
+        staged = bytes(self.db.execute("SELECT checksum FROM nutrition.catalog_release_rows WHERE release_id=%s "
+                                       "AND external_id=%s", (second.id, changed["code"])).fetchone()[0])
+        for code, checksum, why in ((changed["code"], staged, r"staged rows no longer have the class.*\(1 updated\)"),
+                                    (kept["code"], b"\x01" * 32, "1 foods the release carries unchanged changed")):
+            with self.subTest(code=code):
+                saved = self.checksum(code)
+                self.checksum(code, checksum)  # another writer got there first, after the comparison
+                with self.assertRaisesRegex(ReleaseRefused, f"its comparison did not predict: {why}"):
+                    self.promote(second)
+                self.checksum(code, saved)
+                self.assertEqual(self.progress(second.id)[0], "validated")  # nothing promoted, still promotable
+                self.assertEqual(self.catalog(), before)
+        self.assertEqual(self.checksum(changed["code"]), original)
+        self.assertEqual(self.promote(second)["outcome"], "promoted")
+
+    def test_after_a_rollback_a_fresh_comparison_matches_the_previous_release(self):
+        kept, changed, gone = self.three()
+        first_key, first_rows = key_for(), [[kept, changed, gone]]
+        first, _ = self.compared(first_key, first_rows)
+        self.promote(first)
+        while_first = self.fresh(first_key, first_rows)  # the catalog with the previous release active
+        self.assertEqual(while_first["counts"], {"added": 0, "updated": 0, "unchanged": 3, "held_back": 0,
+                                                 "deactivated": 0})
+        renamed, added = self.newer(changed)
+        second_key, second_rows = key_for(), [[kept, renamed, added]]
+        second, _ = self.compared(second_key, second_rows)
+        self.promote(second)
+        self.assertNotEqual(self.fresh(first_key, first_rows), while_first)
+
+        self.see_others(first.id)
+        back = rollback(self.db, "off", MARKET, 0.5)
+        self.assertEqual((back["outcome"], back["release_id"], back["verify"]),
+                         ("rolled_back_to", str(first.id), {"codes": 3, "differ": 0}))
+        self.assertEqual(self.fresh(first_key, first_rows), while_first)
+        # The newer input compares as it did at its staging, but for the product it added: that row stays (meal items
+        # may name it), retired, so it is `unchanged` and gets its market back with `restore_market`.
+        again, stored = self.fresh(second_key, second_rows), self.stored(second.id)
+        self.assertEqual({**again["counts"], "added": again["counts"]["added"] + 1,
+                          "unchanged": again["counts"]["unchanged"] - 1}, stored["counts"])
+        self.assertEqual(again["reasons"]["unchanged"], {"restore_market": 1})
+
+    def test_an_incremental_release_writes_only_new_and_changed_products_and_retires_nothing(self):
+        kept, changed, gone = self.three()
+        first_key, first_rows = key_for(), [[kept, changed, gone]]
+        first, _ = self.compared(first_key, first_rows)
+        self.promote(first)
+        while_first = self.fresh(first_key, first_rows)
+        renamed, added = self.newer(changed)
+        others = len(self.others())
+        increment, summary = self.compared(key_for(scope=INCREMENTAL), [[kept, renamed, added]])
+        stored = self.stored(increment.id)
+        self.assertFalse(stored["complete"])
+        self.assertEqual(stored["counts"], {"added": 1, "updated": 1, "unchanged": 1, "held_back": 0, "deactivated": 0})
+        self.assertEqual({key: stored["retirement"][key] for key in ("skipped", "kept_unread")},
+                         {"skipped": NO_RETIREMENT, "kept_unread": 1 + others})  # `gone`, not read, kept
+        self.assertEqual(written_counts(self.db, increment.id),
+                         {"staged": 2, "staged_by_class": {"added": 1, "updated": 1}, "carried": 2 + others})
+        self.assertEqual(status(self.db, "off", MARKET)[0]["scope"], INCREMENTAL)
+
+        result = self.promote(increment)
+        self.assertEqual((result["outcome"], result["retirement"], result["rejected_recorded"]),
+                         ("promoted", {"skipped": NO_RETIREMENT}, 0))
+        self.assertEqual((result["merge"].get("inserted"), result["merge"].get("updated")), (1, 1))
+        catalog = self.catalog()
+        self.assertEqual(catalog[food_uuid("off", gone["code"])], ("Geht Testprodukt", "active", [MARKET]))
+        self.assertEqual(catalog[food_uuid("off", changed["code"])][0], "Neu Benannt Testprodukt")
+        self.assertEqual(catalog[food_uuid("off", added["code"])], ("Dazu Testprodukt", "active", [MARKET]))
+        self.assertEqual(open_release(self.db, increment.key, uuid.uuid4())[0], "unchanged")  # a replay: a no-op
+
+        self.see_others(first.id)
+        back = rollback(self.db, "off", MARKET, 0.5)
+        self.assertEqual((back["release_id"], back["verify"]["differ"]), (str(first.id), 0))
+        self.assertEqual(self.fresh(first_key, first_rows), while_first)
+        self.assertEqual(self.catalog()[food_uuid("off", added["code"])], ("Dazu Testprodukt", "inactive", []))
+
+    def test_a_rollback_to_an_incremental_release_restores_the_market_it_left(self):
+        kept, changed, gone = self.three()
+        first, _ = self.compared(key_for(), [[kept, changed, gone]])
+        self.promote(first)
+        renamed, added = self.newer(changed)
+        increment_key, increment_rows = key_for(scope=INCREMENTAL), [[kept, renamed, added]]
+        increment, _ = self.compared(increment_key, increment_rows)
+        self.promote(increment)
+        while_increment = self.fresh(increment_key, increment_rows)
+        market = self.catalog()
+
+        third, _ = self.compared(key_for(), [[kept, renamed]])  # complete: `gone` and `added` leave
+        self.assertEqual(self.promote(third)["retirement"]["unseen_foods"], 2)
+        self.assertEqual(self.catalog()[food_uuid("off", gone["code"])][1], "inactive")
+
+        self.see_others(increment.id)
+        back = rollback(self.db, "off", MARKET, 0.5)
+        self.assertEqual((back["release_id"], back["verify"]["differ"], back["retirement"]["unseen_foods"]),
+                         (str(increment.id), 0, 0))
+        self.assertEqual(self.catalog(), market)  # the market as the incremental promote left it
+        self.assertEqual(self.fresh(increment_key, increment_rows), while_increment)
+
     def test_the_lock_is_in_the_database_and_the_api_has_no_access(self):
         insert = """INSERT INTO nutrition.catalog_releases (id, provider, market, revision, input_sha256, dataset_version)
             VALUES (gen_random_uuid(), 'off', %s, %s, %s, 'v')"""
@@ -550,6 +751,7 @@ class ReleasePostgresTests(unittest.TestCase):
                           "SELECT count(*) FROM nutrition.catalog_release_rows",
                           "SELECT count(*) FROM nutrition.catalog_release_reviews",
                           "SELECT count(*) FROM nutrition.catalog_release_rejected",
+                          "SELECT count(*) FROM nutrition.catalog_release_seen",
                           "SELECT nutrition.etl_purge_reviews('off', 90)"):
             with self.subTest(statement=statement), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 self.db.execute(statement)
@@ -621,10 +823,18 @@ class ReleaseCliTests(unittest.TestCase):
                          ("dry-run", self.sha, "ok", 0.25))
         self.assertEqual((self.releases(), self.foods()), (0, 0))
 
+        compare = self.directory / "compare.jsonl"
         code, (staged,), stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write", "--stage-only",
-                                              "--input-sha256", self.sha)
+                                              "--input-sha256", self.sha, "--compare-out", str(compare))
         self.assertEqual(code, 0, stderr)
         self.assertEqual((staged["state"], staged["outcome"], self.foods()), ("validated", "staged", 0))
+        # The comparison ran before the write: stored with the release, one line per product in --compare-out.
+        self.assertEqual((staged["comparison"]["counts"]["added"], staged["written"]["staged"]), (3, 3))
+        lines = [json.loads(line) for line in compare.read_text().splitlines()]
+        self.assertEqual(sorted((line["external_id"], line["class"]) for line in lines if line["external_id"] in self.codes),
+                         sorted([(code, "added") for code in self.codes[:3]] + [(self.codes[3], "held_back")]))
+        self.assertEqual(self.db.execute("SELECT comparison->'counts'->>'added' FROM nutrition.catalog_releases "
+                                         "WHERE id=%s", (staged["release_id"],)).fetchone(), ("3",))
 
         # The market's first promotion: refused without the backup reference, before anything is read or written.
         code, lines, stderr = self.market("--off-parquet", str(self.parquet), "--full", "--write",

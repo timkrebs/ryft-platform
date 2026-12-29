@@ -33,12 +33,12 @@ from download import (CLIENT_HEADERS, OFF_REVISION, SHA256_PATTERN, Release, che
 from extract import connection, describe_duckdb_error, off_projection, off_rows, off_select, usda_rows
 from import_pg import connect, load_batch, mark_rejected, mark_seen, retire_unseen, write_reviews
 from off_market import MARKETS, AcceptedSplit, market_tag
-from release import (BACKUP_REF, LEASE_RENEW_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, PROVIDERS, RELEASE_DUPLICATES,
-                     RETIRE_SHARE_CAP, BatchInvalid, ReadCursor, ReleaseKey, ReleaseRefused, check_backup_ref,
-                     check_database_size, check_release, database_size, fail_release, find_validated,
-                     first_release_refusal, is_first_promotion, open_release, plan_batch, promote, release_lease, renew,
-                     restore_tally, review_share, rollback, run_holder, stage_batch, status, tally_state,
-                     validate_release)
+from release import (BACKUP_REF, COMPLETE, INCREMENTAL, LEASE_RENEW_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE,
+                     NO_RETIREMENT, PROVIDERS, RELEASE_DUPLICATES, RETIRE_SHARE_CAP, BatchInvalid, ReadCursor,
+                     ReleaseKey, ReleaseRefused, check_backup_ref, check_database_size, check_release, database_size,
+                     fail_release, find_validated, first_release_refusal, is_first_promotion, open_release,
+                     open_release_of, plan_batch, promote, release_lease, renew, restore_tally, review_share, rollback,
+                     run_holder, stage_batch, status, tally_state, validate_release, written_counts)
 from transform import (BLS_CSV_PATH, OFF_TRANSFORM_VERSION, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip,
                        bls_csv_rows, bls_food,
                        bls_input_digest, bls_row_food, load_curation, off_food, off_version, source_revision, usda_food,
@@ -168,6 +168,10 @@ def arguments() -> argparse.Namespace:
     group.add_argument("--resolve-latest", action="store_true",
                          help="the scheduled run: resolve the latest OFF revision and its input digest once, pin "
                               "them as the release's identity and stage only (needs --stage-only; never promotes)")
+    group.add_argument("--incremental", action="store_true",
+                         help="an incremental release: only new and changed products reach the catalog and nothing "
+                              "is retired (only a complete release retires); with a market write, and with --promote "
+                              "of such a release")
     group.add_argument("--new-release", action="store_true",
                          help="abandon an open release of another input, or stage a failed or rolled-back one again")
     group.add_argument("--from-storage", action="store_true",
@@ -262,7 +266,13 @@ def check_release_arguments(args: argparse.Namespace) -> None:
         if args.first_release_backup is not None and not args.promote:
             raise ValueError("--first-release-backup belongs to a promotion (--promote, or a market write without "
                              "--stage-only)")
+        if args.incremental and not args.promote:
+            raise ValueError("--incremental names an incremental release: use it with a market write or --promote "
+                             "(a rollback takes the previous release, whatever its scope)")
         return
+    if args.incremental and not market_write(args):
+        raise ValueError("--incremental belongs to an OFF market write (--source off --market <M> --full --write "
+                         "--incremental) or to --promote of such a release")
     if args.first_release_backup is not None and not (market_write(args) and not args.stage_only):
         raise ValueError("--first-release-backup belongs to a promotion (--promote, or a market write without "
                          "--stage-only)")
@@ -720,11 +730,14 @@ def stage_market(conn, release, lease: uuid.UUID, rows: Iterable[list[dict]], ve
 
 
 def write_release(args: argparse.Namespace) -> None:
-    """An OFF market write (D474): check the input, open (or resume) the release, stage it, validate it and, unless
-    --stage-only, promote it in one transaction. A replay of the active release is `unchanged`; a validation failure
-    fails the release; a refused retirement leaves it validated. The catalog changes only in the promotion."""
+    """An OFF market write (D474): check the input, open (or resume) the release, compare and stage it, validate it
+    (storing the comparison's summary) and, unless --stage-only, promote it in one transaction. A replay of the active
+    release is `unchanged`; a validation failure fails the release; a refused retirement or a catalog that drifted
+    from the comparison leaves it validated. The catalog changes only in the promotion. --incremental: the same, but
+    the comparison is not complete and the promote retires nothing."""
     lease = uuid.uuid4()
     holder = run_holder()
+    scope = INCREMENTAL if args.incremental else COMPLETE
     with ExitStack() as stack:
         client = stack.enter_context(httpx.Client(headers=CLIENT_HEADERS, timeout=45, follow_redirects=True, max_redirects=4))
         source = resolve_off_source(args, client, stack)
@@ -733,8 +746,9 @@ def write_release(args: argparse.Namespace) -> None:
         off_db = stack.enter_context(connection(off_directory, args.memory_mb))
         projection = off_projection(off_db, source.release.location)  # a truncated or foreign file fails here
         version = off_version(PIPELINE_VERSION, source.release.version)
-        key = ReleaseKey(args.provider, args.market, source.release.version, source.input_sha256, version)
+        key = ReleaseKey(args.provider, args.market, source.release.version, source.input_sha256, version, scope)
         conn = stack.enter_context(connect())  # nothing above wrote anything, or connected
+        compare_out = stack.enter_context(args.compare_out.open("w", encoding="utf-8")) if args.compare_out else None
         # The disk before anything is staged or opened (a refusal leaves no release behind), again after the staging
         # and after the promote: pg_database_size, a read.
         sizes = {"before": database_size(conn)}
@@ -747,13 +761,14 @@ def write_release(args: argparse.Namespace) -> None:
                 and waiting.state == "validated" and not key.matches(waiting):
             # The scheduled run never abandons a release that waits for the owner's promote: it reports and ends.
             print(json.dumps({"mode": "write", "release": "off", "market": key.market, "revision": key.revision,
-                              "input_sha256": key.input_sha256, "outcome": "waiting",
+                              "input_sha256": key.input_sha256, "outcome": "waiting", "release_scope": key.scope,
                               "waiting_release_id": str(waiting.id), "waiting_revision": waiting.key.revision},
                              sort_keys=True), flush=True)
             return
         action, release = open_release(conn, key, lease, new_release=args.new_release, holder=holder)
         line = {"mode": "write", "release": "off", "version": version, "revision": key.revision, "market": key.market,
-                "scope": "complete", "input_sha256": key.input_sha256, "release_id": str(release.id),
+                "scope": "complete", "release_scope": key.scope, "input_sha256": key.input_sha256,
+                "release_id": str(release.id),
                 "run_id": str(release.id), **({"storage": source.storage} if source.storage else {})}
         if action == "unchanged":
             print(json.dumps({**line, "outcome": "unchanged", "state": "active"}, sort_keys=True), flush=True)
@@ -767,8 +782,9 @@ def write_release(args: argparse.Namespace) -> None:
         comparison = release.comparison
         if action in ("new", "resume"):
             # The full comparison of every row read with the catalog (read-only, before each batch is staged), and
-            # the incremental write it drives: only what the merge would change is staged (stage_market).
-            comparer = Comparer(conn, key.provider, key.market, True, args.max_retire_share)
+            # the write it drives: only what the merge would change is staged (stage_market). An incremental
+            # release's comparison is not complete: it predicts no retirement.
+            comparer = Comparer(conn, key.provider, key.market, scope == COMPLETE, args.max_retire_share)
             try:
                 stage_market(conn, release, lease, off_rows(off_db, projection, None, args.batch_size,
                                                             [market_tag(args.market)]), version, tally, split,
@@ -790,7 +806,8 @@ def write_release(args: argparse.Namespace) -> None:
                       comparison=comparison, written=written_counts(conn, release.id))
         if args.stage_only:
             result.update(state="validated", outcome="staged",
-                          retirement={"skipped": "--stage-only: promote after approval"})
+                          retirement={"skipped": NO_RETIREMENT if scope == INCREMENTAL
+                                      else "--stage-only: promote after approval"})
             print(json.dumps(result, sort_keys=True, default=str), flush=True)
             return
         promoted = promote(conn, release.id, lease, args.max_retire_share, backup_ref=args.first_release_backup,
@@ -837,7 +854,7 @@ def run_action(args: argparse.Namespace) -> None:
             return
         check_database_size(sizes["before"], args.max_db_bytes)
         key = ReleaseKey(args.provider, args.market, args.off_revision, args.input_sha256,
-                         off_version(PIPELINE_VERSION, args.off_revision))
+                         off_version(PIPELINE_VERSION, args.off_revision), INCREMENTAL if args.incremental else COMPLETE)
         release_id = find_validated(conn, key).id
         result = promote(conn, release_id, None, args.max_retire_share, backup_ref=args.first_release_backup,
                          progress=promote_progress(release_id))

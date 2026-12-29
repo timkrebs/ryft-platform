@@ -7,9 +7,12 @@ import uuid
 from collections import Counter
 from types import SimpleNamespace
 
-from release import (LEASE_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, RETIRE_SHARE_CAP, ReadCursor, Release, ReleaseKey,
-                     ReleaseRefused, check_backup_ref, check_database_size, check_release, lease_blocks, promote,
-                     restore_tally, review_share, run_holder, tally_state)
+from comparison import Item
+from release import (COMPLETE, INCREMENTAL, LEASE_SECONDS, MAX_DB_BYTES, MAX_REVIEW_SHARE, RELEASE_DUPLICATES,
+                     RETIRE_SHARE_CAP, STORED_LABEL_KEYS, ReadCursor, Release, ReleaseKey, ReleaseRefused,
+                     check_backup_ref, check_database_size, check_release, lease_blocks, merge_drift, plan_batch,
+                     pre_promote_drift, promote, restore_tally, retire_drift, review_share, run_holder, split_carried,
+                     stored_comparison, tally_state)
 
 
 def rows(*codes):
@@ -108,6 +111,15 @@ class CheckTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(check_release(state, staged, MAX_REVIEW_SHARE), reason)
 
+    def test_a_compared_release_counts_its_carried_codes_and_its_duplicates(self):
+        """With the comparison a release stages the changes and carries the rest: both count, a code read twice
+        once."""
+        state = {"outcomes": {"processed": 100, "accepted": 40, RELEASE_DUPLICATES: 2}, "review_queue": 10}
+        self.assertIsNone(check_release(state, 30, MAX_REVIEW_SHARE, 8))
+        self.assertEqual(check_release(state, 30, MAX_REVIEW_SHARE, 9),
+                         "30 rows staged and 9 carried for 40 accepted (2 read twice)")
+        self.assertIsNone(check_release(self.state(100, 40, 10), 32, MAX_REVIEW_SHARE, 8))
+
     def test_the_default_review_share_passes_the_measured_de_run(self):
         # report.md, OFF DE at revision 027bc8b2: 435,010 rows; review reasons 258,070 + 1,479 + 27 + 21.
         state = self.state(435_010, 47_011, 258_070 + 1_479 + 27 + 21)
@@ -143,6 +155,99 @@ class PromoteGuardTests(unittest.TestCase):
         for bad in ("dump-sha256:" + "A" * 64, "dump-sha256:" + "a" * 63, "dump-sha256:" + "a" * 65, "dump-sha256:"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ReleaseRefused, "catalog dump reference"):
                 check_backup_ref(bad)
+
+
+def food(code, *, stamp=None, checksum=b"c"):
+    return SimpleNamespace(provider="off", external_id=code, source_updated_at=stamp, checksum=checksum, markets=["DE"])
+
+
+def item(code, klass, parts=(), reasons=()):
+    return Item(code, "00000000-0000-0000-0000-000000000000", klass, tuple(parts), tuple(reasons))
+
+
+class PlanTests(unittest.TestCase):
+    """What a release run stages after the comparison: only what the merge changes; the rest is carried."""
+
+    def test_new_and_changed_are_staged_the_rest_is_carried(self):
+        foods = [food("1"), food("2"), food("3"), food("4"), food("5"), food("6"), food("1")]
+        items = {"1": item("1", "added"), "2": item("2", "updated", ("nutrients", "name")),
+                 "3": item("3", "unchanged"), "4": item("4", "unchanged", reasons=("provenance_backfill",)),
+                 "5": item("5", "held_back", ("nutrients",), ("needs_review:kcal",)),
+                 "6": item("6", "held_back", reasons=("stale_revision",))}
+        plan = plan_batch(foods, set(), items)
+        self.assertEqual([(f.external_id, klass, parts) for f, klass, parts in plan.staged],
+                         [("1", "added", ()), ("2", "updated", ("nutrients", "name")), ("4", "unchanged", ())])
+        self.assertEqual([(f.external_id, klass) for f, klass in plan.carried],
+                         [("3", "unchanged"), ("5", "held_back"), ("6", "held_back")])
+        self.assertEqual(plan.duplicates, 1)  # "1" twice in the batch: the merge keeps one
+
+    def test_a_code_compared_in_an_earlier_batch_is_a_duplicate(self):
+        plan = plan_batch([food("1"), food("2")], {"1"}, {"1": item("1", "added"), "2": item("2", "added")})
+        self.assertEqual(([f.external_id for f, *_ in plan.staged], plan.carried, plan.duplicates), (["2"], [], 1))
+
+    def test_the_merges_candidate_is_planned(self):
+        old, new = food("1", stamp=SimpleNamespace(timestamp=lambda: 1.0)), food("1", stamp=None)
+        newest = food("1", stamp=SimpleNamespace(timestamp=lambda: 2.0), checksum=b"n")
+        plan = plan_batch([old, new, newest], set(), {"1": item("1", "updated", ("name",))})
+        self.assertIs(plan.staged[0][0], newest)
+
+    def test_a_carried_code_without_content_anywhere_is_staged(self):
+        carried = [(food("1"), "unchanged"), (food("2"), "unchanged"), (food("3"), "held_back")]
+        release = uuid.uuid4()
+        staged, seen = split_carried(carried, {"1": (b"x" * 32, release), "2": (b"y" * 32, None)})
+        self.assertEqual([(f.external_id, klass, parts) for f, klass, parts in staged], [("2", "unchanged", ())])
+        self.assertEqual(seen, [("1", b"x" * 32, release), ("3", None, None)])  # held back: seen, never merged
+
+    def test_the_stored_comparison_caps_the_label_keys_not_the_count(self):
+        keys = [f"label{index:04d}" for index in range(STORED_LABEL_KEYS + 5)]
+        summary = {"counts": {"added": 1}, "new_private_labels": len(keys), "new_private_label_keys": keys}
+        stored = stored_comparison(summary)
+        self.assertEqual((len(stored["new_private_label_keys"]), stored["new_private_labels"]),
+                         (STORED_LABEL_KEYS, STORED_LABEL_KEYS + 5))
+        small = {**summary, "new_private_label_keys": keys[:3]}
+        self.assertIs(stored_comparison(small), small)
+
+
+class DriftTests(unittest.TestCase):
+    """The promote's re-check of the stored comparison against the live catalog: any difference refuses it."""
+
+    comparison = {"retirement": {"active_foods": 100, "unseen_foods": 4}}
+
+    def test_a_catalog_as_compared_passes(self):
+        self.assertIsNone(pre_promote_drift(self.comparison, 100, 0, 0, {}))
+        self.assertIsNone(pre_promote_drift(self.comparison, 100, 0, 0, {"updated": 0}))
+        self.assertIsNone(pre_promote_drift({}, 7, 0, 0))  # no retirement predicted (incremental before 0130 sec. 7)
+        self.assertIsNone(merge_drift({"added": 2, "updated": 3}, {"inserted": 2, "updated": 3, "duplicates": 0}))
+        self.assertIsNone(retire_drift(self.comparison, 4))
+        self.assertIsNone(retire_drift(self.comparison, 3))  # others seen: fewer may go, never more
+        self.assertIsNone(retire_drift({"retirement": {"skipped": "incremental"}}, 0))
+
+    def test_every_drift_is_named(self):
+        for reason, expected in (
+                (pre_promote_drift(self.comparison, 100, 0, 2), "2 staged rows have no comparison class"),
+                (pre_promote_drift(self.comparison, 100, 0, 0, {"updated": 1, "added": 2}),
+                 "staged rows no longer have the class the comparison gave them (2 added, 1 updated)"),
+                (pre_promote_drift(self.comparison, 101, 0, 0), "the market has 101 active foods, the comparison "
+                                                                 "counted 100"),
+                (pre_promote_drift(self.comparison, 100, 3, 0), "3 foods the release carries unchanged changed"),
+                (merge_drift({"added": 2}, {"inserted": 1, "conflict": 1}), "the merge gave {'inserted': 1, "
+                                                                            "'updated': 0, 'unchanged': 0, "
+                                                                            "'conflict': 1}"),
+                (retire_drift(self.comparison, 5), "the retirement takes 5 foods out of the market, the comparison "
+                                                   "showed 4")):
+            with self.subTest(expected=expected):
+                self.assertIsNotNone(reason)
+                self.assertIn(expected, reason)
+
+
+class ScopeTests(unittest.TestCase):
+    def test_the_scope_is_part_of_the_identity(self):
+        complete = ReleaseKey("off", "DE", "r", "a" * 64, "v")
+        incremental = ReleaseKey("off", "DE", "r", "a" * 64, "v", INCREMENTAL)
+        self.assertEqual(complete.scope, COMPLETE)
+        self.assertTrue(complete.matches(Release(uuid.uuid4(), complete, "active")))
+        self.assertFalse(incremental.matches(Release(uuid.uuid4(), complete, "active")))
+        self.assertTrue(incremental.matches(Release(uuid.uuid4(), incremental, "validated")))
 
 
 def held(lease, *, live=True, holder=None):

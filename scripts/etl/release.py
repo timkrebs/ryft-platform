@@ -1,7 +1,7 @@
 """Catalog releases (D474, migration 0130): stage a complete OFF market run, validate it, promote it in one
 transaction, roll it back to the previous release.
 
-A release is one (provider, market, revision, input SHA-256, dataset version). Its life:
+A release is one (provider, market, revision, input SHA-256, dataset version, scope). Its life:
 
     staging --(every batch staged, checks pass)--> validated --(promote)--> active --(next promote)--> superseded
        |                                              |                       +--(rollback)--> rolled_back
@@ -40,6 +40,16 @@ A release is one (provider, market, revision, input SHA-256, dataset version). I
   checks below). A rollback merges the target's staged rows plus the rows its carried codes refer to, so it restores
   the target's complete content. The purge keeps a staged row as long as a kept release refers to it. An unchanged
   row with no staged content anywhere (the first release of a market, rows written before releases) is staged.
+- The prediction checks at the promote (never at a rollback, the way back): every staged row's class still holds
+  against the live catalog (`added`: no source row; `unchanged`: the same checksum; `updated`: another one), no
+  carried code's checksum moved, the market has the active foods the comparison counted; then the merge's outcomes
+  are the predicted ones and the retirement takes no more foods than the comparison showed. Any difference refuses
+  the promote, which rolls back as one transaction and leaves the release `validated`.
+- Scope (part of the identity): a `complete` release retires what it did not read; an `incremental` one stages and
+  promotes the same way (only new and changed products reach the catalog) but never retires: its promote records no
+  seen run and calls no retirement. At its validation it keeps the market's active codes it did not read as carried
+  codes too, so its seen set is the market as its promote leaves it, and a rollback to it (which retires against
+  that set) restores exactly that market.
 
 The pure parts (ReadCursor, the tally snapshot, check_release, plan_batch, split_carried, the prediction checks)
 need only the standard library; psycopg and import_pg are imported by the functions that talk to the database, so the
@@ -61,6 +71,10 @@ from transform import source_revision
 
 PROVIDERS = ("off",)
 OPEN_STATES = ("staging", "validated")
+# A release's scope (0130 catalog_releases.scope): only a complete release retires.
+COMPLETE, INCREMENTAL = "complete", "incremental"
+SCOPES = (COMPLETE, INCREMENTAL)
+NO_RETIREMENT = "incremental: only a complete release retires"
 # A lease outlives a batch by far (a batch takes seconds); a run renews it with every batch and, while it skips the
 # rows a predecessor staged, every LEASE_RENEW_SECONDS. A run killed without its finally (SIGKILL, OOM) blocks the
 # release for at most LEASE_SECONDS.
@@ -101,7 +115,7 @@ RELEASE_DUPLICATES = "release_duplicates"
 STORED_LABEL_KEYS = 200
 RELEASE_SELECT = """SELECT id, provider, market, revision, input_sha256, dataset_version, state, rows_read,
     batches_done, staged_rows, read_digest, tally, lease_id, coalesce(lease_until > now(), false), lease_until, reason,
-    lease_holder, comparison
+    lease_holder, comparison, scope
     FROM nutrition.catalog_releases"""
 
 
@@ -128,10 +142,11 @@ class ReleaseKey:
     revision: str
     input_sha256: str
     dataset_version: str
+    scope: str = COMPLETE
 
     def matches(self, release: Release) -> bool:
-        return (release.key.revision, release.key.input_sha256, release.key.dataset_version) == (
-            self.revision, self.input_sha256, self.dataset_version)
+        return (release.key.revision, release.key.input_sha256, release.key.dataset_version, release.key.scope) == (
+            self.revision, self.input_sha256, self.dataset_version, self.scope)
 
 
 @dataclass(frozen=True)
@@ -154,8 +169,8 @@ class Release:
 
 def release_from(row: tuple) -> Release:
     (release_id, provider, market, revision, input_sha256, version, state, rows_read, batches_done, staged_rows,
-     read_digest, tally, lease, lease_live, lease_until, reason, holder, comparison) = row
-    return Release(release_id, ReleaseKey(provider, market, revision, input_sha256, version), state, rows_read,
+     read_digest, tally, lease, lease_live, lease_until, reason, holder, comparison, scope) = row
+    return Release(release_id, ReleaseKey(provider, market, revision, input_sha256, version, scope), state, rows_read,
                    batches_done, staged_rows, read_digest, tally or {}, lease, bool(lease_live), lease_until, reason,
                    holder, comparison)
 
@@ -342,11 +357,17 @@ def stored_comparison(summary: dict) -> dict:
     return {**summary, "new_private_label_keys": keys[:STORED_LABEL_KEYS]} if len(keys) > STORED_LABEL_KEYS else summary
 
 
-def pre_promote_drift(comparison: dict, active_foods: int, carried_changed: int, unclassified: int) -> str | None:
-    """Before the merge: the market's active foods are the ones the comparison counted, no carried code's catalog
-    checksum moved since staging, and every staged row has its class. Else why not."""
+def pre_promote_drift(comparison: dict, active_foods: int, carried_changed: int, unclassified: int,
+                      staged_drift: Mapping[str, int] | None = None) -> str | None:
+    """Before the merge: every staged row has its class and that class still holds against the live catalog
+    (`staged_drift`: predicted class -> rows whose class is another one now), the market's active foods are the ones
+    the comparison counted, and no carried code's catalog checksum moved since staging. Else why not."""
     if unclassified:
         return f"{unclassified} staged rows have no comparison class"
+    drifted = {klass: count for klass, count in sorted((staged_drift or {}).items()) if count}
+    if drifted:
+        listed = ", ".join(f"{count} {klass}" for klass, count in drifted.items())
+        return f"staged rows no longer have the class the comparison gave them ({listed})"
     predicted = (comparison.get("retirement") or {}).get("active_foods")
     if predicted is not None and predicted != active_foods:
         return f"the market has {active_foods} active foods, the comparison counted {predicted}"
@@ -395,6 +416,8 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
 
     if key.provider not in PROVIDERS:
         raise ReleaseRefused(f"releases are for {', '.join(PROVIDERS)} only")
+    if key.scope not in SCOPES:
+        raise ReleaseRefused(f"a release is {' or '.join(SCOPES)}, not {key.scope!r}")
     scope = f"{key.provider}/{key.market}"
     try:
         with conn.transaction(), conn.cursor() as cursor:
@@ -421,8 +444,8 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
                         "abandon it")
                 _abandon(cursor, current.id, "abandoned for a new release")
             last = _fetch(cursor, "provider=%s AND market=%s AND revision=%s AND input_sha256=%s AND dataset_version=%s "
-                                  "ORDER BY created_at DESC LIMIT 1",
-                          (key.provider, key.market, key.revision, key.input_sha256, key.dataset_version))
+                                  "AND scope=%s ORDER BY created_at DESC LIMIT 1",
+                          (key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, key.scope))
             if last is not None and last.state == "superseded" and not new_release:
                 # Staged again and promoted, its older rows would meet the newer active ones as conflicts (the
                 # merge keeps the newer source) and leave a mix of both revisions. The way back is the rollback.
@@ -436,13 +459,30 @@ def open_release(conn, key: ReleaseKey, lease: uuid.UUID, *, new_release: bool =
             release_id = uuid.uuid4()
             cursor.execute(
                 "INSERT INTO nutrition.catalog_releases (id, provider, market, revision, input_sha256, dataset_version, "
-                f"lease_id, lease_until, lease_holder) VALUES (%s, %s, %s, %s, %s, %s, %s, {_lease_sql()}, %s)",
-                (release_id, key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, lease,
-                 holder))
+                f"scope, lease_id, lease_until, lease_holder) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, {_lease_sql()}, %s)",
+                (release_id, key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, key.scope,
+                 lease, holder))
             return "new", Release(release_id, key, "staging", tally={}, lease=lease, lease_live=True,
                                   lease_holder=holder)
     except psycopg.errors.UniqueViolation:
         raise ReleaseLocked(f"another run opened a release for {scope} at the same time (the release lock)") from None
+
+
+def open_release_of(conn, provider: str, market: str) -> Release | None:
+    """The open (staging or validated) release of a (provider, market), or None. Read-only."""
+    with conn.transaction(), conn.cursor() as cursor:
+        return _fetch(cursor, "provider=%s AND market=%s AND state IN ('staging','validated')", (provider, market))
+
+
+def written_counts(conn, release_id: uuid.UUID) -> dict:
+    """What a release holds: staged rows by their comparison class, and its carried codes. Counts only."""
+    with conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SELECT coalesce(compared, 'none'), count(*) FROM nutrition.catalog_release_rows "
+                       "WHERE release_id=%s GROUP BY 1", (release_id,))
+        staged = {klass: int(count) for klass, count in cursor.fetchall()}
+        cursor.execute("SELECT count(*) FROM nutrition.catalog_release_seen WHERE release_id=%s", (release_id,))
+        carried = int(cursor.fetchone()[0])
+    return {"staged": sum(staged.values()), "staged_by_class": dict(sorted(staged.items())), "carried": carried}
 
 
 def _abandon(cursor, release_id: uuid.UUID, reason: str) -> None:
@@ -483,19 +523,40 @@ ON CONFLICT DO NOTHING
 # The carried codes of a batch: the catalog's checksum and the release whose staged row holds that content, looked
 # up through the active release (its own staged row, or the row its carried code refers to: never a chain).
 ACTIVE_RELEASE_SQL = "SELECT id FROM nutrition.catalog_releases WHERE provider=%s AND market=%s AND state='active'"
-RESOLVE_SQL = """
+
+
+def _content_ref(code: str, checksum: str) -> str:
+    """The release (`ref.release_id`) whose staged row holds this code with this checksum, through the active release
+    %(base)s: its own staged row, or the row its carried code refers to. Column expressions only, never input."""
+    return f"""LEFT JOIN LATERAL (
+    (SELECT r.release_id FROM nutrition.catalog_release_rows r
+     WHERE r.release_id = %(base)s::uuid AND r.external_id = {code} AND r.checksum = {checksum} LIMIT 1)
+    UNION ALL
+    (SELECT x.from_release FROM nutrition.catalog_release_seen x
+     WHERE x.release_id = %(base)s::uuid AND x.external_id = {code} AND x.checksum = {checksum}
+       AND x.from_release IS NOT NULL)
+    LIMIT 1
+) ref(release_id) ON true"""
+
+
+RESOLVE_SQL = f"""
 SELECT u.external_id, s.checksum, ref.release_id
 FROM unnest(%(ids)s::text[]) AS u(external_id)
 LEFT JOIN nutrition.food_sources s ON s.provider = %(provider)s AND s.external_id = u.external_id
-LEFT JOIN LATERAL (
-    (SELECT r.release_id FROM nutrition.catalog_release_rows r
-     WHERE r.release_id = %(base)s::uuid AND r.external_id = u.external_id AND r.checksum = s.checksum LIMIT 1)
-    UNION ALL
-    (SELECT x.from_release FROM nutrition.catalog_release_seen x
-     WHERE x.release_id = %(base)s::uuid AND x.external_id = u.external_id AND x.checksum = s.checksum
-       AND x.from_release IS NOT NULL)
-    LIMIT 1
-) ref(release_id) ON true
+{_content_ref("u.external_id", "s.checksum")}
+"""
+# An incremental release, at its validation: the market's active OFF codes it did not read, carried with the
+# catalog's checksum and content reference (the retirement scope, as comparison.MARKET_SQL reads it). Its seen set is
+# then the market as its promote leaves it: a rollback to it retires exactly what a later release added.
+KEEP_UNREAD_SQL = f"""
+INSERT INTO nutrition.catalog_release_seen (release_id, external_id, checksum, from_release)
+SELECT %(run)s, m.external_id, s.checksum, ref.release_id
+FROM ({MARKET_SQL}) AS m(external_id, food_id)
+JOIN nutrition.food_sources s ON s.provider = 'off' AND s.external_id = m.external_id
+{_content_ref("m.external_id", "s.checksum")}
+WHERE NOT EXISTS (SELECT FROM nutrition.catalog_release_rows r
+                  WHERE r.release_id = %(run)s AND r.external_id = m.external_id)
+ON CONFLICT DO NOTHING
 """
 # Text arrays (hex checksums, release IDs as text): an array of only NULLs has no type to infer otherwise.
 STAGE_SEEN_SQL = """
@@ -616,9 +677,12 @@ def validate_release(conn, release: Release, lease: uuid.UUID, max_review_share:
                      comparison: dict | None = None) -> tuple[str | None, dict]:
     """After the last batch: count the staged rows and the carried codes and check the release (check_release).
     Valid: `validated`, with the comparison's summary (when given) stored for the owner and for the promote's checks.
+    An incremental release then keeps the market's active codes it did not read (KEEP_UNREAD_SQL), and its stored
+    comparison records the market's active foods (the promote checks them) and that nothing is retired.
     Returns the reason it is not valid (the caller fails it) and the stored tally."""
     from psycopg.types.json import Jsonb
 
+    key = release.key
     with conn.transaction(), conn.cursor() as cursor:
         cursor.execute("""SELECT r.tally, (SELECT count(*) FROM nutrition.catalog_release_rows x WHERE x.release_id=r.id),
             (SELECT count(*) FROM nutrition.catalog_release_seen x WHERE x.release_id=r.id)
@@ -630,9 +694,21 @@ def validate_release(conn, release: Release, lease: uuid.UUID, max_review_share:
         tally, staged, carried = row
         reason = check_release(tally, staged, max_review_share, carried)
         if reason is None:
+            stored = stored_comparison(comparison) if comparison is not None else None
+            if key.scope == INCREMENTAL:
+                params = {"run": release.id, "provider": key.provider, "market": key.market}
+                cursor.execute(ACTIVE_RELEASE_SQL, (key.provider, key.market))
+                active = cursor.fetchone()
+                cursor.execute(KEEP_UNREAD_SQL, {**params, "base": active[0] if active else None})
+                kept = cursor.rowcount
+                cursor.execute(ACTIVE_FOODS_SQL, params)
+                active_foods = int(cursor.fetchone()[0])
+                if stored is not None:
+                    stored = {**stored, "retirement": {"skipped": NO_RETIREMENT, "active_foods": active_foods,
+                                                       "kept_unread": kept}}
             cursor.execute("""UPDATE nutrition.catalog_releases SET state='validated', validated_at=now(),
                 comparison=%s, updated_at=now() WHERE id=%s""",
-                           (Jsonb(stored_comparison(comparison)) if comparison is not None else None, release.id))
+                           (Jsonb(stored) if stored is not None else None, release.id))
         return reason, tally
 
 
@@ -658,8 +734,10 @@ FROM (
 ) x
 """
 # Seen: the staged rows in the market and every carried code (unchanged or held back: on sale, never rewritten).
+# `seen_run` is the release when the promote retires (a complete release, every rollback), NULL otherwise (an
+# incremental promote: the codes get a market an earlier retirement took back, and no seen rows are recorded).
 MARK_SEEN_SQL = """
-SELECT nutrition.etl_mark_seen(%(run)s, %(provider)s, %(market)s, ARRAY(
+SELECT nutrition.etl_mark_seen(%(seen_run)s::uuid, %(provider)s, %(market)s, ARRAY(
     SELECT external_id FROM nutrition.catalog_release_rows WHERE release_id=%(run)s AND %(market)s = ANY(markets)
     UNION
     SELECT external_id FROM nutrition.catalog_release_seen WHERE release_id=%(run)s))
@@ -672,6 +750,16 @@ LEFT JOIN nutrition.food_sources s ON s.provider = %(provider)s AND s.external_i
 WHERE x.release_id = %(run)s AND s.checksum IS DISTINCT FROM x.checksum
 """
 COMPARED_SQL = "SELECT compared, count(*) FROM nutrition.catalog_release_rows WHERE release_id=%(run)s GROUP BY compared"
+# The staged rows whose class the live catalog no longer gives (per predicted class): `added` needs no source row,
+# `unchanged` the staged checksum, `updated` another checksum. (provider, external_id) is unique in food_sources.
+STAGED_DRIFT_SQL = """
+SELECT r.compared, count(*) FROM nutrition.catalog_release_rows r
+LEFT JOIN nutrition.food_sources s ON s.provider = r.provider AND s.external_id = r.external_id
+WHERE r.release_id = %(run)s AND r.compared IS NOT NULL
+  AND r.compared <> CASE WHEN s.id IS NULL THEN 'added' WHEN s.checksum = r.checksum THEN 'unchanged'
+                         ELSE 'updated' END
+GROUP BY r.compared
+"""
 # After a promote or rollback: the release's codes whose content (a staged row, or the row a carried code refers to)
 # is not what the catalog holds now. 0 after a rollback: the target's content is back.
 VERIFY_SQL = """
@@ -789,12 +877,15 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
         with conn.transaction(), conn.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
             cursor.execute("""SELECT provider, market, state, dataset_version, rows_purged_at IS NOT NULL, lease_id,
-                coalesce(lease_until > now(), false), comparison FROM nutrition.catalog_releases WHERE id=%s FOR UPDATE""",
-                           (release_id,))
+                coalesce(lease_until > now(), false), comparison, scope
+                FROM nutrition.catalog_releases WHERE id=%s FOR UPDATE""", (release_id,))
             row = cursor.fetchone()
             if row is None:
                 raise ReleaseRefused(f"no release {release_id}")
-            provider, market, state, version, purged, lease_owner, held, comparison = row
+            provider, market, state, version, purged, lease_owner, held, comparison, scope = row
+            # A complete release retires what it did not read; so does every rollback (against the target's seen
+            # set, which an incremental target completes at its validation). An incremental promote never does.
+            retires = rollback or scope == COMPLETE
             if state == "active":
                 return {"outcome": "unchanged", "release_id": str(release_id), "state": "active"}
             if state != expected:
@@ -803,7 +894,8 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
                 raise ReleaseRefused(f"release {release_id} no longer has its staged rows: nothing promoted")
             if held and lease_owner != lease:
                 raise ReleaseLocked(f"release {release_id} is held by another run (the release lock)")
-            params = {"run": release_id, "provider": provider, "market": market}
+            params = {"run": release_id, "provider": provider, "market": market,
+                      "seen_run": release_id if retires else None}
             first = False
             if not rollback:  # a rollback target was promoted before
                 cursor.execute(FIRST_PROMOTION_SQL, params)
@@ -811,19 +903,22 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
                 if first and backup_ref is None:
                     raise first_release_refusal(f"{provider}/{market}")
             # The prediction checks (a release staged with the comparison; never a rollback, the way back): before
-            # the merge the catalog is the one the comparison read, after it the merge did what it predicted, after
-            # the retirement no more foods left the market than it showed. A refusal rolls the whole promote back.
+            # the merge the catalog is the one the comparison read (each staged row's class, the carried checksums,
+            # the market's active foods), after it the merge did what it predicted, after the retirement no more
+            # foods left the market than it showed. A refusal rolls the whole promote back.
             check = comparison is not None and not rollback
             compared = {}
             if check:
                 cursor.execute(COMPARED_SQL, params)
                 compared = {klass: int(count) for klass, count in cursor.fetchall()}
+                cursor.execute(STAGED_DRIFT_SQL, params)
+                staged_drift = {klass: int(count) for klass, count in cursor.fetchall()}
                 cursor.execute(ACTIVE_FOODS_SQL, params)
                 active_foods = int(cursor.fetchone()[0])
                 cursor.execute(CARRIED_CHANGED_SQL, params)
                 carried_changed = int(cursor.fetchone()[0])
                 refuse_drift(release_id, pre_promote_drift(comparison, active_foods, carried_changed,
-                                                           compared.pop(None, 0)))
+                                                           compared.pop(None, 0), staged_drift))
             if rollback:
                 cursor.execute("SELECT set_config('ryft.etl_rollback', 'on', true)")
             cursor.execute(STAGING_SQL)
@@ -837,18 +932,23 @@ def promote(conn, release_id: uuid.UUID, lease: uuid.UUID | None, max_retire_sha
             step("merge")
             cursor.execute(MARK_SEEN_SQL, params)
             restored = int(cursor.fetchone()[0])
-            cursor.execute(MARK_REJECTED_SQL, params)
-            rejected = int(cursor.fetchone()[0])
+            rejected = 0
+            if retires:  # the rejected codes matter only to a retirement (their reason: `rejected`)
+                cursor.execute(MARK_REJECTED_SQL, params)
+                rejected = int(cursor.fetchone()[0])
             step("mark_seen_rejected")
-            cursor.execute("SELECT * FROM nutrition.etl_retire_unseen(%s, %s, %s, %s)",
-                           (release_id, provider, market, max_retire_share))
-            names = [column.name for column in cursor.description]
-            # active_foods, unseen_foods = rejected_foods + not_sold_foods, markets_removed, barcodes_removed,
-            # foods_inactivated (0129), with the guard it ran under.
-            retirement = {"max_share": max_retire_share, "share_of": "rejected + not_sold",
-                          **dict(zip(names, cursor.fetchone(), strict=True))}
-            if check:
-                refuse_drift(release_id, retire_drift(comparison, int(retirement.get("unseen_foods") or 0)))
+            if retires:
+                cursor.execute("SELECT * FROM nutrition.etl_retire_unseen(%s, %s, %s, %s)",
+                               (release_id, provider, market, max_retire_share))
+                names = [column.name for column in cursor.description]
+                # active_foods, unseen_foods = rejected_foods + not_sold_foods, markets_removed, barcodes_removed,
+                # foods_inactivated (0129), with the guard it ran under.
+                retirement = {"max_share": max_retire_share, "share_of": "rejected + not_sold",
+                              **dict(zip(names, cursor.fetchone(), strict=True))}
+                if check:
+                    refuse_drift(release_id, retire_drift(comparison, int(retirement.get("unseen_foods") or 0)))
+            else:
+                retirement = {"skipped": NO_RETIREMENT}
             step("retire")
             reviews = 0
             if not rollback:  # a rollback restores the catalog; the queue keeps what the newer revision reported
@@ -915,11 +1015,13 @@ def find_validated(conn, key: ReleaseKey) -> Release:
     """The validated release of exactly this identity (what the owner approves for `--promote`)."""
     with conn.transaction(), conn.cursor() as cursor:
         found = _fetch(cursor, "provider=%s AND market=%s AND state IN ('validated','active') AND revision=%s "
-                               "AND input_sha256=%s AND dataset_version=%s ORDER BY created_at DESC LIMIT 1",
-                       (key.provider, key.market, key.revision, key.input_sha256, key.dataset_version))
+                               "AND input_sha256=%s AND dataset_version=%s AND scope=%s "
+                               "ORDER BY created_at DESC LIMIT 1",
+                       (key.provider, key.market, key.revision, key.input_sha256, key.dataset_version, key.scope))
     if found is None:
-        raise ReleaseRefused(f"no validated release of {key.provider}/{key.market} at revision {key.revision} with "
-                             f"input {key.input_sha256[:12]}: stage it first (--write --stage-only)")
+        raise ReleaseRefused(f"no validated {key.scope} release of {key.provider}/{key.market} at revision "
+                             f"{key.revision} with input {key.input_sha256[:12]}: stage it first (--write --stage-only"
+                             f"{', --incremental' if key.scope == INCREMENTAL else ''})")
     return found
 
 
@@ -929,11 +1031,11 @@ def status(conn, provider: str, market: str, limit: int = 10) -> list[dict]:
         cursor.execute("""SELECT id, state, revision, input_sha256, dataset_version, rows_read, batches_done,
             staged_rows, coalesce(lease_until > now(), false), reason, created_at, validated_at, promoted_at,
             superseded_at, rows_purged_at IS NOT NULL, counts, comparison,
-            (SELECT count(*) FROM nutrition.catalog_release_seen s WHERE s.release_id = c.id)
+            (SELECT count(*) FROM nutrition.catalog_release_seen s WHERE s.release_id = c.id), scope
             FROM nutrition.catalog_releases c WHERE provider=%s AND market=%s ORDER BY created_at DESC LIMIT %s""",
                        (provider, market, limit))
         keys = ("release_id", "state", "revision", "input_sha256", "dataset_version", "rows_read", "batches_done",
                 "staged_rows", "lease_held", "reason", "created_at", "validated_at", "promoted_at", "superseded_at",
-                "rows_purged", "counts", "comparison", "carried")
+                "rows_purged", "counts", "comparison", "carried", "scope")
         return [{key: (str(value) if key == "release_id" or key.endswith("_at") and value is not None else value)
                  for key, value in zip(keys, row, strict=True)} for row in cursor.fetchall()]

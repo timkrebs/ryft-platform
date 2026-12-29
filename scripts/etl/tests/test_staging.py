@@ -7,6 +7,7 @@ import json
 import shutil
 import sys
 import unittest
+import uuid
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -19,6 +20,7 @@ import httpx
 import comparison
 import run_etl
 from download import FDC, MissingUSDATables, Release, stage_usda
+from release import Release as CatalogRelease
 from test_bls import csv_row, write_csv
 from test_etl import write_fixture
 
@@ -364,34 +366,44 @@ class RunTests(unittest.TestCase):
         self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
 
     def test_an_off_market_run_hands_the_market_to_every_batch_it_writes(self):
-        """`--source off --market DE`: load_batch gets "DE" (the change history's market, and the one retired market
-        an update may write back), and the market steps get the run: seen rows, rejected rows, the retirement."""
+        """`--source off --market DE --write` (PR B: a catalog release, never batch by batch): a partial run is
+        refused; a complete one opens a release of DE (its scope in the identity), compares each batch before it is
+        staged and stages the plan for DE (release.stage_batch writes the release's market into every row, the change
+        history's market). load_batch and the market steps (seen, rejected, retirement) wait for the promote."""
         loads = self.record_loads()
-        mark_seen = self.patch("run_etl.mark_seen", return_value=0)
-        mark_rejected = self.patch("run_etl.mark_rejected", return_value=0)
-        write_reviews = self.patch("run_etl.write_reviews", return_value=0)
-        retire = self.patch("run_etl.retire_unseen", return_value={"unseen_foods": 0})
-        for size, complete in ((("--limit", "100"), False), (("--full",), True)):
-            with self.subTest(complete=complete):
-                for double in (mark_seen, mark_rejected, write_reviews, retire):
-                    double.reset_mock()
-                loads.clear()
-                [line] = self.run_cli("--source", "off", "--market", "DE", *size, "--off-parquet", str(self.parquet),
-                                      "--write")
-                self.assertEqual(loads, [("off", "DE")])  # the fixture's one DE row, accepted, in one batch
-                self.assertEqual((line["market"], line["scope"]), ("DE", "complete" if complete else "partial"))
-                ((_, run, provider, market, seen),) = [call.args for call in mark_seen.call_args_list]
-                self.assertEqual((run is None, provider, market, seen), (not complete, "off", "DE", ["012345678905"]))
-                self.assertEqual({call.args[1] for call in write_reviews.call_args_list}, {"off"})
-                if complete:
-                    ((_, rejected_run, provider, market, _),) = [call.args for call in mark_rejected.call_args_list]
-                    self.assertEqual((rejected_run, provider, market), (run, "off", "DE"))
-                    retire.assert_called_once_with(mock.ANY, run, "off", "DE", run_etl.MAX_RETIRE_SHARE)
-                    self.assertEqual(line["retirement"]["unseen_foods"], 0)
-                else:
-                    mark_rejected.assert_not_called()
-                    retire.assert_not_called()
-                    self.assertEqual(line["retirement"]["skipped"], "partial run (--limit)")
+        doubles = [self.patch(f"run_etl.{name}") for name in ("mark_seen", "mark_rejected", "retire_unseen")]
+        with self.assertRaisesRegex(ValueError, "pass --full"):
+            self.run_cli("--source", "off", "--market", "DE", "--limit", "100", "--off-parquet", str(self.parquet),
+                         "--write")
+        sha = hashlib.sha256(self.parquet.read_bytes()).hexdigest()
+        staged = []
+
+        def stage(conn, release, lease, batch_no, foods, reviews, cursor, tally, rejected=(), *, plan=None):
+            staged.append((release.key.market, [food.external_id for food, *_ in plan.staged], len(plan.carried)))
+            return len(plan.staged), len(plan.carried)
+
+        self.patch("run_etl.database_size", return_value=0)
+        self.patch("run_etl.open_release_of", return_value=None)
+        opened = self.patch("run_etl.open_release", side_effect=lambda conn, key, lease, **_: (
+            "new", CatalogRelease(uuid.uuid4(), key, "staging", tally={})))
+        self.patch("run_etl.stage_batch", side_effect=stage)
+        validate = self.patch("run_etl.validate_release", return_value=(None, {}))
+        self.patch("run_etl.release_lease")
+        self.patch("run_etl.written_counts", return_value={"staged": 1, "carried": 0})
+        for flags, scope in (((), "complete"), (("--incremental",), "incremental")):
+            with self.subTest(scope=scope):
+                staged.clear()
+                [line] = self.run_cli("--source", "off", "--market", "DE", "--full", "--off-parquet", str(self.parquet),
+                                      "--write", "--stage-only", "--input-sha256", sha, *flags)
+                self.assertEqual((opened.call_args.args[1].market, opened.call_args.args[1].scope), ("DE", scope))
+                self.assertEqual(staged, [("DE", ["012345678905"], 0)])  # the fixture's one DE row: added, staged
+                comparison = validate.call_args.args[4]
+                self.assertEqual((comparison["market"], comparison["complete"], comparison["counts"]["added"]),
+                                 ("DE", scope == "complete", 1))
+                self.assertEqual((line["market"], line["release_scope"], line["outcome"]), ("DE", scope, "staged"))
+        self.assertEqual(loads, [])
+        for double in doubles:
+            double.assert_not_called()
 
     # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
 
