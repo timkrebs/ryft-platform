@@ -132,6 +132,20 @@ on its own. Builds on D473 (#505, #507).
    metric of failed attempts exists with the job; its alert policy (email, warning) is prepared but off
    (`nutrition_etl.failure_alert`): on, it is a ninth condition above D441's cap of eight, which only the owner
    raises.
+12. **The comparison gates every release; complete monthly, incremental by hand; the schedule prepared, paused.**
+   Every market write compares each batch with the catalog before it is staged. It stages only what the merge
+   changes and carries the rest by code and checksum. The release stores the comparison's summary (counts added,
+   updated, unchanged, held back, deactivated, per source and market; `--status`). The promote re-checks it against
+   the live catalog and refuses on any difference: each staged row's class, the carried checksums, the market's
+   active foods, then the merge's outcomes and the retirement. A rollback is verified the same way: afterwards a
+   fresh comparison of the previous release's input matches the one taken while it was active (tested). An
+   `incremental` release (`--incremental`, part of the identity, 0130 `scope`) merges only new and changed products
+   and never retires; only a complete release retires. It keeps the market's unread active codes, so a rollback to it
+   restores the market its promote left. Cadence: monthly complete (report-phase2.md, Update cadence). A weekly
+   incremental run would still need the monthly one for the retirement, so it adds three approvals a month and a
+   one-week rollback reach for fresher new products. `nutrition_etl.release_schedule` (off by default) prepares the
+   monthly stage-only run of the latest revision (`nutrition-release-de`), always created paused. Unpausing it, and
+   any weekly schedule, is the owner's decision.
 
 ### Search and cache (PR C)
 (added by PR C)
