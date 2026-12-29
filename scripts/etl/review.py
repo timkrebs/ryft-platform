@@ -283,7 +283,7 @@ def command_show(conn, args) -> None:
         columns = [column.name for column in cursor.description]
         shown[name] = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
     if not shown["food"] and not shown["reviews"]:
-        raise ValueError(f"{args.provider} {args.external_id} is neither in the catalog nor in the review queue")
+        raise ValueError("this product is neither in the catalog nor in the review queue")
     emit({"provider": args.provider, "external_id": args.external_id, **shown})
     emit({"counts": {name: len(rows) for name, rows in shown.items()}})
 
@@ -305,7 +305,7 @@ def command_decide(conn, args) -> None:
     if kind is None:
         kinds = item_kinds(conn, args.provider, args.external_id)
         if len(kinds) != 1:
-            raise ValueError(f"pass --kind: {args.provider} {args.external_id} is open under "
+            raise ValueError("pass --kind: this product is open under "
                              f"{', '.join(kinds) if kinds else 'no review row or conflict'}")
         kind = kinds[0]
     (revision,) = conn.execute("SELECT nutrition.etl_review_decide(%s, %s, %s, %s, %s)",
@@ -381,15 +381,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"review failed: {error}", file=sys.stderr)
         return 1
     except psycopg.Error as error:
-        message = error.diag.message_primary if getattr(error, "diag", None) else None
-        print(f"review failed: database error ({error.sqlstate or 'connection'}){': ' + message if message else ''}",
-              file=sys.stderr)
+        print(f"review failed: {database_failure(error.sqlstate)}", file=sys.stderr)
         return 1
     return 0
 
 
 def read_only_command(args: argparse.Namespace) -> bool:
     return args.command in ("list", "show") or (args.command == "release" and not args.apply)
+
+
+# The database's own message can carry an external ID (an OFF code is a barcode): only the SQLSTATE and this text
+# are printed.
+DATABASE_FAILURES = {
+    "22023": "a kind, provider, decision or note was refused, or there is nothing to decide for this product",
+    "25006": "the command tried to write in a read-only transaction",
+    "42501": "permission denied: run as the ETL role",
+    "55P03": "the catalog is locked by an import; try again",
+}
+
+
+def database_failure(sqlstate: str | None) -> str:
+    if not sqlstate:
+        return "database error (connection)"
+    return f"database error ({sqlstate}): {DATABASE_FAILURES.get(sqlstate, 'see the SQLSTATE')}"
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """review.py against a fake connection (standard library only): the read-only commands read in a read-only
-transaction, never a session setting."""
+transaction, never a session setting, and no error path prints an external ID (an OFF code is a barcode)."""
 
 import io
 import re
@@ -12,6 +12,7 @@ from unittest import mock
 
 import comparison
 import review
+from test_quality import MIGRATION
 
 ETL = Path(__file__).resolve().parents[1]
 CODE = "4012345678901"  # an EAN-13: what an OFF external ID is
@@ -115,6 +116,43 @@ class ReadOnlyTests(unittest.TestCase):
             with self.subTest(file=name):
                 found = re.search(r"(?i)SET\s+SESSION\s+CHARACTERISTICS", (ETL / name).read_text(encoding="utf-8"))
                 self.assertIsNone(found)
+
+
+class NoExternalIdInErrorsTests(unittest.TestCase):
+    def assert_quiet(self, argv, conn, expected):
+        code, out, err = run(argv, conn)
+        self.assertEqual(code, 1)
+        self.assertNotIn(CODE, err)
+        self.assertNotIn(CODE, out)
+        self.assertIn(expected, err)
+
+    def test_an_unknown_product(self):
+        self.assert_quiet(["show", "off", CODE], FakeConn(), "this product is neither in the catalog")
+
+    def test_an_item_open_under_several_kinds(self):
+        conn = FakeConn([("FROM nutrition.import_review", [("change_needs_review",), ("atwater_deviation",)])])
+        self.assert_quiet(["decide", "off", CODE, "--decision", "hold", "--note", "n"], conn, "pass --kind")
+
+    def test_a_database_error_prints_its_sqlstate_and_a_fixed_text_only(self):
+        for sqlstate in ("22023", "42501", "XX000"):
+            with self.subTest(sqlstate=sqlstate):
+                failure = FakeError(sqlstate, f"nothing to decide: off {CODE} is neither in the review queue")
+                conn = FakeConn([("etl_review_decide", failure)])
+                self.assert_quiet(["decide", "off", CODE, "--kind", "duplicate", "--decision", "hold", "--note", "n"],
+                                  conn, f"database error ({sqlstate})")
+
+    def test_a_failed_connection(self):
+        conn = FakeConn([("FROM nutrition.import_review", FakeError(None, f"server closed for {CODE}"))])
+        self.assert_quiet(["list"], conn, "database error (connection)")
+
+    def test_the_decide_function_names_no_external_id(self):
+        sql = MIGRATION.read_text(encoding="utf-8")
+        body = re.search(r"FUNCTION nutrition\.etl_review_decide\(.*?\$\$(.*?)\$\$", sql, re.S).group(1)
+        messages = re.findall(r"RAISE EXCEPTION (.*?);", body, re.S)
+        self.assertGreaterEqual(len(messages), 5)
+        for message in messages:
+            with self.subTest(message=message.split("'")[1]):
+                self.assertNotIn("p_external_id", message)
 
 
 if __name__ == "__main__":

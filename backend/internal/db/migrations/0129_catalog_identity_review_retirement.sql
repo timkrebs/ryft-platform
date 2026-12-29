@@ -605,8 +605,9 @@ BEGIN
     FROM nutrition.food_sources s JOIN nutrition.foods f ON f.id = s.food_id
     WHERE s.provider = p_provider AND s.external_id = p_external_id AND f.owner_user_id IS NULL;
     IF v_review IS NULL AND v_food IS NULL THEN
-        RAISE EXCEPTION 'nothing to decide: % % is neither in the review queue nor in the catalog', p_provider,
-            p_external_id USING ERRCODE = '22023';
+        -- No external ID in the message: an OFF code is a barcode, and messages reach logs and stderr.
+        RAISE EXCEPTION 'nothing to decide: this product is neither in the review queue nor in the catalog'
+            USING ERRCODE = '22023';
     END IF;
     INSERT INTO nutrition.review_decisions (kind, provider, external_id, revision, decision, note)
     VALUES (p_kind, p_provider, p_external_id, coalesce(v_review, v_source), p_decision, btrim(p_note))
