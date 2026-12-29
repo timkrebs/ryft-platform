@@ -1,6 +1,13 @@
 {
   "additionalProperties": false,
   "properties": {
+    "barcode_links": {
+      "items": {
+        "$ref": "NutritionBarcodeLinkExport"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "favorites": {
       "items": {
         "$ref": "NutritionFavorite"

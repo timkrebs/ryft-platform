@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "barcode": {
+      "type": "string"
+    },
+    "food_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "market": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "barcode",
+    "food_id",
+    "market"
+  ],
+  "title": "FoodBarcodeLinkInput",
+  "type": "object"
+}

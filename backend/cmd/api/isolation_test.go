@@ -89,6 +89,8 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 	}
 	var food model.FoodDetail
 	seed("POST", nutritionPrefix+"/foods/custom", map[string]any{"client_request_id": uuid.New(), "name": privateMarker, "nutrients": []map[string]any{{"code": "energy_kcal", "amount": 200, "unit": "kcal", "reference_amount": 100, "reference_unit": "g"}}}, &food)
+	var link model.FoodBarcodeLink
+	seed("POST", nutritionPrefix+"/foods/barcode/links", model.FoodBarcodeLinkInput{Barcode: "4099999123452", Market: "DE", FoodID: food.ID}, &link)
 	var meal model.NutritionMeal
 	seed("POST", nutritionPrefix+"/meals", model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry", Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}}, &meal)
 	day := at.Format(time.DateOnly)
@@ -107,6 +109,8 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 		t.Run(pattern, func(t *testing.T) {
 			target := id
 			switch {
+			case strings.Contains(pattern, nutritionPrefix+"/foods/barcode/links/"):
+				target = link.ID
 			case strings.Contains(pattern, nutritionPrefix+"/foods/"):
 				target = food.ID
 			case strings.Contains(pattern, nutritionPrefix+"/meals/"):
@@ -134,7 +138,9 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 			case "POST /v1/nutrition/foods/search":
 				body = model.FoodSearch{Query: "PrivateFixture"}
 			case "POST /v1/nutrition/foods/barcode":
-				body = model.FoodBarcodeQuery{Barcode: "012345678905"}
+				body = model.FoodBarcodeQuery{Barcode: "4099999123452", Market: "DE", IncludeOwn: true}
+			case "POST /v1/nutrition/foods/barcode/links":
+				body = model.FoodBarcodeLinkInput{Barcode: "4099999123452", Market: "DE", FoodID: food.ID}
 			case "POST /v1/nutrition/meals":
 				body = model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry", Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}}
 			case "PUT /v1/workouts/{id}/rpe":
@@ -223,7 +229,7 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 					t.Error("expected empty totals for a new account")
 				}
 			}
-			markers := []string{privateMarker, owner.String()}
+			markers := []string{privateMarker, owner.String(), link.ID.String()}
 			if method == "GET" {
 				markers = append(markers, id.String(), food.ID.String(), meal.ID.String())
 			}
@@ -258,6 +264,7 @@ func isolationStatus(pattern string, status int) bool {
 		"GET /v1/plans/{id}", "DELETE /v1/plans/{id}", "POST /v1/plans/{id}/enroll",
 		"GET /v1/sessions/{id}", "DELETE /v1/sessions/{id}", "POST /v1/sessions/{id}/complete",
 		"GET /v1/nutrition/foods/{id}", "GET /v1/nutrition/foods/{id}/portions", "PUT /v1/nutrition/foods/{id}/favorite",
+		"POST /v1/nutrition/foods/barcode/links",
 		"POST /v1/nutrition/meals", "GET /v1/nutrition/meals/{id}", "PATCH /v1/nutrition/meals/{id}",
 		"POST /v1/hydration/tags/{id}/restore", "GET /v1/hydration/tags/{id}", "PATCH /v1/hydration/logs/{id}",
 		"GET /v1/recovery/checkins/{date}", "GET " + recognitionDraftPath:

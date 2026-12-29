@@ -198,6 +198,9 @@ var contractTypes = map[string]reflect.Type{
 	"FoodSearchPage":            reflect.TypeOf(FoodSearchPage{}),
 	"FoodBarcodeQuery":          reflect.TypeOf(FoodBarcodeQuery{}),
 	"FoodBarcodeResult":         reflect.TypeOf(FoodBarcodeResult{}),
+	"FoodBarcodeOwnMatch":       reflect.TypeOf(FoodBarcodeOwnMatch{}),
+	"FoodBarcodeLinkInput":      reflect.TypeOf(FoodBarcodeLinkInput{}),
+	"FoodBarcodeLink":           reflect.TypeOf(FoodBarcodeLink{}),
 	"FoodNutrientWrite":         reflect.TypeOf(FoodNutrientWrite{}),
 	"FoodCustomInput":           reflect.TypeOf(FoodCustomInput{}),
 	"FoodSubmissionInput":       reflect.TypeOf(FoodSubmissionInput{}),
@@ -227,6 +230,9 @@ var contractTypes = map[string]reflect.Type{
 	"N2RBiometrics":             reflect.TypeOf(N2RBiometrics{}),
 	"N2RGuidanceCard":           reflect.TypeOf(N2RGuidanceCard{}),
 	"N2RGuidance":               reflect.TypeOf(N2RGuidance{}),
+
+	// Private barcodes (D477).
+	"NutritionBarcodeLinkExport": reflect.TypeOf(NutritionBarcodeLinkExport{}),
 
 	"RecoveryCheckinPut": reflect.TypeOf(RecoveryCheckinPut{}),
 	"RecoveryComponents": reflect.TypeOf(RecoveryComponents{}),

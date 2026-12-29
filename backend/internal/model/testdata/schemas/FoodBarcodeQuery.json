@@ -4,6 +4,9 @@
     "barcode": {
       "type": "string"
     },
+    "include_own": {
+      "type": "boolean"
+    },
     "market": {
       "type": "string"
     }

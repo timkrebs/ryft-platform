@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "food_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "gtin": {
+      "type": "string"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "linked_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "market": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "food_id",
+    "gtin",
+    "id",
+    "linked_at",
+    "market"
+  ],
+  "title": "FoodBarcodeLink",
+  "type": "object"
+}

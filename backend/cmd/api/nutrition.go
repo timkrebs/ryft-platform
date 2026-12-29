@@ -125,6 +125,10 @@ func (h *handler) nutritionRoutes(mux routeMux) {
 	}
 	register("POST", "/foods/search", nutritionBody(http.StatusOK, h.searchNutritionFoods))
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
+	// D477: private barcode links. Neither pattern overlaps /foods/{id}, /foods/{id}/portions or /foods/{id}/favorite
+	// (another last segment or another segment count), so the mux needs no precedence between them.
+	register("POST", "/foods/barcode/links", diaryWrite(h.linkFoodBarcode))
+	erasure("/foods/barcode/links/{id}", h.unlinkFoodBarcode)
 	register("GET", "/foods/{id}", h.nutritionFoodDetail)
 	register("GET", "/foods/{id}/portions", nutritionByID(h.st.FoodPortions))
 	register("PUT", "/foods/{id}/favorite", diaryWrite(h.nutritionFoodFavorite))
@@ -264,6 +268,38 @@ func (h *handler) nutritionFoodFavorite(w http.ResponseWriter, r *http.Request) 
 	h.nutritionWriteAnswer(w, r, http.StatusNoContent, nil, err)
 }
 
+// linkFoodBarcode stores a private barcode link (D477): 201, or 200 with X-RYFT-Already-Stored on a repeat. The
+// barcode stays in the body; nothing of it is logged.
+func (h *handler) linkFoodBarcode(w http.ResponseWriter, r *http.Request) {
+	var in model.FoodBarcodeLinkInput
+	if err := httpx.ReadSingleJSON(w, r, &in, httpx.MaxBodyDefault); err != nil {
+		httpx.WriteDecodeError(w, err)
+		return
+	}
+	u := userOf(r)
+	out, created, err := h.st.LinkFoodBarcode(r.Context(), u.ID, u.Consent, in)
+	status := http.StatusOK
+	switch {
+	case err != nil:
+	case created:
+		status = http.StatusCreated
+	default:
+		w.Header().Set(model.HeaderAlreadyStored, "true")
+	}
+	h.nutritionWriteAnswer(w, r, status, out, err)
+}
+
+// unlinkFoodBarcode is an erasure route: 204 for any valid link ID, the caller's or not; a malformed ID is 404.
+func (h *handler) unlinkFoodBarcode(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil || id == uuid.Nil {
+		httpx.NotFound(w, r)
+		return
+	}
+	err = h.st.UnlinkFoodBarcode(r.Context(), userOf(r).ID, id)
+	nutritionAnswer(w, r, http.StatusNoContent, nil, err)
+}
+
 func (h *handler) searchNutritionFoods(ctx context.Context, user uuid.UUID, in model.FoodSearch) (model.FoodSearchPage, error) {
 	out, err := h.st.SearchFoods(ctx, user, in)
 	if err == nil {
@@ -281,6 +317,8 @@ func (h *handler) nutritionBarcode(ctx context.Context, user uuid.UUID, in model
 			result = "conflict"
 		case len(out.Matches) > 0:
 			result = "hit"
+		case out.OwnLinked:
+			result = "own" // only the account's own links (D477), no public match
 		}
 		metrics.NutritionBarcode.WithLabelValues(result).Inc()
 	}
