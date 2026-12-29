@@ -175,7 +175,11 @@ test.describe('routes the app depends on', () => {
     expect(res?.headers()['cache-control']).toBe('no-store');
     expect(res?.headers()['referrer-policy']).toBe('no-referrer');
     await expect(page.getByText('This is a RYFT hydration sticker.', { exact: false })).toBeVisible();
-    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein RYFT-Trink-Sticker.');
+    await expect(page.locator('section[lang="de"]')).toContainText('Das ist ein RYFT-Trink-Sticker.');
+    await expect(page.locator('nav a[hreflang="de"]')).toHaveAttribute(
+      'href',
+      'https://www.ryftlab.de/de/sticker',
+    );
     expect(await page.locator('script').count()).toBe(0);
     expect(await page.content()).not.toContain(id);
   });

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 580" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="100%">
+      <stop stop-color="#c0cef1"/>
+      <stop offset=".44" stop-color="#e8e2f6"/>
+      <stop offset=".72" stop-color="#ffe4cd"/>
+    </linearGradient>
+    <linearGradient id="haze" x2="0" y2="100%">
+      <stop stop-color="#f4f4f8" stop-opacity=".33"/>
+      <stop offset="1" stop-color="#f2f2f4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1440V580H0Z"/>
+  <g transform="translate(0 235) scale(1 .802326)">
+    <circle cx="665" cy="140" r="95" fill="#fffbea"/>
+    <path fill="#c6b6d6" d="M0 72 102 105 165 137 246 119 325 173 361 156 417 183 490 149 503 150 612 92 640 120 667 126 705 160 793 104 908 146 996 63 1130 100 1221 42 1293 98 1440 17V430H0Z"/>
+    <path fill="#fffbef" opacity=".8" d="M567 117 612 92 640 120 619 108 613 113 604 105 599 111 594 109Z"/>
+    <path fill="#a59dc3" d="M0 137 132 181 246 145 318 201 408 173 535 212 581 190 676 209 762 170 839 198 1010 100 1143 179 1437 65 1440 430H0Z"/>
+    <path fill="#756f9a" d="M0 172 130 236 246 217 490 274 649 244 802 264 959 195 1047 237 1289 149 1440 177V430H0Z"/>
+    <path fill="#52506e" d="M0 202 220 273 488 337 862 324 1440 184V430H0Z"/>
+  </g>
+  <path fill="url(#haze)" d="M0 235H1440V580H0Z"/>
+</svg>
