@@ -331,7 +331,9 @@ rejected in `catalog_release_rejected`, so the promotion's `etl_mark_rejected` r
 every batch, and promotes the release in one transaction (`release.py`). It is the only OFF write: an OFF `--write`
 without `--market`, and any `--source all --write`, is refused. A market's first promotion needs
 `--first-release-backup <backup ID or PITR timestamp>` (there is no release to roll back to yet). `--stage-only`,
-`--promote`, `--rollback`, `--status`, resume, the lock and the optional extract storage (`catalog_storage.py`,
+`--incremental` (an incremental release: only new and changed products reach the catalog, nothing is retired; with a
+market write and with `--promote` of such a release), `--new-release`, `--promote`, `--rollback`, `--status`, resume,
+the lock and the optional extract storage (`catalog_storage.py`,
 `RYFT_ETL_STORAGE`, off by default) are in
 [OPERATIONS.md → Nutrition catalog: import, release, rollback](../../docs/OPERATIONS.md#nutrition-catalog-import-release-rollback).
 
