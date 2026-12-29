@@ -426,7 +426,10 @@ def write_batch(conn, tally: Tally, foods: list[Food], version: str, label: str,
                 comparer: Comparer | None = None) -> None:
     """One batch: the comparison (when given), the merge of what it lets through, the review rows, the market. Each
     write its own transaction under the import lock. A food the comparison holds back for review is not merged, but
-    a market run still records it as seen: it is on sale."""
+    a market run still records it as seen: it is on sale. run() calls it (through `process`) only for OFF and never
+    with a connection there (an OFF write is a catalog release, write_release), so in production it only compares.
+    With a connection it is reached by the tests: BLS through `process` (test_bls), and the merge and 0129's market
+    functions through sync_market and `retirement` (test_market, test_conditions)."""
     written, extra = foods, []
     if comparer is not None:
         comparer.add(foods)
