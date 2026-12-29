@@ -80,8 +80,11 @@ func (s *Store) LinkFoodBarcode(ctx context.Context, user uuid.UUID, grant *mode
 			return ErrNotFound
 		}
 		var onGTIN, total int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE gtin=$2), count(*)
-			FROM nutrition.barcode_links WHERE user_id=$1`, user, gtin).Scan(&onGTIN, &total); err != nil {
+		// Only links the lookup can list count: a link whose food is no longer active takes no slot.
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE l.gtin=$2), count(*)
+			FROM nutrition.barcode_links l
+			JOIN nutrition.foods f ON f.id=l.food_id AND f.owner_user_id=l.user_id
+			WHERE l.user_id=$1 AND f.status='active'`, user, gtin).Scan(&onGTIN, &total); err != nil {
 			return err
 		}
 		if onGTIN >= maxBarcodeLinksPerGTIN || total >= maxBarcodeLinksPerUser {

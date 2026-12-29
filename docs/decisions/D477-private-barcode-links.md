@@ -21,8 +21,10 @@ App request "Personal barcode lookup" (ryft-app `a61536b4`).
 5. **Gates:** the link POST is a diary write (diary gate, current health consent inside the transaction); DELETE is an
    erasure route (no flag, no consent, on the narrow path). No Plus, no AI.
 6. **Gap list (#513, switch off):** `FoodBarcodeResult.PublicGap()` is false when the account has an own link of the
-   code, whether or not `include_own` was sent. #513's `len(out.Matches) == 0` becomes `out.PublicGap()` when the two
-   branches meet.
+   code, whether or not `include_own` was sent, so the account's scans after linking no longer count. The miss before
+   the link may already have counted (it is a real public miss). The two edits don't conflict textually, so git keeps
+   #513's `len(out.Matches) == 0`: whichever PR lands second must change it to `out.PublicGap()` and add a handler
+   test (link, look up with and without `include_own`, gap count 0). Until then nothing counts: the switch is off.
 7. **Lifecycle:** unlink = delete; food deleted or account deleted = cascade; `barcode_links` on the export's first page.
 
 Reversible: revert the PR; the table is additive (dropping it needs a new migration). Old builds are unaffected.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -240,6 +241,112 @@ func TestBarcodeLinkLimitPerGTINAndRepeatAtTheLimit(t *testing.T) {
 	if len(got.OwnMatches) != 20 || got.OwnMatches[0].Market != "AC" || got.OwnMatches[1].Market != "AT" || got.OwnMatches[19].Market != "AA" {
 		t.Fatalf("own match order: first %s, second %s, last %s", got.OwnMatches[0].Market, got.OwnMatches[1].Market, got.OwnMatches[19].Market)
 	}
+}
+
+// parallelLinks runs one LinkFoodBarcode per input at once and returns how many were created and how many hit a limit.
+func parallelLinks(t *testing.T, st *Store, user uuid.UUID, ins []model.FoodBarcodeLinkInput) (created, conflicts int) {
+	t.Helper()
+	grant := diaryGrant(t, st, user)
+	made, errs := make([]bool, len(ins)), make([]error, len(ins))
+	var wg sync.WaitGroup
+	for i := range ins {
+		wg.Go(func() { _, made[i], errs[i] = st.LinkFoodBarcode(context.Background(), user, grant, ins[i]) })
+	}
+	wg.Wait()
+	for i := range ins {
+		switch {
+		case errs[i] == nil && made[i]:
+			created++
+		case errors.Is(errs[i], ErrNutritionConflict):
+			conflicts++
+		default:
+			t.Fatalf("link %d: created=%t %v", i, made[i], errs[i])
+		}
+	}
+	return created, conflicts
+}
+
+// The limits hold under concurrency: RequireDiaryGrant's per-account lock (lockApply) runs the count and the insert
+// of one account's links one transaction after another. Without it every transaction would count 19 (or 999) and
+// insert its own key, so more than one would be created.
+func TestBarcodeLinkLimitsHoldUnderConcurrency(t *testing.T) {
+	st, root, a, b := nutritionTestStore(t)
+	ctx := context.Background()
+	const n = 8
+	t.Run("per GTIN", func(t *testing.T) {
+		food := ownLinkFood(t, st, a, "Haferdrink ungesüßt")
+		if _, err := root.Exec(ctx, `INSERT INTO nutrition.barcode_links(id,user_id,food_id,gtin,market)
+			SELECT gen_random_uuid(), $1, $2, $3, 'A' || chr(64+g) FROM generate_series(1, 19) g`, a, food, mustGTIN(t, linkCodeOat)); err != nil {
+			t.Fatal(err)
+		}
+		ins := make([]model.FoodBarcodeLinkInput, n)
+		for i := range ins {
+			ins[i] = model.FoodBarcodeLinkInput{Barcode: linkCodeOat, Market: "B" + string(rune('A'+i)), FoodID: food}
+		}
+		created, conflicts := parallelLinks(t, st, a, ins)
+		if created != 1 || conflicts != n-1 || linkRows(t, root, a) != 20 {
+			t.Fatalf("created %d, conflicts %d, rows %d; want 1, %d, 20", created, conflicts, linkRows(t, root, a), n-1)
+		}
+	})
+	t.Run("per account", func(t *testing.T) {
+		food := ownLinkFood(t, st, b, "Haferdrink ungesüßt")
+		if _, err := root.Exec(ctx, `INSERT INTO nutrition.barcode_links(id,user_id,food_id,gtin,market)
+			SELECT gen_random_uuid(), $1, $2, lpad(g::text, 14, '0'), 'DE' FROM generate_series(1, 999) g`, b, food); err != nil {
+			t.Fatal(err)
+		}
+		ins := make([]model.FoodBarcodeLinkInput, n)
+		for i := range ins {
+			// Codes 9000000000001… (13 digits with a valid check digit): none of the seeded GTINs.
+			ins[i] = model.FoodBarcodeLinkInput{Barcode: withCheckDigit("900000000000" + string(rune('1'+i))), Market: "DE", FoodID: food}
+		}
+		created, conflicts := parallelLinks(t, st, b, ins)
+		if created != 1 || conflicts != n-1 || linkRows(t, root, b) != 1000 {
+			t.Fatalf("created %d, conflicts %d, rows %d; want 1, %d, 1000", created, conflicts, linkRows(t, root, b), n-1)
+		}
+	})
+}
+
+// A link whose food is no longer active is not listed, so it takes no slot under the limit of 20.
+func TestBarcodeLinkLimitCountsOnlyActiveFoods(t *testing.T) {
+	st, root, a, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	retired := ownLinkFood(t, st, a, "Retired")
+	mustLink(t, st, a, linkCodeOat, "DE", retired)
+	if _, err := root.Exec(ctx, `UPDATE nutrition.foods SET status='inactive' WHERE id=$1`, retired); err != nil {
+		t.Fatal(err)
+	}
+	food := ownLinkFood(t, st, a, "Haferdrink ungesüßt")
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.barcode_links(id,user_id,food_id,gtin,market)
+		SELECT gen_random_uuid(), $1, $2, $3, 'A' || chr(64+g) FROM generate_series(1, 19) g`, a, food, mustGTIN(t, linkCodeOat)); err != nil {
+		t.Fatal(err)
+	}
+	if _, created := mustLink(t, st, a, linkCodeOat, "DE", food); !created {
+		t.Fatal("the 20th active link was not created: the inactive food's link took a slot")
+	}
+	_, _, err := st.LinkFoodBarcode(ctx, a, diaryGrant(t, st, a), model.FoodBarcodeLinkInput{Barcode: linkCodeOat, Market: "AT", FoodID: food})
+	if !errors.Is(err, ErrNutritionConflict) {
+		t.Fatalf("21st active link: %v, want ErrNutritionConflict", err)
+	}
+	if got := lookupCode(t, st, a, linkCodeOat, "DE", true); len(got.OwnMatches) != 20 {
+		t.Fatalf("own matches = %d, want 20 (the inactive food's link hidden)", len(got.OwnMatches))
+	}
+	// Repeat-before-checks stays: the link on the inactive food answers its stored link.
+	if _, created := mustLink(t, st, a, linkCodeOat, "DE", retired); created {
+		t.Fatal("a repeat of the inactive food's link must answer the stored one")
+	}
+}
+
+// withCheckDigit appends the GS1 check digit to body.
+func withCheckDigit(body string) string {
+	sum := 0
+	for i := range len(body) {
+		d := int(body[len(body)-1-i] - '0')
+		if i%2 == 0 {
+			d *= 3
+		}
+		sum += d
+	}
+	return body + strconv.Itoa((10-sum%10)%10)
 }
 
 func TestBarcodeLinkLimitPerAccount(t *testing.T) {

@@ -1247,7 +1247,7 @@ Added 2026-12-29 (D477, migration 0134). Additive: no v1 field is renamed, remov
 | Status | When | Body |
 | --- | --- | --- |
 | `201` | A new link was stored. | `FoodBarcodeLink` |
-| `200` + `X-RYFT-Already-Stored: true` | The link already existed. A repeat is answered before the limits are checked, so a repeat at the limit is still `200`. | `FoodBarcodeLink` (the stored one, its first `linked_at`) |
+| `200` + `X-RYFT-Already-Stored: true` | The link already existed. A repeat is answered before the limits and the food are checked, so a repeat at the limit is still `200`, and so is a repeat whose food has since become inactive (such a link is not listed in `own_matches` and does not count toward the limits). | `FoodBarcodeLink` (the stored one, its first `linked_at`) |
 | `400` | Not JSON, more than one value, or an unknown field. | error body, `"bad json: …"` |
 | `403 consent_required` | No current health consent, also when it was withdrawn during the write. Nothing is stored. | error body with `code` |
 | `404` | The nutrition flags are off for the account. Or `food_id` is not the caller's own active food: a public food, another account's food, an unknown ID and an inactive food all get the same answer. | error body, no `code` (today's text is `"not found"`) |
@@ -1266,7 +1266,7 @@ The account ends up with exactly one food and one link. Keep both steps in the o
 
 **Privacy.**
 - A link belongs to the account and is read only by its owner. Another account's link is never visible, and the server never reveals that it exists. Account B's lookup of a code that only A linked answers like an unknown code. B's link to A's food is the `404` of an unknown food. B's `DELETE` of A's link ID is the usual `204`, and A's link stays.
-- Links are never in the public catalog, the public `nutrition.barcodes` table, the catalog export, the barcode conflict reports, search, or the list of unknown codes the catalog team uses to plan imports. A private link does not count as a catalog gap and does not end one.
+- Links are never in the public catalog, the public `nutrition.barcodes` table, the catalog export, the barcode conflict reports, search, or the list of unknown codes the catalog team uses to plan imports. Once the account has linked a code, its later scans of that code no longer count toward that list (the scan that missed before the link was made may already have counted). A link never changes what any other account's scans count.
 - The barcode never appears in a URL, a log line or a metric label. The access log shows the route pattern (`/v1/nutrition/foods/barcode/links`) for the link `POST` and only the `/v1/nutrition` prefix for the `DELETE`; neither holds anything private, and no body is logged.
 
 **Lifecycle.**

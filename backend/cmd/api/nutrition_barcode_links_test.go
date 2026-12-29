@@ -218,6 +218,26 @@ func TestBarcodeLinkConsentAndLimitAnswers(t *testing.T) {
 	}
 }
 
+// D469: a blocked account's link write is refused (403 account_blocked); its DELETE is on the narrow path and erases.
+func TestBarcodeLinkBlockedAccountKeepsTheDelete(t *testing.T) {
+	rig, users := linkRig(t, 1)
+	a := users[0]
+	food := rig.customFood(a, map[string]any{"client_request_id": uuid.New(), "name": "Haferdrink ungesüßt"})
+	in := model.FoodBarcodeLinkInput{Barcode: apiCodeOat, Market: "DE", FoodID: food.ID}
+	link := decodeInto[model.FoodBarcodeLink](t, rig.expect(a, http.MethodPost, linksPath, in, http.StatusCreated))
+	if _, err := rig.pool.Exec(t.Context(), `UPDATE users SET blocked_at=now() WHERE id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	refused := rig.expect(a, http.MethodPost, linksPath, model.FoodBarcodeLinkInput{Barcode: apiCodeMilk, Market: "DE", FoodID: food.ID}, http.StatusForbidden)
+	if errorCode(t, refused.Body.Bytes()) != model.CodeAccountBlocked {
+		t.Fatalf("blocked link write: %s", refused.Body)
+	}
+	rig.expect(a, http.MethodDelete, linksPath+"/"+link.ID.String(), nil, http.StatusNoContent)
+	if n := linkCount(t, rig, a); n != 0 {
+		t.Fatalf("blocked account's DELETE left %d links", n)
+	}
+}
+
 // The #345 pattern (TestNutritionPilotRequiresNamingPolicy's glucose route): the consent is withdrawn while the
 // handler reads the body, after the account was loaded with its grant. The write transaction sees it.
 func TestBarcodeLinkWithdrawalDuringTheWrite(t *testing.T) {
