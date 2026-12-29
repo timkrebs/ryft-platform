@@ -217,8 +217,10 @@ class RollbackTransactionTests(unittest.TestCase):
                 self.assertIn("pg_advisory_xact_lock", executed[0])
                 self.assertTrue(any("INSERT INTO etl_batch" in statement for statement in executed))  # merged here
                 self.assertIn("count(*) FILTER (WHERE NOT matched)", executed[-1])  # VERIFY_SQL, then the refusal
+                # The calls themselves: merge_catalog.sql names etl_retire_unseen in a comment.
                 self.assertFalse([statement for statement in executed
-                                  if "etl_retire_unseen" in statement or "SET state=" in statement])
+                                  if "nutrition.etl_retire_unseen(" in statement
+                                  or "UPDATE nutrition.catalog_releases SET state=" in statement])
 
 
 class ProgressTests(unittest.TestCase):
