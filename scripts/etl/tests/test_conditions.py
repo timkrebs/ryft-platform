@@ -153,7 +153,7 @@ class ConditionTests(unittest.TestCase):
         (changed,) = [entry for entry in comparison.items if entry.klass == "updated"]
         self.assertEqual((changed.external_id, changed.stable_id), (product["code"], str(food_id)))
         self.assertEqual(changed.parts, ("name", "brand"))
-        history = self.db.execute("""SELECT food_id, parts, to_revision FROM nutrition.food_changes c
+        history = self.db.execute("""SELECT c.food_id, c.parts, c.to_revision FROM nutrition.food_changes c
             JOIN nutrition.food_sources s ON s.id=c.source_id WHERE s.external_id=%s""", (product["code"],)).fetchall()
         self.assertEqual(history, [(food_id, ["name", "brand"], self.version.rsplit(":", 1)[-1])])
         self.assertEqual(self.saved(item, portion), before)  # favourite, portion ID and the nutrient snapshot
@@ -179,6 +179,43 @@ class ConditionTests(unittest.TestCase):
         # Back on sale: the same ID again.
         result, _ = self.run_off([renamed], Scope(uuid.uuid4(), "DE", complete=False))
         self.assertEqual((result["restored"], self.status(product["code"])[0]), (1, "active"))
+
+    def complete_de(self, rows):
+        """A complete DE run that read `rows` and saw every other active DE food here: (result, comparison, scope)."""
+        scope = Scope(uuid.uuid4(), "DE", complete=True)
+        others = self.others_in("DE")
+        mark_seen(self.db, scope.run, "off", "DE", others)
+        result, comparison = self.run_off(rows, scope, seen=others)
+        return result, comparison, scope
+
+    def test_a_product_that_leaves_a_release_and_comes_back_is_the_same_food_never_added(self):
+        product = self.row("Wiederkehr Testprodukt", serving_size="30 g")
+        keeps = [self.row(f"Wiederkehr Bleibt {n}") for n in range(3)]
+        self.run_off([product, *keeps])
+        food_id = food_uuid("off", product["code"])
+        item, portion = self.user_saves(product["code"])
+        before = self.saved(item, portion)
+        # Release 2 does not have it: a complete DE run retires it (inactive, nothing deleted).
+        self.next_version()
+        result, _, scope = self.complete_de(keeps)
+        self.assertEqual(retirement(self.db, scope, result, 0.5)["foods_inactivated"], 1)
+        self.assertEqual(self.status(product["code"])[0], "inactive")
+        # Release 3 has it again, renamed, same serving: the old ID, `updated` (restoring DE), never `added`.
+        self.next_version()
+        back = self.row("Wiederkehr Testprodukt neu", code=product["code"], serving_size="30 g")
+        result, comparison, scope = self.complete_de([back, *keeps])
+        (entry,) = [entry for entry in comparison.items if entry.external_id == product["code"]]
+        self.assertEqual((entry.klass, entry.stable_id, entry.reasons, entry.in_catalog),
+                         ("updated", str(food_id), ("restore_market",), True))
+        self.assertIn("name", entry.parts)
+        self.assertEqual(comparison.summary()["counts"]["added"], 0)
+        self.assertEqual((result["counts"]["inserted"], result["counts"]["updated"], result["restored"]), (0, 1, 1))
+        self.assertEqual(retirement(self.db, scope, result, 0.5)["unseen_foods"], 0)
+        self.assertEqual(self.status(product["code"])[0], "active")
+        self.assertEqual(self.as_owner("""SELECT count(DISTINCT s.food_id), count(*) FROM nutrition.food_sources s
+            WHERE s.provider='off' AND s.external_id=%s""", (product["code"],)), [(1, 1)])  # no duplicate food
+        self.assertEqual(self.as_owner("SELECT markets FROM nutrition.foods WHERE id=%s", (food_id,)), [(["DE"],)])
+        self.assertEqual(self.saved(item, portion), before)  # favourite, portion ID and the meal snapshot
 
     # --- private foods, market scope, nothing outside the comparison ------------------------------------------------
 
@@ -277,7 +314,7 @@ class ConditionTests(unittest.TestCase):
         result, comparison = self.run_off([changed])
         self.assertEqual((comparison.items[0].klass, comparison.items[0].reasons), ("updated", ("review_accepted",)))
         self.assertEqual(result["counts"]["updated"], 1)
-        history = self.db.execute("""SELECT parts, old_kcal, new_kcal FROM nutrition.food_changes c
+        history = self.db.execute("""SELECT c.parts, c.old_kcal, c.new_kcal FROM nutrition.food_changes c
             JOIN nutrition.food_sources s ON s.id=c.source_id WHERE s.external_id=%s""", (product["code"],)).fetchall()
         self.assertEqual([(parts, float(old), float(new)) for parts, old, new in history], [(["nutrients"], 170.0, 250.0)])
 
