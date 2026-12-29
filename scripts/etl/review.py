@@ -6,7 +6,7 @@
   python review.py decide <provider> <external_id> [--kind KIND] --decision accept|reject|hold --note TEXT
   python review.py release [--apply]
 
-`list` and `show` only read (a read-only session). `decide` records one decision through
+`list` and `show` only read (in a read-only transaction). `decide` records one decision through
 nutrition.etl_review_decide and changes no catalog row. `release` is a dry run that prints what it would release;
 with `--apply` it applies every unreleased accept and reject in one transaction through nutrition.etl_review_release.
 A note is free text about the product (1 to 500 characters): never a name, an address or any other personal data.
@@ -22,6 +22,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from categorizer import normalize
+from comparison import read_only
 from off_market import fold, variant_signature
 
 KINDS = ("contradictory", "gtin_conflict", "implausible_kcal", "reference_amount", "changed_product", "outdated",
@@ -121,7 +122,7 @@ def open_items(items: list[dict], decisions: dict, include_decided: bool) -> lis
     return [unique[key] for key in sorted(unique)]
 
 
-# --- Queries (as the ETL role; every read in a read-only session) --------------------------------------------------
+# --- Queries (as the ETL role; every read in a read-only transaction) ----------------------------------------------
 
 QUEUE_SQL = """
 SELECT nutrition.etl_review_kind(r.reason), r.provider, r.external_id, s.food_id, coalesce(f.canonical_name, r.fields->>'name'),
@@ -365,12 +366,17 @@ def main(argv: list[str] | None = None) -> int:
     import psycopg  # the requirements; the pure parts above need only the standard library
 
     from import_pg import connect
+    command = {"list": command_list, "show": command_show, "decide": command_decide,
+               "release": command_release}[args.command]
     try:
         with connect() as conn:
-            if args.command in ("list", "show") or (args.command == "release" and not args.apply):
-                conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-            {"list": command_list, "show": command_show, "decide": command_decide,
-             "release": command_release}[args.command](conn, args)
+            if read_only_command(args):
+                # Read-only per transaction, never as a session setting: over the session pooler a backend handed
+                # on without a reset would keep that setting for the next client.
+                with read_only(conn):
+                    command(conn, args)
+            else:
+                command(conn, args)
     except ValueError as error:
         print(f"review failed: {error}", file=sys.stderr)
         return 1
@@ -380,6 +386,10 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 1
     return 0
+
+
+def read_only_command(args: argparse.Namespace) -> bool:
+    return args.command in ("list", "show") or (args.command == "release" and not args.apply)
 
 
 if __name__ == "__main__":
