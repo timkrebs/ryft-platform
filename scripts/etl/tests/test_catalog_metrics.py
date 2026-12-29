@@ -33,7 +33,10 @@ def rows(**overrides) -> dict:
         "core_nutrients": [(51114, 48000, 51000, 50500, 50000, 49800, 44500, 42000)],
         "last_release": [("6f1c0d1e-0000-4000-8000-000000000001", "027bc8b2", NOW - timedelta(days=1), RELEASE)],
         "release_history": [(datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc), RELEASE)],
-        "review": [("bls", "atwater_deviation", 12), ("off", "unverified_100g_basis", 252280)],
+        # (provider, kind, reason, rows, open)
+        "review": [("bls", "contradictory", "atwater_deviation", 12, 10),
+                   ("off", "contradictory", "atwater_deviation", 40, 40),
+                   ("off", "reference_amount", "unverified_100g_basis", 252280, 252240)],
         "gaps": [("10-19", 2), ("5-9", 7), ("500+", 1)],
         "tables": [("foods", 14 * 1024**2), ("barcodes", 11 * 1024**2)],
         "database": [(700 * 1024**2,)],
@@ -45,8 +48,8 @@ def rows(**overrides) -> dict:
 class FakeSource:
     """fetch/exists/function_exists as catalog_metrics.Database has them, from fixed rows."""
 
-    def __init__(self, data: dict, relations=(metrics.RELEASES_TABLE, metrics.REVIEW_TABLE),
-                 functions=(metrics.GAP_SIGNATURE,), refused=()):
+    def __init__(self, data: dict, relations=(metrics.RELEASES_TABLE, metrics.REVIEW_TABLE, metrics.DECISIONS_TABLE),
+                 functions=(metrics.GAP_SIGNATURE, metrics.REVIEW_KIND_SIGNATURE), refused=()):
         self.data, self.relations, self.refused = data, set(relations), set(refused)
         self.functions = set(functions)
         self.calls: list[tuple] = []
@@ -111,8 +114,9 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(m["last_release"], {"status": "measured", "release_id": "6f1c0d1e-0000-4000-8000-000000000001",
                                              "revision": "027bc8b2", "promoted_at": "2026-12-28T10:00:00+00:00",
                                              "new": 44010, "updated": 12, "unchanged": 3, "retired": 0})
-        self.assertEqual(m["review"]["open"], 252292)
-        self.assertEqual(m["review"]["by_reason"][0], {"provider": "bls", "reason": "atwater_deviation", "rows": 12})
+        self.assertEqual(m["review"]["open"], 252290)
+        self.assertEqual(m["review"]["by_reason"][0], {"provider": "bls", "kind": "contradictory",
+                                                       "reason": "atwater_deviation", "rows": 12, "open": 10})
         self.assertEqual(m["storage"], {"tables": {"barcodes": 11 * 1024**2, "foods": 14 * 1024**2},
                                         "nutrition_bytes": 25 * 1024**2, "database_bytes": 700 * 1024**2})
         self.assertEqual(m["unknown_barcodes"]["status"], "not_measured")
@@ -148,11 +152,50 @@ class GatherTests(unittest.TestCase):
         m = report_of(FakeSource(rows(last_release=[], release_history=[])))["metrics"]
         self.assertEqual(m["last_release"], {"status": "n/a", "note": "no active OFF release for DE"})
 
-    def test_every_review_row_is_open(self):
-        # 0129 stores no resolution or decision for import_review: a row is open while it exists.
-        self.assertNotIn("WHERE", metrics.QUERIES["review"])
-        m = report_of(FakeSource(rows()))["metrics"]
-        self.assertEqual(m["review"]["open"], 12 + 252280)
+    def test_open_review_rows_per_provider_kind_and_reason(self):
+        source = FakeSource(rows())
+        review = report_of(source)["metrics"]["review"]
+        self.assertEqual(review["status"], "measured")
+        self.assertEqual((review["open"], review["rows"], review["resolved"]), (252290, 252332, 42))
+        self.assertEqual(review["by_provider"], {"bls": 10, "off": 252280})
+        self.assertEqual(review["by_kind"], {"contradictory": 50, "reference_amount": 252240})
+        self.assertEqual([(e["provider"], e["kind"], e["reason"]) for e in review["by_reason"]],
+                         [("bls", "contradictory", "atwater_deviation"), ("off", "contradictory", "atwater_deviation"),
+                          ("off", "reference_amount", "unverified_100g_basis")])
+        self.assertIn(("review", None), source.calls)
+        # Aggregates only: no external ID in the output.
+        self.assertNotIn("external_id", json.dumps(review))
+
+    def test_the_review_query_shape(self):
+        query = " ".join(metrics.QUERIES["review"].split())
+        # Five columns: provider, kind (0129's function, not a copy of its table), reason, every row, the open ones.
+        self.assertTrue(query.startswith("SELECT r.provider, nutrition.etl_review_kind(r.reason), r.reason, count(*), "
+                                         "count(*) FILTER (WHERE NOT EXISTS (SELECT FROM nutrition.review_decisions d "
+                                         f"WHERE {metrics.REVIEW_RESOLVED}))"), query)
+        self.assertTrue(query.endswith("FROM nutrition.import_review r GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"), query)
+        # Grouped in the statement: the external ID is only compared, never selected or grouped by.
+        select = query.split(" FILTER ")[0]
+        self.assertNotIn("external_id", select)
+        self.assertNotIn("external_id", query.split("GROUP BY")[1])
+        # Resolved only by a released accept or reject of the row's revision; hold and unreleased stay open.
+        self.assertIn("d.released_at IS NOT NULL", metrics.REVIEW_RESOLVED)
+        self.assertIn("d.decision IN ('accept', 'reject')", metrics.REVIEW_RESOLVED)
+        self.assertIn("d.revision IS NOT DISTINCT FROM r.revision", metrics.REVIEW_RESOLVED)
+        self.assertNotIn("hold", metrics.REVIEW_RESOLVED)
+
+    def test_review_before_0129_or_without_decisions_is_na(self):
+        for relations, functions, missing in (
+                ((metrics.REVIEW_TABLE,), (metrics.REVIEW_KIND_SIGNATURE,), metrics.DECISIONS_TABLE),
+                ((metrics.REVIEW_TABLE, metrics.DECISIONS_TABLE), (), metrics.REVIEW_KIND_SIGNATURE)):
+            source = FakeSource(rows(), relations=relations, functions=functions)
+            with self.subTest(missing=missing):
+                self.assertEqual(report_of(source)["metrics"]["review"],
+                                 {"status": "n/a", "note": f"no {missing} (before migration 0129)"})
+                self.assertNotIn("review", {name for name, _ in source.calls})
+
+    def test_no_review_rows_is_zero(self):
+        review = report_of(FakeSource(rows(review=[])))["metrics"]["review"]
+        self.assertEqual((review["status"], review["open"], review["rows"], review["by_kind"]), ("measured", 0, 0, {}))
 
     def test_refused_optional_queries_are_named_not_zero(self):
         source = FakeSource(rows(), refused={"database", "review", "release_history"})
@@ -219,9 +262,21 @@ class SchemaDriftTests(unittest.TestCase):
 
     def test_every_named_object_exists(self):
         named = set(NAMED.findall(self.module))
-        self.assertTrue({"foods", "import_review", "etl_catalog_gaps"} <= named)
+        self.assertTrue({"foods", "import_review", "review_decisions", "etl_review_kind", "etl_catalog_gaps"} <= named)
         everything = set().union(*self.created.values())
         self.assertEqual(sorted(named - everything), [])
+
+    def test_open_review_rows_mirror_food_open_issues(self):
+        """The report's 'resolved' is 0129's: the predicate of food_open_issues on (d, r), word for word, and the
+        ETL role may read both objects it uses."""
+        source = (MIGRATIONS / "0129_catalog_identity_review_retirement.sql").read_text(encoding="utf-8")
+        body = re.search(r"FUNCTION nutrition\.food_open_issues\(p_food uuid\).*?\$\$(.*?)\$\$", source, re.DOTALL)
+        self.assertIsNotNone(body)
+        flat = " ".join(body.group(1).split())
+        self.assertIn(f"NOT EXISTS (SELECT FROM nutrition.review_decisions d WHERE {metrics.REVIEW_RESOLVED})", flat)
+        self.assertIn("GRANT SELECT ON nutrition.review_decisions TO ryft_nutrition_etl", source)
+        self.assertIn("GRANT EXECUTE ON FUNCTION nutrition.etl_review_kind(text) TO ryft_nutrition_etl", source)
+        self.assertEqual(metrics.REVIEW_KIND_SIGNATURE, "nutrition.etl_review_kind(text)")
 
     def test_the_gap_function_returns_what_the_report_reads(self):
         self.assertIn("etl_catalog_gaps", self.created["FUNCTION"])
@@ -319,7 +374,10 @@ class RenderTests(unittest.TestCase):
                          "(0131 keeps misses only) |",
                          "| Unknown barcodes with at least 5 accounts (GTINs, last 3 months) | 10 |",
                          "| 5-9 | 7 |",
-                         "| Open review rows | 252,292 |",
+                         "| Open review rows (no released decision for their revision) | 252,290 of 252,332 |",
+                         "| … open, source bls | 10 |",
+                         "| … open, kind reference_amount | 252,240 |",
+                         "| off | reference_amount | unverified_100g_basis | 252,240 | 252,280 |",
                          "| Search, warm: mean / p95 | 14.0 / 20.0 ms (3 runs) |",
                          "| Nutrition tables | 25.0 MiB |",
                          "| 2026-12 | 1 | 44,010 | 12 | 0 | +44,010 |",

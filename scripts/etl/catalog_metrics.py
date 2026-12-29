@@ -17,8 +17,9 @@ ryft_nutrition_etl: it sees the public catalog only, by its row-level security) 
 - the unknown barcodes the catalog should gain: only through nutrition.etl_catalog_gaps(5) (migration 0131, the
   ETL role's one read of nutrition.catalog_gaps, k >= 5), as the number of listed GTINs per accounts bucket, never a
   GTIN. No total lookup count is stored, so the share of unknown barcode lookups is "not measured";
-- the open review rows (`nutrition.import_review`) per provider and reason: 0129 stores no resolution or decision,
-  so every row is open;
+- the open review rows (`nutrition.import_review`) per provider, kind (`nutrition.etl_review_kind`) and reason: a row
+  is open unless a released accept or reject (`nutrition.review_decisions`) exists for its kind, product and
+  revision, exactly as nutrition.food_open_issues has it (a held or unreleased decision leaves it open);
 - storage: the nutrition tables and the database;
 - growth per month from the release history, and per 30 days against --previous (an earlier report of this tool).
 
@@ -57,6 +58,13 @@ GAP_SIGNATURE = f"{GAP_FUNCTION}(integer)"
 GAP_K = 5
 GAP_BUCKETS = ("5-9", "10-19", "20-49", "50-99", "100-249", "250-499", "500+")  # 0131's labels, in order
 REVIEW_TABLE = "nutrition.import_review"
+DECISIONS_TABLE = "nutrition.review_decisions"
+REVIEW_KIND_SIGNATURE = "nutrition.etl_review_kind(text)"
+# When a review row `r` is resolved: the predicate of nutrition.food_open_issues (0129) on `d`, word for word (the
+# drift test compares them). Only a released accept or reject of the row's kind and revision; hold is never released.
+REVIEW_RESOLVED = ("d.kind = nutrition.etl_review_kind(r.reason) AND d.provider = r.provider "
+                   "AND d.external_id = r.external_id AND d.decision IN ('accept', 'reject') "
+                   "AND d.released_at IS NOT NULL AND d.revision IS NOT DISTINCT FROM r.revision")
 RELEASES_TABLE = "nutrition.catalog_releases"
 # The warm latency probe: a few of catalog_probe's terms, German, one dropped run and LATENCY_RUNS measured each.
 LATENCY_TERMS = ("Haferflocken", "Magerquark", "Milch 1,5 %", "joghurt")
@@ -92,8 +100,11 @@ QUERIES = {
             count(*) FILTER (WHERE %(market)s = ANY(f.markets)
                              AND k.energy_kcal AND k.protein AND k.fat AND k.carbohydrate)
         FROM nutrition.foods f LEFT JOIN known k ON k.food_id = f.id WHERE {ACTIVE_PUBLIC}""",
-    # 0129's queue has no resolution state: a row is open while it exists (each OFF promote purges stale ones, 0130).
-    "review": f"SELECT provider, reason, count(*) FROM {REVIEW_TABLE} GROUP BY 1, 2 ORDER BY 1, 2",
+    # Per provider, kind and reason: every row, and the open ones (no released decision for the row's kind and
+    # revision, as food_open_issues). Aggregated in the statement: no external ID leaves the database.
+    "review": f"""SELECT r.provider, nutrition.etl_review_kind(r.reason), r.reason, count(*),
+            count(*) FILTER (WHERE NOT EXISTS (SELECT FROM {DECISIONS_TABLE} d WHERE {REVIEW_RESOLVED}))
+        FROM {REVIEW_TABLE} r GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""",
     "last_release": f"""SELECT id::text, revision, promoted_at, counts FROM {RELEASES_TABLE}
         WHERE provider = 'off' AND market = %(market)s AND state = 'active' ORDER BY promoted_at DESC NULLS LAST
         LIMIT 1""",
@@ -297,14 +308,28 @@ def _gaps(source) -> dict:
 
 
 def _review(source) -> dict:
-    if not source.exists(REVIEW_TABLE):
-        return {"status": "n/a", "note": f"no {REVIEW_TABLE} (before migration 0129)"}
+    """Open review rows (0129's definition) per provider, kind and reason, with every row for comparison."""
+    for relation in (REVIEW_TABLE, DECISIONS_TABLE):
+        if not source.exists(relation):
+            return {"status": "n/a", "note": f"no {relation} (before migration 0129)"}
+    if not source.function_exists(REVIEW_KIND_SIGNATURE):
+        return {"status": "n/a", "note": f"no {REVIEW_KIND_SIGNATURE} (before migration 0129)"}
     try:
         rows = source.fetch("review")
     except Unavailable as refused:
         return {"status": "n/a", "note": f"not readable ({refused})"}
-    by_reason = [{"provider": provider, "reason": reason, "rows": rows_} for provider, reason, rows_ in rows]
-    return {"status": "measured", "open": sum(entry["rows"] for entry in by_reason), "by_reason": by_reason}
+    by_reason = [{"provider": provider, "kind": kind, "reason": reason, "rows": int(total), "open": int(open_)}
+                 for provider, kind, reason, total, open_ in rows]
+    by_provider: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    for entry in by_reason:
+        by_provider[entry["provider"]] = by_provider.get(entry["provider"], 0) + entry["open"]
+        by_kind[entry["kind"]] = by_kind.get(entry["kind"], 0) + entry["open"]
+    total_open = sum(entry["open"] for entry in by_reason)
+    total_rows = sum(entry["rows"] for entry in by_reason)
+    return {"status": "measured", "open": total_open, "rows": total_rows, "resolved": total_rows - total_open,
+            "by_provider": dict(sorted(by_provider.items())), "by_kind": dict(sorted(by_kind.items())),
+            "by_reason": by_reason}
 
 
 def _storage(source) -> dict:
@@ -363,7 +388,11 @@ def render(report: dict) -> str:
     rows.append([f"Unknown barcodes with at least {GAP_K} accounts (GTINs, last 3 months)",
                  _status(gaps) or count_text(gaps["gtins"])])
     review = m["review"]
-    rows.append(["Open review rows", _status(review) or count_text(review["open"])])
+    rows.append(["Open review rows (no released decision for their revision)", _status(review) or
+                 f"{count_text(review['open'])} of {count_text(review['rows'])}"])
+    if not _status(review):
+        rows += [[f"… open, source {provider}", count_text(n)] for provider, n in review["by_provider"].items()]
+        rows += [[f"… open, kind {kind}", count_text(n)] for kind, n in review["by_kind"].items()]
     latency = m["latency"]
     rows.append(["Search, warm: mean / p95", _status(latency) or
                  f"{latency['mean_ms']:.1f} / {latency['p95_ms']:.1f} ms ({latency['runs']} runs)"])
@@ -378,8 +407,9 @@ def render(report: dict) -> str:
     out += ["", f"Core nutrients present (of {count_text(core['foods'])} active foods): {core_present}."]
     if review.get("by_reason"):
         out += ["", "<details><summary>Open review rows by reason</summary>", "",
-                probe.table(["Provider", "Reason", "Rows"],
-                            [[e["provider"], e["reason"], count_text(e["rows"])] for e in review["by_reason"]]),
+                probe.table(["Provider", "Kind", "Reason", "Open", "Rows"],
+                            [[e["provider"], e["kind"], e["reason"], count_text(e["open"]), count_text(e["rows"])]
+                             for e in review["by_reason"]]),
                 "", "</details>"]
     if gaps.get("gtins"):
         out += ["", "<details><summary>Unknown barcodes by accounts (k-anonymous buckets)</summary>", "",
