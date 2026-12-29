@@ -137,10 +137,10 @@ AS $$
                             OR s.license_identifier NOT IN ('ODbL-1.0', 'CC0-1.0', 'CC-BY-4.0')))
 $$;
 
--- The markets a source was retired from and has not got back, sorted. The merge leaves them out of the markets and
--- barcode rows of a food it updates, except the run's own market (its etl_mark_seen restores that one right after):
--- a DE run, or a run without a market, never writes back a market another market's run took away. The comparison
--- reads it for the same `markets` part. The ETL role has no privilege on market_retirements itself.
+-- The markets a source was retired from and has not got back, sorted. An update keeps a food's stored markets and
+-- barcode rows; a run without a market adds the tagged ones except these, and a market run adds only its own (its
+-- etl_mark_seen restores that one right after), so no other run writes back a market a market's run took away. The
+-- comparison reads it for the same `markets` part. The ETL role has no privilege on market_retirements itself.
 CREATE OR REPLACE FUNCTION nutrition.etl_retired_markets(p_source uuid) RETURNS text[]
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -605,8 +605,9 @@ BEGIN
     FROM nutrition.food_sources s JOIN nutrition.foods f ON f.id = s.food_id
     WHERE s.provider = p_provider AND s.external_id = p_external_id AND f.owner_user_id IS NULL;
     IF v_review IS NULL AND v_food IS NULL THEN
-        RAISE EXCEPTION 'nothing to decide: % % is neither in the review queue nor in the catalog', p_provider,
-            p_external_id USING ERRCODE = '22023';
+        -- No external ID in the message: an OFF code is a barcode, and messages reach logs and stderr.
+        RAISE EXCEPTION 'nothing to decide: this product is neither in the review queue nor in the catalog'
+            USING ERRCODE = '22023';
     END IF;
     INSERT INTO nutrition.review_decisions (kind, provider, external_id, revision, decision, note)
     VALUES (p_kind, p_provider, p_external_id, coalesce(v_review, v_source), p_decision, btrim(p_note))

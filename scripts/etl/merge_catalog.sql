@@ -26,15 +26,31 @@ LEFT JOIN nutrition.foods occupied ON occupied.id=c.stable_id;
 CREATE TEMP TABLE etl_delta ON COMMIT DROP AS
 SELECT * FROM etl_merge WHERE outcome IN ('inserted', 'updated');
 
--- A market another market's run retired this source from stays retired (0129 etl_retired_markets): only a run of
--- that market gives it back (etl_mark_seen, after this merge), so only the run's own market (change_market) is kept.
--- The food's markets and its barcode rows below are written from these. comparison.written_markets is the same rule.
+-- The markets an update writes. Only a complete market run takes a market away (0129 etl_retire_unseen, with its
+-- share guard and a market_retirements record), so an update never removes one: it keeps what is stored and adds.
+--  * A market run (change_market, OFF with --market) adds its own market only, when the release tags it. Another
+--    market's tag is ignored, gained or lost: a DE run, partial or complete, leaves AT and CH as they are.
+--  * A run without a market (BLS, USDA, OFF without --market) adds the release's markets, except those a retirement
+--    took from this source (0129 etl_retired_markets): only that market's own run gives one back (etl_mark_seen,
+--    after this merge). A market the release no longer tags stays too: such a run cannot tell "no longer sold" from
+--    "not read", so it never decides that.
+-- `markets` is the food's (stored: foods.markets), `barcode_markets` this source's barcode rows (stored: the rows it
+-- has); a new food or a new source row writes the release's markets to both. comparison.written_markets is the
+-- same rule for the food.
+ALTER TABLE etl_delta ADD COLUMN barcode_markets text[];
+UPDATE etl_delta SET barcode_markets = markets;
 UPDATE etl_delta d
-SET markets = ARRAY(SELECT DISTINCT m FROM unnest(d.markets) m
-                    WHERE m IS NOT DISTINCT FROM d.change_market
-                       OR NOT (m = ANY(nutrition.etl_retired_markets(d.source_id)))
-                    ORDER BY m)
-WHERE d.outcome = 'updated';
+SET markets = ARRAY(SELECT DISTINCT m FROM unnest(f.markets || w.added) m ORDER BY m),
+    barcode_markets = ARRAY(SELECT DISTINCT m FROM unnest(ARRAY(
+        SELECT b.market FROM nutrition.barcodes b WHERE b.food_id = w.food_id AND b.source_id = w.source_id) || w.added) m
+        ORDER BY m)
+FROM (SELECT x.source_id, x.food_id,
+             ARRAY(SELECT m FROM unnest(x.markets) m
+                   WHERE CASE WHEN x.change_market IS NOT NULL THEN m = x.change_market
+                              ELSE NOT (m = ANY(nutrition.etl_retired_markets(x.source_id))) END) AS added
+      FROM etl_delta x WHERE x.outcome = 'updated') w
+JOIN nutrition.foods f ON f.id = w.food_id
+WHERE d.outcome = 'updated' AND d.source_id = w.source_id;
 
 -- The change history (0129): one row per updated source and dataset version, written before the statements below
 -- overwrite the old values. The parts were read in this transaction (import_pg.batch_changes); a row staged without
@@ -126,7 +142,7 @@ FROM etl_delta d CROSS JOIN LATERAL jsonb_to_recordset(d.nutrients) n(code text,
 
 INSERT INTO nutrition.barcodes (food_id, source_id, original_barcode, gtin, market)
 SELECT d.food_id, d.source_id, d.external_id, d.gtin, market
-FROM etl_delta d CROSS JOIN LATERAL unnest(d.markets) market WHERE d.gtin IS NOT NULL;
+FROM etl_delta d CROSS JOIN LATERAL unnest(d.barcode_markets) market WHERE d.gtin IS NOT NULL;
 
 CREATE TEMP TABLE etl_portions ON COMMIT DROP AS
 SELECT d.food_id, d.source_id, coalesce(prior.id, p.id) AS id,

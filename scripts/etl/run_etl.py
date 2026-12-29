@@ -198,14 +198,14 @@ def database_configured() -> bool:
 
 def comparison_reader(stack: ExitStack, conn):
     """The connection the import comparison reads from: the write's own, or for a dry run with a database configured a
-    connection whose every transaction is read-only. Without a database a dry run compares nothing."""
+    connection of its own. Every comparison read is a read-only transaction (comparison.read_only: BEGIN, then SET
+    TRANSACTION READ ONLY), never a session setting, which over the session pooler a backend handed on without a reset
+    would leave to the next client. Without a database a dry run compares nothing."""
     if conn is not None:
         return conn
     if not database_configured():
         return None
-    reader = stack.enter_context(connect())
-    reader.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-    return reader
+    return stack.enter_context(connect())
 
 
 def comparer_for(reader, provider: str, scope: Scope, max_share: float, tag: str | None = None,

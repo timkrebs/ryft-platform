@@ -269,6 +269,57 @@ class ConditionTests(unittest.TestCase):
         self.assertEqual(self.as_owner("SELECT markets FROM nutrition.foods WHERE id=%s",
                                        (food_uuid("off", both["code"]),))[0][0], ["AT", "DE"])
 
+    def markets_of(self, code):
+        """(the food's markets, its barcode rows' markets, the retirements recorded for its source)."""
+        food_id = food_uuid("off", code)
+        (markets,) = self.as_owner("SELECT markets FROM nutrition.foods WHERE id=%s", (food_id,))[0]
+        barcodes = [m for (m,) in self.as_owner(
+            "SELECT market FROM nutrition.barcodes WHERE food_id=%s ORDER BY market", (food_id,))]
+        (retired,) = self.as_owner("""SELECT count(*) FROM nutrition.market_retirements r
+            JOIN nutrition.food_sources s ON s.id=r.source_id WHERE s.provider='off' AND s.external_id=%s""", (code,))[0]
+        return markets, barcodes, retired
+
+    def test_a_de_run_neither_takes_at_away_nor_adds_it(self):
+        """Only a complete market run, through etl_retire_unseen and its share guard, takes a market away. A DE run,
+        partial or complete, keeps AT (and its barcode rows, with no retirement recorded) on a food whose AT tag is
+        gone, and does not add AT to a food newly tagged AT. A run without a market adds the tagged AT and still
+        removes nothing."""
+        lost = self.row("AT weg Testprodukt", ("en:germany", "en:austria"))
+        gained = self.row("AT neu Testprodukt")
+        self.run_off([lost, gained])
+        self.assertEqual((self.markets_of(lost["code"]), self.markets_of(gained["code"])),
+                         ((["AT", "DE"], ["AT", "DE"], 0), (["DE"], ["DE"], 0)))
+
+        def release(suffix, lost_countries, gained_countries):
+            self.next_version()
+            return [self.row(f"AT weg Testprodukt {suffix}", lost_countries, code=lost["code"]),
+                    self.row(f"AT neu Testprodukt {suffix}", gained_countries, code=gained["code"])]
+
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                rows = release(f"de{int(complete)}", ("en:germany",), ("en:germany", "en:austria"))
+                dry = compare_release(self.db, "off", "DE", [off_food(row, self.version) for row in rows], complete)
+                if complete:
+                    result, comparison, scope = self.complete_de(rows)
+                    self.assertEqual(retirement(self.db, scope, result, 0.5)["unseen_foods"], 0)
+                else:
+                    _, comparison = self.run_off(rows, Scope(uuid.uuid4(), "DE", complete=False))
+                self.assertEqual([line for line in comparison.lines() if line["external_id"] in self.codes],
+                                 [line for line in dry.lines() if line["external_id"] in self.codes])
+                for entry in comparison.items:
+                    if entry.external_id in (lost["code"], gained["code"]):
+                        self.assertEqual((entry.klass, entry.parts), ("updated", ("name",)))  # `markets` unchanged
+                self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+                self.assertEqual(self.markets_of(gained["code"]), (["DE"], ["DE"], 0))
+
+        # A run without a market: the tagged AT is added; the AT of the other food, no longer tagged, stays.
+        rows = release("ohne", ("en:germany",), ("en:germany", "en:austria"))
+        _, comparison = self.run_off(rows)
+        parts = {entry.external_id: entry.parts for entry in comparison.items}
+        self.assertEqual((parts[lost["code"]], parts[gained["code"]]), (("name",), ("name", "markets")))
+        self.assertEqual(self.markets_of(lost["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+        self.assertEqual(self.markets_of(gained["code"]), (["AT", "DE"], ["AT", "DE"], 0))
+
     # --- review decisions ---------------------------------------------------------------------------------------------
 
     def test_a_released_reject_keeps_the_product_out(self):
