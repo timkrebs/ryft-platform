@@ -6,6 +6,10 @@ import { betaCopy } from './landing-copy';
 import { Button } from './Parts';
 import { Wordmark } from './Wordmark';
 
+// D463: documents link straight to Framer. Keep local navigation in the static marketing previews.
+const marketingLink = (publicPage: boolean) => (path: string) =>
+  publicPage && path.startsWith('/') ? 'https://www.ryftlab.de' + path : path;
+
 export function SkipLink({ locale = 'en' }: { locale?: Locale }) {
   return (
     <a className="dx-skip" href="#main">
@@ -32,6 +36,7 @@ export function DirectionNav({
   open?: boolean;
 }) {
   const t = messages(locale);
+  const marketing = marketingLink(publicPage);
   const other = locale === 'en' ? 'de' : 'en';
   const cta =
     publicPage && !open
@@ -59,24 +64,24 @@ export function DirectionNav({
   return (
     <header className="dx-nav-wrap dx-container">
       <nav className="dx-nav" data-beta-open={open || undefined} aria-label={t.a11y.mainNav}>
-        <a className="dx-nav-home" href={home} aria-label={brand(t.direction.home)}>
+        <a className="dx-nav-home" href={marketing(home)} aria-label={brand(t.direction.home)}>
           <Wordmark publicPage={publicPage} className="dx-nav-mark" />
         </a>
         <div className="dx-nav-panel" id="menu" popover={local ? undefined : 'auto'}>
           <ul className="dx-nav-links">
             <li>
-              <a href={how ?? howHref(locale)}>{t.nav.how}</a>
+              <a href={marketing(how ?? howHref(locale))}>{t.nav.how}</a>
             </li>
             <li>
-              <a href={publicPage ? ownPath(locale, '/science') : '/science'}>{t.nav.science}</a>
+              <a href={marketing(publicPage ? ownPath(locale, '/science') : '/science')}>{t.nav.science}</a>
             </li>
             {faqLink && (
               <li>
-                <a href={faqLink}>{t.direction.faq}</a>
+                <a href={marketing(faqLink)}>{t.direction.faq}</a>
               </li>
             )}
             <li>
-              <a href={localePath(locale, '/about')}>{t.nav.about}</a>
+              <a href={marketing(localePath(locale, '/about'))}>{t.nav.about}</a>
             </li>
           </ul>
           {alternate && (
@@ -92,7 +97,7 @@ export function DirectionNav({
             </a>
           )}
         </div>
-        <Button href={cta.href} small>
+        <Button href={marketing(cta.href)} small>
           {cta.hero}
         </Button>
         <a className="dx-menu-toggle" id="navigation" href="#menu" aria-label={menuName}>
@@ -118,22 +123,23 @@ export function DirectionNav({
 const groups = (locale: Locale, how: string, publicPage: boolean) => {
   const t = messages(locale);
   // A German page is linked only once its file is published; until then the English page.
+  const marketing = marketingLink(publicPage);
   const to = (path: string) => localePath(locale, path);
   const sections: { title: string; links: [label: string, href: string][] }[] = [
     {
       title: t.direction.product,
       links: [
-        [t.nav.how, how],
-        [t.nav.science, publicPage ? ownPath(locale, '/science') : '/science'],
-        [t.nav.beta, ownPath(locale, '/beta')],
-        [t.nav.about, to('/about')],
+        [t.nav.how, marketing(how)],
+        [t.nav.science, marketing(publicPage ? ownPath(locale, '/science') : '/science')],
+        [t.nav.beta, marketing(ownPath(locale, '/beta'))],
+        [t.nav.about, marketing(to('/about'))],
       ],
     },
     {
       title: t.direction.help,
       links: [
         [t.footer.support, to('/support')],
-        [t.direction.faq, publicPage ? ownPath(locale, '/faq') : '/faq'],
+        [t.direction.faq, marketing(publicPage ? ownPath(locale, '/faq') : '/faq')],
       ],
     },
     {
@@ -149,7 +155,7 @@ const groups = (locale: Locale, how: string, publicPage: boolean) => {
   if (publicPage) {
     sections[1].links.push([
       locale === 'de' ? 'Dokumentation' : 'Guides',
-      'https://www.ryftlab.de' + ownPath(locale, '/docs'),
+      marketing(ownPath(locale, '/docs')),
     ]);
     sections[2].links[0][0] = locale === 'de' ? 'App-Datenschutz' : 'App privacy';
     sections[2].links.unshift([

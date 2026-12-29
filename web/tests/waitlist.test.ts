@@ -123,7 +123,7 @@ it.each([
       const nav = DomUtils.getElementsByTagName('nav', doc.children)[0];
       // The public site owns its waitlist and has no #waitlist fragment.
       const publicWaitlist = Page === Open && !live;
-      const target = publicWaitlist ? '/beta' : href;
+      const target = Page === Open ? 'https://www.ryftlab.de/beta' : href;
       const action = DomUtils.getElementsByTagName('a', nav.children).filter(
         (a) => a.attribs.href === target,
       );
