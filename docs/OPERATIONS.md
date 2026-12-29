@@ -130,6 +130,15 @@ States: `staging` → `validated` → `active` → `superseded`, or `failed`; a 
 This is the only way OFF is written: an OFF `--write` without `--market`, and any `--source all --write`, is
 refused before anything runs.
 
+Every batch is **compared with the catalog before it is staged** (`scripts/etl/comparison.py`, read-only). Only
+what the merge would change is staged: `added`, `updated`, and an unchanged row whose provenance the merge fills in.
+Every other accepted row (unchanged, or held back for review) is **carried**: its code and the catalog's checksum go to
+`catalog_release_seen`, with the release whose staged row holds that content. The release stores the comparison's
+summary at validation (`comparison` in `--status`: counts `added`, `updated`, `unchanged`, `held_back` and
+`deactivated` for its provider and market, reasons, changed parts, the predicted retirement). A release is
+`complete` (the default: it retires what it did not read) or `incremental` (`--incremental`: it never retires). The
+scope is part of its identity and shows as `scope` in `--status`.
+
 Every command runs as an execution of `nutrition-etl-job` (`--project=ryftlab-prod --region=europe-west1 --wait`,
 shortened to `J` below). Its arguments replace the job's default ones. Nothing here deploys anything.
 
@@ -142,8 +151,13 @@ J --args=--source,off,--market,DE,--limit,20000
 J --task-timeout=3600s --args=--source,off,--market,DE,--full
 # 3. Stage and validate, pinned to what the dry run printed; the catalog does not change. The scan of step 2 plus
 #    about 220 staging transactions: 5400 s, to be confirmed by the catalog-at-size job (then the measured value).
+#    The line prints `comparison` (the stored summary) and `written` (rows staged by class, codes carried).
 J --task-timeout=5400s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only
-# 4. Promote (production: only after the owner approved step 2's numbers). Minutes, one transaction.
+# 3a. Compare: read the stored comparison before approving (counts per class, `deactivated` = what the promote
+#     retires, `held_back` reasons). Step 2's dry run printed the same summary against the catalog of that moment.
+J --args=--status,--market,DE
+# 4. Promote (production: only after the owner approved step 3a's comparison). Minutes, one transaction. It re-checks
+#    the comparison against the live catalog first and refuses if it drifted (Abort conditions).
 J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>
 #    The market's FIRST promotion only (no release to roll back to yet): see "The first release" below.
 J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--first-release-backup,dump-sha256:<sha256>
@@ -152,6 +166,10 @@ J --args=--status,--market,DE
 # Roll back to the previous release (one step, atomic). The retire share defaults to 0.2: when the newer release
 # added more than that share of the market, pass the share the rollback needs (at most 0.5).
 J --args=--rollback,--provider,off,--market,DE[,--max-retire-share,<0.2 to 0.5>]
+# Incremental (out of cycle, by hand): only new and changed products reach the catalog, nothing is retired. Stage
+# and promote name the scope (an incremental and a complete release of one revision are two identities).
+J --task-timeout=5400s --args=--source,off,--market,DE,--full,--off-revision,<revision>,--input-sha256,<input_sha256>,--write,--stage-only,--incremental
+J --args=--promote,--market,DE,--off-revision,<revision>,--input-sha256,<input_sha256>,--incremental
 ```
 
 Step 3 without `--stage-only` stages and promotes in one execution; use it outside production only. What to watch
@@ -215,7 +233,7 @@ with `--rollback`; `--new-release` stages it anyway as a new release, only on pu
 | Task timeout | 1800 s by default (`nutrition.tf`); the complete dry run 3600 s, the staging run 5400 s per execution (`--task-timeout`), to be confirmed by the catalog-at-size job | this runbook |
 | Progress | a stderr line `etl progress` every 25 batches (50,000 rows), at the end of staging and after each promote step: counts and elapsed seconds only | `run_etl.py` |
 | Review queue | rows not seen for 90 days are purged at each promote (floor 30 days), for the provider in every market | `etl_purge_reviews`, 0130 |
-| Staging kept | the active release and the newest superseded one (rows and rejected codes); older ones are purged at the promote. Staged review rows live only until their release's promote | `release.py` |
+| Staging kept | the active release and the newest superseded one (rows, carried codes and rejected codes); older ones are purged at the promote, except a staged row a kept release's carried code still refers to. Staged review rows live only until their release's promote | `release.py` |
 
 The database has 8 GB of disk; file storage (below) has 100 GB. The DE catalog is 0.33 GiB and an import's peak
 another 0.54 GiB (measured, D474). **Projected** for the staging tables (measure after the first release, below):
@@ -266,21 +284,59 @@ plan (Supabase → Organization → Billing) before step 3, and stop if it is no
 - *a batch outside the market*, a check or a value its column type refuses (too long, out of range): `BatchInvalid`
   (`failed a check (<constraint or SQLSTATE>)`), the release fails. A transient database error (a timeout, a lost
   connection) does not fail it: rerun and it resumes.
+- *the catalog drifted from the comparison* (`in a way its comparison did not predict: <reason>; nothing
+  promoted`): something wrote the market's foods after the release was staged, usually another market's promote
+  over products sold in both. The reason is one of: staged rows no longer have their class (`<n> added`, `<n>
+  updated`, `<n> unchanged`); `<n> foods the release carries unchanged changed`; `the market has <n> active foods,
+  the comparison counted <m>`; after the merge, `the merge gave …, the comparison predicted …`; after the
+  retirement, `the retirement takes <n> foods out of the market, the comparison showed <m>`. The whole promote rolls
+  back and the release stays `validated`. Do not retry it as it is. Stage it again (`--new-release` with the same
+  revision and input; with storage on, from the same extract), read the new comparison, then promote that one.
+- *a release waits for its promote* (the scheduled run only, `"outcome": "waiting"`): a validated release of
+  another revision is open. The scheduled run never abandons it and ends without writing. Promote it, or abandon it
+  with `--new-release` by hand.
 
-**Rollback.** `--rollback` makes the newest superseded release active again in one transaction: its staged rows are
-merged back (older `source_updated_at` wins in this mode only), its rejected codes are recorded again, the foods only
-the rolled-back release added are retired by the same market retirement, and the rolled-back release ends
-`rolled_back`. The retirement's share guard applies: the default `--max-retire-share` is 0.2, so when the newer
+**Rollback.** `--rollback` makes the newest superseded release active again in one transaction. Its complete
+content is merged back: its staged rows, plus the rows its carried codes refer to (older `source_updated_at` wins in
+this mode only). Its rejected codes are recorded again, the foods only the rolled-back release added are retired by
+the same market retirement, and the rolled-back release ends `rolled_back`. The line's `verify` counts the target's
+codes and how many the catalog now holds with other content: `differ` must be `0`. Then compare to confirm: a dry run
+of the target's input (`J --task-timeout=3600s --args=--source,off,--market,DE,--full,--off-revision,<its
+revision>`) must show what it showed while that release was active: its accepted products `unchanged`, the same
+`held_back`, nothing `deactivated`. A
+dry run of the rolled-back input shows its staged comparison again, except that the products it added are now
+`unchanged` with `restore_market`. Their rows stay, retired, because meal items may name them. The target's scope
+does not matter: a rollback to an incremental release retires against the market that release left (it keeps the
+codes it did not read). The retirement's share guard applies: the default `--max-retire-share` is 0.2, so when the newer
 release added more than a fifth of the market, the rollback is refused (`retirement refused`) until it is run with
 `--max-retire-share` up to 0.5 (beyond that, a restore). It goes one step back (the kept release); it refuses while a
 release is running ("roll back after it ends") and when there is nothing to roll back to (before a second release:
 the first release's backup, above). The review queue is not rewound. To return to the newer revision afterwards:
 steps 2–4 again (the `rolled_back` release is refused without `--new-release`).
 
-**Update strategy.** Once a month (or when OFF publishes a revision we need), pinned to a revision: the complete dry
-run first, compared with the active release (`--status`: rows, counts). In production the owner approves the
-promote after reading that diff; then steps 3 and 4. W3: the first release under the `off2` transform reports every
-OFF row `updated` once (the version changed); from the next revision on only real changes count as `updated`.
+**Update strategy: a monthly complete release** (D474 point 12; the weighing is in
+`docs/work/2026-12-28-food-catalog-de/report-phase2.md`, Update cadence). Steps 3, 3a and 4 once a month, pinned to
+a revision. In production the owner approves the promote after reading the stored comparison. W3: the first
+release under the `off2` transform reports every OFF row `updated` once (the version changed); from the next
+revision on only real changes count as `updated`.
+
+**Incremental releases.** `--incremental` on the stage and on the promote. The same comparison and the same checks
+apply, and only new and changed products are merged. **Nothing is retired**: no seen run is recorded, no rejected
+codes, no `etl_retire_unseen`. Products no longer sold stay until the next complete release. The comparison has
+`complete: false` and `deactivated: 0`; its `retirement` reads `skipped` with `kept_unread`, the market's active codes
+the run did not read and keeps. Use it by hand when new products are needed before the monthly release. It is no
+substitute for the monthly release.
+
+**The scheduled release (prepared, paused).** `nutrition_etl.release_schedule = true` (default `false`) creates the
+Cloud Scheduler job `nutrition-release-de`, the 2nd of each month at 03:00 UTC. It runs `nutrition-etl-job` with
+`--source off --market DE --full --write --stage-only --resolve-latest` and a 5400 s timeout, as overrides of that
+execution. It resolves the latest OFF revision once and pins it as the release's identity. It stages and validates
+with the comparison stored, and it **never promotes**: the owner reads `--status` (step 3a) and runs step 4 with the
+revision and input it printed. The job is created **paused** whatever the variables say. To activate it, the owner
+changes `paused` in `nutrition.tf` in a reviewed PR, plans and applies (`terraform plan` in HCP; `apply` is the
+owner's). Until then: `gcloud scheduler jobs describe nutrition-release-de --location=europe-west1
+--project=ryftlab-prod` shows `state: PAUSED`. Before unpausing, stage one release by hand at size and confirm the
+5400 s. A run while a validated release waits ends with `waiting` (Abort conditions).
 
 **Storage for extracts (optional, off by default).** With storage on, a complete dry run can keep the projected DE
 extract as `off/de/<revision>/<sha256>.parquet` plus `manifest.json` (SHA-256, bytes, rows, columns, created_at, tool

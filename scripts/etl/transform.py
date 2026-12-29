@@ -139,6 +139,14 @@ UNIT_MASS_G = {"g": 1, "mg": 0.001, "ug": 0.000001}
 # The publisher's citation, verbatim from blsdb.de/download (D296).
 BLS_ATTRIBUTION = ("Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 — Deutsche "
                    "Nährstoffdatenbank. Karlsruhe. DOI: 10.25826/Data20251217-134202-0")
+# The provider's citation on every source row it writes (food_sources.attribution, 0055). BLS rows carry the
+# publisher's exact citation in the food itself (BLS_ATTRIBUTION); these two are set by import_pg.staging_row, so
+# they are not part of a food's checksum and adding them changed no stored row's outcome. Here (standard library)
+# so that the import comparison sees the same value as the merge.
+ATTRIBUTIONS = {
+    "off": "Open Food Facts contributors (openfoodfacts.org): database under ODbL 1.0, contents under DbCL 1.0",
+    "usda": "U.S. Department of Agriculture, Agricultural Research Service: FoodData Central (fdc.nal.usda.gov), CC0 1.0",
+}
 USDA_PORTION_ID = re.compile(r"[1-9][0-9]{0,19}")
 UNKNOWN_MEASURES = {"undetermined", "unspecified", "unknown", "not specified", "n/a", "none"}
 STAPLES_PATH = Path(__file__).with_name("staples.v1.json")

@@ -379,6 +379,76 @@ run "nutrition_storage_requires_its_pin_and_region" {
   expect_failures = [var.nutrition_etl]
 }
 
+# D474: the scheduled catalog release is prepared but inactive. Off by default (no scheduler job, no overrides
+# grant); on, the job exists and is paused whatever else is set, stage-only, never promoting.
+run "nutrition_release_schedule_off_by_default" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      database_secret_version = 2
+      schedule_enabled        = true
+    }
+  }
+
+  assert {
+    condition = (
+      length(google_cloud_scheduler_job.nutrition_release) == 0 &&
+      length(google_cloud_run_v2_job_iam_member.nutrition_release_scheduler) == 0
+    )
+    error_message = "Without release_schedule there is no scheduled release and no run-with-overrides grant."
+  }
+}
+
+run "nutrition_release_schedule_prepared_and_paused" {
+  command = plan
+
+  variables {
+    nutrition_etl = {
+      image_digest            = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      database_secret_version = 2
+      schedule_enabled        = true
+      release_schedule        = true
+    }
+  }
+
+  assert {
+    condition = (
+      google_cloud_scheduler_job.nutrition_release[0].paused == true &&
+      google_cloud_scheduler_job.nutrition_release[0].name == "nutrition-release-de" &&
+      google_cloud_scheduler_job.nutrition_release[0].schedule == "0 3 2 * *" &&
+      google_cloud_scheduler_job.nutrition_release[0].time_zone == "Etc/UTC" &&
+      google_cloud_scheduler_job.nutrition_release[0].retry_config[0].retry_count == 0
+    )
+    error_message = "The scheduled release exists only paused: monthly on the 2nd, 03:00 UTC, no retry."
+  }
+
+  assert {
+    condition = (
+      google_cloud_scheduler_job.nutrition_release[0].http_target[0].uri == "https://run.googleapis.com/v2/projects/ryftlab-prod/locations/europe-west1/jobs/nutrition-etl-job:run" &&
+      google_cloud_scheduler_job.nutrition_release[0].http_target[0].oauth_token[0].service_account_email == "ryft-nutrition-schedule@ryftlab-prod.iam.gserviceaccount.com" &&
+      jsondecode(base64decode(google_cloud_scheduler_job.nutrition_release[0].http_target[0].body)).overrides.timeout == "5400s" &&
+      jsondecode(base64decode(google_cloud_scheduler_job.nutrition_release[0].http_target[0].body)).overrides.containerOverrides[0].args == ["--source", "off", "--market", "DE", "--full", "--write", "--stage-only", "--resolve-latest"] &&
+      !contains(jsondecode(base64decode(google_cloud_scheduler_job.nutrition_release[0].http_target[0].body)).overrides.containerOverrides[0].args, "--promote") &&
+      google_cloud_run_v2_job_iam_member.nutrition_release_scheduler[0].role == "roles/run.jobsExecutorWithOverrides" &&
+      google_cloud_run_v2_job_iam_member.nutrition_release_scheduler[0].member == "serviceAccount:ryft-nutrition-schedule@ryftlab-prod.iam.gserviceaccount.com" &&
+      !google_cloud_scheduler_job.nutrition_etl[0].paused
+    )
+    error_message = "The paused release run is a complete stage-only run of the latest revision with a 5400 s timeout, never a promote; only the scheduler identity may run this job with overrides; the bounded dry run is unaffected."
+  }
+}
+
+run "nutrition_release_schedule_requires_the_job" {
+  command = plan
+
+  variables {
+    nutrition_etl = { release_schedule = true }
+  }
+
+  expect_failures = [var.nutrition_etl]
+}
+
 run "nutrition_requires_both_pins" {
   command = plan
 

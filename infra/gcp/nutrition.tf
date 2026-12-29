@@ -10,6 +10,11 @@ variable "nutrition_etl" {
     # D474 (RB4): an email when an ETL execution fails (policy RYFT · Nutrition ETL failed, alerts gate on). Off by
     # default: on, it is a ninth alert condition, above D441's cap of eight, so it waits for the owner's decision.
     failure_alert = optional(bool, false)
+    # D474: the monthly catalog release of DE on a schedule, prepared and INACTIVE. On, it creates a Cloud Scheduler
+    # job that is always created paused (paused = true below): a complete, stage-only run of the latest OFF revision
+    # (--resolve-latest), compared with the catalog and validated; it never promotes (the owner does, OPERATIONS.md).
+    # Unpausing it is the owner's decision in a reviewed change, not a variable.
+    release_schedule = optional(bool, false)
     cloud_sql = optional(object({
       instance_connection_name = string
       database                 = string
@@ -28,7 +33,7 @@ variable "nutrition_etl" {
 
   validation {
     condition = var.nutrition_etl == null ? true : (
-      (var.nutrition_etl.image_digest == null && var.nutrition_etl.database_secret_version == null && !var.nutrition_etl.schedule_enabled) || (
+      (var.nutrition_etl.image_digest == null && var.nutrition_etl.database_secret_version == null && !var.nutrition_etl.schedule_enabled && !var.nutrition_etl.release_schedule) || (
         can(regex("^sha256:[a-f0-9]{64}$", var.nutrition_etl.image_digest)) &&
         try(var.nutrition_etl.database_secret_version >= 1 && floor(var.nutrition_etl.database_secret_version) == var.nutrition_etl.database_secret_version, false)
       )
@@ -80,6 +85,11 @@ locals {
   nutrition_etl_storage   = try(var.nutrition_etl.storage, null)
   # The failure alert (alerts.tf) exists only with the job, the alerting gate and the owner's opt-in.
   nutrition_etl_failure_alert = local.nutrition_etl_job && try(var.nutrition_etl.failure_alert, false)
+  # The scheduled release (D474): only with the job and the opt-in, and then always paused.
+  nutrition_release_schedule = local.nutrition_etl_job && try(var.nutrition_etl.release_schedule, false)
+  nutrition_release_args = [
+    "--source", "off", "--market", "DE", "--full", "--write", "--stage-only", "--resolve-latest",
+  ]
 
   # The job reads storage only with a pinned credential version; until then RYFT_ETL_STORAGE is unset (off).
   nutrition_etl_storage_env = try(local.nutrition_etl_storage.secret_version, null) == null ? {} : {
@@ -342,4 +352,55 @@ resource "google_cloud_scheduler_job" "nutrition_etl" {
   }
 
   depends_on = [google_cloud_run_v2_job_iam_member.nutrition_scheduler, google_project_service_identity.agent]
+}
+
+# D474: the catalog release of DE on a schedule, prepared but INACTIVE (paused = true, whatever the variables say).
+# Monthly, a day after the bounded dry run: a complete comparison of the latest OFF revision with the catalog, staged
+# and validated as a release with its comparison stored (--stage-only --resolve-latest). It never promotes: the owner
+# reads the comparison and runs --promote (docs/OPERATIONS.md, Nutrition catalog). A release still waiting for that
+# promote makes the run report `waiting` and end. The run's arguments and its 5400 s timeout are per-execution
+# overrides, which need run.jobs.runWithOverrides (not in run.invoker) on this job only.
+resource "google_cloud_run_v2_job_iam_member" "nutrition_release_scheduler" {
+  count = local.nutrition_release_schedule ? 1 : 0
+
+  project  = var.project_id
+  location = google_cloud_run_v2_job.nutrition_etl[0].location
+  name     = google_cloud_run_v2_job.nutrition_etl[0].name
+  role     = "roles/run.jobsExecutorWithOverrides"
+  member   = "serviceAccount:${local.nutrition_etl_sa["scheduler"]}"
+}
+
+resource "google_cloud_scheduler_job" "nutrition_release" {
+  count = local.nutrition_release_schedule ? 1 : 0
+
+  project          = var.project_id
+  region           = var.region
+  name             = "nutrition-release-de"
+  description      = "Monthly stage-only OFF DE catalog release (D474). Paused: the owner unpauses it in a reviewed change."
+  schedule         = "0 3 2 * *"
+  time_zone        = "Etc/UTC"
+  paused           = true
+  attempt_deadline = "60s"
+
+  retry_config {
+    retry_count = 0
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${google_cloud_run_v2_job.nutrition_etl[0].name}:run"
+    headers     = { "Content-Type" = "application/json" }
+    body = base64encode(jsonencode({
+      overrides = {
+        containerOverrides = [{ args = local.nutrition_release_args }]
+        timeout            = "5400s"
+      }
+    }))
+    oauth_token {
+      service_account_email = local.nutrition_etl_sa["scheduler"]
+      scope                 = "https://www.googleapis.com/auth/cloud-platform"
+    }
+  }
+
+  depends_on = [google_cloud_run_v2_job_iam_member.nutrition_release_scheduler, google_project_service_identity.agent]
 }

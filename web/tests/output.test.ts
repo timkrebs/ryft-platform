@@ -548,6 +548,14 @@ describe.skipIf(!built)('built site', () => {
       const page = readFileSync(f, 'utf8');
       for (const m of page.matchAll(/\bhref="(\/de(?:\/[^"#?]*)?)[#?"]/g)) {
         const path = m[1].slice('/de'.length);
+        // These two published marketing routes are redirects, without local HTML or sitemap entries.
+        if (path === '/faq' || path === '/science') {
+          const config = JSON.parse(readFileSync('firebase.json', 'utf8'));
+          expect(config.hosting.redirects).toContainEqual(
+            expect.objectContaining({ source: m[1], destination: 'https://www.ryftlab.de' + m[1] }),
+          );
+          continue;
+        }
         if (!germanPublished.includes(path)) wrong.push(`${relative(OUT, f)} → ${m[1]}`);
       }
     }

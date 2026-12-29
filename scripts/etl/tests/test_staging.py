@@ -7,6 +7,7 @@ import json
 import shutil
 import sys
 import unittest
+import uuid
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -16,8 +17,10 @@ from unittest import mock
 import duckdb
 import httpx
 
+import comparison
 import run_etl
 from download import FDC, MissingUSDATables, Release, stage_usda
+from release import Release as CatalogRelease
 from test_bls import csv_row, write_csv
 from test_etl import write_fixture
 
@@ -139,6 +142,12 @@ class RunTests(unittest.TestCase):
         self.requests = []
         self.load_batch = self.patch("run_etl.load_batch", return_value={})
         self.connect = self.patch("run_etl.connect", side_effect=FakeConnection)
+        # The import comparison reads the catalog: an empty one here (tests/test_conditions.py reads a real one), and
+        # a dry run never connects, whatever the environment says.
+        self.patch("comparison.read_batch", return_value=comparison.CatalogRead())
+        self.patch("comparison.read_scope", return_value={})
+        self.patch("comparison.read_brands", return_value=set())
+        self.patch("run_etl.database_configured", return_value=False)
         self.patch("run_etl.refuse_staples_over_full_bls")
         self.patch("run_etl.resolve_usda", return_value={
             "foundation_food": [Release(f"{FDC}/foundation.zip", "2026-10-29")],
@@ -281,7 +290,7 @@ class RunTests(unittest.TestCase):
             return staged
 
         self.patch("run_etl.stage_kind", side_effect=stage)
-        self.load_batch.side_effect = lambda conn, foods: events.append("write") or {}
+        self.load_batch.side_effect = lambda conn, foods, *market: events.append("write") or {}
         lines = self.usda_sources()
         self.assertEqual(events[:2], ["stage", "stage"])
         self.assertIn("write", events[2:])
@@ -333,20 +342,68 @@ class RunTests(unittest.TestCase):
             self.run_cli("--source", "bls", "--bls-csv", str(path), "--write")
         self.load_batch.assert_not_called()
 
-    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
-        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
+    def record_loads(self) -> list[tuple[str, str | None]]:
+        """load_batch replaced by a double of its signature (conn, foods, market=None): (source tag, market) per
+        non-empty batch."""
         written = []
 
-        def load(conn, foods):
+        def load(conn, foods, market=None):
             if foods:
-                written.append(next(tag for tag in ORDER if f":{tag}" in foods[0].version))
+                written.append((next(tag for tag in ORDER if f":{tag}" in foods[0].version), market))
             return {}
 
         self.load_batch.side_effect = load
+        return written
+
+    def test_a_clean_usda_write_goes_foundation_then_sr_legacy(self):
+        # Pins the write order, which the old code had too; the failure tests above are what prove D323's change.
+        loads = self.record_loads()
         lines = self.usda_sources()
+        written = [tag for tag, _ in loads]
         self.assertEqual(list(dict.fromkeys(written)), list(ORDER[:2]))  # each kind once, in this order
         self.assertEqual(written, sorted(written, key=ORDER.index))  # and never interleaved
+        self.assertEqual({market for _, market in loads}, {None})  # --market is OFF-only
         self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food"])
+
+    def test_an_off_market_run_hands_the_market_to_every_batch_it_writes(self):
+        """`--source off --market DE --write` (PR B: a catalog release, never batch by batch): a partial run is
+        refused; a complete one opens a release of DE (its scope in the identity), compares each batch before it is
+        staged and stages the plan for DE (release.stage_batch writes the release's market into every row, the change
+        history's market). load_batch and the market steps (seen, rejected, retirement) wait for the promote."""
+        loads = self.record_loads()
+        doubles = [self.patch(f"run_etl.{name}") for name in ("mark_seen", "mark_rejected", "retire_unseen")]
+        with self.assertRaisesRegex(ValueError, "pass --full"):
+            self.run_cli("--source", "off", "--market", "DE", "--limit", "100", "--off-parquet", str(self.parquet),
+                         "--write")
+        sha = hashlib.sha256(self.parquet.read_bytes()).hexdigest()
+        staged = []
+
+        def stage(conn, release, lease, batch_no, foods, reviews, cursor, tally, rejected=(), *, plan=None):
+            staged.append((release.key.market, [food.external_id for food, *_ in plan.staged], len(plan.carried)))
+            return len(plan.staged), len(plan.carried)
+
+        self.patch("run_etl.database_size", return_value=0)
+        self.patch("run_etl.open_release_of", return_value=None)
+        opened = self.patch("run_etl.open_release", side_effect=lambda conn, key, lease, **_: (
+            "new", CatalogRelease(uuid.uuid4(), key, "staging", tally={})))
+        self.patch("run_etl.stage_batch", side_effect=stage)
+        validate = self.patch("run_etl.validate_release", return_value=(None, {}))
+        self.patch("run_etl.release_lease")
+        self.patch("run_etl.written_counts", return_value={"staged": 1, "carried": 0})
+        for flags, scope in (((), "complete"), (("--incremental",), "incremental")):
+            with self.subTest(scope=scope):
+                staged.clear()
+                [line] = self.run_cli("--source", "off", "--market", "DE", "--full", "--off-parquet", str(self.parquet),
+                                      "--write", "--stage-only", "--input-sha256", sha, *flags)
+                self.assertEqual((opened.call_args.args[1].market, opened.call_args.args[1].scope), ("DE", scope))
+                self.assertEqual(staged, [("DE", ["012345678905"], 0)])  # the fixture's one DE row: added, staged
+                comparison = validate.call_args.args[4]
+                self.assertEqual((comparison["market"], comparison["complete"], comparison["counts"]["added"]),
+                                 ("DE", scope == "complete", 1))
+                self.assertEqual((line["market"], line["release_scope"], line["outcome"]), ("DE", scope, "staged"))
+        self.assertEqual(loads, [])
+        for double in doubles:
+            double.assert_not_called()
 
     # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
 

@@ -113,11 +113,11 @@ function DocumentFrame({
 }) {
   return (
     <div className="dd-page">
-      <DirectionNav home={homes[locale]} locale={locale} alternate={alternate} />
+      <DirectionNav publicPage home={homes[locale]} locale={locale} alternate={alternate} />
       <main className="dx-container" id="main" tabIndex={-1}>
         {children}
       </main>
-      <DirectionFooter locale={locale} />
+      <DirectionFooter publicPage locale={locale} />
     </div>
   );
 }
@@ -313,7 +313,17 @@ export async function DirectionDocument({
   const alternate = await alternatePath(locale, doc, version);
   const components: MDXComponents = {
     // A link written in German content to a German page that is not published goes to the English page.
-    a: ({ href, ...props }) => <a href={href && germanHref(href)} {...props} />,
+    a: ({ href, ...props }) => (
+      <a
+        href={
+          href &&
+          (/^https?:\/\/www\.ryftlab\.de\/?$/.test(href)
+            ? 'https://www.ryftlab.de' + homes[locale]
+            : germanHref(href))
+        }
+        {...props}
+      />
+    ),
     Todo: 'mark',
     ...(Intro && { section: SupportTopic }),
   };
