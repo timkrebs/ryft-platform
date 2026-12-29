@@ -14,7 +14,8 @@ class StagingTest(unittest.TestCase):
     def setUp(self):
         with patch.dict(os.environ, dict(COMPOSE_FILE="bad", API_KEY="sentinel",
                                          DATABASE_URL="sentinel", SENTRY_DSN="sentinel",
-                                         OPENAI_API_KEY="sentinel", DOCKER_HOST="tcp://invalid")):
+                                         OPENAI_API_KEY="sentinel", STAGING_OPENAI_API_KEY="sentinel",
+                                         STRIX_API_KEY="sentinel", DOCKER_HOST="tcp://invalid")):
             self.stack = staging.render()
         staging.validate(self.stack)
 
@@ -35,6 +36,15 @@ class StagingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             staging.check_smoke(b"API contract checks")
 
+    def test_input_files_are_pinned(self):
+        for field, value in (("source", str(staging.ROOT / "scripts/staging_report.py")),
+                             ("target", "/suite/scripts/replacement.py"), ("read_only", False)):
+            with self.subTest(field=field):
+                config = copy.deepcopy(self.stack)
+                config["services"]["checks"]["volumes"][0][field] = value
+                with self.assertRaises(ValueError):
+                    staging.validate(config)
+
     def test_runtime_drift(self):
         for networks, ports in [(["default", "other"], {}), (["default"], {"8080/tcp": [{}]})]:
             with self.assertRaises(ValueError):
@@ -44,6 +54,7 @@ class StagingTest(unittest.TestCase):
         for service, field, value in [
             ("api", "ports", [{"target": 8080}]), ("api", "privileged", True),
             ("ingest", "networks", {"outside": {}}), ("notify", "network_mode", "host"),
+            ("checks", "configs", [{"source": "external-fixture"}]),
             ("postgres", "volumes", []), ("api", "volumes", [{"source": "/var/run/docker.sock"}]),
         ]:
             with self.subTest(service=service, field=field):
@@ -53,7 +64,9 @@ class StagingTest(unittest.TestCase):
                     staging.validate(config)
         for service, key in [("api", "DATABASE_URL"), ("notify", "SENTRY_DSN"),
                              ("ingest", "CONSENT_ENFORCE"), ("checks", "API_URL"),
-                             ("api", "OPENAI_API_KEY"), ("api", "MEAL_PHOTO_MODEL_CALLS")]:
+                             ("checks", "STRIX_API_KEY"), ("api", "STAGING_OPENAI_API_KEY"),
+                             ("api", "CONNECT_PROVIDERS"), ("ingest", "CONNECT_FAKE"),
+                             ("checks", "CONNECT_SMOKE"), ("api", "OPENAI_API_KEY"), ("api", "MEAL_PHOTO_MODEL_CALLS")]:
             with self.subTest(service=service, key=key):
                 config = copy.deepcopy(self.stack)
                 config["services"][service]["environment"][key] = "unexpected"

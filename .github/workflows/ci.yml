@@ -17,6 +17,11 @@ on:
   pull_request:
   # Every check, on any branch (deploy.yml reads only the push runs on main).
   workflow_dispatch:
+    inputs:
+      advice_selftest:
+        description: Test OpenAI with four fixed synthetic check states (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -662,8 +667,8 @@ jobs:
       # The workflows themselves.
       - run: actionlint
       # What actionlint cannot know, read from the parsed YAML (the pinned yq is first on PATH; the
-      # script fails without it): no pull_request_target/workflow_run, only deploy.yml's `deploy` (in
-      # `deploy`) and `site` (in `site`) name an environment, each its own WIF principal set (D233),
+      # script fails without it): no pull_request_target/workflow_run, only the staging-advice job and deploy.yml's `deploy` (in
+      # `deploy`) and `site` (in `site`) name an environment. Only the two deploy jobs have WIF (D233).
       # nothing names the old deploy App's key, deploy.yml is gated by GCP_DEPLOY, never cancelled,
       # has no status function or continue-on-error, scans before
       # it signs in and changes Cloud Run only from main's tip, builds the site without a token and
@@ -1030,10 +1035,14 @@ jobs:
 
   # Advisory only. A failed gate stays red. Never pass PR code, files or job outputs.
   staging-advice:
+    environment:
+      name: staging-advice
+      deployment: false
     needs: [staging, test, smoke, vulns]
     if: >-
-      ${{ failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-          && vars.STAGING_OPENAI == 'on' && contains(needs.*.result, 'failure') }}
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.STAGING_OPENAI == 'on'
+          && ((github.event_name == 'push' && failure() && contains(needs.*.result, 'failure'))
+          || (github.event_name == 'workflow_dispatch' && inputs.advice_selftest)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -1046,11 +1055,12 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Select a fixed troubleshooting hint using four job states
         env:
+          SELF_TEST: ${{ github.event_name == 'workflow_dispatch' }}
           RESULT_STAGING: ${{ needs.staging.result }}
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_SMOKE: ${{ needs.smoke.result }}
           RESULT_VULNS: ${{ needs.vulns.result }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.STAGING_OPENAI_API_KEY }}
         run: python3 -I -S scripts/staging_report.py >> "$GITHUB_STEP_SUMMARY"
 
   # The required check on main (with pr-title), and what deploy.yml waits for on a push to main.

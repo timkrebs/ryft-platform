@@ -184,6 +184,13 @@ describe.skipIf(!built)('built Direction documents', () => {
             tags('a', el.children),
           ),
     );
+    // The guide is a navigation link. Resources still have to be local.
+    const guide = locale === 'de' ? 'https://www.ryftlab.de/de/docs' : 'https://www.ryftlab.de/docs';
+    const guideLinks = tags('footer', page.children).flatMap((f) =>
+      tags('a', f.children).filter((a) => a.attribs.href === guide),
+    );
+    expect(guideLinks).toHaveLength(1);
+    cited.add(guideLinks[0]);
     for (const el of outsideSvg) {
       for (const url of [el.attribs.href, el.attribs.src, el.attribs.poster, el.attribs.srcset]) {
         if (!url || !/^(?:https?:)?\/\//i.test(url)) continue;

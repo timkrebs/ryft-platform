@@ -61,6 +61,22 @@ def suggest(results, key):
         conn.close()
 
 
+def self_test():
+    """Only fixed states. Fail the manual check if the provider is unavailable."""
+    results = dict(staging="failure", test="success", smoke="success", vulns="success")
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        print("Synthetic triage failed. No key configured.")
+        return 1
+    try:
+        hint = suggest(results, key)
+    except (ValueError, KeyError, TypeError, OSError, http.client.HTTPException):
+        print("Synthetic triage failed. No valid provider response.")
+        return 1
+    print("Synthetic staging failure confirmed.", hint)
+    return 0
+
+
 def main():
     results = {name: os.environ["RESULT_" + name.upper()] for name in HINTS}
     key = os.environ.get("OPENAI_API_KEY")
@@ -74,4 +90,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if os.environ.get("SELF_TEST") == "true":
+        raise SystemExit(self_test())
     main()

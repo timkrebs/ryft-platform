@@ -65,8 +65,8 @@ and deploy retains the five image checks before cloud authentication.
 
 ## Optional OpenAI triage
 
-Disabled by default. Only a push to main with a failed staging, Go, smoke or dependency
-job is eligible. A separate runner checks out only the reporting script from that push.
+Disabled by default. Automatic advice requires a push to main with a failed staging, Go, smoke or dependency
+job. A separate runner checks out only the reporting script from the main commit.
 It passes four GitHub result enums to the Responses API with `store=false`. Example input:
 
 ```json
@@ -78,10 +78,38 @@ payload. The only allowed response selects a failed job. The summary text is loc
 The suggestion cannot change a check result. The request may incur API charges and
 provider abuse monitoring may still apply. The model has no staging or production access.
 
-Before enabling, review who may change workflows and access repository secrets.
-Use a dedicated restricted project key for Responses requests in the Actions secret
-`OPENAI_API_KEY` and set the repository variable `STAGING_OPENAI` to `on` only after
-review. Repository secrets can be referenced by other same-repository workflows.
-Keep it disabled if those workflows are untrusted. Remove the variable to disable
-requests and revoke the key when no longer needed. No Strix agent or external scan
-runs in this workflow.
+### Manual synthetic failure
+
+After enabling advice, run `gh workflow run ci.yml --ref main -f advice_selftest=true`.
+This runs the full manual CI suite without triggering deployment. The optional job
+uses exactly the four fixed results above regardless of actual test outcomes.
+It submits one Responses request and succeeds only if the provider selects staging.
+Check **staging-advice** itself in the run. A skipped job or a green **ci-ok**
+alone does not confirm connectivity. Missing credentials and invalid responses
+fail the manual advice job without printing provider content. The default manual
+run makes no request.
+
+### Enable after the workflow change reaches main
+
+1. Under Settings → Environments inspect `staging-advice`. Require selected branches
+   with the sole rule `main` (branch), no tags and administrator bypass disabled.
+   A deleted environment must be reconfigured before adding a key, as GitHub
+   can recreate an unprotected environment when a job references it.
+2. Use a dedicated OpenAI project with a restricted key for Responses requests.
+   Add the key as the **environment secret** `STAGING_OPENAI_API_KEY` in
+   `staging-advice`. Do not define a repository or organization fallback with
+   this name. The reporting step maps it to the process variable `OPENAI_API_KEY`.
+   Keep the credential out of Compose, local dotenv files and deployment environments.
+3. Under Settings → Secrets and variables → Actions → Variables set the **repository
+   variable** `STAGING_OPENAI` to `on`. The job condition runs before environment
+   variables are available. Remove this variable to disable new requests.
+4. Review the job summary on the next qualifying main failure. The PR job never
+   calls OpenAI. To retire the integration also revoke the project key and remove
+   the environment secret. No Strix agent or external scan runs in this workflow.
+
+The staging guard pins read-only source and destination pairs for the smoke scripts,
+synthetic generator, model policy files and emulator initializer. It rejects Compose configs, real
+connection providers and mounts outside that list. These controls assume reviewed
+source code. Review changes to fixtures, workflow permissions and the reporting
+script before merge. Main-only protection does not prevent trusted main code
+from using its own credentials.

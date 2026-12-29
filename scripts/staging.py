@@ -19,6 +19,16 @@ TARGETS = {"API_URL": "http://api:8080", "INGEST_URL": "http://ingest:8080",
            "NOTIFY_METRICS_URL": "http://notify:9090/metrics"}
 
 
+# Exact source and destination pairs. No directory, data export or alternate generator.
+INPUTS = {"/suite/" + path: ROOT / path for path in (
+    "Makefile", "scripts/smoke.sh", "scripts/synth.py", "scripts/print_days.py",
+    "scripts/check_api.py", "scripts/lib/sync_pages.py", "scripts/lib/sync_response.py",
+    "scripts/lib/smoke_days.py", "scripts/lib/smoke_sync.sh",
+    "backend/internal/model/account.go", "backend/internal/model/hydration.go",
+)}
+INIT = {"/init.sh": ROOT / "deploy/pubsub-emulator/init.sh"}
+
+
 def environment():
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
     for key in ("API_KEY", "ADMIN_API_KEY", "CONNECT_FAKE_PUSH_SECRET"):
@@ -54,26 +64,31 @@ def validate(stack):
     for name, service in services.items():
         require(set(service.get("networks", {})) == {"default"} and
                 not any(service.get(k) for k in ("ports", "network_mode", "privileged",
-                        "devices", "secrets", "volumes_from", "extra_hosts", "cap_add")), name)
+                        "devices", "configs", "secrets", "volumes_from", "extra_hosts", "cap_add")), name)
         mounts = service.get("volumes", [])
         if name == "postgres":
             require(len(mounts) == 1 and mounts[0]["type"] == "tmpfs" and
                     mounts[0]["target"] == "/var/lib/postgresql/data", "database storage")
         elif name in ("checks", "pubsub-init"):
+            expected = INPUTS if name == "checks" else INIT
+            require(len(mounts) == len(expected) and
+                    {m["target"] for m in mounts} == set(expected), name + " inputs")
             for mount in mounts:
-                src = Path(mount["source"]).resolve()
+                src = expected[mount["target"]]
                 require(mount["type"] == "bind" and mount.get("read_only") and src.is_file()
-                        and ROOT in src.parents and (src.suffix in (".go", ".sh", ".py")
-                        or src == ROOT / "Makefile"), name)
+                        and Path(mount["source"]) == src == src.resolve(), name + " source")
         else:
             require(not mounts, name + " mount")
         env = service.get("environment", {})
-        require(not env.get("SENTRY_DSN") and not any(k.startswith(("OPENAI_", "SUPABASE_",
+        require(not env.get("SENTRY_DSN") and not any(k.startswith(("OPENAI_", "STAGING_OPENAI_", "SUPABASE_",
                 "APNS_", "GOOGLE_", "STRIX_")) for k in env), name + " external integration")
         if name in ("api", "ingest", "scoring", "notify", "migrate"):
             url = urlsplit(env["DATABASE_URL"])
             require((url.scheme, url.hostname, url.port, url.path, url.query) ==
                     ("postgres", "postgres", 5432, "/ryft", "sslmode=disable"), name + " database")
+        if name in ("api", "ingest"):
+            require(env.get("CONNECT_FAKE") == "on" and env.get("CONNECT_PROVIDERS") == "fake",
+                    name + " providers")
         if name in ("api", "ingest", "scoring"):
             require(env["CONSENT_ENFORCE"] == "on" and env["AUTH_MODE"] == "apikey", name)
         if name in ("api", "ingest", "notify", "scoring", "pubsub-init", "ticker"):
@@ -81,7 +96,7 @@ def validate(stack):
                     env["GCP_PROJECT"] == "ryft-local", name + " events")
     require(services["api"]["environment"]["MEAL_PHOTO_MODEL_CALLS"] == "off", "model calls")
     checks = services["checks"]["environment"]
-    require(checks["AUTH_MODE"] == "apikey" and
+    require(checks["AUTH_MODE"] == "apikey" and checks.get("CONNECT_SMOKE") == "off" and
             all(checks[k] == v for k, v in TARGETS.items()), "test targets")
 
 
