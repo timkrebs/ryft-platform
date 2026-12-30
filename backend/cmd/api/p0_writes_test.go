@@ -691,9 +691,11 @@ func TestP0WritesNeedNoPlusAndNoAI(t *testing.T) {
 	user := rig.account()
 	closeFlag(t, rig.st, model.FlagPlusEnabled)
 	allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary, model.FlagHydration)
-	if p0Count(t, rig, `SELECT count(*) FROM ai_consents WHERE user_id=$1`, user) != 0 ||
-		p0Count(t, rig, `SELECT count(*) FROM plus_grants WHERE user_id=$1`, user) != 0 {
-		t.Fatal("fixture account has an AI choice or Plus")
+	// A new account may carry an undecided AI row (choice NULL); what must be absent is a grant of either.
+	ai := p0Count(t, rig, `SELECT count(*) FROM ai_consents WHERE user_id=$1 AND choice = 'granted'`, user)
+	plus := p0Count(t, rig, `SELECT count(*) FROM plus_grants WHERE user_id=$1 AND ended_at IS NULL`, user)
+	if ai != 0 || plus != 0 {
+		t.Fatalf("fixture account has %d AI grants and %d current Plus grants, want none", ai, plus)
 	}
 	states := p0Purposes(t, rig, user)
 	if states.FoodDiary.Write != model.PurposeWriteOpen || states.Hydration.Write != model.PurposeWriteOpen {
