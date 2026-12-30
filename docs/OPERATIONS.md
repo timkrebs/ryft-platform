@@ -5164,6 +5164,29 @@ RMSSD. After clear and rescore every `daily_scores` row equals a 2026.12.4 run f
 2026.12.4, throwaway PR #499). N2R's stored `nutrition.daily_biometric_baselines` are not rebuilt by the rescore: the
 ones written under 2026.12.5 keep the RMSSD nights they read then, until N2R next writes them.
 
+**Checking 2026.12.5 after the deploy and the recompute (D479).** Read only. Status and counts, never a value or an
+account. Never request a Garmin re-delivery (D475) because a screen is empty: a missing night is reported as missing.
+
+1. Pilot account, per wake day: the inventory with the stored-score table (**Garmin: the inventory**, from #500),
+   `DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30`
+   (`DATABASE_URL` as `ryft_ingest`, `SCORES_DATABASE_URL` as `ryft_api`). Read it like this:
+   - **Garmin-only night with a valid summary.** `hrv`/`direct`: `deliv yes`, `summary yes`, `sum_win yes`.
+     `hrv`/`apple`: `window no`. Expect the stored row `model 2026.12.5`, `hrv_ms yes`, `coverage rmssd`.
+   - **Night with both sources.** `hrv`/`direct` `sum_win yes` and `hrv`/`apple` `window yes`. Expect `hrv_ms yes`, and
+     `coverage` the method the account's nights used more often in the 30 days before (`rmssd` on a tie). It is never
+     a mix: the Health HRV view and Today's Recovery name the same method for the day.
+   - **Missing nights** (`deliv no`, `summary no`, `sum_win no`, or `hrv_ms no` above): list them separately, with
+     the row's `reason`. Do not trigger a new delivery.
+2. Every account, in the Supabase SQL editor of production, as postgres (aggregates only):
+   ```sql
+   BEGIN TRANSACTION READ ONLY;
+   SELECT model_version, coalesce(hrv_metric, 'none') AS label, (hrv_ms IS NOT NULL) AS has_hrv, count(*) AS days
+   FROM public.daily_scores WHERE day >= current_date - 455 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+   ROLLBACK;
+   ```
+   After `rescore done`, the consented accounts' rows are `2026.12.5`. An `rmssd` label appears only on `2026.12.5`
+   rows. Rows still on `2026.12.4` belong to accounts the job skipped (no consent) or days it has not reached yet.
+
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
 today with the base in use, then learns from them. An estimate the measured nights confirm is stored as the weekly
