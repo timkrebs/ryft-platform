@@ -23,7 +23,8 @@ import (
 // ryft_ingest may SELECT. It returns states, yes/no, whole hours and dates only: a value, a record id, a payload
 // or the account id never leaves this file. The day's stored score (daily_scores) is not readable as ingest, so the
 // day value is computed from the stored rows through scoring's own read (DayRule), the path the scoring service
-// takes when it writes the value GET /v1/days/{day} returns.
+// takes when it writes the value GET /v1/days/{day} returns. The stored row itself is read, presence and labels only,
+// by InventoryScores on a store for ryft_api, in its own READ ONLY transaction.
 
 // The inventory's signals and sources, in output order.
 const (
@@ -110,6 +111,12 @@ type InventoryCell struct {
 	InWindow  bool   // samples inside the window scoring reads for the day (DayRule.Overnight)
 	Value     bool   // the day's value comes from this source
 	Reason    string // one of InventoryReasons when there is no value, else ""
+
+	// HRV from the direct source only (false elsewhere): Summary, a Garmin night summary (isSummary) placed on the
+	// day by its end, as a night is; SummaryInWindow, such a summary starting inside the window scoring reads for
+	// the day (the samples' rule, as InWindow).
+	Summary         bool
+	SummaryInWindow bool
 }
 
 // InventoryDay is one local wake day.
@@ -149,6 +156,75 @@ func (s *Store) GarminInventory(ctx context.Context, user uuid.UUID, from, to st
 		return err
 	})
 	return inv, err
+}
+
+// InventoryScore is one wake day's stored score as the inventory prints it: whether daily_scores has a row, its
+// model_version and hrv_metric as stored (nil for NULL; the caller keeps them to closed labels), and whether hrv_ms
+// is set. The HRV value itself is never read.
+type InventoryScore struct {
+	Day       string
+	Row       bool
+	Model     *string
+	HRV       bool
+	HRVMetric *string
+}
+
+// InventoryScores reads the account's daily_scores rows for the local wake days from to to (InventoryRange; the
+// table's day is the account's local date, the day the inventory uses), one per day, in one READ ONLY transaction
+// (readOnlyTx). It runs on a store for ryft_api (SELECT on daily_scores since 0009; ryft_ingest has none): no
+// migration, no grant. A day without a row is Row false.
+func (s *Store) InventoryScores(ctx context.Context, user uuid.UUID, from, to string) ([]InventoryScore, error) {
+	var out []InventoryScore
+	err := s.readOnlyTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		out, err = inventoryScores(ctx, tx, user, from, to)
+		return err
+	})
+	return out, err
+}
+
+// inventoryScores is InventoryScores in tx, which must be read only (ErrNotReadOnly before any read otherwise).
+func inventoryScores(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string) ([]InventoryScore, error) {
+	if err := checkReadOnly(ctx, tx); err != nil {
+		return nil, err
+	}
+	days, err := InventoryRange(from, to)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), model_version, hrv_ms IS NOT NULL, hrv_metric
+		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date`, user, from, to)
+	if err != nil {
+		return nil, err
+	}
+	byDay := map[string]InventoryScore{}
+	var day string
+	var version, metric *string
+	var hrv bool
+	if _, err := pgx.ForEachRow(rows, []any{&day, &version, &hrv, &metric}, func() error {
+		sc := InventoryScore{Day: day, Row: true, HRV: hrv}
+		if version != nil {
+			v := *version
+			sc.Model = &v
+		}
+		if metric != nil {
+			m := *metric
+			sc.HRVMetric = &m
+		}
+		byDay[day] = sc
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]InventoryScore, 0, len(days))
+	for _, d := range days {
+		sc, ok := byDay[d]
+		if !ok {
+			sc = InventoryScore{Day: d}
+		}
+		out = append(out, sc)
+	}
+	return out, nil
 }
 
 // ErrInventoryRange is a window that is not two dates in order, at most MaxInventoryDays long.
@@ -199,6 +275,13 @@ type invSample struct {
 type invSegment struct {
 	seg model.SleepSegment
 	key string // the direct record key, "" for other rows
+}
+
+// isSummary says whether x is a Garmin night summary: an RMSSD sample of the direct Garmin source spanning time
+// (End after Start; the night's 5-minute points have End == Start) with a reading (value > 0). Apple Health's
+// samples, of either HRV type, never are.
+func isSummary(x invSample) bool {
+	return x.typ == model.SampleHRVRMSSD && x.class == InventoryDirect && x.positive && x.end.After(x.start)
 }
 
 func signalOf(typ string) string {
@@ -357,6 +440,7 @@ type inventoryBuild struct {
 	rule       NightRule
 	cells      map[string]map[InventoryKey]*InventoryCell
 	deliveries map[string]map[string]delivery // day → signal → the best delivery
+	summaries  map[string]bool                // days with a Garmin night summary (isSummary), placed by its end
 }
 
 func (b *inventoryBuild) cell(d string) map[InventoryKey]*InventoryCell {
@@ -380,8 +464,12 @@ func (b *inventoryBuild) place(at time.Time) (string, bool) {
 }
 
 // samples marks each sample stored on its wake day (by its start, as scoring reads samples); whether it is inside
-// the window scoring reads is decided per day in reads.
+// the window scoring reads is decided per day in reads. A Garmin night summary also belongs to the wake day of its
+// end, as its delivery does (a night that starts before 20:00 is still its morning's).
 func (b *inventoryBuild) samples(xs []invSample) {
+	if b.summaries == nil {
+		b.summaries = map[string]bool{}
+	}
 	for _, x := range xs {
 		sig := signalOf(x.typ)
 		if sig == "" || x.class == "" {
@@ -389,6 +477,11 @@ func (b *inventoryBuild) samples(xs []invSample) {
 		}
 		d, _ := b.place(x.start)
 		b.cell(d)[InventoryKey{sig, x.class}].Stored = true
+		if isSummary(x) {
+			e, _ := b.place(x.end)
+			b.cell(e)[InventoryKey{InventoryHRV, InventoryDirect}].Stored = true
+			b.summaries[e] = true
+		}
 	}
 }
 
@@ -492,9 +585,10 @@ const classOther = "other"
 // dayRead is scoring's read of one day: the window its overnight signals are averaged over, and per signal the
 // class of the source it averages.
 type dayRead struct {
-	won    map[string]string     // signal → InventoryDirect, InventoryApple, classOther, or "" for no reading
-	in     map[InventoryKey]bool // a sample of the signal from the source inside the window
-	scored map[InventoryKey]bool // of them, one of the type scoring reads
+	won     map[string]string     // signal → InventoryDirect, InventoryApple, classOther, or "" for no reading
+	in      map[InventoryKey]bool // a sample of the signal from the source inside the window
+	scored  map[InventoryKey]bool // of them, one of the type scoring reads
+	summary bool                  // a Garmin night summary (isSummary) starts inside the window
 }
 
 // reads is scoring's read per day: the sleep of DayRule.Span, its night's window and source (DayRule.Overnight),
@@ -533,6 +627,9 @@ func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, s
 			}
 			k := InventoryKey{sig, x.class}
 			r.in[k] = true
+			if isSummary(x) {
+				r.summary = true
+			}
 			if x.typ != scoredType[sig] {
 				continue
 			}
@@ -568,6 +665,9 @@ func (b *inventoryBuild) finish(d string, r dayRead, unscored string) map[Invent
 		}
 		cell.InWindow = r.in[k]
 		cell.Stored = cell.Stored || cell.InWindow
+		if k.Signal == InventoryHRV && k.Source == InventoryDirect {
+			cell.Summary, cell.SummaryInWindow = b.summaries[d], r.summary
+		}
 		winner := r.won[k.Signal]
 		switch {
 		case !cell.Stored && k.Source == InventoryDirect:

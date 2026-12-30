@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,12 +15,14 @@ import (
 
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/connect/garmin"
+	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
 // -inventory (docs/OPERATIONS.md → Garmin: the inventory): one account's Garmin link, consent and permissions, and
 // per local wake day, signal and source what arrived, what is stored and whether the day has a value, read only.
+// With SCORES_DATABASE_URL (ryft_api) it also reads the stored score per day: presence and closed labels only.
 // It prints states, yes/no, whole hours and dates only: never a value, a record id, the account or a payload.
 
 // dayRule is scoring's own read of a day's overnight signals: the path of the stored value GET /v1/days/{day}
@@ -27,7 +30,9 @@ import (
 var dayRule = store.DayRule{Start: scoring.DayStart, Span: scoring.OvernightSpan, Overnight: scoring.OvernightOf, Source: scoring.OvernightSource,
 	HRVType: scoring.InventoryHRVType}
 
-func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to string, stdout, stderr io.Writer) int {
+// doInventory reads everything first and prints only when every read worked: a failed step prints nothing on
+// stdout. scoresURL is SCORES_DATABASE_URL: "" leaves the stored scores unread (not an error).
+func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to, scoresURL string, stdout, stderr io.Writer) int {
 	p := garmin.New(garmin.Config{}) // the series off: a payload only places its delivery on a day
 	inv, err := st.GarminInventory(ctx, user, from, to, nightRule, dayRule, func(kind string, raw []byte) (connect.Records, error) {
 		return p.ParseRecord(kind, raw)
@@ -39,7 +44,19 @@ func doInventory(ctx context.Context, st *store.Store, user uuid.UUID, from, to 
 	if err != nil {
 		return failed(stderr, err)
 	}
-	writeInventory(stdout, inv, from, to, permissionLabel(p))
+	var scores []store.InventoryScore // nil: not read
+	if scoresURL != "" {
+		pool, err := db.Connect(ctx, scoresURL, 1)
+		if err != nil {
+			fmt.Fprintln(stderr, "garmin-replay: no connection for the stored scores, nothing changed")
+			return exitDatabase
+		}
+		defer pool.Close()
+		if scores, err = store.New(pool).InventoryScores(ctx, user, from, to); err != nil {
+			return failed(stderr, err)
+		}
+	}
+	writeInventory(stdout, inv, scores, from, to, permissionLabel(p))
 	return 0
 }
 
@@ -87,10 +104,11 @@ func permissionNames(names []string, label func(string) string) string {
 
 var sourceLabel = map[string]string{store.InventoryDirect: "direct", store.InventoryApple: "apple"}
 
-const rowFormat = "%-10s  %-11s  %-6s  %-5s  %-10s  %-4s  %-6s  %-6s  %-5s  %s\n"
+const rowFormat = "%-10s  %-11s  %-6s  %-5s  %-10s  %-4s  %-6s  %-6s  %-5s  %-7s  %-7s  %s\n"
 
 func writeDays(w io.Writer, days []store.InventoryDay) {
-	fmt.Fprintf(w, rowFormat, "day", "signal", "source", "deliv", "state", "left", "stored", "window", "value", "reason")
+	fmt.Fprintf(w, rowFormat, "day", "signal", "source", "deliv", "state", "left", "stored", "window", "value", "summary", "sum_win",
+		"reason")
 	for _, d := range days {
 		for _, sig := range store.InventorySignals {
 			for _, src := range store.InventorySources {
@@ -109,14 +127,21 @@ func writeDays(w io.Writer, days []store.InventoryDay) {
 				if c.Value {
 					reason = "-"
 				}
+				// The night summary is Garmin's HRV only.
+				summary, sumWin := "n/a", "n/a"
+				if sig == store.InventoryHRV && src == store.InventoryDirect {
+					summary, sumWin = yesNo(c.Summary), yesNo(c.SummaryInWindow)
+				}
 				fmt.Fprintf(w, rowFormat, d.Day, sig, sourceLabel[src], deliv, state, left, yesNo(c.Stored), yesNo(c.InWindow),
-					yesNo(c.Value), reason)
+					yesNo(c.Value), summary, sumWin, reason)
 			}
 		}
 	}
 }
 
-func writeInventory(w io.Writer, inv store.Inventory, from, to string, label func(string) string) {
+// writeInventory prints inv; scores is the stored scores per wake day, nil when SCORES_DATABASE_URL is unset (a read
+// returns one per day of the window, never none).
+func writeInventory(w io.Writer, inv store.Inventory, scores []store.InventoryScore, from, to string, label func(string) string) {
 	fmt.Fprintln(w, "inventory: read only, nothing written")
 	link := inv.Link == "connected" || inv.Link == "needs_reauth"
 	zone := inv.Zone
@@ -132,6 +157,7 @@ func writeInventory(w io.Writer, inv store.Inventory, from, to string, label fun
 	fmt.Fprintf(w, "permissions: %s\n", permissionNames(inv.Permissions, label))
 	fmt.Fprintf(w, "window %s to %s: wake days in the account's zone; apple = Apple Health\n", from, to)
 	writeDays(w, inv.Window)
+	writeScores(w, scores)
 	fmt.Fprintf(w, "history: every day with a delivery or a sample: %d\n", len(inv.History))
 	writeDays(w, inv.History)
 	for _, sig := range store.InventorySignals {
@@ -156,6 +182,68 @@ func writeInventory(w io.Writer, inv store.Inventory, from, to string, label fun
 	fmt.Fprintf(w, "deliveries without a day: %s\n", undated)
 	fmt.Fprintf(w, "replay pair (failed hrv 1 + failed sleep 1, error parse, ≥%d h left): %s\n",
 		int(store.ReplayMinLeft/time.Hour), yesNo(inv.Replay.Ready()))
+}
+
+const scoreFormat = "%-10s  %-3s  %-10s  %-6s  %-10s  %s\n"
+
+// writeScores prints the stored score per wake day (nil: the line that says it was not read), then the counts.
+// Presence and closed labels only: never hrv_ms's number, nor a stored version or label outside the closed sets.
+func writeScores(w io.Writer, scores []store.InventoryScore) {
+	if scores == nil {
+		fmt.Fprintln(w, "stored scores: not read (SCORES_DATABASE_URL unset)")
+		return
+	}
+	fmt.Fprintln(w, "stored scores (daily_scores):")
+	fmt.Fprintf(w, scoreFormat, "day", "row", "model", "hrv_ms", "hrv_metric", "coverage")
+	var rows, hrv, rmssd int
+	for _, s := range scores {
+		metric := metricLabel(s.HRVMetric)
+		if s.Row {
+			rows++
+		}
+		if s.HRV {
+			hrv++
+		}
+		if metric == "rmssd" {
+			rmssd++
+		}
+		fmt.Fprintf(w, scoreFormat, date(s.Day), yesNo(s.Row), modelLabel(s.Model), yesNo(s.HRV), metric, coverageLabel(s.HRVMetric))
+	}
+	fmt.Fprintf(w, "stored scores: %d days with a row, %d with hrv_ms, %d with rmssd label\n", rows, hrv, rmssd)
+}
+
+// modelVersion is the shape of a model version (scoring.ModelVersion, e.g. 2026.12.5).
+var modelVersion = regexp.MustCompile(`^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$`)
+
+// modelLabel is the stored model_version when it is a version, "other" when it is not, "none" for NULL.
+func modelLabel(v *string) string {
+	switch {
+	case v == nil:
+		return "none"
+	case modelVersion.MatchString(*v):
+		return *v
+	}
+	return "other"
+}
+
+// metricLabel is the stored hrv_metric in the closed set rmssd, sdnn, none (NULL), other.
+func metricLabel(m *string) string {
+	switch {
+	case m == nil:
+		return "none"
+	case *m == "rmssd" || *m == "sdnn":
+		return *m
+	}
+	return "other"
+}
+
+// coverageLabel is what GET /v1/days/{day} returns as coverage.hrv_metric on model 2026.12.5: the stored label,
+// absent for NULL; "other" for a label outside the CHECK (migration 0042), which cannot be stored.
+func coverageLabel(m *string) string {
+	if m == nil {
+		return "absent"
+	}
+	return metricLabel(m)
 }
 
 // linkState keeps the status to the closed set the table allows.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/connect"
@@ -219,6 +220,34 @@ func (r *invRig) vendorSample(t *testing.T, typ string, at time.Time, value floa
 	}
 	r.exec(t, `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source,origin,vendor,record_id)
 		VALUES ($1,$2,$3,$3,$4,'x',$5,$6,NULLIF($7,''),NULLIF($8,''))`, r.user, typ, at, value, source, origin, vendor, key)
+}
+
+// spanSample stores one sample from start to end (a night summary when end is after start); vendor "" is a HealthKit
+// sample.
+func (r *invRig) spanSample(t *testing.T, typ string, start, end time.Time, value float64, source, vendor, key string) {
+	t.Helper()
+	origin := "healthkit"
+	if vendor != "" {
+		origin = "direct"
+	}
+	r.exec(t, `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source,origin,vendor,record_id)
+		VALUES ($1,$2,$3,$4,$5,'x',$6,$7,NULLIF($8,''),NULLIF($9,''))`, r.user, typ, start, end, value, source, origin, vendor, key)
+}
+
+// apiStore is a store whose connections run as ryft_api, the role SCORES_DATABASE_URL names.
+func (r *invRig) apiStore(t *testing.T) *Store {
+	t.Helper()
+	cfg := r.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, `SET ROLE ryft_api`)
+		return err
+	}
+	ap, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ap.Close)
+	return New(ap)
 }
 
 func (r *invRig) segment(t *testing.T, start, end time.Time, source, key string) {
@@ -501,5 +530,169 @@ func TestGarminInventoryReadOnlyOnPostgres(t *testing.T) {
 	}
 	if _, err := garminInventory(ctx, ro, r.user, "2026-12-28", "2026-12-22", testInvNight, testInvDay, testInvParse); !errors.Is(err, ErrInventoryRange) {
 		t.Fatalf("reversed window: %v", err)
+	}
+}
+
+// The HRV summary columns: a Garmin RMSSD sample spanning the night with a reading, on the wake day of its end, and
+// whether it starts inside the window scoring reads. 5-minute points (End == Start), a value of 0, Apple Health's
+// RMSSD or SDNN and another direct vendor's RMSSD are never a summary; no cell but Garmin's HRV carries the flags.
+func TestGarminInventorySummaryOnPostgres(t *testing.T) {
+	r := newInvRig(t)
+	const garminSource = "ryft-direct-garmin"
+	night := func(wake string) (time.Time, time.Time) { // 21:30 the evening before to 05:40
+		s := invEvening(wake)
+		return s, s.Add(29400 * time.Second)
+	}
+	// The 22nd: no sleep stored, so the window is 20:00 to 13:00; the summary starts at 21:30, inside it.
+	s, e := night("2026-12-22")
+	r.spanSample(t, model.SampleHRVRMSSD, s, e, 41.5, garminSource, "garmin", "hrv:rec-s22")
+	// The 23rd: an Apple Health night 22:30 to 05:30 makes the window 21:30 to 07:30; the summary from 20:15 to
+	// 05:40 is the 23rd's (by its end) but starts outside that window.
+	s, e = night("2026-12-23")
+	r.segment(t, s.Add(time.Hour), s.Add(8*time.Hour), "Apple Watch", "")
+	r.spanSample(t, model.SampleHRVRMSSD, s.Add(-75*time.Minute), e, 40.5, garminSource, "garmin", "hrv:rec-s23")
+	// The 24th: Garmin's 5-minute points only.
+	s, _ = night("2026-12-24")
+	r.sample(t, model.SampleHRVRMSSD, s.Add(4*time.Hour), 38.5, garminSource, "hrv:rec-p24")
+	r.sample(t, model.SampleHRVRMSSD, s.Add(4*time.Hour+5*time.Minute), 38.25, garminSource, "hrv:rec-p24")
+	// The 25th: a summary without a reading.
+	s, e = night("2026-12-25")
+	r.spanSample(t, model.SampleHRVRMSSD, s, e, 0, garminSource, "garmin", "hrv:rec-s25")
+	// The 26th: Apple Health's RMSSD and SDNN spanning the night.
+	s, e = night("2026-12-26")
+	r.spanSample(t, model.SampleHRVRMSSD, s, e, 42.5, "Apple Watch", "", "")
+	r.spanSample(t, model.SampleHRVSDNN, s, e, 47.5, "Apple Watch", "", "")
+	// The 27th: another direct vendor's RMSSD spanning the night.
+	s, e = night("2026-12-27")
+	r.spanSample(t, model.SampleHRVRMSSD, s, e, 43.5, "ryft-direct-fake", "fake", "hrv:rec-fake")
+
+	snap := r.snapshot(t)
+	inv := r.read(t)
+	if r.snapshot(t) != snap {
+		t.Fatal("the inventory changed a row")
+	}
+	hrvD := InventoryKey{InventoryHRV, InventoryDirect}
+	for _, tc := range []struct {
+		day               string
+		summary, inWindow bool
+	}{
+		{"2026-12-22", true, true},
+		{"2026-12-23", true, false},
+		{"2026-12-24", false, false},
+		{"2026-12-25", false, false},
+		{"2026-12-26", false, false},
+		{"2026-12-27", false, false},
+		{"2026-12-28", false, false},
+	} {
+		d := dayOf(t, inv.Window, tc.day)
+		if c := d.Cells[hrvD]; c.Summary != tc.summary || c.SummaryInWindow != tc.inWindow {
+			t.Errorf("%s: summary %v, in window %v; want %v, %v", tc.day, c.Summary, c.SummaryInWindow, tc.summary, tc.inWindow)
+		}
+		for k, c := range d.Cells {
+			if k != hrvD && (c.Summary || c.SummaryInWindow) {
+				t.Errorf("%s %v: a summary flag outside Garmin's HRV", tc.day, k)
+			}
+		}
+	}
+	// The 23rd's summary is stored on its day and outside the window: the existing columns agree.
+	if got := cellString(dayOf(t, inv.Window, "2026-12-23").Cells[hrvD]); got != "false  -1 true false false outside_window" {
+		t.Fatalf("the 23rd: %s", got)
+	}
+	if got := cellString(dayOf(t, inv.Window, "2026-12-22").Cells[hrvD]); got != "false  -1 true true false not_scored" {
+		t.Fatalf("the 22nd: %s", got)
+	}
+}
+
+// invScoreString is a stored score as "day row model hrv metric", "-" for NULL.
+func invScoreString(s InventoryScore) string {
+	or := func(p *string) string {
+		if p == nil {
+			return "-"
+		}
+		return *p
+	}
+	return fmt.Sprintf("%s %v %s %v %s", s.Day, s.Row, or(s.Model), s.HRV, or(s.HRVMetric))
+}
+
+// The stored scores as ryft_api: one per wake day of the window, this account's rows only, the stored version and
+// label as stored (the command keeps them to closed labels), hrv_ms as presence only; nothing written. ryft_ingest
+// cannot read daily_scores at all: the reason SCORES_DATABASE_URL names ryft_api.
+func TestGarminInventoryStoredScoresOnPostgres(t *testing.T) {
+	r := newInvRig(t)
+	api := r.apiStore(t)
+	other := newAccount(t, r.st)
+	r.exec(t, `INSERT INTO daily_scores (user_id, day, model_version, hrv_ms, hrv_metric) VALUES
+		($1,'2026-12-23','2026.12.5',45.5,'rmssd'),
+		($1,'2026-12-24','2026.12.5',61.234,'rmssd'),
+		($1,'2026-12-25','2026.12.4',48.5,'sdnn'),
+		($1,'2026-12-26','v-synthetic',NULL,NULL),
+		($1,'2026-12-27',NULL,47.5,NULL),
+		($1,'2026-12-29','2026.12.5',46.5,'rmssd')`, r.user)
+	r.exec(t, `INSERT INTO daily_scores (user_id, day, model_version, hrv_ms, hrv_metric) VALUES ($1,'2026-12-28','2026.12.5',50.5,'rmssd')`, other)
+	snapshot := func() string {
+		var s string
+		if err := r.pool.QueryRow(t.Context(), `SELECT string_agg(concat_ws(':', user_id, day, xmin::text), ',' ORDER BY user_id, day)
+			FROM daily_scores`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	snap := snapshot()
+	got, err := api.InventoryScores(t.Context(), r.user, "2026-12-24", "2026-12-28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot() != snap {
+		t.Fatal("the stored scores read changed a row")
+	}
+	var lines []string
+	for _, s := range got {
+		lines = append(lines, invScoreString(s))
+	}
+	want := []string{
+		"2026-12-24 true 2026.12.5 true rmssd",
+		"2026-12-25 true 2026.12.4 true sdnn",
+		"2026-12-26 true v-synthetic false -",
+		"2026-12-27 true - true -",
+		"2026-12-28 false - false -",
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("stored scores %q", lines)
+	}
+	if _, err := api.InventoryScores(t.Context(), r.user, "2026-12-28", "2026-12-24"); !errors.Is(err, ErrInventoryRange) {
+		t.Fatalf("reversed window: %v", err)
+	}
+	if _, err := r.ingest.InventoryScores(t.Context(), r.user, "2026-12-24", "2026-12-28"); err == nil {
+		t.Fatal("ryft_ingest read daily_scores")
+	}
+}
+
+// The stored scores read runs only in a READ ONLY transaction: ryft_api may DELETE from daily_scores (0009), but a
+// write in the transaction InventoryScores opens fails as read only and leaves the row; a writable transaction is
+// refused before any read.
+func TestGarminInventoryStoredScoresReadOnlyOnPostgres(t *testing.T) {
+	r := newInvRig(t)
+	api := r.apiStore(t)
+	r.exec(t, `INSERT INTO daily_scores (user_id, day, hrv_ms) VALUES ($1,'2026-12-24',61.234)`, r.user)
+	ctx := t.Context()
+	err := api.readOnlyTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM daily_scores WHERE user_id=$1`, r.user)
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "25006" { // read_only_sql_transaction
+		t.Fatalf("a write in the scores transaction: %v", err)
+	}
+	got, err := api.InventoryScores(ctx, r.user, "2026-12-24", "2026-12-24")
+	if err != nil || len(got) != 1 || invScoreString(got[0]) != "2026-12-24 true - true -" {
+		t.Fatalf("after the refused write: %v %v", got, err)
+	}
+	rw, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rw.Rollback(ctx) }()
+	if _, err := inventoryScores(ctx, rw, r.user, "2026-12-24", "2026-12-24"); !errors.Is(err, ErrNotReadOnly) {
+		t.Fatalf("writable transaction: %v", err)
 	}
 }

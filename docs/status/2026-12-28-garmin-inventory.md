@@ -18,11 +18,27 @@
   HRV deliveries are placed by the night's end; `window` is the window scoring reads; another
   vendor winning is `other_source_won`; a failed row without a processing time has no countdown;
   permissions print as our labels (`health`, `activity`, `other`).
+- **Summary and stored scores (2026-12-30).** The day tables gain `summary` and `sum_win` for
+  Garmin HRV: a stored Garmin RMSSD night summary (end after start, value above 0) on the wake day
+  of its end, and whether it starts inside the window scoring reads; 5-minute points, a value of 0
+  and Apple Health's HRV never count. The optional `SCORES_DATABASE_URL` (`ryft_api`, SELECT on
+  `daily_scores` since 0009) adds `stored scores (daily_scores):` after the window table, one row
+  per wake day (`row`, `model` as a version or `other`/`none`, `hrv_ms` presence, `hrv_metric`
+  `rmssd`/`sdnn`/`none`/`other`, `coverage` `rmssd`/`sdnn`/`absent` as `GET /v1/days/{day}` returns
+  it on 2026.12.5) and a counts line, read by store `InventoryScores` in its own checked
+  `READ ONLY` transaction. Unset: one line, exit 0. A failed scores step exits 3, prints nothing on
+  stdout, no URL, account or database error. Every read runs before anything prints.
+- **Owner command (pilot window).** `DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh
+  -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30` (placeholders; `docs/OPERATIONS.md` →
+  Garmin: the inventory).
 - **Not changed.** No migration, grant, decision, model version, API, deploy or config change.
 - **Checks.** `make lint`, `go vet ./...`, `go test ./...`, `make cloudrun-check`. The Postgres
   tests (states, reasons, hours left, both sources, a night outside the window, an empty, a blocked
-  and an unknown account, the read-only refusal, the full path with no value or id in the output)
-  skip without `RYFT_TEST_POSTGRES_URL`; CI's `test` and `pooler` jobs run them.
+  and an unknown account, the read-only refusal, the full path with no value or id in the output;
+  since 2026-12-30 the summary cases, the stored scores as `ryft_api` and their read-only
+  transaction refusing a write, and the full path with `hrv_ms` 61.234 never printed and an
+  unreachable scores database exiting 3) skip without `RYFT_TEST_POSTGRES_URL`; CI's `test` and
+  `pooler` jobs run them, first in CI for the 2026-12-30 ones.
 - **Open.** The owner runs it once against production (the command in OPERATIONS) and reads the
   replay line; the expected answer is `no`. Consent names Garmin only once 2026-12-23 is on the
   direct-connection list.

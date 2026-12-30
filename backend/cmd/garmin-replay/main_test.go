@@ -226,10 +226,11 @@ func (r *rig) run(t *testing.T, mode string) (int, string) {
 	return code, strings.TrimSpace(out.String())
 }
 
-// private fails when the output names an account, a record id or any fragment of a payload.
+// private fails when the output names an account, a record id or any fragment of a payload ("summaryId", not
+// "summary": the inventory's HRV column is named summary).
 func (r *rig) private(t *testing.T, s string) {
 	t.Helper()
-	for _, bad := range []string{r.user.String(), r.other.String(), "rec-", "summary", "calendarDate", "2020-", "1600000", "qualifierKey", "{", "\""} {
+	for _, bad := range []string{r.user.String(), r.other.String(), "rec-", "summaryId", "summary-", "calendarDate", "2020-", "1600000", "qualifierKey", "{", "\""} {
 		if strings.Contains(s, bad) {
 			t.Fatalf("output %q contains %q", s, bad)
 		}

@@ -23,13 +23,15 @@ import (
 
 // The owner runs it once against production with DATABASE_URL for ryft_ingest (docs/OPERATIONS.md → Garmin: replay
 // the two failed rows). It prints counts and kinds only: never the account, a record id, a payload, a value, a date,
-// a flag or a database error. -inventory (inventory.go) adds states, yes/no and dates, still never the rest.
+// a flag or a database error. -inventory (inventory.go) adds states, yes/no and dates, still never the rest; with
+// SCORES_DATABASE_URL for ryft_api it also reads daily_scores, presence and labels only.
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
 
-const usage = "garmin-replay: -user <uuid>, one of -check -apply -effect -inventory -from D -to D; DATABASE_URL"
+const usage = "garmin-replay: -user <uuid>, one of -check -apply -effect -inventory -from D -to D; DATABASE_URL" +
+	" (-inventory: SCORES_DATABASE_URL optional)"
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	flags := flag.NewFlagSet("garmin-replay", flag.ContinueOnError)
@@ -78,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	case *apply:
 		return doApply(ctx, st, user, stdout, stderr)
 	case *inventory:
-		return doInventory(ctx, st, user, *from, *to, stdout, stderr)
+		return doInventory(ctx, st, user, *from, *to, getenv("SCORES_DATABASE_URL"), stdout, stderr)
 	}
 	return doEffect(ctx, st, user, stdout, stderr)
 }

@@ -16,11 +16,18 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-func row(day, signal, source, deliv, state, left, stored, window, value, reason string) string {
-	return fmt.Sprintf(rowFormat, day, signal, source, deliv, state, left, stored, window, value, reason)
+func row(day, signal, source, deliv, state, left, stored, window, value, summary, sumWin, reason string) string {
+	return fmt.Sprintf(rowFormat, day, signal, source, deliv, state, left, stored, window, value, summary, sumWin, reason)
 }
 
-// The output is states, yes/no, hours and dates: lines within 100 characters, unknown permission names as
+func scoreRow(day, present, model, hrv, metric, coverage string) string {
+	return fmt.Sprintf(scoreFormat, day, present, model, hrv, metric, coverage)
+}
+
+// maxInventoryLine is the widest line the inventory prints (the day table with the longest reason).
+const maxInventoryLine = 120
+
+// The output is states, yes/no, hours and dates: lines within maxInventoryLine characters, unknown permission names as
 // "other", a zone that does not load and a version that is not a date never printed.
 func TestInventoryFormat(t *testing.T) {
 	cells := map[store.InventoryKey]store.InventoryCell{}
@@ -32,9 +39,10 @@ func TestInventoryFormat(t *testing.T) {
 	cells[store.InventoryKey{Signal: store.InventoryRespiration, Source: store.InventoryDirect}] = store.InventoryCell{
 		Delivery: true, State: store.DeliveryProcessing, HoursLeft: -1, Reason: store.ReasonOtherSourceWon}
 	cells[store.InventoryKey{Signal: store.InventoryHRV, Source: store.InventoryDirect}] = store.InventoryCell{
-		Delivery: true, State: store.DeliveryHeld, HoursLeft: 288, Reason: store.ReasonHeld}
+		Delivery: true, State: store.DeliveryHeld, HoursLeft: 288, Reason: store.ReasonHeld, Summary: true}
+	// A summary flag on another cell never prints: the column is Garmin's HRV only.
 	cells[store.InventoryKey{Signal: store.InventoryHRV, Source: store.InventoryApple}] = store.InventoryCell{
-		HoursLeft: -1, Stored: true, InWindow: true, Value: true}
+		HoursLeft: -1, Stored: true, InWindow: true, Value: true, Summary: true, SummaryInWindow: true}
 	day := store.InventoryDay{Day: "2026-12-24", Cells: cells}
 	inv := store.Inventory{Link: "needs_reauth", Permissions: []string{"SYNTHETIC_B", "HEALTH_EXPORT", "SYNTHETIC_A", "ACTIVITY_EXPORT"},
 		Consent: "synthetic-version", Zone: "Synthetic/Nowhere", ZoneValid: false, Window: []store.InventoryDay{day},
@@ -43,17 +51,19 @@ func TestInventoryFormat(t *testing.T) {
 		Replay:  store.ReplayState{Counts: map[string]int{"hrv": 1, "sleep": 1}, Left: 3 * time.Hour}}
 	known := permissionLabel(garmin.New(garmin.Config{}))
 	var out bytes.Buffer
-	writeInventory(&out, inv, "2026-12-24", "2026-12-24", known)
+	writeInventory(&out, inv, nil, "2026-12-24", "2026-12-24", known)
 	s := out.String()
 	for _, want := range []string{
 		"account: link active yes (needs_reauth); blocked no; zone invalid (days in UTC)\n",
 		"consent in force names Garmin: no (version other)\n",
 		"permissions: activity, health, other\n",
-		row("2026-12-24", "hrv", "direct", "yes", "held", "288h", "no", "no", "no", "held"),
-		row("2026-12-24", "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "-"),
-		row("2026-12-24", "respiration", "direct", "yes", "processing", "-", "no", "no", "no", "other_source_won"),
-		row("2026-12-24", "spo2", "direct", "no", "-", "-", "no", "no", "no", "no_samples"),
-		"history: every day with a delivery or a sample: 1\n",
+		row("day", "signal", "source", "deliv", "state", "left", "stored", "window", "value", "summary", "sum_win", "reason"),
+		row("2026-12-24", "hrv", "direct", "yes", "held", "288h", "no", "no", "no", "yes", "no", "held"),
+		row("2026-12-24", "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "n/a", "n/a", "-"),
+		row("2026-12-24", "respiration", "direct", "yes", "processing", "-", "no", "no", "no", "n/a", "n/a", "other_source_won"),
+		row("2026-12-24", "spo2", "direct", "no", "-", "-", "no", "no", "no", "n/a", "n/a", "no_samples"),
+		// Config: without SCORES_DATABASE_URL the stored scores are not read, one line, after the window table.
+		"no_samples\nstored scores: not read (SCORES_DATABASE_URL unset)\nhistory: every day with a delivery or a sample: 1\n",
 		"earliest usable day, hrv: direct none, apple 2026-12-24\n",
 		"earliest usable day, spo2: direct none, apple none\n",
 		"deliveries without a day: hrv failed 1, sleep processed 2\n",
@@ -63,29 +73,90 @@ func TestInventoryFormat(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
 	}
+	if strings.Contains(s, "stored scores (daily_scores)") {
+		t.Error("a table for scores that were not read")
+	}
 	for _, bad := range []string{"SYNTHETIC", "synthetic", "Nowhere", "EXPORT"} {
 		if strings.Contains(s, bad) {
 			t.Errorf("printed %q", bad)
 		}
 	}
 	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
-		if n := len([]rune(line)); n > 100 {
+		if n := len([]rune(line)); n > maxInventoryLine {
 			t.Errorf("%d characters: %q", n, line)
 		}
 	}
 	// The longest reason and state still fit.
 	for _, r := range store.InventoryReasons {
-		if n := len(row("2026-12-24", "respiration", "direct", "yes", "processing", "336h", "yes", "yes", "yes", r)); n > 101 {
+		if n := len(row("2026-12-24", "respiration", "direct", "yes", "processing", "336h", "yes", "yes", "yes", "n/a", "n/a", r)); n > maxInventoryLine+1 {
 			t.Errorf("reason %s: %d characters", r, n)
 		}
 	}
 	inv.Blocked, inv.ZoneValid, inv.Zone, inv.Consent, inv.Link, inv.Permissions = true, true, "Europe/Berlin", "2026-12-23", "", nil
 	out.Reset()
-	writeInventory(&out, inv, "2026-12-24", "2026-12-24", known)
+	writeInventory(&out, inv, nil, "2026-12-24", "2026-12-24", known)
 	if s := out.String(); !strings.Contains(s, "link active no (other); blocked yes; zone Europe/Berlin\n") ||
 		!strings.Contains(s, "(version 2026-12-23)\n") || !strings.Contains(s, "permissions: none\n") {
 		t.Fatalf("blocked:\n%s", s)
 	}
+}
+
+// The stored scores table: presence and closed labels only, a malformed version as "other", a label outside the
+// set as "other", the counts after it; never hrv_ms's number.
+func TestStoredScoresFormat(t *testing.T) {
+	str := func(s string) *string { return &s }
+	scores := []store.InventoryScore{
+		{Day: "2026-12-24", Row: true, Model: str("2026.12.5"), HRV: true, HRVMetric: str("rmssd")},
+		{Day: "2026-12-25", Row: true, Model: str("2026.12.4"), HRV: true, HRVMetric: str("sdnn")},
+		{Day: "2026-12-26", Row: true, Model: str("2026.12.5-synthetic"), HRV: false},
+		{Day: "2026-12-27", Row: true, HRV: true, HRVMetric: str("synthetic-metric")},
+		{Day: "2026-12-28"},
+	}
+	var out bytes.Buffer
+	writeScores(&out, scores)
+	s := out.String()
+	want := "stored scores (daily_scores):\n" +
+		scoreRow("day", "row", "model", "hrv_ms", "hrv_metric", "coverage") +
+		scoreRow("2026-12-24", "yes", "2026.12.5", "yes", "rmssd", "rmssd") +
+		scoreRow("2026-12-25", "yes", "2026.12.4", "yes", "sdnn", "sdnn") +
+		scoreRow("2026-12-26", "yes", "other", "no", "none", "absent") +
+		scoreRow("2026-12-27", "yes", "none", "yes", "other", "other") +
+		scoreRow("2026-12-28", "no", "none", "no", "none", "absent") +
+		"stored scores: 4 days with a row, 3 with hrv_ms, 1 with rmssd label\n"
+	if s != want {
+		t.Fatalf("got\n%s\nwant\n%s", s, want)
+	}
+	if strings.Contains(s, "synthetic") {
+		t.Fatal("printed a stored string outside the closed sets")
+	}
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		if n := len([]rune(line)); n > maxInventoryLine {
+			t.Errorf("%d characters: %q", n, line)
+		}
+	}
+	for _, tc := range []struct {
+		in   *string
+		want string
+	}{
+		{nil, "none"}, {str("2026.12.5"), "2026.12.5"}, {str("2026.1.1"), "2026.1.1"}, {str("2026.12.12"), "2026.12.12"},
+		{str("2026.12.5\n"), "other"}, {str("2026.123.5"), "other"}, {str("26.12.5"), "other"}, {str(""), "other"},
+		{str("v2026.12.5"), "other"}, {str("2026-12-05"), "other"},
+	} {
+		if got := modelLabel(tc.in); got != tc.want {
+			t.Errorf("modelLabel(%q) = %q, want %q", shownOrNil(tc.in), got, tc.want)
+		}
+	}
+	if coverageLabel(nil) != "absent" || coverageLabel(str("rmssd")) != "rmssd" || coverageLabel(str("sdnn")) != "sdnn" ||
+		metricLabel(nil) != "none" || metricLabel(str("RMSSD")) != "other" {
+		t.Fatal("labels")
+	}
+}
+
+func shownOrNil(s *string) string {
+	if s == nil {
+		return "<nil>"
+	}
+	return *s
 }
 
 // Nights in Europe/Berlin over both clock changes of 2026 and one starting at 23:30 each land on their wake day
@@ -129,8 +200,9 @@ func TestInventoryBerlinNightsOnPostgres(t *testing.T) {
 	}
 	for _, n := range nights {
 		for _, want := range []string{
-			row(n.wake, "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "-"),
-			row(n.wake, "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "not_scored"),
+			row(n.wake, "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "n/a", "n/a", "-"),
+			// The night's mean is the summary: it starts with the night, inside the window scoring reads.
+			row(n.wake, "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "yes", "yes", "not_scored"),
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("missing %q in\n%s", want, out.String())
@@ -188,12 +260,14 @@ func TestInventoryOnPostgres(t *testing.T) {
 		"account: link active no (none); blocked no; zone Europe/Berlin\n",
 		"consent in force names Garmin: no (version none)\n",
 		"permissions: none\n",
-		row("2026-12-24", "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "not_scored"),
-		row("2026-12-24", "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "-"),
-		row("2026-12-24", "respiration", "direct", "yes", "failed", "119h", "no", "no", "no", "failed_parse"),
-		row("2026-12-24", "respiration", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "-"),
-		row("2026-12-24", "spo2", "apple", "n/a", "n/a", "-", "no", "no", "no", "no_samples"),
-		row("2026-12-23", "hrv", "direct", "no", "-", "-", "no", "no", "no", "no_delivery"),
+		// Garmin's 5-minute point (End == Start) is no summary.
+		row("2026-12-24", "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "no", "no", "not_scored"),
+		row("2026-12-24", "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "n/a", "n/a", "-"),
+		row("2026-12-24", "respiration", "direct", "yes", "failed", "119h", "no", "no", "no", "n/a", "n/a", "failed_parse"),
+		row("2026-12-24", "respiration", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "n/a", "n/a", "-"),
+		row("2026-12-24", "spo2", "apple", "n/a", "n/a", "-", "no", "no", "no", "n/a", "n/a", "no_samples"),
+		row("2026-12-23", "hrv", "direct", "no", "-", "-", "no", "no", "no", "no", "no", "no_delivery"),
+		"stored scores: not read (SCORES_DATABASE_URL unset)\n",
 		"history: every day with a delivery or a sample: 1\n",
 		"earliest usable day, hrv: direct none, apple 2026-12-24\n",
 		"earliest usable day, respiration: direct none, apple 2026-12-24\n",
@@ -213,5 +287,63 @@ func TestInventoryOnPostgres(t *testing.T) {
 		func(string) string { return r.dsn })
 	if code != 1 || out.Len() != 0 || strings.Contains(errOut.String(), ghost.String()) || !strings.Contains(errOut.String(), "no such account") {
 		t.Fatalf("unknown account: %d %q %q", code, out.String(), errOut.String())
+	}
+}
+
+// SCORES_DATABASE_URL on Postgres (skips without RYFT_TEST_POSTGRES_URL): the stored table after the window table,
+// presence and labels only (hrv_ms 61.234 never printed, nor the account), the counts; a scores database that
+// cannot be reached exits 3 with nothing on stdout and no URL, account or database error on stderr.
+func TestInventoryStoredScoresOnPostgres(t *testing.T) {
+	r := newRig(t)
+	r.exec(t, `INSERT INTO daily_scores (user_id, day, model_version, hrv_ms, hrv_metric) VALUES
+		($1,'2026-12-24','2026.12.5',61.234,'rmssd'),
+		($1,'2026-12-25','2026.12.5-rc1',NULL,NULL),
+		($1,'2026-12-26',NULL,47.5,'sdnn')`, r.user)
+	// Another account's row on a day of the window: never this account's.
+	r.exec(t, `INSERT INTO daily_scores (user_id, day, model_version, hrv_ms, hrv_metric) VALUES ($1,'2026-12-27','2026.12.5',52.5,'rmssd')`,
+		r.other)
+	env := func(scores string) func(string) string {
+		return func(k string) string {
+			switch k {
+			case "DATABASE_URL":
+				return r.dsn
+			case "SCORES_DATABASE_URL":
+				return scores
+			}
+			return ""
+		}
+	}
+	args := []string{"-user", r.user.String(), "-inventory", "-from", "2026-12-24", "-to", "2026-12-27"}
+	var out, errOut bytes.Buffer
+	code := run(args, &out, &errOut, env(r.dsn))
+	s := out.String() + errOut.String()
+	r.private(t, s)
+	for _, bad := range []string{"61", "47.5", "52.5", "rc1", r.dsn, r.user.String()} {
+		if strings.Contains(s, bad) {
+			t.Fatalf("output contains %q:\n%s", bad, s)
+		}
+	}
+	if code != 0 || errOut.Len() != 0 {
+		t.Fatalf("exit %d: %q", code, errOut.String())
+	}
+	want := "stored scores (daily_scores):\n" +
+		scoreRow("day", "row", "model", "hrv_ms", "hrv_metric", "coverage") +
+		scoreRow("2026-12-24", "yes", "2026.12.5", "yes", "rmssd", "rmssd") +
+		scoreRow("2026-12-25", "yes", "other", "no", "none", "absent") +
+		scoreRow("2026-12-26", "yes", "none", "yes", "sdnn", "sdnn") +
+		scoreRow("2026-12-27", "no", "none", "no", "none", "absent") +
+		"stored scores: 3 days with a row, 2 with hrv_ms, 1 with rmssd label\nhistory: "
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("missing\n%s\nin\n%s", want, out.String())
+	}
+	// Failure path: the scores database is unreachable.
+	out.Reset()
+	errOut.Reset()
+	bad := "postgres://synthetic@127.0.0.1:1/x?connect_timeout=2&sslmode=disable"
+	code = run(args, &out, &errOut, env(bad))
+	if code != exitDatabase || out.Len() != 0 || !strings.Contains(errOut.String(), "nothing changed") ||
+		strings.Contains(errOut.String(), "synthetic") || strings.Contains(errOut.String(), r.user.String()) ||
+		strings.Contains(errOut.String(), "127.0.0.1") {
+		t.Fatalf("unreachable scores database: exit %d, %q / %q", code, out.String(), errOut.String())
 	}
 }
