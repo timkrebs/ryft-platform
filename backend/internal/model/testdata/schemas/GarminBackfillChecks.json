@@ -1,0 +1,69 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cap_one": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "configured": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "connected": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "consent": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "not_blocked": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "not_paused": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "not_repeated": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "permission": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "range": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "served": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "spacing": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "token_valid": {
+      "nullable": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "cap_one",
+    "configured",
+    "connected",
+    "consent",
+    "not_blocked",
+    "not_paused",
+    "not_repeated",
+    "permission",
+    "range",
+    "served",
+    "spacing",
+    "token_valid"
+  ],
+  "title": "GarminBackfillChecks",
+  "type": "object"
+}

@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 // The touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
-// AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. Since
-// app #234 that raster is the Figma export of the RYFT wordmark in Carbon on a Volt tile; the site
-// doesn't redraw it. The tile must be one colour, the app's Direction `volt`, read from the app's
-// DirectionColor.swift (scripts/lib/direction-colors.mjs, D34): never a hex typed here.
-// The tab icons are the "R" monogram instead (the owner, 2026-12-21: four letters blur at 16 px), drawn
-// from the app's vector R (scripts/lib/monogram.mjs), never from the raster:
+// AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. The
+// browser, touch and install icons share the app’s D3 palette. The tab icons use
+// the app's vector R (scripts/lib/monogram.mjs), never from the raster:
 //   public/favicon.svg            the vector, the app's 60 pt tile
 //   public/favicon-{16,32,48}.png the vector rendered at each size, transparent outside the rounded tile
 //   public/favicon.ico            the three PNGs in one file (browsers ask for /favicon.ico on their own)
 //   public/apple-touch-icon.png   180 × 180, full bleed (iOS rounds the corners)
 //   public/icon-{192,512}.png     full bleed
-//   public/icon-maskable-512.png  the word's ink inside the 80 % safe circle: the full-bleed icon
+//   public/icon-maskable-512.png  the mark's ink inside the 80 % safe circle: the full-bleed icon
 //                                 when it already is (measured and printed), padded with the tile
 //                                 colour when it isn't
 //   public/site.webmanifest       background and theme colour: the tokens' background (D34 keeps it)
@@ -31,7 +28,7 @@ import {
   versionedIcons,
 } from '../src/lib/icon-links.mjs';
 import { appIconOrExit, TILE_COLOR, tileProblem, writeRecord } from './lib/app-icon.mjs';
-import { directionColors } from './lib/direction-colors.mjs';
+import { iconColors } from './lib/direction-colors.mjs';
 import {
   icoFile,
   iconFilesVersion,
@@ -53,7 +50,7 @@ const SAFE_RADIUS = 0.4;
 const icon = appIconOrExit('icons');
 let colors;
 try {
-  colors = directionColors();
+  colors = iconColors();
 } catch (error) {
   fail(error.message.replace(/^direction-colors: /, ''));
 }
@@ -67,7 +64,7 @@ if (meta.width !== meta.height || side !== icon.pixels || !isOpaque) {
 }
 console.log(`icons: source ${icon.path} (${side} × ${side}, sha256 ${icon.sha256.slice(0, 12)}…).`);
 
-// The word's ink: every pixel that differs from the tile (the top-left pixel), as a box in pixel
+// The mark's ink: every pixel that differs from the tile (the top-left pixel), as a box in pixel
 // edges (x0..x1 wide), so its corners are where the ink's outermost pixels end.
 const { data, info } = await sharp(icon.bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
 const tile = [data[0], data[1], data[2]];
@@ -87,7 +84,7 @@ if (x1 <= x0 || x0 === 0 || y0 === 0 || x1 === side || y1 === side) {
   fail(`no ink, or ink at the tile's edge (${x0}..${x1} × ${y0}..${y1}): the tile isn't one colour.`);
 }
 const hex = `#${tile.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-// The tile is the app's Direction volt (D34; D22 had it equal the tokens' background). Another
+// The tile is the app's warm white. Another
 // colour means the icon or the app's colours moved without the other: the owner's call.
 const problem = tileProblem(hex, colors);
 if (problem) fail(problem);
@@ -136,7 +133,7 @@ const outputs = [
 for (const [name, input, size] of outputs) writeFileSync(join(PUBLIC, name), await png(input, size));
 
 // The tab icons: the R monogram (scripts/lib/monogram.mjs), a vector, each PNG drawn from it at its own size
-// (the R's box on whole pixels there), and favicon.ico holding the three PNGs.
+// and favicon.ico holding the three PNGs.
 let monogram;
 try {
   monogram = monogramSource(colors);

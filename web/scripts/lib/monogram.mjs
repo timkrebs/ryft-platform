@@ -1,9 +1,9 @@
-// The tab icon: the "R" monogram of the app's onboarding tile (the owner's choice, 2026-12-21), a Carbon R on a Volt
+// The tab icon: the "R" monogram of the app's onboarding tile (the owner's choice, 2026-12-21), a D3 R on a warm white
 // tile with the tile's corner radius. Everything it is drawn from is read from the app at web/.app-ref, never typed here:
 //   the R        the first glyph of Ryft/Direction/Design/Generated/DirectionWordmark.swift (the Figma export's
 //                vector wordmark, a SwiftUI Shape), so it stays a vector at every size
 //   the tile     DirectionOnboardingMetrics.deviceTile and .deviceRadius (60 pt, radius 19)
-//   the colours  DirectionColor.swift's volt (tile) and carbon (R), through scripts/lib/direction-colors.mjs
+//   the colours  warmWhite and d3Ink, through scripts/lib/direction-colors.mjs
 // The only number chosen here is MONOGRAM_INK, the R's height in the tile. scripts/icons.mjs writes favicon.svg,
 // favicon-{16,32,48}.png (each rendered from the vector at its size) and favicon.ico from it;
 // tests/app-icon.test.ts redraws them from the app and compares.
@@ -18,14 +18,11 @@ export const MONOGRAM_SOURCE = 'Ryft/Direction/Design/Generated/DirectionWordmar
 export const MONOGRAM_TILE_SOURCE = 'Ryft/Direction/Design/DirectionOnboardingMetrics.swift';
 
 /** The tile's colour and the R's, as Direction token names. */
-export const MONOGRAM_TILE_COLOR = 'volt';
-export const MONOGRAM_INK_COLOR = 'carbon';
+export const MONOGRAM_TILE_COLOR = 'warmWhite';
+export const MONOGRAM_INK_COLOR = 'd3Ink';
 
-/**
- * The R's height as a share of the tile's side. The app's tile sets the R in a title style (about a third of
- * the tile); at 16 px that is a 5 px letter, so the tab icon draws it larger: 10 px at 16, 20 at 32, 30 at 48.
- */
-export const MONOGRAM_INK = 0.625;
+/** The R in the default AppIcon is 60% of the tile height. */
+export const MONOGRAM_INK = 0.6;
 
 const NUMBER = String.raw`(-?\d+(?:\.\d+)?)`;
 const POINT = String.raw`CGPoint\(x: ${NUMBER}, y: ${NUMBER}\)`;
@@ -77,20 +74,16 @@ export function bounds(subpaths) {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
-/**
- * The first glyph: the first subpath and every following one that starts inside its box (the R's leg). The next
- * glyph's first subpath starts outside it (the Y's stem), and ends the glyph.
- */
-export function firstGlyph(subpaths) {
-  if (!subpaths.length) throw new Error('monogram: the Shape has no subpath');
-  const [x0, y0, x1, y1] = bounds([subpaths[0]]);
-  const glyph = [subpaths[0]];
-  for (const subpath of subpaths.slice(1)) {
-    const [x, y] = subpath.start;
-    if (x < x0 || x > x1 || y < y0 || y > y1) break;
-    glyph.push(subpath);
+/** Read the R from the app's generated Swift letter groups. */
+export function firstGlyph(swift) {
+  // The R’s leg is drawn last in the D3 wordmark. Follow the Shape’s own letter
+  // grouping so the Y, F and T never become part of the favicon.
+  const parts = [...swift.matchAll(/Path \{ path in([\s\S]*?)\}/g)];
+  const grouping = /var r = paths\[(\d+)\]\s+r.addPath\(paths\[(\d+)\]\)/.exec(swift);
+  if (!grouping || !parts[+grouping[1]] || !parts[+grouping[2]]) {
+    throw new Error('monogram: cannot identify the app’s R and its leg');
   }
-  return glyph;
+  return grouping.slice(1).flatMap((index) => parseShapePath(parts[+index][1]));
 }
 
 /** The tile's side and corner radius from DirectionOnboardingMetrics: `{ side, radius }`. */
@@ -115,15 +108,16 @@ const format = (n) => {
 
 /**
  * The tile as SVG, `side` units square: the rounded tile in `tile`, the glyph in `ink`, `MONOGRAM_INK` of the side
- * high and centred, its box's left and top edges on whole units (whole pixels when `side` is a raster's size).
+ * high and optically centred, with proportional positioning at every size.
  * @param {{ glyph: ReturnType<typeof parseShapePath>, side: number, radius: number, tile: string, ink: string }} o
  *   `radius` is a share of the side (19 / 60 for the app's tile).
  */
 export function monogramSvg({ glyph, side, radius, tile, ink }) {
   const [x0, y0, x1, y1] = bounds(glyph);
   const scale = (side * MONOGRAM_INK) / (y1 - y0);
-  const left = Math.round((side - (x1 - x0) * scale) / 2);
-  const top = Math.round((side - (y1 - y0) * scale) / 2);
+  // Match the optical centre of the AppIcon. The curve’s control points extend beyond its ink.
+  const left = (side - (x1 - x0) * scale) / 2 + side * 0.01;
+  const top = (side - (y1 - y0) * scale) / 2;
   const at = ([x, y]) => `${format(left + (x - x0) * scale)} ${format(top + (y - y0) * scale)}`;
   const d = glyph
     .map(
@@ -161,9 +155,10 @@ export function monogramSource(colors, app = appDir()) {
       `monogram: the app's Direction colours have no ${MONOGRAM_TILE_COLOR} or ${MONOGRAM_INK_COLOR}`,
     );
   }
+  const glyph = firstGlyph(shape.toString('utf8'));
   const { side, radius } = parseTile(metrics.toString('utf8'));
   return {
-    glyph: firstGlyph(parseShapePath(shape.toString('utf8'))),
+    glyph,
     tileSide: side,
     radius: radius / side,
     tile,

@@ -1,3 +1,4 @@
+import { marketingPaths } from '../../scripts/lib/hosting.mjs';
 import { readFileSync } from 'node:fs';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { describe, expect, it } from 'vitest';
@@ -115,7 +116,9 @@ export function discoveryTests() {
       const { pathname, hash } = new URL(href);
       const { canonical, meta, doc } = page(pathname);
       expect(new URL(canonical!).href).toBe(SITE_URL + pathname);
-      expect(read('sitemap.xml')).toContain('<loc>' + SITE_URL + pathname + '</loc>');
+      expect(read('sitemap.xml').includes('<loc>' + SITE_URL + pathname + '</loc>')).toBe(
+        !marketingPaths.includes(pathname),
+      );
       expect(meta('robots')).toBeUndefined();
       if (hash)
         expect(

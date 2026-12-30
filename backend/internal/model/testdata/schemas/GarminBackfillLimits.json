@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_age_days": {
+      "type": "integer"
+    },
+    "max_days": {
+      "type": "integer"
+    },
+    "spacing_seconds": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "max_age_days",
+    "max_days",
+    "spacing_seconds"
+  ],
+  "title": "GarminBackfillLimits",
+  "type": "object"
+}

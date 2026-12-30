@@ -5,10 +5,10 @@ import { absoluteUrl } from '@/lib/site';
 
 export const dynamic = 'force-static';
 
-// Published pages only: no drafts, no /parts or /styleguide, no app-link fallback, no 404. Both homes
-// (`/` and `/de`) are listed (web D38).
+// D463: marketing URLs redirect to www and belong in that host's sitemap.
+// Only list the local licences and published document aliases.
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const pages = ['/', '/de', '/about', '/de/about', '/science', '/faq', '/beta', '/licenses', '/de/beta'];
+  const pages = ['/licenses'];
   for (const locale of locales) {
     for (const doc of [...VERSIONED, ...SINGLE]) {
       const path = `/${doc}`;

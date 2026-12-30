@@ -112,7 +112,7 @@ it.each([
   ['1', undefined, 'Join waitlist', '/beta#waitlist', false],
   ['1', '1', 'Join the beta', '/beta', true],
 ] as const)(
-  'keeps /parts and /open consistent for waitlist=%s, beta=%s',
+  'uses the public beta page on /open and the local preview on /parts for waitlist=%s, beta=%s',
   async (flag, beta, cta, href, live) => {
     await preview(flag, beta, url);
     const { default: Parts } = await import('@/app/(direction)/parts/page');
@@ -121,8 +121,13 @@ it.each([
       const doc = parseDocument(renderToStaticMarkup(createElement(Page)));
       expect(DomUtils.getElementsByTagName('form', doc.children)).toHaveLength(0);
       const nav = DomUtils.getElementsByTagName('nav', doc.children)[0];
-      const action = DomUtils.getElementsByTagName('a', nav.children).filter((a) => a.attribs.href === href);
-      expect(action.map(DomUtils.textContent)).toEqual([cta]);
+      // The public site owns its waitlist and has no #waitlist fragment.
+      const publicWaitlist = Page === Open && !live;
+      const target = Page === Open ? 'https://www.ryftlab.de/beta' : href;
+      const action = DomUtils.getElementsByTagName('a', nav.children).filter(
+        (a) => a.attribs.href === target,
+      );
+      expect(action.map(DomUtils.textContent)).toEqual([publicWaitlist ? 'Join waitlist' : cta]);
       const links = DomUtils.getElementsByTagName('a', doc.children).filter((a) => a.attribs.href === url);
       expect(links.map(DomUtils.textContent)).toEqual(live && Page === Open ? ['Open in TestFlight'] : []);
     }

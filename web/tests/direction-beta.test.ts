@@ -286,11 +286,11 @@ describe.skipIf(!built)('built Direction Beta', () => {
     },
   );
 
-  it('lists both beta pages in the sitemap and links no /preview path from any page', () => {
+  it('excludes both beta redirects from the sitemap and links no /preview path from any page', () => {
     const previewPaths = /\/preview\/(?:de\/)?beta\b/;
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     for (const url of ['https://ryftlab.de/beta', 'https://ryftlab.de/de/beta'])
-      expect(sitemap).toContain(`<loc>${url}</loc>`);
+      expect(sitemap).not.toContain(`<loc>${url}</loc>`);
     for (const name of ['sitemap.xml', 'robots.txt']) {
       expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(previewPaths);
     }
