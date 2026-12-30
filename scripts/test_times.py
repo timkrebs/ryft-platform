@@ -84,7 +84,9 @@ def main() -> int:
               for e, p, a in pk if e >= 10]
     lines += ["", f"### go test: the {top} slowest tests", "",
               "| test | package | s | result |", "|---|---|---:|---|"]
-    lines += [f"| {t} | {short(p)} | {e:.2f} | {a} |" for e, p, t, a in tests[:top]]
+    for e, p, t, a in tests[:top]:
+        cell = t.replace("|", "\\|")  # a bare pipe in a subtest name would start a new column
+        lines.append(f"| {cell} | {short(p)} | {e:.2f} | {a} |")
     failed = [p for _, p, a in pk if a == "fail"]
     if failed or build_failed:
         lines += ["", "### go test: failed", ""]
