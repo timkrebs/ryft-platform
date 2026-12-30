@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "dry_run": {
+      "nullable": true,
+      "type": "boolean"
+    },
+    "from": {
+      "type": "string"
+    },
+    "repeat": {
+      "type": "boolean"
+    },
+    "to": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "from",
+    "to",
+    "type"
+  ],
+  "title": "GarminBackfillPost",
+  "type": "object"
+}

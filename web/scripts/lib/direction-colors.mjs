@@ -42,3 +42,19 @@ export function directionColors(app = appDir()) {
   if (!existsSync(file)) throw new Error(`direction-colors: ${file} not found (set RYFT_APP_DIR).`);
   return parseDirectionColors(readFileSync(file, 'utf8'));
 }
+
+/** The app's launch mark uses two named colours outside the UI token enum. */
+export function iconColors(app = appDir()) {
+  const read = (file, pattern) => {
+    const hex = pattern.exec(readFileSync(join(app, file), 'utf8'))?.[1];
+    if (!hex) throw new Error('icon colour missing from ' + file);
+    return '#' + hex.toLowerCase();
+  };
+  return {
+    d3Ink: read(DIRECTION_COLOR_FILE, /static let d3Ink = color\(hex: 0x([0-9a-f]{6})\)/i),
+    warmWhite: read(
+      'Ryft/Direction/Design/DirectionReveal.swift',
+      /static let warmWhite = DirectionColor\.color\(hex: 0x([0-9a-f]{6})\)/i,
+    ),
+  };
+}

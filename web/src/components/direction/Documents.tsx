@@ -37,6 +37,23 @@ import { Button, Card, CardTitle, IconTile, OnThisPage, PageHeader } from './Par
 import { DirectionFooter, DirectionNav } from './Shell';
 import '@/styles/direction-documents.css';
 
+const descriptions: Record<Locale, Partial<Record<LegalDoc, string>>> = {
+  en: {
+    privacy:
+      'Learn how RYFT uses your health and account data, how long we keep it and how to access or delete it.',
+    terms:
+      'Read the terms for the RYFT beta, including who can join, how to use the app and what happens when the beta ends.',
+    impressum:
+      'Find the provider of RYFT, contact details, the person responsible for this website and photo credits.',
+    'website-privacy':
+      'Find out how the RYFT website handles your data when you browse, join the waitlist or sign up for updates, and how to manage analytics consent.',
+  },
+  de: {
+    'website-privacy':
+      'Erfahre, welche Daten RYFT beim Besuch der Website und bei der Anmeldung zur Warteliste verarbeitet und wie du deine Einwilligung zur Analyse änderst.',
+  },
+};
+
 const docPath = (doc: LegalDoc, version?: string) => (version ? `/${doc}/${version}` : `/${doc}`);
 
 /**
@@ -48,7 +65,7 @@ const pairPath = (doc: LegalDoc, version?: string) => docPath(doc, isVersioned(d
 /**
  * A legal page's metadata (web D38; the rules of the former `legalMetadata`): the alias is the newest
  * version's canonical once it is served (always in English, in German once published); a draft's permalink is
- * its own canonical and `noindex` (its alias 301s to English); hreflang only between two published texts.
+ * its own canonical and `noindex` (its alias 301s to English); superseded versions remain readable but leave search.
  */
 export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadDirectionDocument(locale, doc, version);
@@ -59,14 +76,18 @@ export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, v
   const canonical = version !== undefined && version === latest && aliasServed ? docPath(doc) : path;
   const own = pairPath(doc, version);
   const other = pairedLocale(locale, own);
-  const noindex = isDraft(data);
+  const archived = !isDraft(data) && version !== undefined && version !== latest;
+  const noindex = isDraft(data) || archived;
   let translations;
   if (!noindex && other) {
     const otherVersion = isVersioned(doc) ? version : undefined;
-    if (!isDraft((await loadDirectionDocument(other, doc, otherVersion)).data)) {
-      const otherLatest = isVersioned(doc) ? await currentVersionOf(other, doc) : undefined;
+    const otherLatest = isVersioned(doc) ? await currentVersionOf(other, doc) : undefined;
+    if (
+      (otherVersion === undefined || otherVersion === otherLatest) &&
+      !isDraft((await loadDirectionDocument(other, doc, otherVersion)).data)
+    ) {
       const ownUrl = ownPath(locale, canonical);
-      const otherUrl = ownPath(other, version !== undefined && version === otherLatest ? docPath(doc) : own);
+      const otherUrl = ownPath(other, docPath(doc));
       translations = locale === 'en' ? { en: ownUrl, de: otherUrl } : { de: ownUrl, en: otherUrl };
     }
   }
@@ -80,7 +101,10 @@ export async function directionDocumentMetadata(locale: Locale, doc: LegalDoc, v
           description:
             'Learn how to sign in with Apple, check for missing Apple Health data and report a problem in RYFT. Find out how to export your data or delete your account.',
         }
-      : { title: data.title }),
+      : {
+          title: archived ? data.title + ' · ' + version : data.title,
+          description: noindex ? undefined : descriptions[locale][doc],
+        }),
     noindex,
     translations,
   });
@@ -113,11 +137,11 @@ function DocumentFrame({
 }) {
   return (
     <div className="dd-page">
-      <DirectionNav home={homes[locale]} locale={locale} alternate={alternate} />
+      <DirectionNav publicPage home={homes[locale]} locale={locale} alternate={alternate} />
       <main className="dx-container" id="main" tabIndex={-1}>
         {children}
       </main>
-      <DirectionFooter locale={locale} />
+      <DirectionFooter publicPage locale={locale} />
     </div>
   );
 }
@@ -313,7 +337,17 @@ export async function DirectionDocument({
   const alternate = await alternatePath(locale, doc, version);
   const components: MDXComponents = {
     // A link written in German content to a German page that is not published goes to the English page.
-    a: ({ href, ...props }) => <a href={href && germanHref(href)} {...props} />,
+    a: ({ href, ...props }) => (
+      <a
+        href={
+          href &&
+          (/^https?:\/\/www\.ryftlab\.de\/?$/.test(href)
+            ? 'https://www.ryftlab.de' + homes[locale]
+            : germanHref(href))
+        }
+        {...props}
+      />
+    ),
     Todo: 'mark',
     ...(Intro && { section: SupportTopic }),
   };

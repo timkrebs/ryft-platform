@@ -16,6 +16,9 @@ func connectEnv(t *testing.T, kv map[string]string) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", "")
+	for _, key := range backfillEnv {
+		t.Setenv(key, "")
+	}
 	for k, v := range kv {
 		t.Setenv(k, v)
 	}

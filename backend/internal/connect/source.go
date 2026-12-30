@@ -34,6 +34,16 @@ func ProviderOfSource(name string) (string, bool) {
 // RecordKey is what a direct row's record_id holds: "<kind>:<record id>" of the inbox row that wrote it.
 func RecordKey(kind, recordID string) string { return kind + ":" + recordID }
 
+// A night's version (D468 step 3) is its rank first, then its change time: NightRank<x> << NightRankShift | change
+// time in Unix seconds (0 when absent). The adapter computes it for the inbox; the store keeps it on the applied rows
+// (record_version, 0132) and ranks a later copy against it, so a provisional night never outranks a final one and an
+// earlier change time never outranks a later one, whether or not the inbox row is still there.
+const (
+	NightRankProvisional = 1
+	NightRankFinal       = 2
+	NightRankShift       = 40 // change times are seconds since 1970: under 2^40 for 34 000 years
+)
+
 // vendorsOfBundle maps a HealthKit source's bundle id to the vendor a direct connection of the same maker
 // replaces ("direct beats Apple Health for the same vendor", PR 3). Only what is known is listed.
 var vendorsOfBundle = map[string]string{
