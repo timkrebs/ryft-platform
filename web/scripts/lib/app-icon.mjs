@@ -74,8 +74,8 @@ export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** The Direction colour the icon's tile is (web D34; it was the tokens' background under D22). */
-export const TILE_COLOR = 'volt';
+/** The background of the app’s D3 launch mark. */
+export const TILE_COLOR = 'warmWhite';
 
 /**
  * Why the icon's tile (`#rrggbb`, its top-left pixel) is not the app's tile colour, or null when it

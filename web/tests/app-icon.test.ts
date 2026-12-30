@@ -13,7 +13,7 @@ import {
   TILE_COLOR,
   tileProblem,
 } from '../scripts/lib/app-icon.mjs';
-import { directionColors, parseDirectionColors } from '../scripts/lib/direction-colors.mjs';
+import { iconColors, parseDirectionColors } from '../scripts/lib/direction-colors.mjs';
 import {
   bounds,
   firstGlyph,
@@ -137,23 +137,23 @@ describe('parseDirectionColors() reads the app’s Direction colours (web D34)',
   });
 });
 
-describe('tileProblem() holds the icon’s tile to the app’s volt (web D34)', () => {
-  const colors = parseDirectionColors(swift());
+describe('tileProblem() holds the icon’s tile to the app’s warmWhite (web D34)', () => {
+  const colors = { warmWhite: '#fafaf7' };
 
-  it('passes the app’s volt, in either case', () => {
-    expect(TILE_COLOR).toBe('volt');
-    expect(tileProblem('#d1fa38', colors)).toBeNull();
-    expect(tileProblem('#D1FA38', colors)).toBeNull();
+  it('passes the app’s warmWhite, in either case', () => {
+    expect(TILE_COLOR).toBe('warmWhite');
+    expect(tileProblem('#fafaf7', colors)).toBeNull();
+    expect(tileProblem('#FAFAF7', colors)).toBeNull();
   });
 
   it('fails on any other tile: the old Nocturne background, white, a near miss', () => {
-    for (const tile of ['#0a0c0b', '#ffffff', '#d1fa39']) {
-      expect(tileProblem(tile, colors)).toMatch(/the tile is .*, the app's volt #d1fa38/);
+    for (const tile of ['#0a0c0b', '#ffffff', '#fafaf8']) {
+      expect(tileProblem(tile, colors)).toMatch(/the tile is .*, the app's warmWhite #fafaf7/);
     }
   });
 
-  it('fails when the app has no volt to check against', () => {
-    expect(tileProblem('#d1fa38', { cloud: '#f2f2f4' })).toMatch(/have no volt/);
+  it('fails when the app has no warmWhite to check against', () => {
+    expect(tileProblem('#fafaf7', { cloud: '#f2f2f4' })).toMatch(/have no warmWhite/);
   });
 });
 
@@ -269,13 +269,26 @@ describe('the R monogram (scripts/lib/monogram.mjs)', () => {
     expect(() => parseShapePath(wrapped)).toThrow(/1 path\. call\(s\) not on one line/);
   });
 
-  it('takes the first glyph: the first subpath and those starting inside its box', () => {
-    const glyph = firstGlyph(parseShapePath(shape));
-    expect(glyph.map((s) => s.start)).toEqual([
-      [1, 4],
-      [5.5, 11],
+  it('includes the separate leg after the other letters and rejects missing parts', () => {
+    const source = `Path { path in
+        path.move(to: CGPoint(x: 0, y: 1))
+        path.closeSubpath()
+    }
+    Path { path in
+        path.move(to: CGPoint(x: 92, y: 2))
+        path.closeSubpath()
+    }
+    Path { path in
+        path.move(to: CGPoint(x: 31, y: 25))
+        path.closeSubpath()
+    }
+    var r = paths[0]
+    r.addPath(paths[2])`;
+    expect(firstGlyph(source).map((part) => part.start)).toEqual([
+      [0, 1],
+      [31, 25],
     ]);
-    expect(bounds(glyph)).toEqual([1, 4, 14, 17]);
+    expect(() => firstGlyph(source.replace('paths[2]', 'paths[4]'))).toThrow(/leg/);
   });
 
   it('reads the tile’s side and radius, and fails without them', () => {
@@ -285,15 +298,14 @@ describe('the R monogram (scripts/lib/monogram.mjs)', () => {
     expect(() => parseTile(metrics.replace('= 19', '= 31'))).toThrow(/not a rounded square/);
   });
 
-  it('draws the glyph MONOGRAM_INK of the side high, its box on whole units, in the tile', () => {
-    const glyph = firstGlyph(parseShapePath(shape));
+  it('keeps the glyph and optical alignment proportional at small sizes', () => {
+    const glyph = parseShapePath(shape).slice(0, 2);
     const svg = monogramSvg({ glyph, side: 16, radius: 19 / 60, tile: '#d1fa38', ink: '#151515' });
     expect(svg).toContain('viewBox="0 0 16 16"');
     expect(svg).toContain('<rect width="16" height="16" rx="5.067" fill="#d1fa38"/>');
-    // 13 units high → 10 px; 13 wide → 10 px; both centred at 3.
-    expect(MONOGRAM_INK * 16).toBe(10);
+    expect(MONOGRAM_INK * 16).toBe(9.6);
     expect(svg).toContain(
-      '<path fill="#151515" d="M3 3L9.154 3Q12.231 3 12.231 6.077L3 13ZM6.462 8.385L13 13Z"/>',
+      '<path fill="#151515" d="M3.36 3.2L9.268 3.2Q12.222 3.2 12.222 6.154L3.36 12.8ZM6.683 8.369L12.96 12.8Z"/>',
     );
   });
 
@@ -325,10 +337,10 @@ const hexAt = (data: Buffer, i: number) =>
 describe('the tab icons: the R monogram', () => {
   const record = readRecord();
 
-  it('uses a Carbon R on a Volt tile', () => {
-    expect(MONOGRAM_TILE_COLOR).toBe('volt');
-    expect(MONOGRAM_INK_COLOR).toBe('carbon');
-    expect(record.monogram).toMatchObject({ tile: '#d1fa38', ink: '#151515' });
+  it('uses the D3 ink on the app’s warm white tile', () => {
+    expect(MONOGRAM_TILE_COLOR).toBe('warmWhite');
+    expect(MONOGRAM_INK_COLOR).toBe('d3Ink');
+    expect(record.monogram).toMatchObject({ tile: '#fafaf7', ink: '#101114' });
   });
 
   it.each([16, 32, 48])(
@@ -354,9 +366,30 @@ describe('the tab icons: the R monogram', () => {
       /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*><rect [^>]*\/><path [^>]*\/><\/svg>\n$/,
     );
     expect(svg).not.toMatch(/<image|data:/);
-    expect(svg).toMatch(/<rect [^>]*fill="#d1fa38"/);
-    expect(svg).toMatch(/<path [^>]*fill="#151515"/);
+    expect(svg).toMatch(/<rect [^>]*fill="#fafaf7"/);
+    expect(svg).toMatch(/<path [^>]*fill="#101114"/);
   });
+
+  it.skipIf(!hasAppIconSet(appDir(process.env, [])))(
+    'keeps the outline, counter and leg of the iOS icon',
+    async () => {
+      const { bytes } = appIcon(appDir(process.env, []));
+      const app = await sharp(bytes).resize(180).removeAlpha().raw().toBuffer();
+      const tab = await sharp('public/favicon.svg', { density: 216 })
+        .resize(180)
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+      // Compare the central square, excluding the transparent rounded corners.
+      let mismatches = 0;
+      for (let y = 27; y < 153; y++)
+        for (let x = 22; x < 158; x++) {
+          const i = 3 * (y * 180 + x);
+          if (app[i] < 128 !== tab[i] < 128) mismatches++;
+        }
+      expect(mismatches).toBeLessThan(100);
+    },
+  );
 
   it('favicon.ico holds favicon-16, -32 and -48.png byte for byte', () => {
     const entries = parseIco(readFileSync('public/favicon.ico'));
@@ -384,7 +417,7 @@ describe('the tab icons: the R monogram', () => {
   }
   const fix = 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref';
   it.skipIf(!present)('records the app’s R, its tile and its colours', () => {
-    const source = monogramSource(directionColors(dir), dir);
+    const source = monogramSource(iconColors(dir), dir);
     expect(record.monogram, fix).toEqual({
       path: MONOGRAM_SOURCE,
       sha256: source.sha256,
@@ -392,14 +425,19 @@ describe('the tab icons: the R monogram', () => {
       tile: source.tile,
       ink: source.ink,
     });
-    expect(source.glyph, 'the R and its leg').toHaveLength(2);
-    // The R's box at the pin, where its control points lie on the outline's extremes, so centring by them is
-    // exact. Another box means another R: look at the new tab icon before moving these.
-    expect(bounds(source.glyph), fix).toEqual([1.18321, 4.165, 14.0555656, 16.915]);
+    expect(
+      source.glyph.map((part) => part.start),
+      fix,
+    ).toEqual([
+      [0, 60],
+      [24, 34],
+      [31, 25],
+    ]);
+    expect(bounds(source.glyph), fix).toEqual([0, 0, 76, 60]);
   });
 
   it.skipIf(!present)('favicon.svg and the PNGs are the app’s R, drawn at each size', async () => {
-    const source = monogramSource(directionColors(dir), dir);
+    const source = monogramSource(iconColors(dir), dir);
     expect(readFileSync('public/favicon.svg', 'utf8'), fix).toBe(
       monogramSvg({ ...source, side: source.tileSide }),
     );
@@ -450,8 +488,8 @@ describe('config/app-icon.json', () => {
   });
 
   // The tile colour comes from the app's source, never from this file (web D34).
-  it.skipIf(!present)('records the app’s volt as the tile', () => {
+  it.skipIf(!present)('records the app’s warm white as the tile', () => {
     const fix = 'run `npm run icons` with RYFT_APP_DIR at web/.app-ref';
-    expect(tileProblem(record.tile ?? '(none)', directionColors(dir)), fix).toBeNull();
+    expect(tileProblem(record.tile ?? '(none)', iconColors(dir)), fix).toBeNull();
   });
 });
