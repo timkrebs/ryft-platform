@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "$ref": "GarminBackfillChecks"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "earlier_requests": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "from": {
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "GarminBackfillLimits",
+      "nullable": true
+    },
+    "repeat": {
+      "type": "boolean"
+    },
+    "retry_after_seconds": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "stored_nights": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "to": {
+      "type": "string"
+    },
+    "token": {
+      "$ref": "GarminBackfillToken",
+      "nullable": true
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checks",
+    "dry_run",
+    "earlier_requests",
+    "from",
+    "limits",
+    "repeat",
+    "retry_after_seconds",
+    "state",
+    "stored_nights",
+    "to",
+    "token",
+    "type"
+  ],
+  "title": "GarminBackfillAnswer",
+  "type": "object"
+}
