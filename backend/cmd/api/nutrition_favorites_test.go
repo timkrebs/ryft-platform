@@ -54,9 +54,12 @@ func TestAdminMergeRefusesFavoritesOnlySource(t *testing.T) {
 	if err := st.GrantConsent(ctx, from, nutritionPolicy, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutFoodFavorite(ctx, from, food, currentGrant(t, st, from)); err != nil {
-		t.Fatal(err)
-	}
+	// The favourite write re-reads the diary flag (D478): open it for the seed only.
+	withDiaryFlag(t, st, from, func() {
+		if err := st.PutFoodFavorite(ctx, from, food, currentGrant(t, st, from)); err != nil {
+			t.Fatal(err)
+		}
+	})
 	// Neither flag is set for from: only the favourite can cause the refusal.
 	flagList, err := st.Flags(ctx)
 	if err != nil {
@@ -120,11 +123,14 @@ func TestOwnerExportListsFavoritesOnFirstPageOnly(t *testing.T) {
 		return err
 	}, "Export fixture pear")
 	for user, food := range map[uuid.UUID]uuid.UUID{a: foodA, b: foodB} {
-		if err := rg.st.PutFoodFavorite(ctx, user, food, currentGrant(t, rg.st, user)); err != nil {
-			t.Fatal(err)
-		}
+		withDiaryFlag(t, rg.st, user, func() { // the favourite write re-reads the diary flag (D478)
+			if err := rg.st.PutFoodFavorite(ctx, user, food, currentGrant(t, rg.st, user)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	energy := 100.
+	allowFlags(t, rg.st, []uuid.UUID{a}, model.FlagNutritionDiary) // the meal writes re-read it (D478)
 	for _, id := range []string{"00000000-0000-4000-9000-000000000001", "20000000-0000-4000-9000-000000000001"} {
 		custom, err := rg.st.CreateCustomFood(ctx, a, currentGrant(t, rg.st, a), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Meal food " + id,
 			Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})

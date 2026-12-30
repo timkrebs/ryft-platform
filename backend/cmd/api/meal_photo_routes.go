@@ -156,7 +156,8 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
-	if !nutritionPilotEnabled(all, u.ID) && !flags.Enabled(all, model.FlagNutritionDiary, u.ID) {
+	// The diary routes' flag gate, which the store re-reads in the confirm transaction (D478).
+	if !flags.FoodDiaryOn(all, u.ID) {
 		httpx.NotFound(w, r)
 		return
 	}

@@ -55,12 +55,29 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			request(http.MethodPost, mealPhotoConsentPath, `{"purpose":"meal_photo","choice":"declined"}`, 204)
 			assertCount(1, aiConsent, "declined")
 
-			energy := 200.
-			food, err := rig.st.CreateCustomFood(ctx, user, currentGrant(t, rig.st, user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Erasure fixture",
-				Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})
-			if err != nil {
-				t.Fatal(err)
+			// The store re-reads the purpose flag in the write transaction (D478): open it for a seed only, then put
+			// the mode's state back, so the erasures and exports below still run with every flag off.
+			seedOpen := func(key string, seed func()) {
+				t.Helper()
+				rig.sql(`INSERT INTO feature_flags (key, enabled, allow_user_ids) VALUES ($1, true, ARRAY[$2::uuid])
+					ON CONFLICT (key) DO UPDATE SET enabled = true, allow_user_ids = ARRAY[$2::uuid]`, key, user)
+				seed()
+				if mode == "absent" {
+					rig.sql(`DELETE FROM feature_flags WHERE key=$1`, key)
+				} else {
+					rig.sql(`UPDATE feature_flags SET enabled=false, rollout_pct=0, allow_user_ids='{}' WHERE key=$1`, key)
+				}
 			}
+			energy := 200.
+			var food model.FoodDetail
+			seedOpen(model.FlagNutritionDiary, func() {
+				var err error
+				food, err = rig.st.CreateCustomFood(ctx, user, currentGrant(t, rig.st, user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Erasure fixture",
+					Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
 			// Declining erases memory too. Give the independent erasure request its own row.
 			rig.sql(`INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit)
                 VALUES ($1,'apple','en',$2,50,'g')`, user, food.ID)
@@ -78,23 +95,28 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			request(http.MethodDelete, "/v1/nutrition/recognition/"+draft.String(), nil, 204)
 			assertCount(1, draftRows+" AND state='discarded' AND items='[]'", draft)
 
-			seedMeal := func() uuid.UUID {
+			seedMeal := func() (id uuid.UUID) {
 				t.Helper()
-				meal, _, err := rig.st.CreateNutritionMeal(ctx, user, currentGrant(t, rig.st, user), model.NutritionMealInput{ClientRequestID: uuid.New(),
-					ConsumedAt: time.Now().UTC().Truncate(time.Second), Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
-					Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return meal.ID
+				seedOpen(model.FlagNutritionDiary, func() {
+					meal, _, err := rig.st.CreateNutritionMeal(ctx, user, currentGrant(t, rig.st, user), model.NutritionMealInput{ClientRequestID: uuid.New(),
+						ConsumedAt: time.Now().UTC().Truncate(time.Second), Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
+						Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					id = meal.ID
+				})
+				return id
 			}
 			const mealRows = "SELECT count(*) FROM nutrition.meals WHERE user_id=$1 AND id=$2"
 			meal := seedMeal()
 			erase(nutritionPrefix+"/meals/"+meal.String(), mealRows, meal)
 
-			if err := rig.st.PutFoodFavorite(ctx, user, food.ID, currentGrant(t, rig.st, user)); err != nil {
-				t.Fatal(err)
-			}
+			seedOpen(model.FlagNutritionDiary, func() {
+				if err := rig.st.PutFoodFavorite(ctx, user, food.ID, currentGrant(t, rig.st, user)); err != nil {
+					t.Fatal(err)
+				}
+			})
 			erase(nutritionPrefix+"/foods/"+food.ID.String()+"/favorite", "SELECT count(*) FROM nutrition.food_favorites WHERE user_id=$1 AND food_id=$2", food.ID)
 
 			rig.sql("INSERT INTO nutrition.glucose_samples(user_id,measured_at,glucose_mg_dl) VALUES($1,now(),90)", user)
@@ -112,11 +134,13 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			seedDrink := func() uuid.UUID {
 				t.Helper()
 				id := uuid.New()
-				_, _, err := rig.st.CreateHydrationLog(ctx, user, currentGrant(t, rig.st, user), model.HydrationLogInput{
-					ClientLogID: id, VolumeML: 250, DrinkType: "water", LoggedAt: time.Now().UTC(), Timezone: "UTC", Source: "manual"})
-				if err != nil {
-					t.Fatal(err)
-				}
+				seedOpen(model.FlagHydration, func() {
+					_, _, err := rig.st.CreateHydrationLog(ctx, user, currentGrant(t, rig.st, user), model.HydrationLogInput{
+						ClientLogID: id, VolumeML: 250, DrinkType: "water", LoggedAt: time.Now().UTC(), Timezone: "UTC", Source: "manual"})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
 				return id
 			}
 			const drinkRows = "SELECT count(*) FROM hydration_logs WHERE user_id=$1 AND client_log_id=$2"

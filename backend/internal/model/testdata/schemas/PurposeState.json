@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "read": {
+      "type": "boolean"
+    },
+    "write": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "read",
+    "write"
+  ],
+  "title": "PurposeState",
+  "type": "object"
+}

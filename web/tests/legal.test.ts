@@ -120,11 +120,13 @@ describe('legal content', () => {
       version: '2026-12-08',
       status: 'published',
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+    const draft = { status: 'draft', effective: null };
+    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
       version: published.version,
-      status: 'draft',
-      effective: null,
+      ...draft,
     });
+    // The German alias shows the newest German file; while that is a draft, Hosting answers it with a 301.
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-31', ...draft });
   });
 
   it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {

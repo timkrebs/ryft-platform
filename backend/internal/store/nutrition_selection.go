@@ -130,6 +130,9 @@ func (s *Store) PutFoodFavorite(ctx context.Context, user, id uuid.UUID, grant *
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
 			return err
 		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
+			return err
+		}
 		var exists bool
 		err := tx.QueryRow(ctx, `WITH eligible AS (
 			SELECT id FROM nutrition.foods WHERE id=$2 AND status='active'

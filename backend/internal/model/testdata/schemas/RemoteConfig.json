@@ -40,6 +40,10 @@
     "privacy_policy_version": {
       "type": "string"
     },
+    "purposes": {
+      "$ref": "PurposeStates",
+      "nullable": true
+    },
     "ttl_sec": {
       "type": "integer"
     }

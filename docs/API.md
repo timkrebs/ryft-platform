@@ -56,6 +56,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | (any score) | which model computed it, and what changed | `model_version`, `GET /v1/model` |
 | Profile — Notifications | per-category toggles, quiet hours | `User.notifications`, `PATCH /v1/me/notifications` |
 | (launch, then every 6 h) | feature flags | `GET /v1/config` |
+| Nutrition — save a meal; Hydration — save a drink or sticker (D478) | whether the diary and water are readable, savable now, waiting for consent, or not yet supported by the privacy version in force; the save button, the one consent prompt, the "saving not available yet" line | `GET /v1/config` → `purposes.food_diary`, `purposes.hydration` (**Purposes (D478)** under `GET /v1/config`); the write's own `403 consent_required`, `404`, `409` stay authoritative; `POST /v1/me/consent` for `consent_required` |
 | Launch controls (D469): the quiet "uploads paused" line, the block screen, the update screen and hint, the invite-code field | whether a scope is paused, whether the account is blocked, whether this build is below a minimum, whether an invite code is needed | `GET /v1/config` → `maintenance`, `app_update`, `invite_required`; any upload's `503 maintenance`; any route's `403 account_blocked` or `403 update_required`; on the block and update screens the narrow path: the exports (`GET /v1/me/nutrition-export`, `GET /v1/me/hydration-export`, `GET /v1/coach/decisions`, `GET /v1/coach/notes`), every `DELETE` (`DELETE /v1/me/consent`, `DELETE /v1/me` included), a `declined` AI choice, `POST /v1/me/apple-authorization`, the App Attest routes (Conventions → **Launch controls**) |
 | (after the first sync, on every token change; sign-out) | push registration | `POST` / `DELETE /v1/devices/{id}/push` |
 | Notifications | morning score (with the brief's stance and range while the brief is served), scored session, record, no new data, a guardrail change (not served yet); silent refresh | **Push notifications** below |
@@ -1003,6 +1004,13 @@ The `/v1/nutrition` contract covers food search, barcode lookup, portions, owner
 Meal creation (`POST /v1/nutrition/meals`) and editing (`PATCH /v1/nutrition/meals/{id}`) return
 `503` with `Retry-After: 5` if concurrent updates exhaust the transaction retries. Retry the same
 request after the indicated delay. The response uses the existing [error body](#errors).
+
+**Since D478 (2026-12-30)** `GET /v1/config` → `purposes.food_diary` says before a save whether meals can be read
+and written (`off`, `not_supported`, `consent_required`, `open`; `GET /v1/config` → **Purposes (D478)**); the
+write-time answer stays authoritative. It governs every diary write (meals, `POST /v1/nutrition/foods/custom`,
+`PUT /v1/nutrition/foods/{id}/favorite`, `PUT /v1/nutrition/goals`, `POST /v1/nutrition/foods/submissions`). These and
+the photo meal's confirm also read the diary flag again inside the write transaction: a write admitted before the flag closed that commits after answers `404` without a `code` and stores
+nothing.
 
 With consent to the serving policy, the diary returns meal-based Nutrition quality scores when sufficient
 food data is available. Glucose, Nutrition-to-Recovery and pilot timing inputs require the pilot flag and
@@ -3264,6 +3272,9 @@ server runs App Attest in `warn`:
 | `invite_required` | bool | **D469.** `true` only while the server's beta gate (`BETA_GATE`) is `on`; `false` under `off` and `warn`. The same for every account. Show the invite-code field only when it is `true` and `GET /v1/me` → `beta_access` is `false`. A `403 invite_required` stays authoritative at any time, whatever this says. See **Launch controls in the config** below. |
 | `maintenance` | `MaintenanceState` | **D469.** The pauses: `state` (`"known"` or `"unknown"`, closed) and `paused` (`[MaintenancePause]`). See below. |
 | `app_update` | `AppUpdate` | **D469.** The request's `X-RYFT-App-Build` against the minimum builds: `state` (`"none"`, `"soft"`, `"hard"` or `"unknown"`, closed), `soft_min_build`, `hard_min_build`. See below. |
+| `purposes` | `PurposeStates` | **D478.** Per account: whether the food diary and hydration can be read and written now, so the app can tell "read available", "consent missing" and "purpose not yet supported" apart before it saves. Keys are **open** (`food_diary`, `hydration` today; ignore unknown ones). **Always present** from a server with D478; **absent means an older server**: decode as optional and let the write-time answer decide, as before. See **Purposes (D478)** below. |
+| `purposes.<key>.read` | bool | The account can read this purpose: `food_diary` while `nutrition.diary_enabled` or `nutrition.enabled` is on for the account, `hydration` while `hydration.enabled` is. The same predicate as the routes' `404` gate. |
+| `purposes.<key>.write` | string | `"open"`, `"consent_required"`, `"not_supported"` or `"off"`. Treat an unknown value as **not** `"open"` and do not ask for consent for it. |
 
 **Launch controls in the config (D469).** `invite_required`, `maintenance` and `app_update` are **always present**
 from a server with D469 (Conventions → **Launch controls**). **Absent means an older server**: no invite flag (show
@@ -3343,6 +3354,116 @@ A build below the hard minimum (`X-RYFT-App-Build: 20261201.080000`; every other
 | `app_update.soft_min_build`, `app_update.hard_min_build` | string? | The minimum in the header's form (`20261220.000000`), or `null`: **explicitly no minimum**. The same for every request. |
 
 The reason the operator gave for a pause is not in the config; only the admin routes show it.
+
+**Purposes (D478).** `purposes` tells the app, per account and before it saves, whether the food diary
+(every diary write: `POST /v1/nutrition/meals`, `PATCH /v1/nutrition/meals/{id}`, `POST /v1/nutrition/foods/custom`,
+`PUT /v1/nutrition/foods/{id}/favorite`, `PUT /v1/nutrition/goals`, and `POST /v1/nutrition/foods/submissions`,
+which also needs the nutrition pilot) and hydration (`PUT /v1/hydration/tags/{tag_id}`, the
+`POST /v1/hydration/tags/{tag_id}/restore`, `POST /v1/hydration/logs`, `PATCH /v1/hydration/logs/{client_log_id}`) can be written now. The server computes it
+from the same predicates as those routes' gates (the flag, the privacy version in force, the account's current
+consent). `write` takes the first state that applies, in this order (precedence `off` > `not_supported` >
+`consent_required` > `open`):
+
+| `write` | `read` | When | What the app does |
+| --- | --- | --- | --- |
+| `off` | `false` | The purpose's flag is off for the account. The routes answer `404` without a `code`. | Show nothing of the purpose. Keep local data. |
+| `not_supported` | `true` | The privacy version in force (`privacy_policy_version`) does not name this purpose, so no consent can admit a write. | **Do not ask for consent** (it would not help). Show what is stored, keep drafts on the phone, and explain that saving is not available yet. |
+| `consent_required` | `true` | The version in force names the purpose; the account's current consent does not (never given, withdrawn, or given to an older version). | Show the consent step for the version in force (`POST /v1/me/consent`) **once**. After the grant, read `GET /v1/config` again. Drafts refused before the grant are **not** sent automatically: the user reviews and saves them. |
+| `open` | `true` | Flag on, the version in force names the purpose, and the account's consent covers it. Under `CONSENT_ENFORCE=off` (local and test setups only; production runs `on`) hydration is `open` without any consent, while the diary still needs a current grant that names it (D396, unchanged). | Save. |
+
+- **The write-time answer stays authoritative.** `open` is a forecast, not an admission: a write can still answer
+  `403 consent_required` (nothing stored, totals unchanged), `404` without a `code` (the flag closed; re-checked
+  inside the write transaction, see below) or `409` (meals: the revision or request conflict of **Nutrition**;
+  water: `hydration_conflict`, `revision_conflict`). Act on that answer, not on the config.
+- **Cache.** The answer is cached like the rest of the config (`ttl_sec`). A cached `open` never overrides a
+  write-time `403` or `404`; after either, read the config again before the next save. On an account switch
+  (sign-out, another account signs in) drop the cached `purposes`: they belong to the account.
+- **What `write` does not gate.** Reads (`GET`), deletes (`DELETE`) and the exports (`GET /v1/me/nutrition-export`,
+  `GET /v1/me/hydration-export`) stay available whatever `write` says; deletes and the exports also with the flag
+  off (`read` `false`). Neither purpose needs RYFT Plus or any AI consent (`POST /v1/me/ai-consent`); the photo meal
+  keeps its own gates (**Nutrition → Meal recognition from a photo**).
+- **Today.** The version in force is `2026-12-17`, which names neither purpose: every diary and water write answers
+  `403 consent_required`, and `purposes.*.write` is `not_supported` wherever the flag is on. The draft `2026-12-31`
+  (EN and DE) names the food diary and hydration; it is **not in force**. Once a config change puts it in force,
+  accounts without a grant to it read `consent_required`.
+- **The flag inside the write (D478).** The flag is read again inside the write transaction of every diary write
+  listed above (meal create and patch, custom food, favorite put, goals put, food submission), of the photo meal's
+  confirm (`POST /v1/nutrition/recognition/{id}/confirm`, which is outside `purposes`), of drink (log) create and
+  patch, and of tag put and restore: a write admitted before the flag closed that commits after answers `404`
+  without a `code` and stores nothing. `DELETE /v1/nutrition/foods/{id}/favorite` stays open (an erasure).
+
+How the app tells the three cases apart before saving: **read available** = `read` `true`; **consent missing** =
+`write` `consent_required`; **purpose not yet supported** = `write` `not_supported`. Only `open` enables the save
+action; any other value (including one this build does not know) disables it without a consent prompt, except
+`consent_required`.
+
+The version in force is `2026-12-17` and both flags are on: both purposes are readable, neither is writable, and no
+consent would change that:
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "sync.gzip": true, "nutrition.diary_enabled": true, "hydration.enabled": true },
+  "evaluated_at": "2026-12-30T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null },
+  "purposes": { "food_diary": { "read": true, "write": "not_supported" },
+                "hydration":  { "read": true, "write": "not_supported" } } }
+```
+
+After a later switch, `2026-12-31` is in force and the account consented to `2026-12-17` only: show the consent
+step once:
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "sync.gzip": true, "nutrition.diary_enabled": true, "hydration.enabled": true },
+  "evaluated_at": "2026-12-31T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-31", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null },
+  "purposes": { "food_diary": { "read": true, "write": "consent_required" },
+                "hydration":  { "read": true, "write": "consent_required" } } }
+```
+
+`2026-12-31` in force and consented to, only the water flag on: the diary is off (show nothing), water saves:
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "sync.gzip": true, "nutrition.diary_enabled": false, "nutrition.enabled": false, "hydration.enabled": true },
+  "evaluated_at": "2026-12-31T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-31", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null },
+  "purposes": { "food_diary": { "read": false, "write": "off" },
+                "hydration":  { "read": true, "write": "open" } } }
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `purposes.food_diary` | `PurposeState` | The food diary: every diary write (meals, custom foods, favorite put, goals, food submissions; the list above). Not the photo meal's own gates. |
+| `purposes.hydration` | `PurposeState` | Hydration: tags and logs (`/v1/hydration/*`). |
+| `purposes.<key>.read` | bool | `false` only with `write` `off`. |
+| `purposes.<key>.write` | string | `off`, `not_supported`, `consent_required`, `open` (the table above). Unknown → not `open`, no consent prompt. |
+
+**iOS handover (D478).** Decode `RemoteConfig.purposes` as optional; absent (an older server) keeps today's
+behaviour: try the save and act on the answer. Decode `write` into `PurposeWrite` with an `unknown` case, so a new
+value never fails the config. Gate the save button of meals and water on `write == .open`; with `read` `false`
+hide the purpose and keep local data. With `.consentRequired` show the consent step for `privacy_policy_version`
+once (not on every save, not on app launch), and after `POST /v1/me/consent` succeeds read `GET /v1/config` again;
+drafts refused before the grant stay on the phone until the user reviews and saves them, never auto-sent. With
+`.notSupported` and `.unknown` show no consent prompt; keep drafts and say saving is not available yet. A
+write-time `403 consent_required` or `404` wins over a cached `open`: keep the draft, re-read the config. Clear the
+cached `purposes` on sign-out and on an account switch. Deletes and the exports stay reachable in every state.
+Tests to add: the three examples above decode (and a config without `purposes`); an unknown `write` decodes as
+`.unknown`, disables save and shows no prompt; `consent_required` prompts exactly once and a grant re-reads the
+config without sending queued drafts; a `403 consent_required` under a cached `open` keeps the draft; an account
+switch clears the cached purposes.
 
 **`flags["sync.fitness_types"]` (D304, not served yet).** `true` when the server stores `basal_energy`,
 `heart_rate_recovery` and `body_mass` for this account (`POST /v1/sync` → **`basal_energy`, `heart_rate_recovery`
@@ -7405,6 +7526,12 @@ lock returns the gate's `403 consent_required` and stores nothing. With `CONSENT
 the diary and bypass this consent gate. The account export
 has the standard bearer and App Attest checks and works outside the beta, flag and consent gates.
 
+**Since D478 (2026-12-30)** `GET /v1/config` → `purposes.hydration` says before a save whether water can be read and
+written (`off`, `not_supported`, `consent_required`, `open`; `GET /v1/config` → **Purposes (D478)**); the write-time
+answer stays authoritative. Log create and patch and tag put and restore also read `hydration.enabled` again inside
+the write transaction: a write admitted before the flag closed that commits after answers `404` without a `code`
+and stores nothing.
+
 Requests and responses with bodies use JSON. Write bodies are at most 64 KiB. Malformed JSON is `400`, invalid
 fields are `422`, and reads use `Cache-Control: no-store`. The API keeps volumes, names (including tag names) and
 caffeine out of server logs. The tag and log path parameters contain only UUIDs: a path ID that is not a
@@ -10216,6 +10343,30 @@ struct RemoteConfig: Codable {   // GET /v1/config
     var inviteRequired: Bool? = nil        // true only while BETA_GATE is on; a 403 invite_required stays authoritative
     var maintenance: MaintenanceState? = nil
     var appUpdate: AppUpdate? = nil
+    // Purposes (D478): always present from a server with D478; absent = an older server (try the save, act on the answer)
+    var purposes: PurposeStates? = nil
+}
+
+struct PurposeStates: Codable {      // RemoteConfig.purposes (D478); open keys: unknown ones are ignored
+    let foodDiary: PurposeState      // "food_diary": meals
+    let hydration: PurposeState      // tags and logs
+}
+
+struct PurposeState: Codable {
+    let read: Bool                   // false only with write .off
+    let write: PurposeWrite          // save only with .open; the write-time 403/404/409 stays authoritative
+}
+
+enum PurposeWrite: String, Codable { // off > not_supported > consent_required > open
+    case open
+    case consentRequired = "consent_required"   // show the consent step for privacy_policy_version once; no auto-send after the grant
+    case notSupported = "not_supported"         // the version in force does not name the purpose: no consent prompt, keep drafts
+    case off                                    // flag off: routes 404, show nothing
+    case unknown                                // a value this build does not know: not open, no consent prompt
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = PurposeWrite(rawValue: raw) ?? .unknown
+    }
 }
 
 struct MaintenanceState: Codable {   // RemoteConfig.maintenance (D469)
@@ -10986,6 +11137,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-30 | **Purposes in the config, the flag inside the write (D478; head architect's brief P0, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: `GET /v1/config` → [Purposes (D478)](#get-v1config--remote-config). **Fields:** `GET /v1/config` → `purposes` (`PurposeStates`: `food_diary` and `hydration`, open keys; each a `PurposeState` with `read` bool and `write` `off` / `not_supported` / `consent_required` / `open`, precedence in that order, an unknown value reads as not `open` and asks for no consent), per account, always present from this server on; absent = an older server. `read` is the route's flag gate (`nutrition.diary_enabled` or `nutrition.enabled`; `hydration.enabled`); `write` adds the privacy version in force and the account's current consent. No new code or route. **Behaviour:** `purposes.food_diary` covers every diary write (meal create and patch, `POST /v1/nutrition/foods/custom`, `PUT /v1/nutrition/foods/{id}/favorite`, `PUT /v1/nutrition/goals`, `POST /v1/nutrition/foods/submissions`, the last also behind the nutrition pilot). The flags are now read again inside the write transaction of all of these, of the photo meal's confirm (outside `purposes`), of hydration log create and patch, and of tag put and restore: a write admitted before the flag closed that commits after answers `404` without a `code` and stores nothing; `DELETE /v1/nutrition/foods/{id}/favorite` stays open. Under `CONSENT_ENFORCE=off` (local and test only) hydration reads `open` without consent; the diary still needs a current grant (D396). The write-time `403 consent_required`, `404` and `409` stay authoritative; reads, deletes and the exports are not gated by `write` (deletes and exports also not by the flag); neither purpose needs Plus or an AI consent. The privacy draft `2026-12-31` (EN, DE) names the food diary and hydration and is **not in force**: `privacy_policy_version` stays `2026-12-17`, under which every diary and water write answers `403 consent_required` and `purposes.*.write` is `not_supported` (or `off`). **Old builds:** they ignore the field and keep trying writes and acting on the answers, as before. **The app:** decode `purposes` as optional; save only on `open`; `consent_required` shows the consent step for the version in force once, then reads the config again and never auto-sends drafts refused before; `not_supported` and an unknown value show no consent prompt and keep drafts; a write-time `403` / `404` beats a cached `open`; an account switch clears the cached purposes (iOS handover in the section). **Swift:** `RemoteConfig.purposes: PurposeStates?`; `PurposeStates`, `PurposeState`, `PurposeWrite` (an unknown value → `.unknown`). Go: `model.RemoteConfig.Purposes` (`*PurposeStates`), `PurposeStates`, `PurposeState`, `PurposeWriteOpen`, `PurposeWriteConsentRequired`, `PurposeWriteNotSupported`, `PurposeWriteOff`. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |

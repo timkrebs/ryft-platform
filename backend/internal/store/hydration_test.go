@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -23,8 +24,20 @@ func hydrationTestLog(t *testing.T) model.HydrationLogInput {
 		Timezone: "Europe/Berlin", Source: "nfc", CaffeineMG: new(17.5)}
 }
 
+// hydrationTestStore is testStore with hydration.enabled on for every account: the gated writes re-read it in their
+// transaction (D478).
+func hydrationTestStore(t *testing.T) (*Store, *pgxpool.Pool) {
+	t.Helper()
+	st, pool := testStore(t)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO feature_flags (key, enabled, rollout_pct) VALUES ($1, true, 100)
+		ON CONFLICT (key) DO UPDATE SET enabled = true, rollout_pct = 100`, model.FlagHydration); err != nil {
+		t.Fatal(err)
+	}
+	return st, pool
+}
+
 func TestHydrationWritesAndChanges(t *testing.T) {
-	st, _ := testStore(t)
+	st, _ := hydrationTestStore(t)
 	ctx := t.Context()
 	user, other := applyUser(t, st), applyUser(t, st)
 	id := uuid.New()
@@ -134,7 +147,7 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 }
 
 func TestHydrationExportAndErasure(t *testing.T) {
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
 	tag := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
@@ -184,7 +197,7 @@ func TestHydrationExportAndErasure(t *testing.T) {
 }
 
 func TestHydrationChangesCannotSkipConcurrentWrites(t *testing.T) {
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	user := applyUser(t, st)
@@ -254,7 +267,7 @@ func TestHydrationChangesCannotSkipConcurrentWrites(t *testing.T) {
 
 // Codex r1 finding 1
 func TestHydrationWriteRejectsWithdrawnGrant(t *testing.T) {
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
 	if err := st.GrantConsent(ctx, user, "test-policy", nil); err != nil {
@@ -297,7 +310,7 @@ func TestHydrationWriteRejectsWithdrawnGrant(t *testing.T) {
 
 // Codex r1 finding 4
 func TestHydrationChangesResetAfterRewind(t *testing.T) {
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
 	logs := []model.HydrationLogInput{hydrationTestLog(t), hydrationTestLog(t), hydrationTestLog(t)}
@@ -344,7 +357,7 @@ func TestHydrationRestoreTombstones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx := t.Context()
 	user, absentUser := applyUser(t, st), applyUser(t, st)
 	tagID, absentID, otherID := uuid.New(), uuid.New(), uuid.New()
@@ -450,7 +463,7 @@ func repairHydration(t *testing.T, tx pgx.Tx, rewind func()) {
 }
 
 func TestHydrationRestorePreservesReplacementPreset(t *testing.T) {
-	st, pool := testStore(t)
+	st, pool := hydrationTestStore(t)
 	ctx := t.Context()
 	user, id, absent := applyUser(t, st), uuid.New(), uuid.New()
 	preset := model.HydrationTagInput{Revision: new(0), Name: "Original", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}

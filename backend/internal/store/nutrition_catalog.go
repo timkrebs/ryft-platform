@@ -303,6 +303,9 @@ func (s *Store) CreateCustomFood(ctx context.Context, user uuid.UUID, grant *mod
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
 			return err
 		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
+			return err
+		}
 		record, err := customRecord(ctx, tx, id, in)
 		if err != nil {
 			return err
@@ -468,6 +471,9 @@ func (s *Store) SubmitFood(ctx context.Context, user uuid.UUID, grant *model.Con
 	}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
 			return err
 		}
 		var ok bool
