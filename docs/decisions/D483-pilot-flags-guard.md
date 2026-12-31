@@ -20,7 +20,14 @@ pilot keys of the internal beta (pilot handoff, section 1). They are protected a
    unknown identity widens nothing. `--pilot-stop` always works. The reconcile never re-adds the account to an emptied
    list, so a deliberate lock or a deletion stays. Every write sends `If-Match`. A 412 stops the run. A timeout is
    read back first. Restore entries are conditional on the script's own write, never a snapshot. Output shows keys,
-   counts and reasons, never an id.
+   counts and reasons, never an id. The only place with ids is the private restore file (mode 0600, to be deleted
+   once the run is checked), and the pilot account is not among them: a pilot row's list is written there as a
+   placeholder.
 
-**Open.** The admin user detail has no block state, so a blocked account is checked by hand (OPERATIONS). #431 must
-keep `hydration.enabled` in the pilot set (not `policy`).
+4. **No id in the api's logs.** Every `/v1/admin/*` request logs its route pattern, not its path, so the script's
+   `GET /v1/admin/users/{id}` leaves no account id in Cloud Logging. The user detail gains an additive `blocked`. The
+   script refuses an assignment when it is missing or true.
+
+**Open.** A pilot-key PUT without `If-Match` is still accepted (the header is optional for every caller; the
+at-most-one-id rule holds). Making it mandatory for the four keys is the owner's call. #431 must keep
+`hydration.enabled` in the pilot set (not `policy`).

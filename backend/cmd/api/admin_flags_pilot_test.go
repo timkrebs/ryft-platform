@@ -63,7 +63,7 @@ func TestAdminFlagPreconditionBadHeader(t *testing.T) {
 	for _, hdr := range [][]string{
 		{"If-Match", "yesterday"},
 		{"If-Match", `"2026-12-31"`},
-		{"If-Match", "*"},
+		{"If-Match", "*"}, // only a timestamp is accepted
 		{"If-Match", "2026-12-31T09:15:02.123456Z", "If-Match", "2026-12-31T09:15:02.123457Z"},
 		{"If-None-Match", "2026-12-31T09:15:02Z"},
 		{"If-Match", "2026-12-31T09:15:02Z", "If-None-Match", "*"},
@@ -138,6 +138,26 @@ func TestAdminFlagIfMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := func(f model.FeatureFlag) string { return f.UpdatedAt.UTC().Format(time.RFC3339Nano) }
+	// listed is the row's updated_at exactly as GET /v1/admin/flags serves it: what a script sends back.
+	listed := func() string {
+		t.Helper()
+		a := do(d.srv, http.MethodGet, "/v1/admin/flags", testAdminKey, "")
+		var rows []map[string]json.RawMessage
+		if a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &rows) != nil {
+			t.Fatalf("GET /v1/admin/flags: %d", a.status)
+		}
+		for _, row := range rows {
+			if string(row["key"]) == `"`+key+`"` {
+				var at string
+				if json.Unmarshal(row["updated_at"], &at) != nil || at == "" {
+					t.Fatal("updated_at is not a string")
+				}
+				return at
+			}
+		}
+		t.Fatal("the flag is not listed")
+		return ""
+	}
 	stale := before
 	stale.UpdatedAt = before.UpdatedAt.Add(-time.Microsecond)
 	refused := func(what string, a answer) {
@@ -153,7 +173,7 @@ func TestAdminFlagIfMatch(t *testing.T) {
 	if after, _ := storedFlag(t, d.st, key); !sameFlag(before, after) {
 		t.Fatal("the row changed after a 412")
 	}
-	a := do(d.srv, http.MethodPut, path, testAdminKey, body, "If-Match", `"`+version(before)+`"`)
+	a := do(d.srv, http.MethodPut, path, testAdminKey, body, "If-Match", `"`+listed()+`"`)
 	var put model.FeatureFlag
 	if a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &put) != nil || !put.Enabled || put.RolloutPct != 5 ||
 		!put.UpdatedAt.After(before.UpdatedAt) {
@@ -168,7 +188,7 @@ func TestAdminFlagIfMatch(t *testing.T) {
 	if a := do(d.srv, http.MethodPut, path, testAdminKey, body, "If-Match", "2026-12-31T09:15:02.123456Z"); a.status != http.StatusPreconditionFailed {
 		t.Fatalf("PUT If-Match of another time: %d", a.status)
 	}
-	if a := do(d.srv, http.MethodDelete, path, testAdminKey, "", "If-Match", version(put)); a.status != http.StatusNoContent {
+	if a := do(d.srv, http.MethodDelete, path, testAdminKey, "", "If-Match", listed()); a.status != http.StatusNoContent {
 		t.Fatalf("DELETE If-Match current: %d %s", a.status, a.body)
 	}
 	refused("PUT If-Match on a missing row", do(d.srv, http.MethodPut, path, testAdminKey, body, "If-Match", version(put)))

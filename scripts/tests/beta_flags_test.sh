@@ -293,6 +293,18 @@ def check_restore(key, command, version, before):
         assert command[:7] == ["adm", "-X", "PUT", url, "-H", f'If-Match: "{version}"', "-d"], command
         assert json.loads(command[7]) == {k: v for k, v in before.items() if k not in ("key", "updated_at")}
 
+PENDING_VERSION = "<updated_at of the row, if it shows this write>"
+PENDING_RESTORE = "; restore if the row shows this write: "
+
+def pending_entries(lines):
+    entries = {}
+    for line in lines:
+        if line.startswith("pending "):
+            head, command = line.split(PENDING_RESTORE, 1)
+            key, shown = head[len("pending "):].split(": ", 1)
+            entries[key] = (shown, shlex.split(command))
+    return entries
+
 def test_restore_commands(out, writes):
     lines = journal(out)
     keys = [key for key, _ in writes]
@@ -300,10 +312,14 @@ def test_restore_commands(out, writes):
     assert lines[-2:] == ["readback matched", guidance]
     assert guidance in out.splitlines()
     assert [l for l in lines if l.startswith("applied ")] == ["applied " + key for key in keys]
-    # The precondition of each write is the row's updated_at from the script's own GET.
-    pending = [l for l in lines if l.startswith("pending ")]
-    assert pending == [f'pending {key}: PUT If-Match "{base[key]["updated_at"]}"' if key in base
-                       else f"pending {key}: PUT If-None-Match *" for key in keys], pending
+    # The precondition of each write is the row's updated_at from the script's own GET, and the pending entry
+    # already carries the conditional restore with the old row (a crash after the commit keeps it).
+    pending = pending_entries(lines)
+    assert list(pending) == keys
+    for key in keys:
+        shown, command = pending[key]
+        assert shown == (f'PUT If-Match "{base[key]["updated_at"]}"' if key in base else "PUT If-None-Match *"), shown
+        check_restore(key, command, PENDING_VERSION, base.get(key))
     written = dict(lines_of("written"))
     entries = restore_entries(lines)
     assert list(entries) == keys
@@ -654,7 +670,18 @@ def write_account(path, text=target + "\n", mode=0o600):
     path.chmod(mode)
 
 def users(*ids, **fields):
-    (work / "users").write_text(json.dumps({i: dict(fields) for i in ids}))
+    # The api's account answer carries "blocked" (D483); blocked=None leaves it out (an older api).
+    fields.setdefault("blocked", False)
+    (work / "users").write_text(json.dumps({i: {k: v for k, v in fields.items() if v is not None} for i in ids}))
+
+PLACEHOLDER = "<pilot account from BETA_PILOT_ACCOUNT_FILE>"
+
+def restore_file_text(out):
+    journal(out)  # the file exists, mode 0600, and its commands are not on the console
+    record, = work.glob("beta_flags-restore-*.txt")
+    text = record.read_text()
+    assert f"Once the run is checked, delete the private restore file: rm {record}" in out.splitlines()
+    return text
 
 def pilot_rows(states):
     rows = {k: dict(b, key=k, updated_at=f"2026-12-29T12:00:00.{n:06d}Z") for n, (k, b) in enumerate(states.items(), 1)}
@@ -716,6 +743,13 @@ def test_pilot_assign_then_unchanged():
     assert line(out, "activities.recording") == "activities.recording: absent -> absent  # pilot: absent, unchanged"
     assert "activities.recording" not in json.loads((work / "rows").read_text())
     assert "hydration.enabled: removed from the allow-list: 1 account" in out.splitlines()
+    # The private restore file names no pilot-row account in clear: the placeholder stands for it (D483).
+    text = restore_file_text(out)
+    assert target not in text and other not in text
+    shown, command = pending_entries(text.splitlines())["hydration.enabled"]
+    assert shown == f'PUT If-Match "{versions["hydration.enabled"]}"'
+    check_restore("hydration.enabled", command, PENDING_VERSION,
+                  dict(enabled=False, rollout_pct=30, allow_user_ids=[PLACEHOLDER]))
     # The second unchanged --apply writes nothing, with or without --pilot-assign.
     for flags in ([], ["--pilot-assign"]):
         out, reqs = run(0, *args, *flags, pilot=account_file)
@@ -763,9 +797,13 @@ def test_pilot_account_gone():
     out, reqs = run(0, *args, pilot=account_file)  # reconcile: the emptied list stays empty
     assert not pilot_puts(reqs)
     assert json.loads((work / "rows").read_text())["hydration.enabled"]["allow_user_ids"] == []
-    users(target, blocked_at="2026-12-30T00:00:00Z")
-    out, reqs = run(1, *args, "--pilot-assign", pilot=account_file)
-    assert not all_puts(reqs) and "pilot account: not verified (the account is blocked or deleted)" in out.splitlines()
+    # SEC3: a blocked account, and an answer without the block state, verify nothing: assign refused, no write.
+    for fields, why in [({"blocked": True}, "the account is blocked"), ({"blocked": None}, "the answer has no block state")]:
+        users(target, **fields)
+        out, reqs = run(1, *args, "--pilot-assign", pilot=account_file)
+        assert not all_puts(reqs), reqs
+        assert f"pilot account: not verified ({why})" in out.splitlines(), out
+        assert f"pilot: --pilot-assign refused: the pilot account is not verified ({why})" in out.splitlines()
     users()
     pilot_rows({"hydration.enabled": assigned})  # a list still holding the id it can no longer verify
     out, reqs = run(1, *args, pilot=account_file)
@@ -778,21 +816,37 @@ def test_pilot_stop():
     states = {"nutrition.diary_enabled": dict(locked, rollout_pct=7, allow_user_ids=[other, target]),
               "hydration.enabled": assigned,
               "activities.manual": dict(enabled=False, rollout_pct=20, allow_user_ids=[target])}
-    pilot_rows(states)
-    out, reqs = run(1, *args, "--pilot-stop", "hydration.enabled")  # another key is outside the rules: blocked
-    assert not all_puts(reqs)
-    # Stopping works without the account file: unset, or pointing at a file that is gone.
-    for missing in (None, work / "no-such-file"):
+    stopped = "pilot account: not read (stop-only run: only the named pilot keys are planned)"
+    # CR1/SEC2: a stop-only run. Another key is blocked (nutrition.diary_enabled at 7 %) and lists the account, the
+    # account file is unset: only the named key is written, with If-Match; no other key, no account or config read.
+    versions = pilot_rows(states)
+    out, reqs = run(0, *args, "--pilot-stop", "hydration.enabled")
+    assert [r[:2] for r in reqs] == [["GET", "/v1/admin/flags"], ["PUT", "/v1/admin/flags/hydration.enabled"],
+                                     ["GET", "/v1/admin/flags"]], reqs
+    assert all_puts(reqs)[0][2] == locked
+    assert lines_of("conditions") == [["hydration.enabled", f'"{versions["hydration.enabled"]}"', None]]
+    assert stopped in out.splitlines() and "blocked" not in out
+    assert "hydration.enabled: removed from the allow-list: 1 account" in out.splitlines()
+    # The restore entry names the pilot account by placeholder only.
+    text = restore_file_text(out)
+    assert target not in text
+    check_restore("hydration.enabled", pending_entries(text.splitlines())["hydration.enabled"][1], PENDING_VERSION,
+                  dict(assigned, allow_user_ids=[PLACEHOLDER]))
+    # "all": the stop works with the file absent, gone, or present but refused (mode 0644): it is never read.
+    write_account(account_file, mode=0o644)
+    for missing in (None, work / "no-such-file", account_file):
         pilot_rows(states)
         out, reqs = run(0, *args, "--pilot-stop", "all", pilot=missing)
-        assert "pilot account: not configured" in out.splitlines()
+        assert stopped in out.splitlines() and "refused" not in out
         assert pilot_puts(reqs) == [("nutrition.diary_enabled", locked), ("hydration.enabled", locked),
                                     ("activities.manual", dict(enabled=False, rollout_pct=0, allow_user_ids=[]))]
+        assert len(all_puts(reqs)) == 3  # nothing but the stopped keys
         assert line(out, "activities.recording").endswith("# pilot: absent, unchanged")
-    pilot_rows({"hydration.enabled": assigned, "activities.manual": locked})
-    out, reqs = run(0, *args, "--pilot-stop", "hydration.enabled")
-    assert pilot_puts(reqs) == [("hydration.enabled", locked)]
-    assert "hydration.enabled: removed from the allow-list: 1 account" in out.splitlines()
+        text = restore_file_text(out)
+        assert target not in text and other not in text
+    write_account(account_file)
+    out, reqs = run(2, "--pilot-assign", "--pilot-stop", "all")  # a stop never adds: the two exclude each other
+    assert not reqs
     # The default run never re-adds the account to an emptied list, also with the account verified.
     write_account(account_file)
     users(target)
@@ -832,16 +886,26 @@ def test_pilot_account_file_refused():
         (account_file, target, 0o644, "group or others have access (chmod 600)"),
         (account_file, target, 0o620, "group or others have access (chmod 600)"),
         (inside, target, 0o600, "inside a repository"),
-        (account_file, target + "\n" + other, 0o600, "must hold exactly one account UUID"),
+        (account_file, target + "x", 0o600, "must hold exactly one account UUID"),
         (account_file, "pilot", 0o600, "must hold exactly one account UUID"),
+        (account_file, target + "\n" + other, 0o600, "larger than 64 bytes"),  # SEC5: oversized
     ]:
         write_account(path, text, mode)
-        for flags in ([], ["--pilot-stop", "all"]):
+        for flags in ([], ["--pilot-assign"]):
             out, reqs = run(1, *args, *flags, pilot=path)
             assert not reqs, (why, reqs)  # refused before any request
             assert f"beta_flags: BETA_PILOT_ACCOUNT_FILE refused: {why}" in out.splitlines(), out
         path.unlink()
+    # SEC5: a second hard link to the file (another name, maybe elsewhere) is refused, by either name.
     write_account(account_file)
+    hard = work / "pilot-hardlink"
+    os.link(account_file, hard)
+    for name in (account_file, hard):
+        out, reqs = run(1, pilot=name)
+        assert not reqs and "beta_flags: BETA_PILOT_ACCOUNT_FILE refused: has more than one hard link" in out
+    hard.unlink()
+    out, reqs = run(0, pilot=account_file)  # one link again: accepted
+    assert "pilot account: verified" in out.splitlines()
     link = work / "pilot-link"
     link.symlink_to(account_file)
     out, reqs = run(1, pilot=link)

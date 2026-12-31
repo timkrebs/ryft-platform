@@ -317,7 +317,8 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`WITH allowed AS MATERIALIZED (
 			SELECT key FROM feature_flags WHERE $1 = ANY(allow_user_ids) ORDER BY key FOR NO KEY UPDATE
 		)
-		UPDATE feature_flags f SET allow_user_ids = array_remove(f.allow_user_ids, $1), updated_at = clock_timestamp()
+		UPDATE feature_flags f SET allow_user_ids = array_remove(f.allow_user_ids, $1),
+		  updated_at = greatest(clock_timestamp(), f.updated_at + interval '1 microsecond')
 		FROM allowed a WHERE f.key = a.key`,
 		`DELETE FROM outbox WHERE routing_key='plus.changed' AND payload->>'notification_id' IN (
           SELECT n.id::text FROM plus_notifications n JOIN plus_purchases p USING(original_id) WHERE p.user_id=$1)`,

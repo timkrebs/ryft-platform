@@ -7479,8 +7479,11 @@ A 412 (`flag_changed`: someone changed the row after the script read it) prints
 
 Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
 PUT. Each `pending <key>: PUT If-Match "<updated_at>"` (or `If-None-Match *`) entry is flushed to disk
-before the request. A successful PUT records `applied <key>` and then `restore <key>: <command>`: the
-command undoes this write only while the row still has the `updated_at` the write returned:
+before the request and already carries the restore command with the old row, its `If-Match` left as
+`<updated_at of the row, if it shows this write>`: after a crash, read the row, and only if it shows
+the planned write put its `updated_at` there. A successful PUT records `applied <key>` and then
+`restore <key>: <command>` with the version filled in: the command undoes this write only while the
+row still has the `updated_at` the write returned:
 
 ```text
 restore sleep.planner: adm -X PUT "$API/v1/admin/flags/sleep.planner" -H 'If-Match: "<updated_at our write returned>"' -d '<the old row>'
@@ -7493,7 +7496,11 @@ A 4xx other than 408, 409, 412 or 429 records `refused <key>: <status>`; a 412 r
 `refused <key>: 412 changed by someone else`. Other HTTP failures, including 5xx, 408, 409 and 429, record
 `uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
 A failed PUT stops subsequent writes. Keep the file and console output private.
-The file can contain original allow-lists (account IDs); the console never does.
+The file can contain original allow-lists of the other keys (account IDs); the console never does. A
+pilot key's old list is written as `<pilot account from BETA_PILOT_ACCOUNT_FILE>` (a pilot key may list
+only that account): put the id from your file in its place when you restore. At the end the script
+prints `Once the run is checked, delete the private restore file: rm <path>`; do so once the readback
+and the app look right.
 
 An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
 
@@ -7538,8 +7545,9 @@ beta_flags: apply refused before the first write
 
 The pilot account comes only from a file on the operator's machine, named by
 `BETA_PILOT_ACCOUNT_FILE`. It holds the account's UUID and nothing else; the script never prints it.
-The file must be a regular file (not a symlink) owned by you, mode 0600 (no group or other bits), and
-outside any repository. Otherwise the script refuses to run before any request
+The file must be a regular file (not a symlink, no second hard link, at most 64 bytes) owned by you,
+mode 0600 (no group or other bits), and outside any repository. Otherwise the script refuses to run
+before any request
 (`beta_flags: BETA_PILOT_ACCOUNT_FILE refused: <reason>`); fix the file or unset the variable.
 An unset variable or a missing file means no pilot account (`pilot account: not configured`).
 
@@ -7550,10 +7558,9 @@ python3 -I scripts/beta_flags.py --pilot-assign          # preview: GETs only
 ```
 
 With the file set, the script reads `GET /v1/admin/users/{id}` (the admin key) before planning: the
-account must exist (a deleted account answers 404) and the answer must be about that account
-(`pilot account: verified`). The answer carries no block state today, so check a block (D469) by hand
-before an assign; a `blocked_at` in the answer, should the api add one, is refused. Otherwise the
-script says `pilot account: not verified (…)`, and no row is widened to it.
+account must exist (a deleted account answers 404), the answer must be about that account, and its
+`blocked` must be false (D469) (`pilot account: verified`). A blocked account, or an answer without
+`blocked` (an api older than D483), is `pilot account: not verified (…)`, and no row is widened to it.
 
 `--pilot-assign` sets every existing pilot row that is valid but not yet on the account to
 `enabled=true`, 0 %, exactly the pilot account. It creates no row: an absent key stays absent.
@@ -7563,9 +7570,12 @@ With the account unverified it is refused and nothing is written. A second run w
 python3 -I scripts/beta_flags.py --apply --pilot-assign
 ```
 
-`--pilot-stop KEY` (repeatable, or `--pilot-stop all`) is the targeted switch-off: it empties the
-key's list and sets its percentage to 0, keeping its enabled state. It works without the pilot account
-file. A key that is not stopped and is outside the rules still blocks the run; stop it too.
+`--pilot-stop KEY` (repeatable, or `--pilot-stop all`) is the targeted switch-off, a stop-only run:
+it empties the named keys' lists and sets their percentage to 0, keeping their enabled state, each
+PUT with `If-Match`. It plans and writes no other key, does not read the account file (absent, or
+even refused, it does not matter), makes no account or config check, and is not stopped by a block
+on another key (`pilot account: not read (stop-only run: …)`). It never adds an account; it cannot
+be combined with `--pilot-assign`. The beta's other flags wait for a normal run.
 
 ```bash
 python3 -I scripts/beta_flags.py --pilot-stop hydration.enabled             # preview

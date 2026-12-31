@@ -68,6 +68,11 @@ UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 # A row's updated_at as GET returns it (RFC 3339): its version for If-Match (D483).
 VERSION_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
 REPO = Path(__file__).resolve().parents[1]
+PILOT_FILE_MAX = 64  # bytes: one UUID (36) and some whitespace
+# The pilot account in a restore entry (D483): the private file never holds its id in clear.
+PILOT_PLACEHOLDER = "<pilot account from BETA_PILOT_ACCOUNT_FILE>"
+# A pending entry's If-Match: the write's own version is not known before it answers.
+PENDING_VERSION = "<updated_at of the row, if it shows this write>"
 
 
 def policy_date(value):
@@ -197,10 +202,21 @@ def pilot_account_file():
             raise PilotFileRefused("not owned by the current user")
         if info.st_mode & 0o077:
             raise PilotFileRefused("group or others have access (chmod 600)")
+        if info.st_nlink != 1:
+            raise PilotFileRefused("has more than one hard link")
+        if info.st_size > PILOT_FILE_MAX:
+            raise PilotFileRefused(f"larger than {PILOT_FILE_MAX} bytes")
+        # The repository check is about the opened file itself: the resolved path must name the same inode.
         resolved = path.resolve()
+        try:
+            named = os.stat(resolved)
+        except OSError:
+            named = None
+        if named is None or (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
+            raise PilotFileRefused("changed while it was read")
         if resolved.is_relative_to(REPO) or any((parent / ".git").exists() for parent in resolved.parents):
             raise PilotFileRefused("inside a repository")
-        text = os.read(fd, 200).decode("ascii", "replace").strip()
+        text = os.read(fd, PILOT_FILE_MAX + 1).decode("ascii", "replace").strip()
     finally:
         os.close(fd)
     if not UUID_PATTERN.fullmatch(text):
@@ -209,8 +225,8 @@ def pilot_account_file():
 
 
 def check_pilot(request, target):
-    """GET /v1/admin/users/{id}: the account must exist (a deleted account is 404: the row is erased, D328). The answer
-    has no block state today (users.blocked_at is not in model.AdminAccount); a blocked_at, once there, is refused."""
+    """GET /v1/admin/users/{id}: the account must exist (a deleted account is 404: the row is erased, D328) and its
+    "blocked" must be false (D469). An answer without "blocked" (an older api) verifies nothing."""
     if target is None:
         return Pilot()
     try:
@@ -220,8 +236,10 @@ def check_pilot(request, target):
     account = detail.get("account") if isinstance(detail, dict) else None
     if not isinstance(account, dict) or str(account.get("id", "")).lower() != target:
         return Pilot(target, False, "not verified (the answer is about another account)")
-    if account.get("blocked_at") or account.get("deleted_at"):
-        return Pilot(target, False, "not verified (the account is blocked or deleted)")
+    if "blocked" not in account or type(account["blocked"]) is not bool:
+        return Pilot(target, False, "not verified (the answer has no block state)")
+    if account["blocked"]:
+        return Pilot(target, False, "not verified (the account is blocked)")
     return Pilot(target, True, "verified")
 
 
@@ -348,7 +366,11 @@ def restore_command(c, version):
     match = f"-H 'If-Match: \"{version}\"'"
     if c.before is None:
         return f"adm -X DELETE {url} {match}"
-    return f"adm -X PUT {url} {match} -d '{json.dumps(c.before)}'"
+    before = c.before
+    if c.key in PILOT and before["allow_user_ids"]:
+        # A pilot key may list only the pilot account: its restore names it by placeholder, never in clear.
+        before = dict(before, allow_user_ids=[PILOT_PLACEHOLDER])
+    return f"adm -X PUT {url} {match} -d '{json.dumps(before)}'"
 
 
 def same_flag(left, right):
@@ -383,6 +405,33 @@ def verify(changes, after, applied):
     return verified
 
 
+def checkin_confirmed(request, options):
+    """Whether recovery.checkin may be released: the owner's version, its effective date, the deployed version."""
+    today = date.today().isoformat()
+    policy = options.policy_in_force
+    version = policy if policy is not None else CHECKIN_POLICY
+    try:
+        effective = effective_date(version)
+    except ValueError:
+        print(f"recovery.checkin: effective date of privacy {version} unreadable, held")
+        confirmed = False
+    else:
+        confirmed = policy is not None and CHECKIN_POLICY <= policy and effective <= today
+        if today < effective:
+            print("recovery.checkin: calendar vetoed release")
+    try:
+        deployed = policy_date(request("/v1/config")["privacy_policy_version"])
+        if policy is not None and deployed != policy:
+            print("recovery.checkin: deployed policy vetoed release")
+            confirmed = False
+    except RequestFailed as err:
+        if err.status not in (401, 403):
+            raise
+        print(f"recovery.checkin: deployed-policy check skipped (GET /v1/config answered {err.status}; "
+              "the owner's --policy-in-force is the only confirmation)")
+    return confirmed
+
+
 def run(options):
     api = os.getenv("API", "https://api.ryftlab.de").rstrip("/")
     # The admin key travels in a header: plain http only to this machine.
@@ -391,8 +440,10 @@ def run(options):
     secret = os.getenv("ADMIN_API_KEY")
     if not secret:
         raise ValueError("set ADMIN_API_KEY")
-    # Before any request: a configured file that is not private refuses the run.
-    target = pilot_account_file()
+    # A stop-only run (--pilot-stop) only narrows: it never reads the account file. Otherwise, before any request,
+    # a configured file that is not private refuses the run.
+    stop_only = bool(options.pilot_stop)
+    target = None if stop_only else pilot_account_file()
     opener = build_opener(RefuseRedirect())
 
     def request(path, body=None, condition=None):
@@ -432,31 +483,18 @@ def run(options):
             raise RequestFailed(path, "request failed", "(connection error)") from None
 
     before = request(FLAGS)
-    today = date.today().isoformat()
-    policy = options.policy_in_force
-    version = policy if policy is not None else CHECKIN_POLICY
-    try:
-        effective = effective_date(version)
-    except ValueError:
-        print(f"recovery.checkin: effective date of privacy {version} unreadable, held")
-        confirmed = False
+    if stop_only:
+        # Only the named pilot keys are planned and written: their lists emptied. No other key, no account check.
+        print("pilot account: not read (stop-only run: only the named pilot keys are planned)")
+        rows = flag_bodies(before)
+        stop = options.pilot_stop
+        changes = [pilot_change(key, rows.get(key), Pilot(), options) for key in PILOT if key in stop or "all" in stop]
+        pilot = Pilot(note="not read")
     else:
-        confirmed = policy is not None and CHECKIN_POLICY <= policy and effective <= today
-        if today < effective:
-            print("recovery.checkin: calendar vetoed release")
-    try:
-        deployed = policy_date(request("/v1/config")["privacy_policy_version"])
-        if policy is not None and deployed != policy:
-            print("recovery.checkin: deployed policy vetoed release")
-            confirmed = False
-    except RequestFailed as err:
-        if err.status not in (401, 403):
-            raise
-        print(f"recovery.checkin: deployed-policy check skipped (GET /v1/config answered {err.status}; "
-              "the owner's --policy-in-force is the only confirmation)")
-    pilot = check_pilot(request, target)
-    print(f"pilot account: {pilot.note}")
-    changes = plan(before, confirmed, options, pilot)
+        confirmed = checkin_confirmed(request, options)
+        pilot = check_pilot(request, target)
+        print(f"pilot account: {pilot.note}")
+        changes = plan(before, confirmed, options, pilot)
     versions = flag_versions(before)
     print("Plan (before -> target)")
     for c in changes:
@@ -493,7 +531,9 @@ def run(options):
                     condition, shown = {"If-None-Match": "*"}, "If-None-Match *"
                 else:
                     condition, shown = {"If-Match": f'"{versions[c.key]}"'}, f'If-Match "{versions[c.key]}"'
-                record(file, f"pending {c.key}: PUT {shown}")
+                # Flushed before the request: after a crash the old row is still here (conditional, never blind).
+                record(file, f"pending {c.key}: PUT {shown}; restore if the row shows this write: "
+                             f"{restore_command(c, PENDING_VERSION)}")
                 try:
                     written = request(f"{FLAGS}/{c.key}", c.after, condition)
                 except RequestFailed as err:
@@ -542,7 +582,8 @@ def run(options):
                 print(guidance)
             failed = failed or not verified
             changed = len(applied)
-    unchanged = len(SCOPE) - len(writes) - held - len(blocked)
+        print(f"Once the run is checked, delete the private restore file: rm {path}")
+    unchanged = sum(c.key in SCOPE for c in changes) - len(writes) - held - len(blocked)
     summary = f"beta_flags: {changed} changed, {unchanged} unchanged, {held} held"
     if blocked:
         summary += f", {len(blocked)} blocked"
@@ -563,11 +604,13 @@ def main():
     parser.add_argument("--push", action="store_true", help=HOLDS["push"])
     parser.add_argument("--design-direction", action="store_true", help=HOLDS["direction"])
     parser.add_argument("--policy-in-force", type=policy_date, metavar="YYYY-MM-DD")
-    parser.add_argument("--pilot-assign", action="store_true",
-                        help="put the pilot account (BETA_PILOT_ACCOUNT_FILE, checked with GET /v1/admin/users/{id}) on the "
-                             "existing pilot rows: enabled, 0%%, that one account. It creates no row: an absent key stays absent")
-    parser.add_argument("--pilot-stop", action="append", choices=[*PILOT, "all"], metavar="KEY|all",
-                        help="empty a pilot key's allow-list and its rollout (repeatable; also without the pilot account file)")
+    pilot = parser.add_mutually_exclusive_group()
+    pilot.add_argument("--pilot-assign", action="store_true",
+                       help="put the pilot account (BETA_PILOT_ACCOUNT_FILE, checked with GET /v1/admin/users/{id}) on the "
+                            "existing pilot rows: enabled, 0%%, that one account. It creates no row: an absent key stays absent")
+    pilot.add_argument("--pilot-stop", action="append", choices=[*PILOT, "all"], metavar="KEY|all",
+                       help="a stop-only run: empty the named pilot keys' allow-lists and rollouts, nothing else "
+                            "(repeatable; no account file read, no other key planned or written)")
     options = parser.parse_args()
     try:
         return run(options)

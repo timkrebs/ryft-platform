@@ -8275,6 +8275,19 @@ D257; from the platform PR `connect/foundation`): `POST /v1/admin/users/{id}/mer
 `force=1`, with `409` and `code` `merge_has_connections` while the account `{id}` holds any connection; the dry run
 reports the count. Ask the user to disconnect first.
 
+`GET /v1/admin/users/{id}`: `account.blocked` (bool, always present; D483) is `true` while the operator has
+blocked the account (`POST /v1/admin/users/{id}/block`, D469) and `false` otherwise. Additive; the operator's
+pilot script refuses an account whose answer lacks the field or says `true`.
+
+<!-- type: model.AdminAccount -->
+```json
+{ "id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "short_id": "9f8e7d6c", "created_at": "2026-11-05T18:00:02Z",
+  "provider": "email", "email": "a***@e***.com", "private_relay": false, "identities": null,
+  "identities_note": "not available: no Supabase admin key on the api", "last_sign_in_at": null,
+  "beta_access_at": "2026-11-05T18:00:02Z", "consent": null, "max_hr": 190, "max_hr_source": "tanaka",
+  "tz": "Europe/Berlin", "blocked": false }
+```
+
 Both the dry run and live merge also return a plain `409` when the source has any hydration records, including
 tombstones or only sync state. `force=1` has no effect on this guard. The message is
 `merge is unavailable for the source account while it has hydration records`.
@@ -8321,7 +8334,8 @@ Without either header a write is unconditional, as before. Every write moves `up
 least one microsecond past the stored value), so a value read once never matches after a later write. A failed
 condition (another value, a missing row with `If-Match`, an existing row with `If-None-Match: *`) answers `412`
 with `code` `flag_changed` and **writes nothing**; read the flags again before deciding again. A header that does
-not parse, both headers together, or `If-None-Match` other than `*` or on `DELETE` answers `400`. The order of
+not parse, both headers together, `If-Match: *` (only a timestamp is accepted), a list of values, or
+`If-None-Match` other than `*` or on `DELETE` answers `400`. The order of
 checks on `PUT`: the `422` validation, then the headers (`400`), then the deleted-id check (`400`), then the
 condition (`412`).
 
@@ -11025,6 +11039,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | Date | Change |
 | --- | --- |
 | 2026-12-31 | **Admin only: the four pilot flags take at most one account; conditional flag writes** (D483). `PUT /v1/admin/flags/{key}` for `nutrition.diary_enabled`, `hydration.enabled`, `activities.manual` and `activities.recording` refuses `rollout_pct` other than 0 and more than one `allow_user_ids` entry (`422`, row unchanged); such a key is on only for the single listed account, a stored row with two ids is off for everyone, and an old percentage grants nothing. `PUT` and `DELETE /v1/admin/flags/{key}` accept `If-Match` (the row's `updated_at`) or `If-None-Match: *` (`PUT`); a failed condition is `412` with the new `code` `flag_changed` and nothing written, a bad header `400`; `updated_at` moves strictly forward on every write. **Fields:** none. **The app:** no change; it never calls `/v1/admin/*`, and `GET /v1/config` keeps its shape (the four keys can now read `false` for an account a two-id list or a percentage used to turn on). **Swift:** the closed `code` enum gains `flag_changed`, which only `/v1/admin/*` sends; the mirror gains `APIErrorCode.flagChanged` for completeness. |
+| 2026-12-31 | **Admin only: `GET /v1/admin/users/{id}` reports `account.blocked`** (D483). Additive: `blocked` (bool, always present) is `true` while the account is blocked (D469). The access log of every `/v1/admin/*` route records the route pattern, not the path, so no account id or code in a path is logged. **Fields:** `AdminAccount.blocked` added. **The app:** nothing; it never calls `/v1/admin/*`. **Swift:** none. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
