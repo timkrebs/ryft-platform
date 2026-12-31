@@ -5170,7 +5170,8 @@ account. Never request a Garmin re-delivery (D475) because a screen is empty: a 
 Every run of this check, the first and any later re-check, needs its own approval from the owner.
 
 1. **Pilot account, local wake days 2026-12-24 to 2026-12-30: the bounded check of #524** (**Garmin: the bounded
-   check of 24–30 Dec**). Run it from a checkout of #524's reviewed head (`15018a9099de49bab58dfb41b7cac87c92ff07a2`)
+   check of 24–30 Dec**). Run it from a checkout of #524's reviewed head (`5643a8b92da1aa39c98a965b2ebcbfd9fa167626`; its scripts equal
+   those of `15018a90`, the run of 2026-12-31)
    or of main once #524 has merged, from the repository root: `scripts/garmin_inventory_check/check.sh`. It asks for the
    account ID on a hidden prompt (never an argument, never printed) and reads only that account, those seven days
    and the night windows that end on them (from the evening of 23 Dec). Do not use #500's `-inventory` for this: it

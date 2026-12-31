@@ -17,7 +17,7 @@ RMSSD, but `scoring/compute_steps.go` reads only SDNN for the night. A Garmin-on
 3. **The check after the recompute is read-only, and it never triggers a delivery.** Each run, a later re-check
    included, needs its own approval.
    - For the pilot account it runs #524's bounded check (`scripts/garmin_inventory_check/check.sh`, reviewed head
-     `15018a9099de49bab58dfb41b7cac87c92ff07a2` or main after its merge). The account ID goes in on a hidden prompt,
+     `5643a8b92da1aa39c98a965b2ebcbfd9fa167626`, scripts as at `15018a90`, or main after its merge). The account ID goes in on a hidden prompt,
      never as an argument. The check reads local wake days 2026-12-24 to 2026-12-30 and their night windows only, not
      #500's whole-history `-inventory`. Storage (`ryft_ingest`) and the stored score (`ryft_api`: `model`, `hrv_ms`
      yes/no, `hrv_metric_db`) are separate tables, and the API's `coverage.hrv_metric` is a separate proof. Expected

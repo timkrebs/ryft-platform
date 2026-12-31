@@ -119,7 +119,8 @@ The last log line, `rescore done`, should show `failed` 0 and `model_version` 20
 OPERATIONS.md → Rescoring → Checking 2026.12.5 after the deploy and the recompute. Each run, and any later re-check,
 needs its own approval.
 1. **Pilot, local wake days 2026-12-24 to 2026-12-30: #524's bounded check.** Run it from a checkout of #524's
-   reviewed head `15018a9099de49bab58dfb41b7cac87c92ff07a2` (or main after #524 merges), from the repository root:
+   reviewed head `5643a8b92da1aa39c98a965b2ebcbfd9fa167626` (scripts as at `15018a90`, the run of 2026-12-31; or main
+   after #524 merges), from the repository root:
    `scripts/garmin_inventory_check/check.sh`. The account ID goes in on a hidden prompt, never as an argument. It
    reads those seven days and their night windows only; #500's `-inventory` reads the whole history and is not used.
    - Storage (`ryft_ingest`) and the stored score (`ryft_api`: `score_row`, `model`, `hrv_ms` yes/no,
