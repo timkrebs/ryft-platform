@@ -60,10 +60,17 @@ func TestDaysServeEnergy(t *testing.T) {
 	rig := newNutritionRig(t)
 	ctx := context.Background()
 	owner, other := rig.account(), rig.account()
+	// nutrition.diary_enabled is a single-account pilot (D483): it lists diaryAccount, the owner unless the other
+	// account writes its meals.
+	diaryAccount := owner
 	setFlags := func(pilot, diary bool) {
 		t.Helper()
 		for key, enabled := range map[string]bool{model.FlagNutrition: pilot, model.FlagNutritionDiary: diary} {
-			if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: key, Enabled: enabled, AllowUserIDs: []uuid.UUID{owner, other}}); err != nil {
+			ids := []uuid.UUID{owner, other}
+			if key == model.FlagNutritionDiary {
+				ids = []uuid.UUID{diaryAccount}
+			}
+			if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: key, Enabled: enabled, AllowUserIDs: ids}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -122,14 +129,19 @@ func TestDaysServeEnergy(t *testing.T) {
 			t.Fatalf("create meal returned %d", resp.Code)
 		}
 	}
-	ownerFood, otherFood := food(owner, "energy_kcal", "kcal", 250.25), food(other, "energy_kcal", "kcal", 300)
+	ownerFood := food(owner, "energy_kcal", "kcal", 250.25)
 	unknownEnergy := food(owner, "protein", "g", 10)
 	for _, day := range []time.Time{past, today} {
 		meal(owner, day, ownerFood, 0)
 		meal(owner, day, ownerFood, 1)
 	}
+	diaryAccount = other
+	setFlags(false, true)
+	otherFood := food(other, "energy_kcal", "kcal", 300)
 	meal(other, private, otherFood, 12)
 	meal(other, past, otherFood, 12)
+	diaryAccount = owner
+	setFlags(false, true)
 	meal(owner, incomplete, unknownEnergy, 12)
 	meal(owner, incomplete, unknownEnergy, 13)
 	meal(owner, placeholder, ownerFood, 12)

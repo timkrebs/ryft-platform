@@ -43,7 +43,7 @@ func recognitionTest(t *testing.T, health, ai bool) recognitionFixture {
 		r.grant(t, user)
 	}
 	r.flag(t, model.FlagNutritionRecognition, user, other)
-	r.flag(t, model.FlagNutritionDiary, user, other)
+	r.flag(t, model.FlagNutritionDiary, user) // a single-account pilot (D483): a second id would close it for both
 	r.flag(t, model.FlagNutrition)
 	return r
 }
@@ -845,6 +845,7 @@ func TestRecognitionAccountMergeAndDeletion(t *testing.T) {
 		t.Fatalf("merge transferred recognition account data: %+v", target)
 	}
 	r.user = r.other
+	r.flag(t, model.FlagNutritionDiary, r.user)
 	a = r.admit(t, r.input(t))
 	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
 	r.store(t, a)

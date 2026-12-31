@@ -9,6 +9,9 @@ const (
 	CodeConsentChanged = "consent_changed"
 	// CodePreconditionFailed: 412 on a conditional goal-profile replacement or opt-out (D381).
 	CodePreconditionFailed = "precondition_failed"
+	// CodeFlagChanged: 412 on PUT or DELETE /v1/admin/flags/{key} whose If-Match or If-None-Match failed (D483):
+	// the row changed since it was read (or exists, for a create-only PUT); nothing was written. Admin only.
+	CodeFlagChanged = "flag_changed"
 	// CodeImportInProgress: POST /v1/train/import while another import of the account
 	// runs (429, Retry-After: 10; D129).
 	CodeImportInProgress = "import_in_progress"
