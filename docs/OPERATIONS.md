@@ -6444,8 +6444,22 @@ in the span; deliveries received 24–30 Dec. It prints counts, yes/no and close
 the account. The script asks for the UUID without echo. The UUID reaches psql only on stdin, and the passwords
 (Secret Manager, the versions `deploy/run` pins) reach it only as `PGPASSWORD`.
 
-What it needs: an up-to-date main checkout, `gcloud auth login` with Secret Manager read on `ryftlab-prod`, and psql.
-From the repository root: `scripts/garmin_inventory_check/check.sh`.
+What it needs: a checkout of this check's reviewed state (#524's head as its PR lists it, or main once #524 has
+merged), `gcloud auth login` with Secret Manager read on `ryftlab-prod`, and psql. From the repository root:
+`scripts/garmin_inventory_check/check.sh`. Type the account ID at the hidden prompt. Never pass it as an argument or
+in an environment variable, and never paste it into a report.
+
+Each run needs its own approval. The run of 2026-12-31 was approved once, and a later re-check, for example after
+model 2026.12.5's recompute (Rescoring → Checking 2026.12.5), is approved again on its own. A report from it carries
+status, counts and yes/no only, never a measured value, a credential or the account.
+
+- **Storage and the stored score apart:** `ingest.sql` (as `ryft_ingest`) shows what is stored and what scoring
+  reads: `window`, `night_source`, the `rmssd`/`sdnn` presence and counts, `summary_n`, `summary_in_win_n`, the points
+  and the `win_*_n` counts. `api.sql` (as `ryft_api`) shows the stored row: `score_row`, `model`, `hrv_ms` (yes/no),
+  `hrv_metric_db`, `recovery` (yes/no). After 2026.12.5's recompute, a valid Garmin summary inside the night window with
+  no competing method (`summary_in_win_n` ≥ 1, `win_sdnn_n` 0) is expected as `model 2026.12.5`, `hrv_ms yes`,
+  `hrv_metric_db rmssd`. With no measurement, HRV stays empty. With both methods, the 30 calendar days before decide;
+  this check is not widened to read them.
 
 - **Night and window, as scoring computes them** (model 2026.12.5, `compute_steps.go` `overnightWindow`):
   - **The night:** the sleep ending d-1 20:00 to d 13:00, from the one source with the most sleep. It is the block
