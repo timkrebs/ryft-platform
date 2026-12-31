@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activities": {
+      "items": {
+        "$ref": "Activity"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_cursor": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "activities",
+    "has_more",
+    "next_cursor"
+  ],
+  "title": "ActivityChanges",
+  "type": "object"
+}

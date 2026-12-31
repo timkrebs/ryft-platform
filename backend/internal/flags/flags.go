@@ -22,6 +22,8 @@ var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 var allowListOnlyKeys = map[string]struct{}{
 	model.FlagConnectGarmin:              {}, // D459
 	model.FlagNutritionRecognitionMemory: {}, // Meal recognition cohort (D406).
+	model.FlagActivitiesGPSWalking:       {}, // D481, GPS pilot allow-list only.
+	model.FlagActivitiesGPSRunning:       {}, // D481, GPS pilot allow-list only.
 }
 
 // AllowListOnly reports whether a flag has no percentage rollout.

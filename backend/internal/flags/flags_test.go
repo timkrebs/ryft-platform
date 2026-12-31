@@ -140,6 +140,32 @@ func TestMealPhotoRecognitionRollout(t *testing.T) {
 	}
 }
 
+// D481: the GPS keys take no rollout (a timer account on activities.recording by percentage never gets GPS);
+// activities.recording keeps its rollout.
+func TestActivitiesGPSIgnoresRollout(t *testing.T) {
+	for _, key := range []string{model.FlagActivitiesGPSWalking, model.FlagActivitiesGPSRunning} {
+		t.Run(key, func(t *testing.T) {
+			f := model.FeatureFlag{Key: key, Enabled: true, RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}
+			if !AllowListOnly(key) {
+				t.Fatal("not allow-list-only")
+			}
+			if On(f, bob) || Enabled([]model.FeatureFlag{f}, key, bob) || Evaluate([]model.FeatureFlag{f}, bob)[key] {
+				t.Error("rollout 100 turned it on for an unlisted account")
+			}
+			if !On(f, alice) {
+				t.Error("off for a listed account")
+			}
+		})
+	}
+	rec := model.FeatureFlag{Key: model.FlagActivitiesRecording, Enabled: true, RolloutPct: 100}
+	if AllowListOnly(rec.Key) || !On(rec, bob) {
+		t.Error("activities.recording must keep its rollout")
+	}
+	if AllowListOnly(model.FlagActivitiesManual) {
+		t.Error("activities.manual must keep its rollout")
+	}
+}
+
 func TestConnectGarminIgnoresRollout(t *testing.T) {
 	f := model.FeatureFlag{Key: "connect.garmin", Enabled: true, RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}
 	if On(f, bob) || !On(f, alice) {

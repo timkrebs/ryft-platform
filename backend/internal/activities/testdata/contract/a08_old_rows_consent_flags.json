@@ -1,0 +1,548 @@
+{
+  "case": "A-08",
+  "title": "Old local rows, a queued delete, flags and consent changing: no upload of old rows, no sleep, deletes never blocked",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {},
+  "consent": null,
+  "given": [
+    {
+      "id": "00000000-0000-4000-8000-000000000802",
+      "revision": 1,
+      "sport": "padel",
+      "variant": null,
+      "input": "manual",
+      "format": null,
+      "start": "2026-12-28T17:00:00Z",
+      "end": "2026-12-28T17:45:00Z",
+      "timezone": "Europe/Berlin",
+      "active_sec": 2700,
+      "elapsed_sec": 2700,
+      "pauses": [],
+      "distance_m": null,
+      "distance_source": null,
+      "avg_pace_sec_per_km": null,
+      "rpe": null,
+      "note": "vor dem Widerruf",
+      "days": [
+        {
+          "day": "2026-12-28",
+          "active_sec": 2700
+        }
+      ],
+      "client_created_at": "2026-12-21T10:00:00Z",
+      "client_updated_at": "2026-12-21T10:00:00Z",
+      "created_at": "2026-12-21T10:01:00Z",
+      "updated_at": "2026-12-21T10:01:00Z",
+      "deleted_at": null,
+      "scoring": {
+        "state": "stored",
+        "reason": null,
+        "rpe_load": null,
+        "strain": null,
+        "model_version": null
+      },
+      "link": {
+        "state": "none",
+        "workout_id": null,
+        "workout_source": null
+      }
+    }
+  ],
+  "steps": [
+    {
+      "label": "a queued delete with no flags and no consent: 204",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000802",
+      "query": {
+        "revision": "1"
+      },
+      "expect": {
+        "status": 204,
+        "code": null,
+        "body": null
+      }
+    },
+    {
+      "label": "no consent: refused, nothing stored",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "expect": {
+        "status": 403,
+        "code": "consent_required",
+        "body": {
+          "error": "a consent that names activity summaries is required",
+          "code": "consent_required"
+        }
+      }
+    },
+    {
+      "label": "a consent that does not name activities: refused",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "consent": {
+        "names_activities": false,
+        "granted_at": "2026-12-20T00:00:00Z"
+      },
+      "expect": {
+        "status": 403,
+        "code": "consent_required",
+        "body": {
+          "error": "a consent that names activity summaries is required",
+          "code": "consent_required"
+        }
+      }
+    },
+    {
+      "label": "consent naming activities, manual flag off: not enabled",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "consent": {
+        "names_activities": true,
+        "granted_at": "2026-12-20T00:00:00Z"
+      },
+      "expect": {
+        "status": 403,
+        "code": "activities_not_enabled",
+        "body": {
+          "error": "activities are not enabled for this input",
+          "code": "activities_not_enabled"
+        }
+      }
+    },
+    {
+      "label": "sleep.manual on is not an activity grant",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "flags": {
+        "sleep.manual": true
+      },
+      "expect": {
+        "status": 403,
+        "code": "activities_not_enabled",
+        "body": {
+          "error": "activities are not enabled for this input",
+          "code": "activities_not_enabled"
+        }
+      }
+    },
+    {
+      "label": "the delete again with consent but flags off: still 204",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000802",
+      "query": {
+        "revision": "1"
+      },
+      "expect": {
+        "status": 204,
+        "code": null,
+        "body": null
+      }
+    },
+    {
+      "label": "manual on: an old local row created before the grant is refused for good",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000801",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-10T17:00:00Z",
+        "end": "2026-12-10T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-10T17:50:00Z",
+        "client_updated_at": "2026-12-10T17:50:00Z"
+      },
+      "flags": {
+        "activities.manual": true
+      },
+      "expect": {
+        "status": 409,
+        "code": "activity_predates_consent",
+        "body": {
+          "error": "the activity predates the consent in force",
+          "code": "activity_predates_consent"
+        }
+      }
+    },
+    {
+      "label": "the same old row touched after the grant: still created before it",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000801",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-10T17:00:00Z",
+        "end": "2026-12-10T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-10T17:50:00Z",
+        "client_updated_at": "2026-12-29T08:00:00Z"
+      },
+      "expect": {
+        "status": 409,
+        "code": "activity_predates_consent",
+        "body": {
+          "error": "the activity predates the consent in force",
+          "code": "activity_predates_consent"
+        }
+      }
+    },
+    {
+      "label": "a row made after the grant uploads",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000803",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "neu",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "withdrawal: an edit made meanwhile is refused",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu, im Widerruf",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-29T09:20:00Z"
+      },
+      "now": "2026-12-29T09:25:00Z",
+      "consent": null,
+      "expect": {
+        "status": 403,
+        "code": "consent_required",
+        "body": {
+          "error": "a consent that names activity summaries is required",
+          "code": "consent_required"
+        }
+      }
+    },
+    {
+      "label": "re-grant: the edit made during the withdrawal predates it, nothing written",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "body": {
+        "base_revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "neu, im Widerruf",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-29T09:20:00Z"
+      },
+      "now": "2026-12-29T09:40:00Z",
+      "consent": {
+        "names_activities": true,
+        "granted_at": "2026-12-29T09:30:00Z"
+      },
+      "expect": {
+        "status": 409,
+        "code": "activity_predates_consent",
+        "body": {
+          "error": "the activity predates the consent in force",
+          "code": "activity_predates_consent"
+        }
+      }
+    },
+    {
+      "label": "the stored row is unchanged",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "now": "2026-12-29T09:41:00Z",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000803",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "neu",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "after an account switch, account 2 never sees account 1's row",
+      "op": "GET",
+      "account": "a2000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000803",
+      "expect": {
+        "status": 404,
+        "code": null,
+        "body": {
+          "error": "not found"
+        }
+      }
+    },
+    {
+      "label": "the old row was never stored",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000801",
+      "expect": {
+        "status": 404,
+        "code": null,
+        "body": {
+          "error": "not found"
+        }
+      }
+    }
+  ],
+  "then": {
+    "activities": [
+      {
+        "id": "00000000-0000-4000-8000-000000000803",
+        "revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "elapsed_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": null,
+        "note": "neu",
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 2700
+          }
+        ],
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z",
+        "created_at": "2026-12-29T09:00:00Z",
+        "updated_at": "2026-12-29T09:00:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      }
+    ],
+    "tombstones": [
+      "00000000-0000-4000-8000-000000000802"
+    ],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

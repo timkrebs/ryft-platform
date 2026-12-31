@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "model_version": {
+      "nullable": true,
+      "type": "string"
+    },
+    "reason": {
+      "nullable": true,
+      "type": "string"
+    },
+    "rpe_load": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "strain": {
+      "nullable": true,
+      "type": "number"
+    }
+  },
+  "required": [
+    "model_version",
+    "reason",
+    "rpe_load",
+    "state",
+    "strain"
+  ],
+  "title": "ActivityScoring",
+  "type": "object"
+}

@@ -1,0 +1,146 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_sec": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "avg_pace_sec_per_km": {
+      "nullable": true,
+      "type": "number"
+    },
+    "client_created_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "client_updated_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "days": {
+      "items": {
+        "$ref": "ActivityDay"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "distance_m": {
+      "nullable": true,
+      "type": "number"
+    },
+    "distance_source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "elapsed_sec": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "end": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "format": {
+      "nullable": true,
+      "type": "string"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "input": {
+      "nullable": true,
+      "type": "string"
+    },
+    "link": {
+      "$ref": "ActivityLink",
+      "nullable": true
+    },
+    "note": {
+      "nullable": true,
+      "type": "string"
+    },
+    "pauses": {
+      "items": {
+        "$ref": "ActivityPause"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "rpe": {
+      "nullable": true,
+      "type": "number"
+    },
+    "scoring": {
+      "$ref": "ActivityScoring",
+      "nullable": true
+    },
+    "sport": {
+      "nullable": true,
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "timezone": {
+      "nullable": true,
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "variant": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "active_sec",
+    "avg_pace_sec_per_km",
+    "client_created_at",
+    "client_updated_at",
+    "created_at",
+    "days",
+    "deleted_at",
+    "distance_m",
+    "distance_source",
+    "elapsed_sec",
+    "end",
+    "format",
+    "id",
+    "input",
+    "link",
+    "note",
+    "pauses",
+    "revision",
+    "rpe",
+    "scoring",
+    "sport",
+    "start",
+    "timezone",
+    "updated_at",
+    "variant"
+  ],
+  "title": "Activity",
+  "type": "object"
+}

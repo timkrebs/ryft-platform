@@ -1,0 +1,311 @@
+{
+  "case": "B-03",
+  "title": "Treadmill: 30 min active, 3 min pause, 5 km from the display: 6:00 min/km; corrected, then cleared",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {
+    "activities.recording": true
+  },
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [
+    {
+      "label": "5000 m entered: 360.0 s/km",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000001301",
+      "body": {
+        "base_revision": 0,
+        "sport": "indoor_running",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:33:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "pauses": [
+          {
+            "start": "2026-12-28T15:15:00Z",
+            "end": "2026-12-28T15:18:00Z"
+          }
+        ],
+        "distance_m": 5000,
+        "distance_source": "entered",
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:33:20Z",
+        "client_updated_at": "2026-12-28T15:33:20Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000001301",
+          "revision": 1,
+          "sport": "indoor_running",
+          "variant": null,
+          "input": "timer",
+          "format": null,
+          "start": "2026-12-28T15:00:00Z",
+          "end": "2026-12-28T15:33:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 1800,
+          "elapsed_sec": 1980,
+          "pauses": [
+            {
+              "start": "2026-12-28T15:15:00Z",
+              "end": "2026-12-28T15:18:00Z"
+            }
+          ],
+          "distance_m": 5000,
+          "distance_source": "entered",
+          "avg_pace_sec_per_km": 360,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 1800
+            }
+          ],
+          "client_created_at": "2026-12-28T15:33:20Z",
+          "client_updated_at": "2026-12-28T15:33:20Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "corrected to 5200 m: the pace follows",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000001301",
+      "body": {
+        "base_revision": 1,
+        "sport": "indoor_running",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:33:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "pauses": [
+          {
+            "start": "2026-12-28T15:15:00Z",
+            "end": "2026-12-28T15:18:00Z"
+          }
+        ],
+        "distance_m": 5200,
+        "distance_source": "entered",
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:33:20Z",
+        "client_updated_at": "2026-12-29T09:10:00Z"
+      },
+      "now": "2026-12-29T09:10:00Z",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000001301",
+          "revision": 2,
+          "sport": "indoor_running",
+          "variant": null,
+          "input": "timer",
+          "format": null,
+          "start": "2026-12-28T15:00:00Z",
+          "end": "2026-12-28T15:33:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 1800,
+          "elapsed_sec": 1980,
+          "pauses": [
+            {
+              "start": "2026-12-28T15:15:00Z",
+              "end": "2026-12-28T15:18:00Z"
+            }
+          ],
+          "distance_m": 5200,
+          "distance_source": "entered",
+          "avg_pace_sec_per_km": 346.2,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 1800
+            }
+          ],
+          "client_created_at": "2026-12-28T15:33:20Z",
+          "client_updated_at": "2026-12-29T09:10:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:10:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "cleared (both null): no pace, the distance is unknown again",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000001301",
+      "body": {
+        "base_revision": 2,
+        "sport": "indoor_running",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:33:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "pauses": [
+          {
+            "start": "2026-12-28T15:15:00Z",
+            "end": "2026-12-28T15:18:00Z"
+          }
+        ],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:33:20Z",
+        "client_updated_at": "2026-12-29T09:20:00Z"
+      },
+      "now": "2026-12-29T09:20:00Z",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000001301",
+          "revision": 3,
+          "sport": "indoor_running",
+          "variant": null,
+          "input": "timer",
+          "format": null,
+          "start": "2026-12-28T15:00:00Z",
+          "end": "2026-12-28T15:33:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 1800,
+          "elapsed_sec": 1980,
+          "pauses": [
+            {
+              "start": "2026-12-28T15:15:00Z",
+              "end": "2026-12-28T15:18:00Z"
+            }
+          ],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 1800
+            }
+          ],
+          "client_created_at": "2026-12-28T15:33:20Z",
+          "client_updated_at": "2026-12-29T09:20:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:20:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    }
+  ],
+  "then": {
+    "activities": [
+      {
+        "id": "00000000-0000-4000-8000-000000001301",
+        "revision": 3,
+        "sport": "indoor_running",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:33:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "elapsed_sec": 1980,
+        "pauses": [
+          {
+            "start": "2026-12-28T15:15:00Z",
+            "end": "2026-12-28T15:18:00Z"
+          }
+        ],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": null,
+        "note": null,
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 1800
+          }
+        ],
+        "client_created_at": "2026-12-28T15:33:20Z",
+        "client_updated_at": "2026-12-29T09:20:00Z",
+        "created_at": "2026-12-29T09:00:00Z",
+        "updated_at": "2026-12-29T09:20:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      }
+    ],
+    "tombstones": [],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

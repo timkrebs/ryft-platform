@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "state": {
+      "type": "string"
+    },
+    "workout_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "workout_source": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "workout_id",
+    "workout_source"
+  ],
+  "title": "ActivityLink",
+  "type": "object"
+}

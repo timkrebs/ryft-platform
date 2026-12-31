@@ -28,6 +28,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Sleep — Planner | three bedtimes for a wake time, the need behind them | `GET /v1/sleep/plan?wake=07:00` |
 | Strain | day strain, zones, TRIMP, steps, active kcal, activities (a workout two sources recorded is listed once, `also_recorded_by`) | `GET /v1/days/{day}` → `score.strain`, `strain`, `workouts` |
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
+| Training — add an activity (Nachtrag), timer and GPS recording; history and the day view; a second device (D480, D481; contract only, not served yet) | sport, variant, start and end, active time and pauses, distance and where it came from, pace, effort (RPE), note, the local days it touches, stored / scored, linked to a workout | `PUT`/`GET`/`DELETE /v1/activities/{id}`, `GET /v1/activities?from&to`, `GET /v1/activities/changes`, `GET /v1/me/activities-export` (P2); `GET /v1/config` → `flags["activities.manual"]`, `["activities.recording"]`, `["activities.gps.walking"]`, `["activities.gps.running"]` ([Activities](#activities--manual-entries-and-recordings-d480-d481-contract-only-not-served-yet)); today every route answers `404` without a `code`: keep everything local |
 | Today — strain target (M3, D331, D433) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`). The target uses `flags["today.strain_target"]`. The other three fields use `flags["today.recommendation"]` |
 | Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
 | Today — the daily brief (D358–D361, served behind the flag) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
@@ -1852,6 +1853,10 @@ Drafts belong to the account: `DELETE /v1/me` deletes them, a merge drops the so
 | `GET` | `/v1/recovery/checkins?from&to` | api | `[RecoveryCheckin]` |
 | `GET`, `PUT`, `DELETE` | `/v1/recovery/checkins/{date}` | api | `RecoveryCheckin`, `RecoveryCheckin` (body `RecoveryCheckinPut`), `204` |
 | `PUT`, `DELETE` | `/v1/workouts/{id}/rpe` | api | `Workout` (body `WorkoutRPEPut`), `204` (D293; the `PUT` behind `recovery.checkin`) |
+| `PUT`, `GET`, `DELETE` | `/v1/activities/{id}` | api | `201`/`200 Activity` (body `ActivityPut`; `409 ActivityConflict`, `410 ActivityGone`), `Activity`, `204` (`?revision=`) (D480; not served yet) |
+| `GET` | `/v1/activities?from&to&cursor&limit` | api | `ActivityList` (D480; not served yet) |
+| `GET` | `/v1/activities/changes?since&limit` | api | `ActivityChanges` (D480; not served yet) |
+| `GET` | `/v1/me/activities-export` | api | the account's activities, P2 defines the page (D480; not served yet) |
 | `GET` | `/v1/me/connections` | api | `ConnectionsResponse` (Connections, D257; not served yet) |
 | `POST` | `/v1/me/connections/{provider}/start` | api | `ConnectStart` (no body) |
 | `GET` | `/v1/connect/{provider}/callback` | api | `302` to `ryft://connect/{provider}?status=…` (no bearer; the provider's sign-in page calls it, not the app) |
@@ -3413,6 +3418,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
 | `hydration.enabled` | off (enabled, 0 %, an empty allow-list; D390, migration 0104; not served yet). Hydration sticker setup, logging, sync and daily totals with the guide value |
 | `plus.enabled` | off (enabled, 0 %, an empty allow-list; D362; not served yet: the implementing PR's migration seeds it). The RYFT Plus purchase surface and the two purchase routes |
+| `activities.manual`, `activities.recording`, `activities.gps.walking`, `activities.gps.running` | absent (no migration seeds them; operator rows only; absent = off; D480, D481; the routes are not served yet). Manual entries, timer recording, and GPS recording per sport ([Activities](#activities--manual-entries-and-recordings-d480-d481-contract-only-not-served-yet) → The access matrix). The two GPS keys are **allow-list-only** from the P1 merge: the admin route refuses `rollout_pct` > 0 and evaluation ignores a stored percentage |
 
 `push.enabled` gates the app's push prompt by rollout and allow-list, like any flag. Its `enabled` field alone is
 also the server's push kill switch (D416): while the operator has it `false`, the server sends no push to any
@@ -4880,6 +4886,1442 @@ Returns every `Workout` field plus:
 
 A workout logged without heart-rate samples is scored from `avg_hr` and duration:
 the whole duration counts at that intensity and in that zone.
+
+### Activities — manual entries and recordings (D480, D481; contract only, not served yet)
+
+What the user adds or records in RYFT itself, as summaries: a manual entry (Nachtrag), a timer recording and a GPS
+recording. An activity is never a workout: workouts stay what an upload or a connection delivers
+(`GET /v1/workouts`). Contract version `2026-12-31` (`model.ActivitiesContractVersion`). Go types:
+`backend/internal/model/activity.go`. The rules are pure functions in `backend/internal/activities` (`ValidatePut`,
+`Allowed`, `Days`, `AvgPace`, `Materialize`, `DecidePut`, `DecideDelete`, `SameContent`). The fixtures in
+`backend/internal/activities/testdata/contract/*.json` run against them (`fixtures_test.go`). Every example below is
+copied from a fixture and cited as `file` · case · step (steps count from 0, as in the file). An example that is
+not a fixture step says so.
+
+**Error texts are informative.** For every answer below, only the status and the `code` are contract (and, for a
+`422`, the field the fixture pins). The examples write the `error` text as the placeholder `human-readable message`
+and add a `request_id`. The fixtures carry the reference runner's texts and `"request_id": null`, and P2's texts
+may differ. Every other key and value of an error body is the fixture's. Branch on the status and the `code`,
+never on the text.
+
+#### Availability
+
+| Part | State after the P1 merge |
+| --- | --- |
+| This section, the Go types in `internal/model/activity.go`, the pure rules in `internal/activities` | contract, **not served** |
+| `PUT`/`GET`/`DELETE /v1/activities/{id}`, `GET /v1/activities`, `GET /v1/activities/changes`, `GET /v1/me/activities-export` | **not served**: today's server answers `404` without a `code` (unknown route) |
+| Flag keys `activities.manual`, `activities.recording`, `activities.gps.walking`, `activities.gps.running` | open keys in `GET /v1/config` → `flags`. They exist only as operator rows (no migration seeds them). Absent = off |
+| `activities.gps.walking` and `activities.gps.running` are allow-list-only (D481) | **live on merge**: `PUT /v1/admin/flags/activities.gps.*` with `rollout_pct` > 0 answers `422`, and evaluation ignores a stored row's `rollout_pct` |
+| The build floor for `activities.recording` (`ACTIVITIES_RECORDING_MIN_BUILD`) | contract; **P2** serves it |
+| Storage, the consent check, the change feed, the export, erasure | **P2** |
+| Linking to workouts, rescoring, the `scoring` values beyond `stored` | **P3** |
+
+**Today every activity route answers `404` without a `code`.** The app keeps every activity on the phone, sends
+nothing more in that launch and never erases a local copy because of it. Probe:
+`GET /v1/activities/changes` without `since`. A `404` without a `code` means the routes are not served. No config
+field says whether they are served. This avoids a `RemoteConfig` change next to the open purposes PR.
+
+Access is four separate things, each checked where it matters:
+
+1. **Server availability**: the routes exist (the probe above).
+2. **Account grant**: the flags in `GET /v1/config` → `flags`. Absent = off.
+3. **Consent**: a consent to a privacy version that names activity summaries (**Consent** below).
+4. **iOS permission**: location for GPS. It is the app's alone; the server never sees it.
+
+#### The access matrix
+
+Build kinds:
+
+- **old**: every build before app #363 (TestFlight 1.1.0 (20261230.083434) and earlier). It reads
+  `activities.recording` as timer **and** GPS.
+- **timer client**: the first build with #363. It reads `activities.recording` as timer only. GPS is never in its
+  Release build.
+- **GPS client**: the C1 build. It reads `activities.gps.*`.
+
+| Config the account gets | old build | timer client | GPS client |
+| --- | --- | --- | --- |
+| nothing (`{}`) | manual, local only; no recording | manual, local only (no upload: `activities.manual` off); no timer | same as the timer client |
+| `activities.manual` | manual stays local (an old build has no upload) | manual entry and upload | same |
+| `activities.recording` | **timer and GPS** (the gap) | timer | timer, no GPS |
+| `recording` + `gps.walking` + `gps.running` | timer and GPS for every GPS sport (the gap) | timer (it ignores the GPS keys) | timer; GPS for walking and running only |
+| `gps.*` without `recording` | nothing | nothing | nothing (GPS needs both) |
+
+**Closing the gap (backward compatibility).** The P2 server evaluates `activities.recording` as **`false`** for a
+request whose `X-RYFT-App-Build` is missing, malformed or below `ACTIVITIES_RECORDING_MIN_BUILD`. This holds for
+`GET /v1/config` → `flags` and for the write check. The value is an env setting. **Unset means `false` for every
+build** (fail closed). The floor is the first TestFlight build with #363. The owner sets the value (an open
+owner decision). The floor applies to `activities.recording` alone. `activities.manual` and the GPS keys have no
+floor, but GPS also needs `activities.recording`.
+
+**Until P2 serves the floor**, `activities.recording` stays off (no row, or `enabled: false`) for every account.
+No account gets timer or GPS from the server.
+
+**How the pilot account gets GPS back after its update:** (1) the P2 floor is deployed; (2) the account is on
+`activities.recording`'s allow-list; (3) the account is on the allow-lists of `activities.gps.walking` and
+`activities.gps.running`. Both GPS keys are allow-list-only: no percentage can widen them. An account that gets
+`activities.recording` by rollout gets a timer and never GPS.
+
+What each capability needs:
+
+| Capability | Needs | Never gated by |
+| --- | --- | --- |
+| Manual entry (Nachtrag): create or update with `input: manual` | served ∧ `activities.manual` ∧ consent | – |
+| Timer recording: create or update with `input: timer` | served ∧ `activities.recording` ∧ consent (∧ the build floor) | – |
+| GPS recording: create or update with `input: gps` | served ∧ `activities.recording` ∧ `activities.gps.<sport>` ∧ consent; on the device, a config answer younger than `ttl_sec` and the location permission | – |
+| Start a GPS recording on the phone | the above, and a config fetched within `ttl_sec`. An older cached answer means GPS is off; a timer may use the cache | – |
+| Manual sleep | **not part of activities**: no route in P1. The reserved key `sleep.manual` is off. A night is never sent under an activity flag (`a08_old_rows_consent_flags.json` · A-08 · step 4: `sleep.manual` on is `403 activities_not_enabled`) | – |
+| Read (list, one, changes) | served | flags, consent |
+| Delete | served | flags, consent (deleting one's own data needs neither) |
+| Export (`GET /v1/me/activities-export`, P2) | served | flags, consent, the beta gate |
+| Upload of a row created before upload support (`createdWithUploadSupport != true`) | **never automatic**. The server's backstop refuses it (`409 activity_predates_consent`, **Consent**) | – |
+| A recording in flight when a grant ends | GPS key off: stop location at once and keep timing; the distance becomes `gps_partial` up to that point. Timer key off: the recording may finish and save locally; the upload follows the write rule (`403 activities_not_enabled` keeps it local) | – |
+
+**GPS keys.** `activities.gps.<sport>` exists only for `walking` and `running`. Any other sport with `input: gps` is
+`403 activities_not_enabled`, also when an operator row has a matching name (`b04_timer_on_gps_off.json` · B-04 ·
+step 4: `cycling`). The admin route refuses a percentage for either GPS key: `PUT /v1/admin/flags/activities.gps.walking`
+with `rollout_pct` > 0 answers `422` ("rollout_pct must be 0 for the activities.gps.walking allow-list") and leaves
+the row unchanged. A row stored with a percentage before this merge counts only its allow-list.
+
+**Validity, expiry, revocation.** A grant is valid on the phone while the last config answer is younger than
+`ttl_sec` (21600 s, 6 h). A GPS start needs a valid answer. Offline past `ttl_sec`: no GPS start; timer and manual
+go by the cached answer. Revocation: the operator removes the account from the allow-list or disables the row.
+The phone sees it at the next config fetch (at most 6 h later, or at launch or foreground). From then on the
+server refuses a GPS create (`403 activities_not_enabled`).
+
+**Account switch.** The config, the queue and every local row belong to one account. Nothing of account A is sent
+with B's token. Flags are read again for B before any start. The server scopes every row to the token's account:
+another account's `id` answers like an unknown id (`a08_old_rows_consent_flags.json` · A-08 · step 12).
+
+#### Config examples
+
+The five answers of `cfg_config_examples.json` (case CFG), as `GET /v1/config` would serve them in P2. The
+`flags` maps are the fixture's. A real answer carries every other flag of the account too (left out here). The
+other fields follow the D469 examples under `GET /v1/config`.
+
+**All on** (CFG "all on"). Old build: manual (local), timer and GPS (local). Timer client: manual with upload,
+timer. GPS client: manual with upload, timer, GPS for walking and running.
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "activities.manual": true, "activities.recording": true,
+             "activities.gps.walking": true, "activities.gps.running": true },
+  "evaluated_at": "2026-12-29T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null } }
+```
+
+**Manual only** (CFG "manual only"). Old build: manual (local). Timer and GPS client: manual with upload.
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "activities.manual": true },
+  "evaluated_at": "2026-12-29T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null } }
+```
+
+**Timer only** (CFG "timer only"). Old build: manual (local), timer and GPS (local), which is the gap the floor
+closes. Timer and GPS client: manual (local), timer.
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "activities.recording": true },
+  "evaluated_at": "2026-12-29T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null } }
+```
+
+**GPS pilot: recording, walking, running** (CFG "GPS pilot: recording, walking, running"). Old build: manual
+(local), timer and GPS (local). Timer client: manual (local), timer. GPS client: manual (local), timer, GPS for
+walking and running.
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": { "activities.recording": true, "activities.gps.walking": true, "activities.gps.running": true },
+  "evaluated_at": "2026-12-29T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null } }
+```
+
+**Nothing, or an old build's config** (CFG "nothing (an old build's config)"). Every build: manual, local only.
+Every account gets this today, since no activity row exists. In P2 an old build of an account with
+`activities.recording` gets that key as `false` (the floor), plus whatever `activities.manual` says.
+
+<!-- type: model.RemoteConfig -->
+```json
+{ "flags": {},
+  "evaluated_at": "2026-12-29T09:00:00Z", "ttl_sec": 21600,
+  "privacy_policy_version": "2026-12-17", "privacy_policy_url": "https://ryftlab.de/privacy",
+  "analytics": null, "app_attest": "off",
+  "invite_required": false,
+  "maintenance": { "state": "known", "paused": [] },
+  "app_update": { "state": "none", "soft_min_build": null, "hard_min_build": null } }
+```
+
+#### Consent
+
+Checked by P2 at the moment of the write, inside the account's transaction:
+
+- No consent, or a consent to a version that does not name activities: `403 consent_required`. Nothing is
+  stored. **No privacy version names activity summaries yet** (not 2026-12-17, not the 2026-12-23 or 2026-12-31
+  drafts). Until one does, every activity write answers `403 consent_required` (an open owner decision). Show the
+  consent screen only when `User.consent.policy_version` differs from `GET /v1/config` → `privacy_policy_version`.
+  When they are equal, the version in force does not name activities: show nothing and keep the rows local.
+- `client_created_at` (create) or `client_updated_at` (any `PUT`) **before** the `granted_at` of the consent in
+  force: `409 activity_predates_consent`. Nothing is stored. This is the server's backstop for "no automatic upload
+  of old local rows" and for "a later grant does not replay what was refused during a withdrawal". Clock skew can
+  refuse an entry made within minutes of the grant. That is accepted: the entry stays on the phone.
+- A later grant never makes the app resend on its own what a `403 consent_required` refused.
+- Withdrawal (`DELETE /v1/me/consent`): the app stops recording and sending at once. Queued `PUT`s stay on the
+  phone, unsent. `DELETE`s are still sent. Stored activities are erased with the account's health data under D442
+  once that merges. Until then they stay stored and readable, never written.
+
+#### Shapes
+
+**`ActivityPut`**, the body of `PUT /v1/activities/{id}`. Every field is set by the app. **The body is closed:**
+an unknown key is `422`, unlike Conventions → Content type (`400`). That includes `id` (the id is in the path
+only), `route`, `hr_samples`, `splits`, `ascent_m` and `descent_m`, also with the value `null`. A nullable key
+that is absent reads as `null`. `base_revision` must be present.
+
+| Field | Type | `null` means | Notes |
+| --- | --- | --- | --- |
+| `base_revision` | int | – (required; absent is `422`) | `0` = create; else the server `revision` this edit is based on |
+| `sport` | string | – | Open set, `^[a-z][a-z0-9_]{0,31}$` (**The 58 terms**) |
+| `variant` | string? | no variant | Open set, same pattern |
+| `input` | string | – | `manual`, `timer` or `gps`. **Closed on write.** Never changes after the create |
+| `format` | string? | none | On write only `intervals`. Open on read |
+| `start`, `end` | timestamp | – | RFC 3339. Compared to the second |
+| `timezone` | string | – | IANA name of the zone it was recorded in (`Europe/Berlin`). `Local` and `""` are `422` |
+| `active_sec` | int | – | Whole seconds of activity: the window minus the pauses |
+| `pauses` | `[ActivityPause]?` | unknown | `[]` = no pause. At most 200 |
+| `distance_m` | number? | no distance | Metres. Set together with `distance_source` or not at all |
+| `distance_source` | string? | no distance | `entered`, `gps` or `gps_partial` (**Distance**) |
+| `rpe` | number? | no rating | Session RPE 1–10 in steps of 0.5 |
+| `note` | string? | no note | 1–500 characters. Send `null` for none; `""` is `422` |
+| `client_created_at` | timestamp | – | When the user first saved the activity on the phone. The same on every `PUT` of this id |
+| `client_updated_at` | timestamp | – | When the user last changed it on the phone. Part of the content: a retry sends the same value |
+
+A manual padel, Monday 18:00–18:45, effort 6, note "Doppel" (`a03_padel_manual_retry.json` · A-03 · step 0):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "padel",
+  "variant": null,
+  "input": "manual",
+  "format": null,
+  "start": "2026-12-28T17:00:00Z",
+  "end": "2026-12-28T17:45:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 2700,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": 6,
+  "note": "Doppel",
+  "client_created_at": "2026-12-28T17:50:00Z",
+  "client_updated_at": "2026-12-28T17:50:00Z"
+}
+```
+
+**`Activity`**, the answer of every read and write. Keys are always present. A field the app sent comes back as
+sent (ids in lower case).
+
+| Field | Type | `null` means | Set by |
+| --- | --- | --- | --- |
+| `id` | UUID | – | the app (the path), lower case on output |
+| `revision` | int | – | server: 1 after the create, +1 per accepted change (the delete included) |
+| `sport`, `variant`, `input`, `format` | string? | `variant`/`format`: none; all four on a tombstone | the app's values |
+| `start`, `end`, `timezone`, `active_sec` | as `ActivityPut` | only on a tombstone | the app's values |
+| `elapsed_sec` | int? | only on a tombstone | server: `end − start` in whole seconds |
+| `pauses` | `[ActivityPause]?` | unknown (and on a tombstone) | the app's values |
+| `distance_m`, `distance_source` | number?, string? | no distance | the app's values |
+| `avg_pace_sec_per_km` | number? | no pace claim | server: `active_sec / (distance_m / 1000)`, to 0.1 s; only for `entered` and `gps` with at least 100 m; never for `gps_partial` |
+| `rpe`, `note` | number?, string? | none | the app's values (**Effort, note, ownership**) |
+| `days` | `[ActivityDay]?` | only on a tombstone | server: the local days it touches (**Time and days**) |
+| `client_created_at`, `client_updated_at` | timestamp? | only on a tombstone | the app's values |
+| `created_at`, `updated_at` | timestamp? | only on a tombstone | server: the first store and the last accepted change. A no-op or a retry keeps both |
+| `deleted_at` | timestamp? | live | server: set on a tombstone only |
+| `scoring` | `ActivityScoring?` | only on a tombstone | server. P2: always `{"state": "stored"}` with the rest `null` |
+| `link` | `ActivityLink?` | only on a tombstone | server. P2: always `{"state": "none"}` with the rest `null` |
+
+On read, `input`, `format` and `distance_source` may carry a value this build does not know. Keep it and send it
+back unchanged. An unknown `input` makes the activity read-only on that build. With an unknown `distance_source`,
+show the metres without a pace.
+
+Its `201` (`a03_padel_manual_retry.json` · A-03 · step 0):
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000301",
+  "revision": 1,
+  "sport": "padel",
+  "variant": null,
+  "input": "manual",
+  "format": null,
+  "start": "2026-12-28T17:00:00Z",
+  "end": "2026-12-28T17:45:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 2700,
+  "elapsed_sec": 2700,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "avg_pace_sec_per_km": null,
+  "rpe": 6,
+  "note": "Doppel",
+  "days": [{"day":"2026-12-28","active_sec":2700}],
+  "client_created_at": "2026-12-28T17:50:00Z",
+  "client_updated_at": "2026-12-28T17:50:00Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:00:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+  "link": {"state":"none","workout_id":null,"workout_source":null}
+}
+```
+
+**A tombstone** is an `Activity` with `id`, `revision` and `deleted_at` set and every other field `null`
+(`pauses`, `days`, `scoring` and `link` included). Only the change feed returns one. The other reads answer `410`
+or leave it out. (Built from `a06_conflict_delete_other_account.json` · A-06 · step 8, the delete at revision 2,
+and `then.tombstones`. Not an expected body of a step.)
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000601",
+  "revision": 3,
+  "sport": null,
+  "variant": null,
+  "input": null,
+  "format": null,
+  "start": null,
+  "end": null,
+  "timezone": null,
+  "active_sec": null,
+  "elapsed_sec": null,
+  "pauses": null,
+  "distance_m": null,
+  "distance_source": null,
+  "avg_pace_sec_per_km": null,
+  "rpe": null,
+  "note": null,
+  "days": null,
+  "client_created_at": null,
+  "client_updated_at": null,
+  "created_at": null,
+  "updated_at": null,
+  "deleted_at": "2026-12-29T09:15:00Z",
+  "scoring": null,
+  "link": null
+}
+```
+
+**`ActivityPause`**: one pause inside `[start, end]` (`b01_yoga_timer_pause.json` · B-01 · step 0).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `start`, `end` | timestamp | `start < end`, both inside the activity's window |
+
+<!-- type: model.ActivityPause -->
+```json
+{"start":"2026-12-28T06:10:00Z","end":"2026-12-28T06:13:00Z"}
+```
+
+**`ActivityDay`**: the part of an activity on one local day in the activity's `timezone`.
+
+| Field | Type | `null` means | Set by |
+| --- | --- | --- | --- |
+| `day` | `YYYY-MM-DD` | – | server, in the activity's `timezone` (not `users.tz`) |
+| `active_sec` | int? | the share of that day is unknown (pauses unknown and `active_sec < elapsed_sec`) | server |
+
+A known share and an unknown one (`a07_midnight_dst_move.json` · A-07 · steps 0 and 2, the first day of each):
+
+<!-- type: model.ActivityDay*2 -->
+```json
+{"day":"2026-12-28","active_sec":2400}
+{"day":"2026-12-28","active_sec":null}
+```
+
+**`ActivityScoring`**: how the activity counts. Set by the server.
+
+| Field | Type | `null` means | Notes |
+| --- | --- | --- | --- |
+| `state` | string | – | **Open**: `stored` (kept, part of no score: P2), `pending`, `scored`, `unscorable` (P3). An unknown value reads as `stored` |
+| `reason` | string? | no reason | **Open**. With `unscorable`: `no_effort_or_heart_rate` |
+| `rpe_load` | int? | not scored | Foster: `round(active_min × rpe)`. Only when `scored` |
+| `strain` | number? | not scored, or nothing measured | 0–21. Only when `scored` and the value comes from a measurement (**Late HealthKit**) |
+| `model_version` | string? | not scored | The scoring model (`GET /v1/model`) |
+
+P2, every activity (`a03_padel_manual_retry.json` · A-03 · step 0):
+
+<!-- type: model.ActivityScoring -->
+```json
+{"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null}
+```
+
+P3 (not executed yet): scored from effort alone, and unscorable without effort or heart rate
+(`a09_strength_time_only.json` · A-09 · steps 4 and 3):
+
+<!-- type: model.ActivityScoring*2 -->
+```json
+{"state":"scored","reason":null,"rpe_load":293,"strain":null,"model_version":"2026.12.4"}
+{"state":"unscorable","reason":"no_effort_or_heart_rate","rpe_load":null,"strain":null,"model_version":"2026.12.4"}
+```
+
+**`ActivityLink`**: the activity's link to one workout. Set by the server.
+
+| Field | Type | `null` means | Notes |
+| --- | --- | --- | --- |
+| `state` | string | – | **Open**: `none` (P2: always), `suggested`, `linked`, `separate` (P3). An unknown value reads as `none` |
+| `workout_id` | UUID? | no workout | The `Workout.id` (`GET /v1/workouts/{id}`) |
+| `workout_source` | string? | no workout | That workout's `source`, verbatim |
+
+P2 (`a03_padel_manual_retry.json` · A-03 · step 0), then P3 linked (`a04_late_healthkit_link.json` · A-04 · step 2):
+
+<!-- type: model.ActivityLink*2 -->
+```json
+{"state":"none","workout_id":null,"workout_source":null}
+{"state":"linked","workout_id":"00000000-0000-4000-8000-000000000491","workout_source":"Tim's Apple Watch"}
+```
+
+**`ActivityList`**: one page of `GET /v1/activities` (`a03_padel_manual_retry.json` · A-03 · step 3).
+
+| Field | Type | `null` means | Notes |
+| --- | --- | --- | --- |
+| `activities` | `[Activity]` | – | Live rows only. `[]` when none |
+| `next_cursor` | string? | last page | Opaque. Pass it as `cursor` with the same `from`, `to` and `limit` |
+
+<!-- type: model.ActivityList -->
+```json
+{
+  "activities": [
+    {
+      "id": "00000000-0000-4000-8000-000000000301",
+      "revision": 1,
+      "sport": "padel",
+      "variant": null,
+      "input": "manual",
+      "format": null,
+      "start": "2026-12-28T17:00:00Z",
+      "end": "2026-12-28T17:45:00Z",
+      "timezone": "Europe/Berlin",
+      "active_sec": 2700,
+      "elapsed_sec": 2700,
+      "pauses": [],
+      "distance_m": null,
+      "distance_source": null,
+      "avg_pace_sec_per_km": null,
+      "rpe": 6,
+      "note": "Doppel",
+      "days": [{"day":"2026-12-28","active_sec":2700}],
+      "client_created_at": "2026-12-28T17:50:00Z",
+      "client_updated_at": "2026-12-28T17:50:00Z",
+      "created_at": "2026-12-29T09:00:00Z",
+      "updated_at": "2026-12-29T09:00:00Z",
+      "deleted_at": null,
+      "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+      "link": {"state":"none","workout_id":null,"workout_source":null}
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+**`ActivityChanges`**: one page of `GET /v1/activities/changes` (**Operations**).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `activities` | `[Activity]` | Live rows and tombstones, in the account's change order |
+| `next_cursor` | string | Always present. Opaque. The next `since` |
+| `has_more` | bool | `true`: read again at once with `next_cursor` |
+
+**`ActivityConflict`**: the body of `409 activity_conflict`.
+
+| Field | Type | `null` means | Notes |
+| --- | --- | --- | --- |
+| `error` | string | – | Informative text |
+| `code` | string | – | `activity_conflict` |
+| `request_id` | string | – | As in Errors. Decode it as optional |
+| `current` | `Activity?` | nothing is stored under this id (re-read before deciding) | The stored row as it is now |
+
+**`ActivityGone`**: the body of `410 activity_deleted`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `error` | string | Informative text |
+| `code` | string | `activity_deleted` |
+| `request_id` | string | As in Errors. Decode it as optional |
+| `deleted_at` | timestamp | When the activity was deleted |
+
+The other errors of these routes are the usual `APIError` body (`error`, optional `code`, `request_id`).
+
+#### Field rules
+
+`activities.ValidatePut(p, now)`. Each rule fails with `422` without a `code`. The error names the field. Nothing is
+stored, and the same body sent again fails the same way (`a10_invalid_input_not_retried.json` · A-10).
+
+| Rule | Field |
+| --- | --- |
+| `base_revision` present and ≥ 0 | `base_revision` |
+| `sport` and `variant` match `^[a-z][a-z0-9_]{0,31}$` | `sport`, `variant` |
+| `input` is `manual`, `timer` or `gps` | `input` |
+| `format` is `null` or `intervals` (on write) | `format` |
+| `start < end`; `end − start ≤ 24 h`; `end ≤ now + 5 min`; `start ≥ now − 400 days` | `end`, `start` |
+| `timezone` is a loadable IANA name, not empty, not `Local` | `timezone` |
+| `1 ≤ active_sec ≤ elapsed_sec` (elapsed = whole seconds of `end − start`) | `active_sec` |
+| `pauses` ≠ `null`: each `start < end`, inside `[start, end]`, sorted, non-overlapping, at most 200, and `active_sec = elapsed − Σ pauses` (±1 s) | `pauses` |
+| `pauses` = `[]` means none: then `active_sec = elapsed` (±1 s) | `active_sec` |
+| `distance_m` and `distance_source` both `null` or both set; `0 < distance_m ≤ 1 000 000` | `distance_m` |
+| `distance_source`: `entered` only with `input` `manual` or `timer`; `gps` and `gps_partial` only with `input` `gps` | `distance_source` |
+| `rpe` is `null`, or 1–10 in steps of 0.5 | `rpe` |
+| `note` is `null`, or 1–500 characters (Unicode code points) without NUL | `note` |
+| `client_created_at ≤ client_updated_at` | `client_updated_at` |
+| A body that is not an object, an unknown key, a wrong type | `body` |
+| `input: gps` only for a sport with a GPS key (`walking`, `running`) | not a field error: `403 activities_not_enabled` |
+
+On an update only (`DecidePut`): an `input` other than the stored one is `422` (`input`). A stored
+`distance_source` of `gps` or `gps_partial` with a different distance pair in the `PUT` is `422` (`distance_m`):
+a measured distance cannot be changed or removed (`c03_gps_partial_immutable.json` · C-03 · steps 3–5, 7).
+
+The NEG fixture (`neg_invalid_and_conflicts.json`) has a case for each rule.
+
+#### Operations
+
+Every route: `Authorization: Bearer`, App Attest as Conventions → App Attest, the beta gate
+(`403 invite_required`), `403 account_blocked` and `403 update_required` as Conventions → Launch controls. The
+writes (`PUT`, `DELETE`) are in the maintenance scope `training` (`503 maintenance`, the item stays queued). `id`
+in the path is a UUID; upper and lower case mean the same id; not a UUID is `400`. Malformed JSON is `400`. Body
+limit 64 KiB (`413`). The planned `code`s are under **Planned error codes**.
+
+##### `PUT /v1/activities/{id}` — create or change
+
+The checks run in this order: auth (`401`); App Attest; the beta gate; the account block; `update_required`;
+maintenance `training` (`503`); the body shape (`422`, closed body); the field rules (`422`). Then **inside the
+account's transaction**: consent (`403 consent_required`, `409 activity_predates_consent`); the capability flag
+for `input` and `sport` (`403 activities_not_enabled`); the decision table; the update-only rules (`422`).
+
+The decision table (`activities.DecidePut`). "Equal" is `activities.SameContent`: every field of `ActivityPut`
+but `base_revision` is equal (timestamps to the second, numbers exactly, `pauses` element by element). A retry is
+therefore the same body, `client_updated_at` included.
+
+| Stored | `base_revision` | Content vs stored | Answer | Writes |
+| --- | --- | --- | --- | --- |
+| nothing | 0 | – | `201 Activity`, revision 1 | create |
+| nothing | > 0 | – | `409 activity_conflict`, `current: null` | nothing |
+| live, revision r | 0 | equal | `200 Activity` (revision r, unchanged): the retry of a lost create | nothing |
+| live, revision r | 0 | different | `409 activity_conflict`, `current` = stored | nothing |
+| live, revision r | r | equal | `200 Activity` unchanged (a no-op edit) | nothing |
+| live, revision r | r | different | `200 Activity`, revision r+1 | update |
+| live, revision r | r−1 | equal | `200 Activity` unchanged: the retry of a lost update | nothing |
+| live, revision r | anything else | – | `409 activity_conflict`, `current` = stored | nothing |
+| tombstone | any | – | `410 activity_deleted` (`ActivityGone`) | nothing: **no resurrection** |
+
+Identity is (account, `id`). The same UUID under another account is an independent activity
+(`a06_conflict_delete_other_account.json` · A-06 · step 4 creates it with `201`).
+
+A manual padel, created (`201`), the answer lost and the same body sent again: `200` with the same row and no second
+row (`a03_padel_manual_retry.json` · A-03 · steps 0–1; the body and the answer are under **Shapes**).
+
+A yoga timer with a 3-minute pause: 15 min active, 18 min elapsed (`b01_yoga_timer_pause.json` · B-01 · step 0):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "yoga",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T06:00:00Z",
+  "end": "2026-12-28T06:18:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 900,
+  "pauses": [{"start":"2026-12-28T06:10:00Z","end":"2026-12-28T06:13:00Z"}],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-28T06:18:10Z",
+  "client_updated_at": "2026-12-28T06:18:10Z"
+}
+```
+
+`201`:
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000001101",
+  "revision": 1,
+  "sport": "yoga",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T06:00:00Z",
+  "end": "2026-12-28T06:18:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 900,
+  "elapsed_sec": 1080,
+  "pauses": [{"start":"2026-12-28T06:10:00Z","end":"2026-12-28T06:13:00Z"}],
+  "distance_m": null,
+  "distance_source": null,
+  "avg_pace_sec_per_km": null,
+  "rpe": null,
+  "note": null,
+  "days": [{"day":"2026-12-28","active_sec":900}],
+  "client_created_at": "2026-12-28T06:18:10Z",
+  "client_updated_at": "2026-12-28T06:18:10Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:00:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+  "link": {"state":"none","workout_id":null,"workout_source":null}
+}
+```
+
+A treadmill timer with the display's distance: 1800 s active, 5000 m `entered`, so 360.0 s/km (6:00 min/km)
+(`b03_treadmill_entered_distance.json` · B-03 · step 0):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "indoor_running",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T15:00:00Z",
+  "end": "2026-12-28T15:33:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "pauses": [{"start":"2026-12-28T15:15:00Z","end":"2026-12-28T15:18:00Z"}],
+  "distance_m": 5000,
+  "distance_source": "entered",
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-28T15:33:20Z",
+  "client_updated_at": "2026-12-28T15:33:20Z"
+}
+```
+
+`201`:
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000001301",
+  "revision": 1,
+  "sport": "indoor_running",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T15:00:00Z",
+  "end": "2026-12-28T15:33:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "elapsed_sec": 1980,
+  "pauses": [{"start":"2026-12-28T15:15:00Z","end":"2026-12-28T15:18:00Z"}],
+  "distance_m": 5000,
+  "distance_source": "entered",
+  "avg_pace_sec_per_km": 360,
+  "rpe": null,
+  "note": null,
+  "days": [{"day":"2026-12-28","active_sec":1800}],
+  "client_created_at": "2026-12-28T15:33:20Z",
+  "client_updated_at": "2026-12-28T15:33:20Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:00:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+  "link": {"state":"none","workout_id":null,"workout_source":null}
+}
+```
+
+The entered distance cleared (both `null`) from revision 2: `200`, revision 3, no pace
+(`b03_treadmill_entered_distance.json` · B-03 · step 2):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 2,
+  "sport": "indoor_running",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T15:00:00Z",
+  "end": "2026-12-28T15:33:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "pauses": [{"start":"2026-12-28T15:15:00Z","end":"2026-12-28T15:18:00Z"}],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-28T15:33:20Z",
+  "client_updated_at": "2026-12-29T09:20:00Z"
+}
+```
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000001301",
+  "revision": 3,
+  "sport": "indoor_running",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-12-28T15:00:00Z",
+  "end": "2026-12-28T15:33:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "elapsed_sec": 1980,
+  "pauses": [{"start":"2026-12-28T15:15:00Z","end":"2026-12-28T15:18:00Z"}],
+  "distance_m": null,
+  "distance_source": null,
+  "avg_pace_sec_per_km": null,
+  "rpe": null,
+  "note": null,
+  "days": [{"day":"2026-12-28","active_sec":1800}],
+  "client_created_at": "2026-12-28T15:33:20Z",
+  "client_updated_at": "2026-12-29T09:20:00Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:20:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+  "link": {"state":"none","workout_id":null,"workout_source":null}
+}
+```
+
+A GPS run with a 30 s gap without a fix: `gps_partial`, never a pace (`c03_gps_partial_immutable.json` · C-03 ·
+step 1):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "running",
+  "variant": null,
+  "input": "gps",
+  "format": null,
+  "start": "2026-12-28T10:00:00Z",
+  "end": "2026-12-28T10:30:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "pauses": [],
+  "distance_m": 4900,
+  "distance_source": "gps_partial",
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-28T10:30:10Z",
+  "client_updated_at": "2026-12-28T10:30:10Z"
+}
+```
+
+`201`:
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000001602",
+  "revision": 1,
+  "sport": "running",
+  "variant": null,
+  "input": "gps",
+  "format": null,
+  "start": "2026-12-28T10:00:00Z",
+  "end": "2026-12-28T10:30:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1800,
+  "elapsed_sec": 1800,
+  "pauses": [],
+  "distance_m": 4900,
+  "distance_source": "gps_partial",
+  "avg_pace_sec_per_km": null,
+  "rpe": null,
+  "note": null,
+  "days": [{"day":"2026-12-28","active_sec":1800}],
+  "client_created_at": "2026-12-28T10:30:10Z",
+  "client_updated_at": "2026-12-28T10:30:10Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:00:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+  "link": {"state":"none","workout_id":null,"workout_source":null}
+}
+```
+
+A GPS run without a valid fix: the distance is `null`, never `0` (`c01_no_fix_no_location.json` · C-01 · step 0;
+the `201` carries `distance_m`, `distance_source` and `avg_pace_sec_per_km` as `null`):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "running",
+  "variant": null,
+  "input": "gps",
+  "format": null,
+  "start": "2026-12-28T08:00:00Z",
+  "end": "2026-12-28T08:25:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 1500,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-28T08:25:10Z",
+  "client_updated_at": "2026-12-28T08:25:10Z"
+}
+```
+
+Two devices edit the note from revision 1; the second gets the current row
+(`a06_conflict_delete_other_account.json` · A-06 · step 2):
+
+<!-- type: model.ActivityConflict -->
+```json
+{
+  "error": "human-readable message",
+  "code": "activity_conflict",
+  "current": {
+    "id": "00000000-0000-4000-8000-000000000601",
+    "revision": 2,
+    "sport": "padel",
+    "variant": null,
+    "input": "manual",
+    "format": null,
+    "start": "2026-12-28T17:00:00Z",
+    "end": "2026-12-28T17:45:00Z",
+    "timezone": "Europe/Berlin",
+    "active_sec": 2700,
+    "elapsed_sec": 2700,
+    "pauses": [],
+    "distance_m": null,
+    "distance_source": null,
+    "avg_pace_sec_per_km": null,
+    "rpe": null,
+    "note": "Doppel, drei Saetze",
+    "days": [{"day":"2026-12-28","active_sec":2700}],
+    "client_created_at": "2026-12-28T17:50:00Z",
+    "client_updated_at": "2026-12-29T09:10:00Z",
+    "created_at": "2026-12-29T09:00:00Z",
+    "updated_at": "2026-12-29T09:10:00Z",
+    "deleted_at": null,
+    "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+    "link": {"state":"none","workout_id":null,"workout_source":null}
+  },
+  "request_id": "00000000-0000-7000-8000-000000000480"
+}
+```
+
+`base_revision` > 0 for an id with nothing stored (`neg_invalid_and_conflicts.json` · NEG · step 41):
+
+<!-- type: model.ActivityConflict -->
+```json
+{
+  "error": "human-readable message",
+  "code": "activity_conflict",
+  "current": null,
+  "request_id": "00000000-0000-7000-8000-000000000481"
+}
+```
+
+A late `PUT` after the delete (`a06_conflict_delete_other_account.json` · A-06 · step 9):
+
+<!-- type: model.ActivityGone -->
+```json
+{
+  "error": "human-readable message",
+  "code": "activity_deleted",
+  "deleted_at": "2026-12-29T09:15:00Z",
+  "request_id": "00000000-0000-7000-8000-000000000482"
+}
+```
+
+No consent, or a consent to a version that does not name activities (`a08_old_rows_consent_flags.json` · A-08 ·
+steps 1–2):
+
+<!-- type: model.APIError -->
+```json
+{"error":"human-readable message","code":"consent_required","request_id":"00000000-0000-7000-8000-000000000483"}
+```
+
+The flag for this `input` (or this sport's GPS key) is off (`a08_old_rows_consent_flags.json` · A-08 · step 3;
+`b04_timer_on_gps_off.json` · B-04 · steps 1–4):
+
+<!-- type: model.APIError -->
+```json
+{
+  "error": "human-readable message",
+  "code": "activities_not_enabled",
+  "request_id": "00000000-0000-7000-8000-000000000484"
+}
+```
+
+A row created on the phone before the grant in force (`a08_old_rows_consent_flags.json` · A-08 · step 6, the body
+first):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "padel",
+  "variant": null,
+  "input": "manual",
+  "format": null,
+  "start": "2026-12-10T17:00:00Z",
+  "end": "2026-12-10T17:45:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 2700,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-12-10T17:50:00Z",
+  "client_updated_at": "2026-12-10T17:50:00Z"
+}
+```
+
+<!-- type: model.APIError -->
+```json
+{
+  "error": "human-readable message",
+  "code": "activity_predates_consent",
+  "request_id": "00000000-0000-7000-8000-000000000485"
+}
+```
+
+A withdrawal and a re-grant (`a08_old_rows_consent_flags.json` · A-08 · steps 9–10). During the withdrawal the
+user edits a stored row, and the `PUT` answers `403 consent_required` (the body above). After the re-grant
+(`granted_at` 2026-12-29T09:30:00Z), the queued edit made during the withdrawal (`client_updated_at`
+09:20:00Z) predates the new grant. It answers `409 activity_predates_consent`, nothing is written, and the stored
+row stays as it was (step 11):
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 1,
+  "sport": "padel",
+  "variant": null,
+  "input": "manual",
+  "format": null,
+  "start": "2026-12-28T17:00:00Z",
+  "end": "2026-12-28T17:45:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 2700,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": "neu, im Widerruf",
+  "client_created_at": "2026-12-28T17:50:00Z",
+  "client_updated_at": "2026-12-29T09:20:00Z"
+}
+```
+
+<!-- type: model.APIError -->
+```json
+{"error":"human-readable message","code":"activity_predates_consent","request_id":"00000000-0000-7000-8000-000000000490"}
+```
+
+A field error (`c03_gps_partial_immutable.json` · C-03 · step 3, a measured distance changed; the fixture pins the
+status and the field `distance_m`, not a body):
+
+<!-- type: model.APIError -->
+```json
+{"error":"human-readable message","request_id":"00000000-0000-7000-8000-000000000486"}
+```
+
+##### `GET /v1/activities?from=YYYY-MM-DD&to=YYYY-MM-DD[&cursor=…][&limit=…]` — activities by local day
+
+History and the day view use it. Reads need neither a flag nor consent.
+
+| Parameter | Rule |
+| --- | --- |
+| `from`, `to` | Required. Local days, **inclusive**. An activity is listed when one of its `days[].day` lies in `[from, to]`, so an activity across midnight is in the lists of both days. At most 92 days (`to − from + 1 ≤ 92`); `from > to` or more than 92 days is `422`. A malformed date is `400` |
+| `limit` | 1–200, default 100. Outside that is `422` |
+| `cursor` | The `next_cursor` of the previous page, unchanged, with the same `from`, `to` and `limit`. Opaque. A malformed or foreign cursor is `422` |
+
+Order: `start` ascending, then `id`. Tombstones are never listed. `next_cursor: null` is the last page. Answer
+`200 ActivityList` (`a03_padel_manual_retry.json` · A-03 · step 3, under **Shapes**). A moved activity leaves the
+old day's list (`a07_midnight_dst_move.json` · A-07 · step 5).
+
+##### `GET /v1/activities/{id}` — one activity
+
+`200 Activity` (the same body as the write's answer; `a03_padel_manual_retry.json` · A-03 · step 2). `404` without a
+`code` when nothing is stored under the id for this account, another account's id included
+(`a06_conflict_delete_other_account.json` · A-06 · step 3):
+
+<!-- type: model.APIError -->
+```json
+{"error":"human-readable message","request_id":"00000000-0000-7000-8000-000000000487"}
+```
+
+`410 activity_deleted` with `ActivityGone` when the id is a tombstone (`a06_conflict_delete_other_account.json` ·
+A-06 · step 11). Reads need neither a flag nor consent.
+
+<!-- type: model.ActivityGone -->
+```json
+{"error":"human-readable message","code":"activity_deleted","deleted_at":"2026-12-29T09:15:00Z","request_id":"00000000-0000-7000-8000-000000000489"}
+```
+
+##### `DELETE /v1/activities/{id}?revision=r` — delete
+
+`revision` is the revision the app last saw. Missing, `0`, negative or not a number is `422`
+(`neg_invalid_and_conflicts.json` · NEG · steps 38–40). Never gated by consent or a flag. Paused by `maintenance`
+(scope `training`) like every write: the item stays queued. No body.
+
+| Stored | `revision` | Answer (`activities.DecideDelete`) |
+| --- | --- | --- |
+| live, revision r | r | `204`. A tombstone at revision r+1 |
+| live, revision r | anything else | `409 activity_conflict`, `current` = stored. It stays live |
+| tombstone | any | `204` (a repeat) |
+| nothing | any | `204`, and a tombstone is written (revision 1), so a `PUT` that arrives later answers `410` (a delete before a late write). At most 1 000 such tombstones for unknown ids per account; past that, `204` without a tombstone |
+
+Steps: `a06_conflict_delete_other_account.json` · A-06 · step 7 (`409`), step 8 (`204`), step 10 (the repeat,
+`204`); `a08_old_rows_consent_flags.json` · A-08 · steps 0 and 5 (no flag, no consent: `204`). Deleting one
+account's id never touches another account's row (A-06 · step 12). Tombstones are kept 90 days, then pruned.
+
+##### `GET /v1/activities/changes[?since=…][&limit=…]` — the change feed (a second device)
+
+What a second device, or a reinstall, reads to mirror the account's activities. It works like Hydration's change
+feed. Omit `since` to start from the beginning. Then pass `next_cursor` unchanged as `since`. The cursor is
+opaque. A malformed cursor or an empty `since=` is `422`. `limit` is 1–200 (default 100). The page holds live rows
+and tombstones in increasing account change order. A row changed twice since the cursor appears once, as it is
+now. `has_more` says whether more rows follow. Nothing changed: `activities: []` and `next_cursor` equal to
+`since`. A cursor from an older format or generation, ahead of the account's head, or older than the oldest
+retained tombstone (tombstones are kept 90 days) answers `409 activity_sync_reset`. Then drop the server mirror,
+keep the unsent writes and read the feed without `since`. Never gated by a flag or consent. Not executed by the
+fixture runner: the cursor semantics are P2's.
+
+The first page on a new device (built from `a03_padel_manual_retry.json` · A-03 · step 0's row; the cursor is
+made up):
+
+<!-- type: model.ActivityChanges -->
+```json
+{
+  "activities": [
+    {
+      "id": "00000000-0000-4000-8000-000000000301",
+      "revision": 1,
+      "sport": "padel",
+      "variant": null,
+      "input": "manual",
+      "format": null,
+      "start": "2026-12-28T17:00:00Z",
+      "end": "2026-12-28T17:45:00Z",
+      "timezone": "Europe/Berlin",
+      "active_sec": 2700,
+      "elapsed_sec": 2700,
+      "pauses": [],
+      "distance_m": null,
+      "distance_source": null,
+      "avg_pace_sec_per_km": null,
+      "rpe": 6,
+      "note": "Doppel",
+      "days": [{"day":"2026-12-28","active_sec":2700}],
+      "client_created_at": "2026-12-28T17:50:00Z",
+      "client_updated_at": "2026-12-28T17:50:00Z",
+      "created_at": "2026-12-29T09:00:00Z",
+      "updated_at": "2026-12-29T09:00:00Z",
+      "deleted_at": null,
+      "scoring": {"state":"stored","reason":null,"rpe_load":null,"strain":null,"model_version":null},
+      "link": {"state":"none","workout_id":null,"workout_source":null}
+    }
+  ],
+  "next_cursor": "AQAAAAAAAAABAAAAAAAAAAE",
+  "has_more": false
+}
+```
+
+Later, after the other device deleted an activity (the tombstone of A-06 above; the cursor is made up):
+
+<!-- type: model.ActivityChanges -->
+```json
+{
+  "activities": [
+    {
+      "id": "00000000-0000-4000-8000-000000000601",
+      "revision": 3,
+      "sport": null,
+      "variant": null,
+      "input": null,
+      "format": null,
+      "start": null,
+      "end": null,
+      "timezone": null,
+      "active_sec": null,
+      "elapsed_sec": null,
+      "pauses": null,
+      "distance_m": null,
+      "distance_source": null,
+      "avg_pace_sec_per_km": null,
+      "rpe": null,
+      "note": null,
+      "days": null,
+      "client_created_at": null,
+      "client_updated_at": null,
+      "created_at": null,
+      "updated_at": null,
+      "deleted_at": "2026-12-29T09:15:00Z",
+      "scoring": null,
+      "link": null
+    }
+  ],
+  "next_cursor": "AQAAAAAAAAABAAAAAAAAAAQ",
+  "has_more": false
+}
+```
+
+<!-- type: model.APIError -->
+```json
+{"error":"human-readable message","code":"activity_sync_reset","request_id":"00000000-0000-7000-8000-000000000488"}
+```
+
+##### `GET /v1/me/activities-export` — the account's activities (P2)
+
+All of the account's live activities with every field, for the data export (Art. 20). No tombstones. Exempt from
+the flags, the consent, the beta gate and the block (the narrow path, Conventions → Launch controls). P2 defines
+the page shape. Its items are `Activity`.
+
+#### Time and days
+
+`activities.Days(start, end, timezone, pauses, active_sec)`:
+
+- Days are local calendar days in the activity's `timezone` (the zone it was recorded in), DST-aware. Midnight
+  comes from that date's zone rules, never `start + 24 h`. This differs from Conventions → Days (`users.tz`).
+- One local day: `[{day, active_sec}]`.
+- Several days: each day's `active_sec` is the part of `[start, end]` on that day minus that day's pauses, when the
+  pauses are known (`pauses` ≠ `null`, `[]` included). Pauses unknown and `active_sec < elapsed_sec`: every day's
+  `active_sec` is **`null`** (the share is unknown), and the days are still listed. Pauses unknown and
+  `active_sec = elapsed_sec`: as with `[]`.
+- A moved activity (a `PUT` with another `start`) changes `days`. The rescore covers the old and the new days
+  (P3; `a07_midnight_dst_move.json` · A-07 · step 5: `rescore_days` holds Monday and Sunday).
+
+A-07 (`a07_midnight_dst_move.json`, all Europe/Berlin):
+
+| Step | Window (local) | Pauses | `days` |
+| --- | --- | --- | --- |
+| 0 | 23:20–00:40 | `[]` | 2400 + 2400 |
+| 1 | 23:20–00:40 | 23:50–00:10 | 1800 + 1800 |
+| 2 | 23:20–00:40, `active_sec` 3600 | `null` | `null` + `null` |
+| 3 | 2026-03-28 23:30 CET → 2026-03-29 03:30 CEST (3 h) | `[]` | 1800 + 9000 |
+
+The DST night (A-07 · step 3), the body:
+
+<!-- type: model.ActivityPut -->
+```json
+{
+  "base_revision": 0,
+  "sport": "running",
+  "variant": null,
+  "input": "timer",
+  "format": null,
+  "start": "2026-03-28T22:30:00Z",
+  "end": "2026-03-29T01:30:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 10800,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "rpe": null,
+  "note": null,
+  "client_created_at": "2026-03-29T01:35:00Z",
+  "client_updated_at": "2026-03-29T01:35:00Z"
+}
+```
+
+Its `days`, and those of steps 1 and 2:
+
+<!-- type: []model.ActivityDay*3 -->
+```json
+[{"day":"2026-03-28","active_sec":1800},{"day":"2026-03-29","active_sec":9000}]
+[{"day":"2026-12-28","active_sec":1800},{"day":"2026-12-29","active_sec":1800}]
+[{"day":"2026-12-28","active_sec":null},{"day":"2026-12-29","active_sec":null}]
+```
+
+**What A2 must send:** the pause intervals (`pauses`) of every timer and GPS recording. A manual entry sends `[]`
+when the user enters a start and an end without a pause, and `null` when the user typed a duration shorter than
+the window without saying where the pause was. The summary alone (`active_sec` without `pauses`) is enough for one
+day. Across midnight it leaves each day's share unknown.
+
+#### Distance
+
+`distance_source`:
+
+- `entered`: read off a treadmill or indoor display, or typed in. Only with `input` `manual` or `timer`. It may be
+  corrected, or cleared with both fields `null` (B-03 · steps 1–2).
+- `gps`: the whole active time was measured.
+- `gps_partial`: a gap of more than 10 s without a fix, or a restored recording. The metres cover only the measured
+  part. Never pair them with the full duration.
+
+A GPS distance is set once at the create and never changes. It cannot be removed either: delete the activity
+instead (`422 distance_m`, C-03 · steps 3–5). No route, no coordinates, no splits, no laps and no heart-rate series
+are in the contract (summaries only). Goals and laps stay on the phone. `avg_pace_sec_per_km` is served only for
+`entered` and `gps` with at least 100 m. It is never served for `gps_partial`, and never computed from a partial
+distance. B-03: 1800 s and 5000 m `entered` give 360.0 (6:00 min/km). Location denied or no valid fix: a `gps`
+activity without a distance (both `null`, never `0`) or a timer (C-01).
+
+#### Effort, note, ownership
+
+- `rpe` is the activity's session RPE on the workout scale (1–10, steps of 0.5; `Workout.session_rpe`). The app's
+  integer effort 6 is `6` (6.0). A half step (6.5) is kept exactly (`a09_strength_time_only.json` · A-09 · steps
+  0–1). A2: `perceivedEffort` becomes a `Double`.
+- The activity owns its `rpe` and `note`. Only the account's own `PUT` changes them; nothing else writes them.
+- An imported workout's rating stays on the workout (`PUT /v1/workouts/{id}/rpe`; it follows the workout to a new
+  primary as today). When linked (P3), the visible item shows the activity's `rpe` and `note`. When the activity has
+  no `rpe`, the workout's `session_rpe` is shown. Neither overwrites the other, and removing the link keeps both.
+  Notes on purely imported workouts (no activity) are **not in P1 or P2** (an open owner decision).
+- Load: Foster `rpe_load = round(active_min × rpe)`, only after scoring (P3; A-09 · step 4: 45 × 6.5 = 293). Nothing
+  is invented: no calories, no heart rate, no set volume, no strain from nothing. A time-only `strength` activity has
+  no volume and no record. The set volume comes from the session path (3 × 8 × 60 kg = 1 440 kg on
+  `PUT /v1/sessions/{id}`).
+
+#### Late HealthKit, duplicates and linking (P3)
+
+The read results below are contract; P3 serves them.
+
+- Workout duplicates (`duplicate_of`, `also_recorded_by`, the 80 % rule) apply among workouts only. An activity is
+  never a workout, never `duplicate_of` and never in `also_recorded_by`.
+- P3 links an activity to one visible workout when the sport family matches, the windows overlap by at least 80 % of
+  the shorter one, and there is exactly one candidate. Sport families: `running`~`trail_running`~`indoor_running`;
+  `walking`~`hiking`; `cycling`~`mountain_biking`~`gravel`~`indoor_cycling`; otherwise the same sport; a workout's
+  `other` matches any. Then `link.state` is `suggested`. The user confirms (`linked`) or keeps them apart
+  (`separate`, stable across resyncs). It never links silently. Two candidates, or a sport outside the family: no
+  suggestion, `none` (`a05_similar_windows_separate.json` · A-05).
+- Linked: one visible item, the activity (its `id` stays). The workout is hidden from the default workout lists
+  (`include_hidden=true` shows it, with a P3 field). Measured values (heart rate, kcal, strain) come from the workout.
+  The day counts the pair **once**: active minutes are the union, with no double energy or load. A-04, the isolated
+  complete case: 45 active minutes.
+- Both orders (the activity first and the workout later, or the other way round) give the same read (A-04 · steps
+  1–4).
+- A workout deleted at its source: the activity stays, `link` goes back to `none`, and `rpe` and `note` are kept
+  (A-05 · step 5). The activity deleted: the workout is visible again at once (A-05 · step 6).
+
+A-04 linked, as P3 reads it (`a04_late_healthkit_link.json` · A-04 · step 2; P3, not executed):
+
+<!-- type: model.Activity -->
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000401",
+  "revision": 1,
+  "sport": "padel",
+  "variant": null,
+  "input": "manual",
+  "format": null,
+  "start": "2026-12-28T17:00:00Z",
+  "end": "2026-12-28T17:45:00Z",
+  "timezone": "Europe/Berlin",
+  "active_sec": 2700,
+  "elapsed_sec": 2700,
+  "pauses": [],
+  "distance_m": null,
+  "distance_source": null,
+  "avg_pace_sec_per_km": null,
+  "rpe": 6,
+  "note": "Doppel",
+  "days": [{"day":"2026-12-28","active_sec":2700}],
+  "client_created_at": "2026-12-28T17:50:00Z",
+  "client_updated_at": "2026-12-28T17:50:00Z",
+  "created_at": "2026-12-29T09:00:00Z",
+  "updated_at": "2026-12-29T09:00:00Z",
+  "deleted_at": null,
+  "scoring": {"state":"scored","reason":null,"rpe_load":270,"strain":9.4,"model_version":"2026.12.4"},
+  "link": {"state":"linked","workout_id":"00000000-0000-4000-8000-000000000491","workout_source":"Tim's Apple Watch"}
+}
+```
+
+#### The 58 terms
+
+From the app's `Sportarten.csv`. Wave 0 (the app's 23 values): running, trail_running, walking, hiking, cycling,
+mountain_biking, gravel, indoor_running, indoor_cycling, rowing, swimming, strength, hiit, yoga, pilates, mobility,
+climbing, skiing, ski_touring, football, tennis, padel, other. Wave 1 (new values; the names the workout import
+already uses for `Workout.activity`): elliptical, stairs, core, cooldown, xc_skiing, snowboarding,
+functional_strength.
+
+| # | Term | sport | variant | Kind |
+| --- | --- | --- | --- | --- |
+| 1 | Laufen | running | – | sport |
+| 2 | Gehen | walking | – | sport |
+| 3 | Trailrunning | trail_running | – | sport |
+| 4 | Wandern | hiking | – | sport |
+| 5 | Nordic Walking | walking | nordic_walking | variant |
+| 6 | Rucking | walking | rucking | variant |
+| 7 | Radfahren | cycling | – | sport |
+| 8 | Rennrad | cycling | road | variant |
+| 9 | Mountainbike | mountain_biking | – | sport |
+| 10 | Gravel | gravel | – | sport |
+| 11 | E-Bike | cycling | e_bike | variant |
+| 12 | Krafttraining | strength | – | sport (sets: session path) |
+| 13 | HIIT | hiit | – | sport |
+| 14 | Zirkeltraining | hiit | circuit | variant |
+| 15 | Funktionelles Training | functional_strength | – | sport, wave 1 |
+| 16 | HYROX | functional_strength | hyrox | variant |
+| 17 | Seilspringen | hiit | jump_rope | variant |
+| 18 | Laufband | indoor_running | – | sport |
+| 19 | Indoor-Rad | indoor_cycling | – | sport |
+| 20 | Spinning | indoor_cycling | – | search term |
+| 21 | Ruderergometer | rowing | ergometer | variant |
+| 22 | Crosstrainer | elliptical | – | sport, wave 1 |
+| 23 | Treppensteiger | stairs | – | sport, wave 1 |
+| 24 | Laufbandgehen | walking | treadmill | variant |
+| 25 | Yoga | yoga | – | sport |
+| 26 | Pilates | pilates | – | sport |
+| 27 | Mobility | mobility | – | sport |
+| 28 | Stretching | mobility | stretching | variant |
+| 29 | Core | core | – | sport, wave 1 |
+| 30 | Cool-down | cooldown | – | sport, wave 1 |
+| 31 | Tanz | dance | – | deferred (reserved value) |
+| 32 | Barre | barre | – | deferred |
+| 33 | Calisthenics | calisthenics | – | deferred |
+| 34 | Fußball | football | – | sport |
+| 35 | Tennis | tennis | – | sport |
+| 36 | Padel | padel | – | sport (never tennis) |
+| 37 | Badminton | badminton | – | deferred |
+| 38 | Basketball | basketball | – | deferred |
+| 39 | Volleyball | volleyball | – | deferred |
+| 40 | Handball | handball | – | deferred |
+| 41 | Squash | squash | – | deferred |
+| 42 | Tischtennis | table_tennis | – | deferred |
+| 43 | Golf | golf | – | deferred |
+| 44 | Schwimmen | swimming | – | sport (pool/open unknown: no variant) |
+| 45 | Freiwasserschwimmen | swimming | open_water | variant |
+| 46 | Rudern | rowing | – | sport (place not from the name) |
+| 47 | Kajak | kayaking | – | deferred |
+| 48 | Stand-up-Paddling | stand_up_paddling | – | deferred |
+| 49 | Klettern | climbing | – | sport |
+| 50 | Bouldern | climbing | bouldering | variant |
+| 51 | Ski alpin | skiing | – | sport (no GPS start) |
+| 52 | Skitour | ski_touring | – | sport (no GPS start) |
+| 53 | Langlauf | xc_skiing | – | sport, wave 1 |
+| 54 | Snowboard | snowboarding | – | sport, wave 1 |
+| 55 | Boxen | boxing | – | deferred |
+| 56 | Kickboxen | kickboxing | – | deferred |
+| 57 | Kampfsport | martial_arts | – | deferred |
+| 58 | Sonstiges | other | – | sport |
+
+Totals: 23 wave-0 sports (rows 1–4, 7, 9, 10, 12, 13, 18, 19, 25–27, 34–36, 44, 46, 49, 51, 52, 58), 7 wave-1 sports
+(15, 22, 23, 29, 30, 53, 54), 13 variants, 1 search term (20), 14 deferred (reserved values the app does not offer
+until their wave; the server stores any valid value already). Intervals are a `format`, not a sport: an interval run
+is `running` + `format: intervals`. Unknown values: the server stores and returns any valid `sport` and `variant`.
+The app sends an unknown value back unchanged. Scoring treats an unknown sport as `other`.
+
+#### Planned error codes
+
+**Not served yet. They join the closed `code` table under Errors, and the mirror's `APIErrorCode`, with P2**,
+which adds their constants (the Errors tables are checked against the code, so they cannot be listed before).
+Until then the mirror's lenient `APIErrorBody` reads each as `code: nil` with `rawCode` kept. Branch on `rawCode`
+for these five.
+
+| Planned `code` | Status | Routes | Do |
+| --- | --- | --- | --- |
+| `activities_not_enabled` | `403` | `PUT /v1/activities/{id}` | The flag for this `input` (and the sport's GPS key) is off for the account. Keep the row on the phone ("not available"). No retry until a **fresh** config has the flag on. Deleting still works |
+| `activity_conflict` | `409` | `PUT`, `DELETE /v1/activities/{id}` | Body `ActivityConflict`. Read `current`. If it is `null`, read `GET /v1/activities/{id}`. Let the user pick or merge, then send again with `base_revision` (or `revision`) = `current.revision` |
+| `activity_predates_consent` | `409` | `PUT /v1/activities/{id}` | The row was created or changed on the phone before the consent in force. Mark it local-only for good and never resend it |
+| `activity_deleted` | `410` | `PUT`, `GET /v1/activities/{id}` | Body `ActivityGone`. Another device deleted it. Drop the local copy. A user who wants it back creates it under a **new id** |
+| `activity_sync_reset` | `409` | `GET /v1/activities/changes` | Drop the server mirror, keep the unsent writes, read the feed without `since` |
+
+Existing codes the routes use, as the Errors table says: `consent_required` (`403`, `PUT` only), `maintenance`
+(`503`, `PUT` and `DELETE`), `account_blocked` (`403`; the export and `DELETE` are on the narrow path),
+`update_required` (`403`; the same exemptions), `invite_required` (`403`; the export is exempt), and
+`app_attest_required` (`403`, under `APP_ATTEST=on`).
+
+#### The client's safe next action
+
+| Answer | Class | The client does |
+| --- | --- | --- |
+| `200`, `201` | done | Store `revision` and mark the row confirmed at that local revision |
+| a network error, a timeout, `5xx`, `429`, `503 maintenance` | transient | Keep it queued, in order. Resend the **same body** after `Retry-After` or a backoff. Never a new id |
+| `401` | access | Refresh the token, then send once more |
+| `403 consent_required` | access | Stop sending. Show the consent screen only if `User.consent.policy_version` ≠ the config's version. Never resend on its own after a later grant (**Consent**) |
+| `403 activities_not_enabled` | access | Keep the row on the phone ("not available"). No retry until a **fresh** config has the flag on. Deleting still works |
+| `403 account_blocked`, `update_required`, `invite_required` | access | As Errors says. Keep everything |
+| `404` without a `code` | not served, or not this account's | Keep it local and send nothing more in this launch. Never erase the local copy |
+| `409 activity_conflict` | conflict | Read `current`. If it is `null`, read `GET /v1/activities/{id}`. Let the user pick or merge, then send again with `base_revision = current.revision` |
+| `409 activity_predates_consent` | refused for good | Mark the row local-only for good. Never resend it |
+| `410 activity_deleted` | gone | Drop the local copy (another device deleted it). A user who wants it back creates a **new id** |
+| `422` without a `code` | invalid | Don't resend it unchanged. Show the field error |
+
+#### Privacy and diagnostics
+
+- The server receives and stores summaries only. No coordinates, no route, no splits, no heart-rate series and no
+  device state are accepted (the closed body refuses them with `422`). The app keeps them on the phone.
+- A health value never goes into logs, metrics, breadcrumbs or analytics, on the server or in the app. That
+  includes the note, the sport, the times, the distance and the rating. The server logs the route, the status, the
+  `code` and `request_id`. The app records a failure as time, status, `code` and `request_id`, never a body.
+- Export: `GET /v1/me/activities-export` (P2) has every field of every live activity.
+- Withdrawal: the stored activities are erased with the account's health data under D442 once that merges (until
+  then they stay stored and readable, never written). Queued writes stay on the phone.
+- Account deletion (`DELETE /v1/me`, P2): it erases every activity and tombstone of the account and its change-feed
+  state.
+
+#### Mapping from the app draft
+
+From the app's draft (`ActivitiesAPI.swift`, `SportActivity` and `SportActivityPut` in `Models.swift`,
+`LocalActivity.swift`) to this contract. The draft's API request "Training delivery (open, 2026-12-28)" is answered
+by this section.
+
+| App draft | This contract | Notes |
+| --- | --- | --- |
+| `id` in the body of `SportActivityPut` | the path `{id}` only | An `id` key in the body is `422` (closed body) |
+| `sport: Sport` (23 cases; `unknownSport` kept) | `sport` (open string) + `variant` | Send an unknown `sport` or `variant` back unchanged (as `unknownSport` does) |
+| `origin` `manual` / `recorded` (`unknownOrigin` read-only) | `input` `manual` / `timer` / `gps` | `recorded` becomes `timer` or `gps` by whether location was measured. `input` never changes after the create |
+| `start`, `end` | `start`, `end` | unchanged |
+| – | `timezone` (new, required) | The IANA zone the activity was recorded in, stored with the row |
+| `movingSec: Double` | `active_sec: Int` | Whole seconds, `1 ≤ active_sec ≤ elapsed_sec` |
+| `pausesData` (`[DateInterval]`, local) | `pauses` | `null` = unknown, `[]` = none (**Time and days**) |
+| `distanceM` + `treadmillTimer` / `partialGPS` | `distance_m` + `distance_source` | A typed or treadmill distance → `entered`; a complete GPS measurement → `gps`; `partialGPS` → `gps_partial` |
+| `ascentM`, `descentM`, `splits`, `route`, `hrSamples` | not accepted | `422`; they stay on the phone. `SportActivityPut` encodes `ascent_m` and `descent_m` even when `nil`, so A2 must drop those keys entirely |
+| `perceivedEffort: Int?` | `rpe: Double?` | 6 → `6`; a half step (6.5) is allowed |
+| `notes: String?` | `note: String?` | Singular. An empty text goes as `null` |
+| `clientUpdatedAt` | `client_updated_at` | kept |
+| `createdAt` (`LocalActivity`) | `client_created_at` (new) | The first local save; the same on every `PUT` |
+| `localRevision`, `confirmedRevision` | `revision` (server), `base_revision` (body) | `base_revision` = the last server `revision` confirmed with a 2xx; `0` before the first |
+| `strain`, `strainSource`, `hrSource`, `scoringState` | `scoring` | `state`, `reason`, `rpe_load`, `strain`, `model_version`. No heart-rate source |
+| `mergedWith` | `link` | `state`, `workout_id`, `workout_source` |
+| `putActivity(_:) -> SportActivity` | `PUT /v1/activities/{id}` → `201`/`200 Activity` | `409 ActivityConflict`, `410 ActivityGone` |
+| `activities(from: Date, to: Date)`: instants, `[from, to)` by start | `GET /v1/activities?from&to&cursor&limit` | Local days, inclusive, matched against `days`; at most 92 days; pages by `cursor` |
+| `activity(id:)` "with its route" | `GET /v1/activities/{id}` | No route. `410` on a tombstone |
+| `deleteActivity(id:)`, "`404` when it's gone" | `DELETE /v1/activities/{id}?revision=r` | `204` and idempotent, an unknown id included; `409` on a stale revision |
+| `putManualSleep` / `deleteManualSleep` (`PUT /v1/sleep/manual/{day}`) | not in this contract | `sleep.manual` is reserved and off. `publishesManualSleep` stays `false` |
+| `publishesActivities: Bool` | the four checks of **Availability** | The `404` probe, the flags, the consent, the permission. There is no single switch |
+| – | `GET /v1/activities/changes` (new) | The second-device path |
+| – | `GET /v1/me/activities-export` (new, P2) | The export |
+| rows with `createdWithUploadSupport != true` | never uploaded automatically | The server's backstop is `409 activity_predates_consent` |
+
+#### The A2 handover
+
+- **What A2 decodes and encodes:** `ActivityPut` (encode, the closed key set exactly, `null` for an empty
+  nullable), `Activity`, `ActivityList`, `ActivityChanges`, `ActivityConflict`, `ActivityGone` (A2 writes the
+  Swift types and their decoding tests from this commit), and `APIErrorBody` with the five planned codes read from `rawCode`.
+- **Which fixtures it mirrors:** the 15 files in `backend/internal/activities/testdata/contract/`. Each `PUT` body is
+  an encoding test: A2's encoder must produce the same keys and values. Each expected body is a decoding test. The
+  retry cases (A-03, NEG · steps 44–52) pin that a resend is the same body.
+- **The upload locks it tests against the config cases:** the five answers of `cfg_config_examples.json`, for the
+  timer client's expected sets (`manual_local`, `manual_upload`, `timer`), and later the GPS client's (`gps:walking`,
+  `gps:running`). Plus the access rows of B-04 and A-08, and the old-row lock (`createdWithUploadSupport`, A-08 ·
+  steps 6–7).
+- **Sync stays off.** `publishesActivities` stays `false` until P2 serves storage, the consent check and the floor,
+  P3 serves linking, and the joint acceptance (the app's `Abnahme.md`, cases A-01 to A-10) has passed. Until then the
+  app sends no activity request.
+
 
 ### `GET /v1/trends?metric=…&range=7d|30d|90d&to=YYYY-MM-DD` — Trends charts
 
@@ -8292,6 +9734,9 @@ tombstone. The `422` validation runs first.
 A value outside that range returns `422` and leaves the stored row unchanged.
 `PUT /v1/admin/flags/nutrition.recognition_memory` still requires `rollout_pct: 0` (D406): a nonzero value returns
 `422` with a message naming the allow-list and leaves the stored row unchanged.
+`PUT /v1/admin/flags/activities.gps.walking` and `PUT /v1/admin/flags/activities.gps.running` require
+`rollout_pct: 0` too (D481, from the activities P1 merge): a nonzero value returns `422` with a message naming the
+allow-list and leaves the stored row unchanged, and `GET /v1/config` evaluates both by the allow-list alone.
 
 <!-- type: model.APIError -->
 ```json
@@ -10986,6 +12431,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-31 | **Activities: the P1 contract (D480, D481; platform PR `contract/activities-p1`). Contract only, nothing served. Additive: no v1 field, route or `code` is renamed, removed or retyped.** New section [Activities](#activities--manual-entries-and-recordings-d480-d481-contract-only-not-served-yet) after the workouts: manual entries (Nachtrag), timer and GPS recordings as summaries. **Routes (not served; every one answers `404` without a `code` today):** `PUT`/`GET`/`DELETE /v1/activities/{id}` (the `PUT` and `DELETE` decision tables, revisions, idempotent retries, no resurrection after a delete), `GET /v1/activities?from&to&cursor&limit` (local days, inclusive, ≤ 92 days), `GET /v1/activities/changes?since&limit` (the second-device feed), `GET /v1/me/activities-export` (P2). **Shapes:** `ActivityPut` (a closed body: an unknown key is `422`), `Activity`, `ActivityPause`, `ActivityDay`, `ActivityScoring`, `ActivityLink`, `ActivityList`, `ActivityChanges`, `ActivityConflict`, `ActivityGone`, with examples copied from the fixtures in `backend/internal/activities/testdata/contract/`. **Flags:** four open keys in `GET /v1/config` → `flags` (`activities.manual`, `activities.recording`, `activities.gps.walking`, `activities.gps.running`), operator rows only, absent = off; the access matrix per build kind; the P2 build floor for `activities.recording`. **Behaviour from this merge:** the two GPS keys are allow-list-only on the server (`PUT /v1/admin/flags/activities.gps.*` with `rollout_pct` > 0 answers `422`; evaluation ignores a stored percentage). Nothing else changes: `GET /v1/config` answers as before (no activity row exists, so no key appears), and every existing client behaves as before. **Planned codes** (not in the closed Errors table until P2 adds their constants): `activities_not_enabled` (`403`), `activity_conflict` (`409`), `activity_predates_consent` (`409`), `activity_deleted` (`410`), `activity_sync_reset` (`409`). **Consent:** no privacy version names activity summaries yet, so every write will answer `403 consent_required` until one does (owner decision). **The app:** keep everything local and send no activity request until P2/P3 and the joint acceptance; the mapping from the app's draft (`SportActivity`, `ActivitiesAPI`) is in the section. Answers the app's request "Training delivery (open, 2026-12-28)". **Swift:** none here; the app mirrors the types in A2 from this commit. Go: `model.ActivityPut` and the nine others, `model.FlagActivities*`, `model.ActivitiesContractVersion`, `flags.AllowListOnly` for the GPS keys. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |

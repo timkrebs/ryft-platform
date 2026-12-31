@@ -1,0 +1,129 @@
+{
+  "case": "CFG",
+  "title": "The five config examples and what each build kind can do with them (design 2.2)",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {},
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [],
+  "then": {
+    "activities": [],
+    "tombstones": [],
+    "rescore_days": []
+  },
+  "configs": [
+    {
+      "label": "all on",
+      "flags": {
+        "activities.manual": true,
+        "activities.recording": true,
+        "activities.gps.walking": true,
+        "activities.gps.running": true
+      },
+      "expect": {
+        "old": [
+          "manual_local",
+          "timer_local",
+          "gps_local"
+        ],
+        "timer_client": [
+          "manual_local",
+          "manual_upload",
+          "timer"
+        ],
+        "gps_client": [
+          "manual_local",
+          "manual_upload",
+          "timer",
+          "gps:walking",
+          "gps:running"
+        ]
+      }
+    },
+    {
+      "label": "manual only",
+      "flags": {
+        "activities.manual": true
+      },
+      "expect": {
+        "old": [
+          "manual_local"
+        ],
+        "timer_client": [
+          "manual_local",
+          "manual_upload"
+        ],
+        "gps_client": [
+          "manual_local",
+          "manual_upload"
+        ]
+      }
+    },
+    {
+      "label": "timer only",
+      "flags": {
+        "activities.recording": true
+      },
+      "expect": {
+        "old": [
+          "manual_local",
+          "timer_local",
+          "gps_local"
+        ],
+        "timer_client": [
+          "manual_local",
+          "timer"
+        ],
+        "gps_client": [
+          "manual_local",
+          "timer"
+        ]
+      }
+    },
+    {
+      "label": "GPS pilot: recording, walking, running",
+      "flags": {
+        "activities.recording": true,
+        "activities.gps.walking": true,
+        "activities.gps.running": true
+      },
+      "expect": {
+        "old": [
+          "manual_local",
+          "timer_local",
+          "gps_local"
+        ],
+        "timer_client": [
+          "manual_local",
+          "timer"
+        ],
+        "gps_client": [
+          "manual_local",
+          "timer",
+          "gps:walking",
+          "gps:running"
+        ]
+      }
+    },
+    {
+      "label": "nothing (an old build's config)",
+      "flags": {},
+      "expect": {
+        "old": [
+          "manual_local"
+        ],
+        "timer_client": [
+          "manual_local"
+        ],
+        "gps_client": [
+          "manual_local"
+        ]
+      }
+    }
+  ]
+}

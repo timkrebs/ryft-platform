@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_sec": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "day": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "active_sec",
+    "day"
+  ],
+  "title": "ActivityDay",
+  "type": "object"
+}
