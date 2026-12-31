@@ -15,20 +15,36 @@ Main 2cdc0265 is merged in (no rebase). Two conflicts were resolved:
 - `docs/API.md` changelog: both rows kept, newest first.
 - `docs/ARCHITECTURE.md` package map: main's rows kept (with `cmd/garmin-backfill`), then regenerated.
 
+Main 6b47f4f4 (with #500's Garmin inventory) is merged in as well (no rebase). One conflict: the
+`docs/ARCHITECTURE.md` package map, regenerated. #500's inventory read one HRV type (SDNN, `InventoryHRVType`); it now
+follows 2026.12.5's pick:
+- `scoring.InventoryHRV` takes the method the night's own readings decide. `scoring.HRVReading` is extracted from
+  `chooseHRV` and shared, so Garmin's 5-minute points are no reading in both. `chooseHRV` behaves as before.
+- A night that reads both methods gets the new reason `method_undecided`: `chooseHRV` then decides by the 30 scored
+  days before, which the inventory (as `ryft_ingest`) does not read. The stored-score table shows the pick.
+- `TestInventoryHRVIsChooseHRVs` pins this against `chooseHRV` under five histories (none, RMSSD more, SDNN more,
+  tie, unlabelled). The cases are Garmin-only (RMSSD), SDNN-only, points only, another vendor's RMSSD, and mixed
+  nights; for the mixed night it asserts that `chooseHRV` really picks each method under some history. The
+  engine-bounds test now checks both HRV reads. The store and garmin-replay Postgres tests expect the new reasons.
+
 Everything #511 brought (D475, migration 0132) is unchanged. Nothing from #498 is carried over.
 
 ## Release note for the owner
 
 Three separate decisions, in this order. Each is the owner's alone; approving one does not approve the next (D479).
+None of them is approved yet. No old freeze exception carries over.
 
 1. **The freeze.** From the D428 check until the check after the recompute (below), merge nothing else that touches
    `backend/internal/scoring`, `backend/internal/store`, `backend/internal/connect` or `deploy/run`, and leave
    `CONNECT_GARMIN_*` alone. This keeps the recompute on one image, and leaves the after-check nothing else to explain.
-2. **The model change (the merge).** From the deploy on, new days are scored by 2026.12.5. Apple Watch-only accounts
+2. **The model change (the merge and the deploy).** The owner's D428 check runs on this PR's final head, then the
+   merge. `deploy.yml` deploys it (below). From the deploy on, new days are scored by 2026.12.5. Apple Watch-only accounts
    do not move (`TestOvernightMetricEffect`). Accounts with direct Garmin HRV gain `hrv_ms`, and their Recovery and
    Readiness move (effect table below). Older days keep their 2026.12.4 numbers until decision 3 runs.
 3. **The recompute.** A one-off job rescores the last 455 days of every account with current consent (OPERATIONS.md
    → Rescoring → Every account on GCP; the commands are below).
+   - **When:** only after `deploy.yml` finished green and the scoring revision of this merge serves all traffic. Run
+     before that, it would rescore with 2026.12.4. The freeze holds until the after-check below is done.
    - **Time:** an estimate, since no earlier run recorded its duration. Each account is a 31-date sleep-base pass
      plus 455 days in two chunks, roughly 10–30 s an account, so about 5–15 minutes for the beta. Count first, read
      only: `SELECT count(*) FROM public.users;`. The job's hard limit is `--task-timeout=3600s`.
@@ -61,7 +77,7 @@ N2R next writes them. If the recompute never ran, the rollback still needs steps
   run: The owner ticks this box.
 - [ ] confirm Decision 3, the 455-day recompute for every account with current consent is approved (or the owner has decided to run it later)
   run: The owner ticks this box.
-- [ ] confirm If #500 merged after this head, this PR has merged main again, InventoryHRVType is adapted, and CI is green on the new head
+- [ ] confirm #500 is merged, this PR has merged main after it (6b47f4f4 or later), the inventory follows 2026.12.5's pick, and CI is green on the final head
   run: gh pr view 500 --json state,mergedAt; gh pr checks 497
 ```
 The D428 check, from the main checkout on an up-to-date main, after the boxes are ticked:
@@ -91,7 +107,8 @@ The last log line, `rescore done`, should show `failed` 0 and `model_version` 20
 
 ## After the deploy and the recompute (owner-run, read only)
 OPERATIONS.md → Rescoring → Checking 2026.12.5 after the deploy and the recompute:
-1. **Pilot, per wake day 24–30 Dec.** Run #500's inventory with the stored-score table. Check three cases:
+1. **Pilot, per wake day 24–30 Dec.** Run the bounded check (`scripts/garmin_inventory_check/check.sh`, draft #524;
+   #500's `-inventory` reads the account's whole history). Check three cases:
    - A Garmin-only night with a valid summary gives `hrv_ms yes` and `coverage rmssd` on `model 2026.12.5`.
    - A night with two sources takes the method the account's nights used more often in the 30 days before
      (`rmssd` on a tie), never a mix.
@@ -139,17 +156,15 @@ stays null, the legacy representation for SDNN. CI's `TestGoldenScores` recomput
 The app side is proven with test data (app 1168ee85, 55 tests). The real account is the device check above.
 
 ## Checks (on this head)
-- `make lint`: passed (decision_refs warnings only; `docs_fragments: … ok`).
+- `make lint`: passed (`0 issues.`, `pkgmap: the package map is current`, decision_refs warnings only,
+  `docs_fragments: 435 decisions (400 in DECISIONS.md, 35 files), 91 status fragments, ok`).
 - `go vet ./...`: clean.
 - `go test ./...`: 63 packages ok, none failed. The PostgreSQL tests skip locally and run in CI.
 - `make cloudrun-check`: passed.
 - `make smoke`: not run locally, because the compose lock (`mkdir /tmp/ryft-compose.lock`) was refused in this
   session. CI's `smoke` job is the proof.
-- `make web-build`, then `make web-test`: 861 passed, 18 skipped. 6 failed, all in `tests/app-icon.test.ts`, which
-  compares against a local app checkout that is not at `web/.app-ref` (moved by #518). This PR changes no icon, and
-  CI checks the app out at the pin.
-- `make web-e2e`: Playwright 630 passed, links 115 ok, science docs 32 passed. Lighthouse could not start locally
-  (no Chrome); it runs in CI.
+- Web: this merge changes nothing in `web/`. On the earlier head: `make web-test` 861 passed, 6 failed in
+  `tests/app-icon.test.ts` (local app checkout not at `web/.app-ref`), `make web-e2e` Playwright 630 passed.
 
 Review classes, from docs/work/ci-quality/review-classes.md:
 
@@ -160,8 +175,8 @@ Review classes, from docs/work/ci-quality/review-classes.md:
 | 3 account switch | not applicable | Server-side scoring, per user. |
 | 4 once only | not applicable | No paid or notifying call. The recompute is idempotent. |
 | 5 offline queue | not applicable | No change to it. |
-| 6 failure paths | tested | Missing night; points without their summary. |
+| 6 failure paths | tested | Missing night; points without their summary; the inventory's points-only and mixed nights. |
 | 7 flags and rollout | tested | Rollback proof #499. No new flag. |
-| 8 secrets and logs | not applicable | No new logs. The after-check prints counts only. |
+| 8 secrets and logs | tested | No new logs. The inventory prints a closed reason more, never a value (garmin-replay's private-output check). |
 | 9 numbers | tested | Model 2026.12.5 and D479 from the brief. No migration. |
 | 10 copy | tested | EN/DE changelog and the science page name the same model and date. The insight copy is unchanged and fires only within one method. |
