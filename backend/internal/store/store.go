@@ -1944,13 +1944,17 @@ func (s *Store) Trend(ctx context.Context, userID uuid.UUID, metric, from, to st
 }
 
 // D257: select the newest reading's method and its points in one snapshot.
-// A gap must not import a baseline from a different method.
+// A scored gap can have a baseline, but never imports one from a different method.
 func (s *Store) hrvTrend(ctx context.Context, userID uuid.UUID, from, to string) ([]model.TrendPoint, *float64, error) {
-	rows, err := s.pool.Query(ctx, `WITH readings AS (
+	rows, err := s.pool.Query(ctx, `WITH days AS (
  SELECT day, hrv_ms, hrv_baseline_ms, COALESCE(hrv_metric,'sdnn') AS method
- FROM daily_scores WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date AND hrv_ms IS NOT NULL)
- SELECT to_char(day,'YYYY-MM-DD'),hrv_ms,hrv_baseline_ms FROM readings
- WHERE method=(SELECT method FROM readings ORDER BY day DESC LIMIT 1) ORDER BY day`, userID, from, to)
+ FROM daily_scores WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date),
+ matching AS (
+ SELECT day, hrv_ms, hrv_baseline_ms FROM days
+ WHERE method=(SELECT method FROM days WHERE hrv_ms IS NOT NULL ORDER BY day DESC LIMIT 1))
+ SELECT to_char(day,'YYYY-MM-DD'),hrv_ms,
+   (SELECT hrv_baseline_ms FROM matching WHERE hrv_baseline_ms IS NOT NULL ORDER BY day DESC LIMIT 1)
+ FROM matching WHERE hrv_ms IS NOT NULL ORDER BY day`, userID, from, to)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -183,3 +183,62 @@ func TestUpsertDailyScoreInputsChangedFollowsInBedOnlyDetail(t *testing.T) {
 		t.Error("details.sleep_in_bed_only flipped off, and no input changed")
 	}
 }
+
+// TestHRVTrendBaselineOnMissingReading pins the independent baseline read:
+// the latest matching baseline can be on a gap, but an unlike method cannot
+// supply either a point or a baseline. No point is invented for a missing night.
+func TestHRVTrendBaselineOnMissingReading(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user, other := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{user, other} {
+		if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, hrv_ms, hrv_metric, hrv_baseline_ms) VALUES
+		($1,'2026-12-01',48,NULL,NULL),
+		($1,'2026-12-02',NULL,NULL,48),
+		($1,'2026-12-03',NULL,'rmssd',80),
+		($1,'2026-12-04',NULL,'sdnn',NULL),
+		($1,'2026-12-05',82,'rmssd',NULL),
+		($1,'2026-12-06',NULL,'rmssd',81),
+		($1,'2026-12-07',NULL,NULL,52),
+		($1,'2026-12-08',NULL,'rmssd',90),
+		($2,'2026-12-07',99,'rmssd',99)`, user, other); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, from, to string
+		day            string
+		value          float64
+		baseline       float64 // zero means no baseline in this fixture
+	}{
+		{"legacy SDNN gap", "2026-12-01", "2026-12-04", "2026-12-01", 48, 48},
+		{"first reading", "2026-12-01", "2026-12-01", "2026-12-01", 48, 0},
+		{"RMSSD gap and newer SDNN baseline", "2026-12-01", "2026-12-07", "2026-12-05", 82, 81},
+		{"RMSSD first reading", "2026-12-01", "2026-12-05", "2026-12-05", 82, 80},
+		{"no method selected", "2026-12-02", "2026-12-04", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			points, base, err := st.Trend(ctx, user, model.MetricHRV, tc.from, tc.to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.day == "" {
+				if len(points) != 0 {
+					t.Fatalf("gap became a point: %v", points)
+				}
+			} else if len(points) != 1 || points[0].Day != tc.day || points[0].Value != tc.value {
+				t.Fatalf("points = %v; want one point %s %v", points, tc.day, tc.value)
+			}
+			if tc.baseline == 0 {
+				if base != nil {
+					t.Fatalf("baseline = %v; want nil", *base)
+				}
+			} else if base == nil || *base != tc.baseline {
+				t.Fatalf("baseline = %v; want %v", base, tc.baseline)
+			}
+		})
+	}
+}
