@@ -6,7 +6,8 @@ package activities_test
 // carries satisfies the read invariants. P3 steps are decoded and invariant-checked only.
 //
 // The reference store's order for a PUT (design §1): closed body (422 "body"), ValidatePut (422 field), consent
-// (403 consent_required; 409 activity_predates_consent), Allowed (403 activities_not_enabled), DecidePut. A
+// (403 consent_required), Allowed (403 activities_not_enabled), DecidePut, and only when it would write the
+// backstop PredatesConsent (409 activity_predates_consent, nothing written). A
 // DELETE: revision a positive int (422 "revision"), DecideDelete; never gated by consent or flags.
 //
 // Fixture schema extensions over §11 (resolved here): `consent` is {names_activities, granted_at} or null; a step
@@ -498,7 +499,6 @@ type refStore struct {
 	t        *testing.T
 	file     uuid.UUID
 	rows     map[uuid.UUID]map[uuid.UUID]*model.Activity
-	unknown  map[uuid.UUID]int
 	rescore  map[string]bool
 	flags    map[string]bool
 	consent  *fxConsent
@@ -553,15 +553,17 @@ func (r *refStore) put(acct, id uuid.UUID, body json.RawMessage) refAnswer {
 	if r.consent == nil || !r.consent.NamesActivities {
 		return refAnswer{status: 403, code: "consent_required", body: apiErr("consent_required")}
 	}
-	if activities.PredatesConsent(p, r.consent.GrantedAt) {
-		return refAnswer{status: 409, code: "activity_predates_consent", body: apiErr("activity_predates_consent")}
-	}
 	if !activities.Allowed(p.Input, p.Sport, r.flags) {
 		return refAnswer{status: 403, code: "activities_not_enabled", body: apiErr("activities_not_enabled")}
 	}
 	rows := r.acct(acct)
 	stored := rows[id]
 	out := activities.DecidePut(cloneActivity(stored), id, p, r.now)
+	// The consent backstop comes last and only for a decision that would write (design §1, review S3): a
+	// same-content retry is answered from the table even after a re-grant.
+	if out.Write && activities.PredatesConsent(p, r.consent.GrantedAt) {
+		return refAnswer{status: 409, code: "activity_predates_consent", body: apiErr("activity_predates_consent")}
+	}
 	ans := refAnswer{status: out.Status, code: out.Code}
 	switch out.Status {
 	case 200, 201:
@@ -610,7 +612,7 @@ func (r *refStore) del(acct, id uuid.UUID, query map[string]string) refAnswer {
 	}
 	rows := r.acct(acct)
 	stored := rows[id]
-	out := activities.DecideDelete(cloneActivity(stored), id, rev, r.now, r.unknown[acct])
+	out := activities.DecideDelete(cloneActivity(stored), id, rev, r.now)
 	ans := refAnswer{status: out.Status, code: out.Code}
 	switch out.Status {
 	case 204:
@@ -627,9 +629,6 @@ func (r *refStore) del(acct, id uuid.UUID, query map[string]string) refAnswer {
 			}
 			if tomb.DeletedAt == nil {
 				r.t.Fatalf("%s: DecideDelete writes a row that is not a tombstone", r.stepName)
-			}
-			if stored == nil {
-				r.unknown[acct]++
 			}
 			r.markRescore(acct, live(stored))
 			rows[id] = cloneActivity(tomb)
@@ -708,7 +707,7 @@ func cloneActivity(a *model.Activity) *model.Activity {
 
 func runFixture(t *testing.T, f *fixture) {
 	r := &refStore{t: t, file: f.Account, rows: map[uuid.UUID]map[uuid.UUID]*model.Activity{},
-		unknown: map[uuid.UUID]int{}, rescore: map[string]bool{}, flags: f.Flags, consent: f.Consent}
+		rescore: map[string]bool{}, flags: f.Flags, consent: f.Consent}
 	for i := range f.Given {
 		r.acct(f.Account)[f.Given[i].ID] = cloneActivity(&f.Given[i])
 	}

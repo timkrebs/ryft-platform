@@ -23,7 +23,7 @@ const (
 	maxNoteRunes    = 500
 	paceMinDistance = 100
 
-	// MaxUnknownTombstones bounds the tombstones a DELETE writes for ids the account never stored.
+	// MaxUnknownTombstones bounds the tombstones for ids the account never stored; the store evicts the oldest (P2).
 	MaxUnknownTombstones = 1000
 )
 
@@ -83,17 +83,22 @@ func ValidatePut(p model.ActivityPut, now time.Time) []FieldError {
 		add("format", "format must be null or intervals")
 	}
 
+	switch {
+	case p.Start.Nanosecond() != 0:
+		add("start", "start is in whole seconds")
+	case p.Start.Before(now.Add(-maxBackdate)):
+		add("start", "start must be within the last 400 days")
+	}
 	window := p.Start.Before(p.End)
 	switch {
+	case p.End.Nanosecond() != 0:
+		add("end", "end is in whole seconds")
 	case !window:
 		add("end", "end must be after start")
 	case p.End.Sub(p.Start) > maxDuration:
 		add("end", "an activity lasts at most 24 h")
 	case p.End.After(now.Add(maxFutureSkew)):
 		add("end", "end must not be in the future")
-	}
-	if p.Start.Before(now.Add(-maxBackdate)) {
-		add("start", "start must be within the last 400 days")
 	}
 	if _, err := loadZone(p.Timezone); err != nil {
 		add("timezone", "timezone must be an IANA zone")
@@ -132,7 +137,19 @@ func ValidatePut(p model.ActivityPut, now time.Time) []FieldError {
 			add("note", "note must be null or 1–500 characters without NUL (send null for no note)")
 		}
 	}
-	if p.ClientUpdatedAt.Before(p.ClientCreatedAt) {
+	// Zero is a missing or null timestamp: refused here, so P2 never reads it as predating the consent.
+	switch {
+	case p.ClientCreatedAt.IsZero():
+		add("client_created_at", "client_created_at is required")
+	case p.ClientCreatedAt.After(now.Add(maxFutureSkew)):
+		add("client_created_at", "client_created_at must not be in the future")
+	}
+	switch {
+	case p.ClientUpdatedAt.IsZero():
+		add("client_updated_at", "client_updated_at is required")
+	case p.ClientUpdatedAt.After(now.Add(maxFutureSkew)):
+		add("client_updated_at", "client_updated_at must not be in the future")
+	case p.ClientUpdatedAt.Before(p.ClientCreatedAt):
 		add("client_updated_at", "client_updated_at must not be before client_created_at")
 	}
 	return errs
@@ -170,7 +187,7 @@ func AvgPace(distanceM *float64, source *string, activeSec int) *float64 {
 	if *source != model.ActivityDistanceEntered && *source != model.ActivityDistanceGPS {
 		return nil
 	}
-	pace := math.Round(float64(activeSec)/(*distanceM/1000)*10) / 10
+	pace := math.Round(float64(activeSec)*10000 / *distanceM) / 10
 	return &pace
 }
 
@@ -232,7 +249,9 @@ func SameContent(stored model.Activity, p model.ActivityPut) bool {
 }
 
 // DecidePut is §1's table plus the update-only rules. stored may be a tombstone (DeletedAt set) or nil.
-// It assumes ValidatePut passed and access (consent, flags) was checked.
+// It assumes ValidatePut passed and the consent and flags were checked. The consent backstop (PredatesConsent)
+// applies only to an Outcome that writes: the caller decides first, and refuses with 409
+// activity_predates_consent only when Write is true, so a same-content retry stays 200 (design §1, §2.3).
 func DecidePut(stored *model.Activity, id uuid.UUID, p model.ActivityPut, now time.Time) Outcome {
 	if p.BaseRevision == nil || *p.BaseRevision < 0 {
 		return Outcome{Status: statusUnprocessableEntity, Field: "base_revision"}
@@ -258,7 +277,8 @@ func DecidePut(stored *model.Activity, id uuid.UUID, p model.ActivityPut, now ti
 	if !eqVal(stored.Input, p.Input) {
 		return Outcome{Status: statusUnprocessableEntity, Field: "input"}
 	}
-	if s := stored.DistanceSource; s != nil && (*s == model.ActivityDistanceGPS || *s == model.ActivityDistanceGPSPartial) &&
+	// A gps row's distance pair is set once at create: no change, also not from null to a value.
+	if (eqVal(stored.Input, model.ActivityInputGPS) || measured(stored.DistanceSource)) &&
 		(!eqPtr(stored.DistanceM, p.DistanceM) || !eqPtr(stored.DistanceSource, p.DistanceSource)) {
 		return Outcome{Status: statusUnprocessableEntity, Field: "distance_m"}
 	}
@@ -269,14 +289,13 @@ func DecidePut(stored *model.Activity, id uuid.UUID, p model.ActivityPut, now ti
 	return materialized(id, p, r+1, created, now, statusOK)
 }
 
-// DecideDelete is §1's delete table. unknownTombstones is the account's count of tombstones written for
-// unknown ids (the 1 000 bound). A delete that writes carries the tombstone to store in Activity.
-func DecideDelete(stored *model.Activity, id uuid.UUID, revision int, now time.Time, unknownTombstones int) Outcome {
+// DecideDelete is §1's delete table. A delete that writes carries the tombstone to store in Activity. An unknown
+// id always gets a tombstone (rev 1), so a later PUT answers 410; the store keeps at most MaxUnknownTombstones
+// of them per account by evicting the oldest (P2), never by skipping the write.
+func DecideDelete(stored *model.Activity, id uuid.UUID, revision int, now time.Time) Outcome {
 	switch {
 	case revision < 1:
 		return Outcome{Status: statusUnprocessableEntity, Field: "revision"}
-	case stored == nil && unknownTombstones >= MaxUnknownTombstones:
-		return Outcome{Status: statusNoContent}
 	case stored == nil:
 		return Outcome{Status: statusNoContent, Activity: tombstone(id, 1, now), Write: true}
 	case stored.DeletedAt != nil:
@@ -290,6 +309,7 @@ func DecideDelete(stored *model.Activity, id uuid.UUID, revision int, now time.T
 // PredatesConsent is design §2.3's server backstop: a create (base_revision 0) whose client_created_at, or any
 // PUT whose client_updated_at, lies before the granted_at of the consent in force is refused
 // (409 activity_predates_consent), so old local rows and writes refused during a withdrawal are never replayed.
+// It applies only when DecidePut's Outcome writes; a same-content retry of a stored row stays 200.
 func PredatesConsent(p model.ActivityPut, grantedAt time.Time) bool {
 	create := p.BaseRevision != nil && *p.BaseRevision == 0
 	return create && p.ClientCreatedAt.Before(grantedAt) || p.ClientUpdatedAt.Before(grantedAt)
@@ -331,6 +351,10 @@ func copyOf(a *model.Activity) *model.Activity {
 	return &c
 }
 
+func measured(source *string) bool {
+	return source != nil && (*source == model.ActivityDistanceGPS || *source == model.ActivityDistanceGPSPartial)
+}
+
 func validInput(s string) bool {
 	return s == model.ActivityInputManual || s == model.ActivityInputTimer || s == model.ActivityInputGPS
 }
@@ -356,6 +380,8 @@ func checkPauses(pauses []model.ActivityPause, start, end time.Time) string {
 	}
 	for i, x := range pauses {
 		switch {
+		case x.Start.Nanosecond() != 0 || x.End.Nanosecond() != 0:
+			return "pause bounds are in whole seconds"
 		case !x.Start.Before(x.End):
 			return "each pause ends after it starts"
 		case x.Start.Before(start) || x.End.After(end):

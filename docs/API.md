@@ -4900,7 +4900,7 @@ not a fixture step says so.
 
 **Error texts are informative.** For every answer below, only the status and the `code` are contract (and, for a
 `422`, the field the fixture pins). The examples write the `error` text as the placeholder `human-readable message`
-and add a `request_id`. The fixtures carry the reference runner's texts and `"request_id": null`, and P2's texts
+and add a `request_id`. The fixtures carry the reference runner's texts and no `request_id`, and P2's texts
 may differ. Every other key and value of an error body is the fixture's. Branch on the status and the `code`,
 never on the text.
 
@@ -5081,12 +5081,17 @@ Checked by P2 at the moment of the write, inside the account's transaction:
   When they are equal, the version in force does not name activities: show nothing and keep the rows local.
 - `client_created_at` (create) or `client_updated_at` (any `PUT`) **before** the `granted_at` of the consent in
   force: `409 activity_predates_consent`. Nothing is stored. This is the server's backstop for "no automatic upload
-  of old local rows" and for "a later grant does not replay what was refused during a withdrawal". Clock skew can
-  refuse an entry made within minutes of the grant. That is accepted: the entry stays on the phone.
+  of old local rows" and for "a later grant does not replay what was refused during a withdrawal". **It runs last,
+  and only when the decision table would write** (a create or an update). A same-content retry is answered `200`
+  from the table, also after a re-grant: a lost create, then a withdrawal, then a re-grant, then the same body is
+  `200` with the stored row, not refused for good (`a08_old_rows_consent_flags.json` · A-08 · steps 12–14). Clock
+  skew can refuse an entry made within minutes of the grant. That is accepted: the entry stays on the phone.
+- The backstop trusts the client's clocks. It stops honest old rows and replays; it does not stop a hostile client,
+  which can pick any `client_*` time (it could send anything anyway). A `client_*` time after `now + 5 min` is `422`.
 - A later grant never makes the app resend on its own what a `403 consent_required` refused.
 - Withdrawal (`DELETE /v1/me/consent`): the app stops recording and sending at once. Queued `PUT`s stay on the
-  phone, unsent. `DELETE`s are still sent. Stored activities are erased with the account's health data under D442
-  once that merges. Until then they stay stored and readable, never written.
+  phone, unsent. `DELETE`s are still sent. Stored activities are erased with the account's health data after a
+  withdrawal: **P2 serves no activity write before that erase exists** (D442, or P2's own erase).
 
 #### Shapes
 
@@ -5102,7 +5107,7 @@ that is absent reads as `null`. `base_revision` must be present.
 | `variant` | string? | no variant | Open set, same pattern |
 | `input` | string | – | `manual`, `timer` or `gps`. **Closed on write.** Never changes after the create |
 | `format` | string? | none | On write only `intervals`. Open on read |
-| `start`, `end` | timestamp | – | RFC 3339. Compared to the second |
+| `start`, `end` | timestamp | – | RFC 3339, whole seconds (a fractional second is `422`) |
 | `timezone` | string | – | IANA name of the zone it was recorded in (`Europe/Berlin`). `Local` and `""` are `422` |
 | `active_sec` | int | – | Whole seconds of activity: the window minus the pauses |
 | `pauses` | `[ActivityPause]?` | unknown | `[]` = no pause. At most 200 |
@@ -5110,8 +5115,8 @@ that is absent reads as `null`. `base_revision` must be present.
 | `distance_source` | string? | no distance | `entered`, `gps` or `gps_partial` (**Distance**) |
 | `rpe` | number? | no rating | Session RPE 1–10 in steps of 0.5 |
 | `note` | string? | no note | 1–500 characters. Send `null` for none; `""` is `422` |
-| `client_created_at` | timestamp | – | When the user first saved the activity on the phone. The same on every `PUT` of this id |
-| `client_updated_at` | timestamp | – | When the user last changed it on the phone. Part of the content: a retry sends the same value |
+| `client_created_at` | timestamp | – (required; missing is `422`) | When the user first saved the activity on the phone. The same on every `PUT` of this id. Not after `now + 5 min` |
+| `client_updated_at` | timestamp | – (required; missing is `422`) | When the user last changed it on the phone. Part of the content: a retry sends the same value. Not after `now + 5 min` |
 
 A manual padel, Monday 18:00–18:45, effort 6, note "Doppel" (`a03_padel_manual_retry.json` · A-03 · step 0):
 
@@ -5303,7 +5308,7 @@ P2 (`a03_padel_manual_retry.json` · A-03 · step 0), then P3 linked (`a04_late_
 
 | Field | Type | `null` means | Notes |
 | --- | --- | --- | --- |
-| `activities` | `[Activity]` | – | Live rows only. `[]` when none |
+| `activities` | `[Activity]` | – (never `null`) | Live rows only. `[]` when none: P2 initialises the list, so an empty page is `[]`, never `null` |
 | `next_cursor` | string? | last page | Opaque. Pass it as `cursor` with the same `from`, `to` and `limit` |
 
 <!-- type: model.ActivityList -->
@@ -5375,30 +5380,34 @@ The other errors of these routes are the usual `APIError` body (`error`, optiona
 `activities.ValidatePut(p, now)`. Each rule fails with `422` without a `code`. The error names the field. Nothing is
 stored, and the same body sent again fails the same way (`a10_invalid_input_not_retried.json` · A-10).
 
-| Rule | Field |
-| --- | --- |
-| `base_revision` present and ≥ 0 | `base_revision` |
-| `sport` and `variant` match `^[a-z][a-z0-9_]{0,31}$` | `sport`, `variant` |
-| `input` is `manual`, `timer` or `gps` | `input` |
-| `format` is `null` or `intervals` (on write) | `format` |
-| `start < end`; `end − start ≤ 24 h`; `end ≤ now + 5 min`; `start ≥ now − 400 days` | `end`, `start` |
-| `timezone` is a loadable IANA name, not empty, not `Local` | `timezone` |
-| `1 ≤ active_sec ≤ elapsed_sec` (elapsed = whole seconds of `end − start`) | `active_sec` |
-| `pauses` ≠ `null`: each `start < end`, inside `[start, end]`, sorted, non-overlapping, at most 200, and `active_sec = elapsed − Σ pauses` (±1 s) | `pauses` |
-| `pauses` = `[]` means none: then `active_sec = elapsed` (±1 s) | `active_sec` |
-| `distance_m` and `distance_source` both `null` or both set; `0 < distance_m ≤ 1 000 000` | `distance_m` |
-| `distance_source`: `entered` only with `input` `manual` or `timer`; `gps` and `gps_partial` only with `input` `gps` | `distance_source` |
-| `rpe` is `null`, or 1–10 in steps of 0.5 | `rpe` |
-| `note` is `null`, or 1–500 characters (Unicode code points) without NUL | `note` |
-| `client_created_at ≤ client_updated_at` | `client_updated_at` |
-| A body that is not an object, an unknown key, a wrong type | `body` |
-| `input: gps` only for a sport with a GPS key (`walking`, `running`) | not a field error: `403 activities_not_enabled` |
+| Rule | Field | Fixture (NEG = `neg_invalid_and_conflicts.json`) |
+| --- | --- | --- |
+| `base_revision` present and ≥ 0 | `base_revision` | NEG · steps 29–30 |
+| `sport` and `variant` match `^[a-z][a-z0-9_]{0,31}$` | `sport`, `variant` | NEG · steps 31–34 |
+| `input` is `manual`, `timer` or `gps` | `input` | NEG · step 35 |
+| `format` is `null` or `intervals` (on write) | `format` | NEG · step 36 |
+| `start < end`; `end − start ≤ 24 h`; `end ≤ now + 5 min`; `start ≥ now − 400 days` | `end`, `start` | NEG · steps 23–26 |
+| `start` and `end` in whole seconds (a fractional second is `422`) | `start`, `end` | NEG · steps 40–41 |
+| `timezone` is a loadable IANA name, not empty, not `Local` | `timezone` | NEG · steps 27–28 (`Local`: not in a fixture) |
+| `1 ≤ active_sec ≤ elapsed_sec` (elapsed = whole seconds of `end − start`) | `active_sec` | NEG · steps 0–1 |
+| `pauses` ≠ `null`: each `start < end`, inside `[start, end]`, sorted, non-overlapping, and `active_sec = elapsed − Σ pauses` (±1 s) | `pauses` | NEG · steps 2–6 |
+| at most 200 pauses (201 is `422`) | `pauses` | NEG · step 38 |
+| pause bounds in whole seconds | `pauses` | NEG · step 42 |
+| `pauses` = `[]` means none: then `active_sec = elapsed` (±1 s) | `active_sec` | NEG · step 7 |
+| `distance_m` and `distance_source` both `null` or both set; `0 < distance_m ≤ 1 000 000` | `distance_m` | NEG · steps 12–15 |
+| `distance_source`: `entered` only with `input` `manual` or `timer`; `gps` and `gps_partial` only with `input` `gps` | `distance_source` | NEG · steps 8–11 |
+| `rpe` is `null`, or 1–10 in steps of 0.5 | `rpe` | NEG · steps 16–19; A-10 |
+| `note` is `null`, or 1–500 characters (Unicode code points) without NUL | `note` | NEG · steps 20–22 |
+| `client_created_at` and `client_updated_at` present and not the zero time (missing is `422`) | `client_created_at`, `client_updated_at` | NEG · steps 43–44 |
+| `client_created_at ≤ client_updated_at ≤ now + 5 min` | `client_updated_at` | NEG · steps 37, 39 |
+| A body that is not an object, an unknown key (an `id` key included), a wrong type | `body` | NEG · steps 45, 63–66; C-03 · step 8 (wrong type: not in a fixture) |
+| `input: gps` only for a sport with a GPS key (`walking`, `running`) | not a field error: `403 activities_not_enabled` | B-04 · step 4 |
 
-On an update only (`DecidePut`): an `input` other than the stored one is `422` (`input`). A stored
-`distance_source` of `gps` or `gps_partial` with a different distance pair in the `PUT` is `422` (`distance_m`):
-a measured distance cannot be changed or removed (`c03_gps_partial_immutable.json` · C-03 · steps 3–5, 7).
-
-The NEG fixture (`neg_invalid_and_conflicts.json`) has a case for each rule.
+On an update only (`DecidePut`, part of the decision table): an `input` other than the stored one is `422`
+(`input`; `c03_gps_partial_immutable.json` · C-03 · step 7). On a row whose stored `input` is `gps`, the distance
+pair never changes, also not from `null`: a `PUT` with a different pair is `422` (`distance_m`). A measured
+distance cannot be changed, removed or added later (C-03 · steps 3–5; NEG · steps 46–47 add a distance to a `gps`
+row stored without one).
 
 #### Operations
 
@@ -5412,8 +5421,11 @@ limit 64 KiB (`413`). The planned `code`s are under **Planned error codes**.
 
 The checks run in this order: auth (`401`); App Attest; the beta gate; the account block; `update_required`;
 maintenance `training` (`503`); the body shape (`422`, closed body); the field rules (`422`). Then **inside the
-account's transaction**: consent (`403 consent_required`, `409 activity_predates_consent`); the capability flag
-for `input` and `sport` (`403 activities_not_enabled`); the decision table; the update-only rules (`422`).
+account's transaction**: consent (`403 consent_required`); the capability flag for `input` and `sport`
+(`403 activities_not_enabled`); the decision table with the update-only rules (`409`, `410`, `422`); and last,
+**only when the decision would write**, the consent backstop (`409 activity_predates_consent`, **Consent**). A
+same-content retry is answered `200` from the table, also after a re-grant (`a08_old_rows_consent_flags.json` ·
+A-08 · steps 12–14).
 
 The decision table (`activities.DecidePut`). "Equal" is `activities.SameContent`: every field of `ActivityPut`
 but `base_revision` is equal (timestamps to the second, numbers exactly, `pauses` element by element). A retry is
@@ -5730,7 +5742,7 @@ Two devices edit the note from revision 1; the second gets the current row
 }
 ```
 
-`base_revision` > 0 for an id with nothing stored (`neg_invalid_and_conflicts.json` · NEG · step 41):
+`base_revision` > 0 for an id with nothing stored (`neg_invalid_and_conflicts.json` · NEG · step 51):
 
 <!-- type: model.ActivityConflict -->
 ```json
@@ -5885,7 +5897,7 @@ A-06 · step 11). Reads need neither a flag nor consent.
 ##### `DELETE /v1/activities/{id}?revision=r` — delete
 
 `revision` is the revision the app last saw. Missing, `0`, negative or not a number is `422`
-(`neg_invalid_and_conflicts.json` · NEG · steps 38–40). Never gated by consent or a flag. Paused by `maintenance`
+(`neg_invalid_and_conflicts.json` · NEG · steps 48–50). Never gated by consent or a flag. Paused by `maintenance`
 (scope `training`) like every write: the item stays queued. No body.
 
 | Stored | `revision` | Answer (`activities.DecideDelete`) |
@@ -5893,11 +5905,13 @@ A-06 · step 11). Reads need neither a flag nor consent.
 | live, revision r | r | `204`. A tombstone at revision r+1 |
 | live, revision r | anything else | `409 activity_conflict`, `current` = stored. It stays live |
 | tombstone | any | `204` (a repeat) |
-| nothing | any | `204`, and a tombstone is written (revision 1), so a `PUT` that arrives later answers `410` (a delete before a late write). At most 1 000 such tombstones for unknown ids per account; past that, `204` without a tombstone |
+| nothing | any | `204`, and a tombstone is written (revision 1), so a `PUT` that arrives later answers `410` (a delete before a late write). A delete of an unknown id **always** writes its tombstone: past 1 000 tombstones for unknown ids per account, the store evicts the oldest of them and writes the new one (never a `204` that writes nothing) |
 
 Steps: `a06_conflict_delete_other_account.json` · A-06 · step 7 (`409`), step 8 (`204`), step 10 (the repeat,
 `204`); `a08_old_rows_consent_flags.json` · A-08 · steps 0 and 5 (no flag, no consent: `204`). Deleting one
 account's id never touches another account's row (A-06 · step 12). Tombstones are kept 90 days, then pruned.
+After the prune, a create (`base_revision` 0) under an old id is a new activity (`201`, revision 1). **The app never
+reuses an id:** every new activity, a re-created deleted one included, gets a new UUID.
 
 ##### `GET /v1/activities/changes[?since=…][&limit=…]` — the change feed (a second device)
 
@@ -6072,8 +6086,9 @@ day. Across midnight it leaves each day's share unknown.
 - `gps_partial`: a gap of more than 10 s without a fix, or a restored recording. The metres cover only the measured
   part. Never pair them with the full duration.
 
-A GPS distance is set once at the create and never changes. It cannot be removed either: delete the activity
-instead (`422 distance_m`, C-03 · steps 3–5). No route, no coordinates, no splits, no laps and no heart-rate series
+On a row whose stored `input` is `gps`, the distance pair is set once at the create and never changes: it cannot be
+changed, removed, or added later to a row stored without one (`422 distance_m`; C-03 · steps 3–5, NEG · steps
+46–47). To fix it, delete the activity. No route, no coordinates, no splits, no laps and no heart-rate series
 are in the contract (summaries only). Goals and laps stay on the phone. `avg_pace_sec_per_km` is served only for
 `entered` and `gps` with at least 100 m. It is never served for `gps_partial`, and never computed from a partial
 distance. B-03: 1800 s and 5000 m `entered` give 360.0 (6:00 min/km). Location denied or no valid fix: a `gps`
@@ -6266,9 +6281,13 @@ Existing codes the routes use, as the Errors table says: `consent_required` (`40
 - A health value never goes into logs, metrics, breadcrumbs or analytics, on the server or in the app. That
   includes the note, the sport, the times, the distance and the rating. The server logs the route, the status, the
   `code` and `request_id`. The app records a failure as time, status, `code` and `request_id`, never a body.
-- Export: `GET /v1/me/activities-export` (P2) has every field of every live activity.
-- Withdrawal: the stored activities are erased with the account's health data under D442 once that merges (until
-  then they stay stored and readable, never written). Queued writes stay on the phone.
+- `note` is free text and can hold health details (an injury, an illness). Treat it as health data throughout.
+- The privacy version that will name activities should name the summaries, the note, the time zone and the
+  GPS-derived distance. That text is an owner decision; this contract writes no policy text.
+- Export: `GET /v1/me/activities-export` (P2) has every field of every live activity. The app's main data export
+  must include it.
+- Withdrawal: the stored activities are erased with the account's health data. P2 serves no activity write before
+  that erase exists (D442, or P2's own erase). Queued writes stay on the phone.
 - Account deletion (`DELETE /v1/me`, P2): it erases every activity and tombstone of the account and its change-feed
   state.
 
@@ -6313,7 +6332,7 @@ by this section.
   Swift types and their decoding tests from this commit), and `APIErrorBody` with the five planned codes read from `rawCode`.
 - **Which fixtures it mirrors:** the 15 files in `backend/internal/activities/testdata/contract/`. Each `PUT` body is
   an encoding test: A2's encoder must produce the same keys and values. Each expected body is a decoding test. The
-  retry cases (A-03, NEG · steps 44–52) pin that a resend is the same body.
+  retry cases (A-03, A-08 · steps 12–14, NEG · steps 54–62) pin that a resend is the same body.
 - **The upload locks it tests against the config cases:** the five answers of `cfg_config_examples.json`, for the
   timer client's expected sets (`manual_local`, `manual_upload`, `timer`), and later the GPS client's (`gps:walking`,
   `gps:running`). Plus the access rows of B-04 and A-08, and the old-row lock (`createdWithUploadSupport`, A-08 ·

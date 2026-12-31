@@ -45,10 +45,12 @@ Base: platform `2cdc0265` (origin/main). The order names `2d7e786c` as the revie
 
 Checks before the table, in order: auth (401), App Attest, beta gate, account block, update_required, maintenance
 scope `training` (503), body/shape (`422`, closed body: an unknown key such as `route`, `hr_samples`, `splits`,
-`ascent_m` is `422`), the field rules (§4, `422`), then **inside the account's transaction**: consent (§2.3,
-`403 consent_required`; `409 activity_predates_consent`), capability flag (§2, `403 activities_not_enabled`),
-the decision table, the immutable-field rules on update (`input` never changes; a `gps`/`gps_partial` distance
-never changes, `422`).
+`ascent_m` is `422`), the field rules (§4, `422`), then **inside the account's transaction**: consent
+(`403 consent_required`), capability flag (§2, `403 activities_not_enabled`), the decision table with the
+immutable-field rules on update (`input` never changes; on a row whose stored `input` is `gps` the distance pair
+never changes, also not from null, `422`), and last, **only when the decision would write**, the consent backstop
+(§2.3, `409 activity_predates_consent`). A same-content retry is answered `200` from the table even after a
+re-grant (review S3).
 
 ### `DELETE /v1/activities/{id}?revision=r` (pure: `activities.DecideDelete`)
 
@@ -57,7 +59,7 @@ never changes, `422`).
 | live rev r | r | `204`, tombstone at rev r+1 |
 | live rev r | other | `409 activity_conflict`, `current` = stored, stays live |
 | tombstone | any | `204` (repeat) |
-| nothing | any | `204` and a tombstone is written (rev 1), so a PUT that arrives later answers `410` (delete before a late write). At most 1 000 such unknown-id tombstones per account; beyond that `204` without a tombstone. |
+| nothing | any | `204` and a tombstone is written (rev 1), so a PUT that arrives later answers `410` (delete before a late write). At most 1 000 such unknown-id tombstones per account: beyond that the store evicts the **oldest** unknown-id tombstone and writes the new one (never a silent no-op, review S6). |
 
 `revision` missing or not a positive int: `422`. A delete is paused by `maintenance` (scope `training`) like every
 write (the item stays queued); it is never gated by consent or flags. Tombstones are kept 90 days (then pruned; the change feed resets cursors older than that).
@@ -143,8 +145,10 @@ token; flags are re-read for B before any start.
   local rows" and for "a later grant does not replay what was refused during a withdrawal". Clock skew can refuse
   an entry made within minutes of the grant: accepted (it stays on the phone).
 - Withdrawal: the app stops recording and sending at once; queued PUTs stay on the phone, unsent; DELETEs are still
-  sent. Stored activities are erased with the account's health data under D442 (#432) once that merges; until then
-  they stay stored and readable, never written.
+  sent. Stored activities are erased with the account's health data after a withdrawal: **P2 serves no activity
+  write before that erase exists** (D442/#432, or P2's own erase; review S4).
+- The backstop trusts the client's clocks: a hostile client can pick any `client_*` time (it could send anything
+  anyway); it stops honest old rows and replays. `client_*` after `now + 5 min` is `422`.
 
 ## 3. Shapes (Go: `internal/model/activity.go`)
 

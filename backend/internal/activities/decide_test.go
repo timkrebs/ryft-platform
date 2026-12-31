@@ -133,6 +133,8 @@ func TestDecidePutImmutable(t *testing.T) {
 	gps.Sport, gps.Input, gps.DistanceM, gps.DistanceSource = "running", "gps", fp(5000), sp("gps")
 	partial := gps
 	partial.DistanceM, partial.DistanceSource = fp(4900), sp("gps_partial")
+	noFix := gps
+	noFix.DistanceM, noFix.DistanceSource = nil, nil
 	timer := basePut()
 	timer.Input = "timer"
 	entered := timer
@@ -151,6 +153,13 @@ func TestDecidePutImmutable(t *testing.T) {
 		{"gps to gps_partial", gps, func(p *model.ActivityPut) { p.DistanceSource = sp("gps_partial") }, 422, "distance_m"},
 		{"gps_partial distance changed", partial, func(p *model.ActivityPut) { p.DistanceM = fp(5000) }, 422, "distance_m"},
 		{"gps_partial to gps", partial, func(p *model.ActivityPut) { p.DistanceSource = sp("gps") }, 422, "distance_m"},
+		{"gps without a fix: adding a gps distance (review S1)", noFix, func(p *model.ActivityPut) {
+			p.DistanceM, p.DistanceSource = fp(5000), sp("gps")
+		}, 422, "distance_m"},
+		{"gps without a fix: adding a gps_partial distance", noFix, func(p *model.ActivityPut) {
+			p.DistanceM, p.DistanceSource = fp(4000), sp("gps_partial")
+		}, 422, "distance_m"},
+		{"gps without a fix: the note may change", noFix, func(p *model.ActivityPut) { p.Note = sp("kein Signal") }, 200, ""},
 		{"gps: the note may change", gps, func(p *model.ActivityPut) { p.Note = sp("Park") }, 200, ""},
 		{"gps: the rpe may change", gps, func(p *model.ActivityPut) { p.RPE = fp(7.5) }, 200, ""},
 		{"entered distance corrected", entered, func(p *model.ActivityPut) { p.DistanceM = fp(5200) }, 200, ""},
@@ -193,7 +202,8 @@ func TestDecidePutMoveChangesDays(t *testing.T) {
 	}
 }
 
-// TestDecideDeleteTable is every row of design §1's DELETE table, and the 1 000 bound.
+// TestDecideDeleteTable is every row of design §1's DELETE table. An unknown id always writes its tombstone: the
+// 1 000 bound is the store's (it evicts the oldest unknown-id tombstone, review S6), not the decision's.
 func TestDecideDeleteTable(t *testing.T) {
 	t.Parallel()
 	p := basePut()
@@ -201,27 +211,24 @@ func TestDecideDeleteTable(t *testing.T) {
 		name     string
 		stored   func() *model.Activity
 		revision int
-		unknown  int
 		status   int
 		code     string
 		write    bool
 		tombRev  int // revision of the tombstone written, 0 = none
 	}{
-		{"live r, revision r: 204, tombstone r+1", func() *model.Activity { return storedAt(t, p, 2) }, 2, 0, 204, "", true, 3},
-		{"live r, revision r-1: 409 current, stays live", func() *model.Activity { return storedAt(t, p, 2) }, 1, 0, 409, "activity_conflict", false, 0},
-		{"live r, revision r+1: 409 current", func() *model.Activity { return storedAt(t, p, 2) }, 3, 0, 409, "activity_conflict", false, 0},
-		{"tombstone, its revision: 204 repeat", func() *model.Activity { return tombstoneAt(3, decideCreated) }, 3, 0, 204, "", false, 0},
-		{"tombstone, another revision: 204 repeat", func() *model.Activity { return tombstoneAt(3, decideCreated) }, 1, 0, 204, "", false, 0},
-		{"nothing: 204 and a tombstone at revision 1", func() *model.Activity { return nil }, 5, 0, 204, "", true, 1},
-		{"nothing, 999 unknown tombstones: still written", func() *model.Activity { return nil }, 1, 999, 204, "", true, 1},
-		{"nothing, 1 000 unknown tombstones: 204 without a tombstone", func() *model.Activity { return nil }, 1, 1000, 204, "", false, 0},
-		{"live row, 1 000 unknown tombstones: the bound is for unknown ids only", func() *model.Activity { return storedAt(t, p, 1) }, 1, 1000, 204, "", true, 2},
+		{"live r, revision r: 204, tombstone r+1", func() *model.Activity { return storedAt(t, p, 2) }, 2, 204, "", true, 3},
+		{"live r, revision r-1: 409 current, stays live", func() *model.Activity { return storedAt(t, p, 2) }, 1, 409, "activity_conflict", false, 0},
+		{"live r, revision r+1: 409 current", func() *model.Activity { return storedAt(t, p, 2) }, 3, 409, "activity_conflict", false, 0},
+		{"tombstone, its revision: 204 repeat", func() *model.Activity { return tombstoneAt(3, decideCreated) }, 3, 204, "", false, 0},
+		{"tombstone, another revision: 204 repeat", func() *model.Activity { return tombstoneAt(3, decideCreated) }, 1, 204, "", false, 0},
+		{"nothing: 204 and a tombstone at revision 1", func() *model.Activity { return nil }, 5, 204, "", true, 1},
+		{"nothing, revision 1: the same tombstone", func() *model.Activity { return nil }, 1, 204, "", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stored := tc.stored()
 			before := asJSON(t, stored)
-			out := activities.DecideDelete(stored, decideID, tc.revision, decideNow, tc.unknown)
+			out := activities.DecideDelete(stored, decideID, tc.revision, decideNow)
 			if out.Status != tc.status || out.Code != tc.code || out.Write != tc.write {
 				t.Fatalf("Outcome{%d %q write %v}, want {%d %q write %v}", out.Status, out.Code, out.Write, tc.status, tc.code, tc.write)
 			}

@@ -95,6 +95,7 @@ func TestValidatePutValid(t *testing.T) {
 			p.End = p.Start.Add(45 * time.Minute)
 		}},
 		{"client_created_at = client_updated_at", func(p *model.ActivityPut) {}},
+		{"client_updated_at exactly now + 5 min", func(p *model.ActivityPut) { p.ClientUpdatedAt = validateNow.Add(5 * time.Minute) }},
 		{"base_revision > 0", func(p *model.ActivityPut) { p.BaseRevision = ip(7) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,6 +201,17 @@ func TestValidatePutRules(t *testing.T) {
 		{"note empty", "note", func(p *model.ActivityPut) { p.Note = sp("") }},
 		{"note of 501 runes", "note", func(p *model.ActivityPut) { p.Note = sp(strings.Repeat("ä", 501)) }},
 		{"note with NUL", "note", func(p *model.ActivityPut) { p.Note = sp("a\x00b") }},
+		{"client_created_at missing (zero)", "client_created_at", func(p *model.ActivityPut) { p.ClientCreatedAt = time.Time{} }},
+		{"client_updated_at missing (zero)", "client_updated_at", func(p *model.ActivityPut) { p.ClientUpdatedAt = time.Time{} }},
+		{"client_updated_at after now + 5 min", "client_updated_at", func(p *model.ActivityPut) {
+			p.ClientUpdatedAt = validateNow.Add(5*time.Minute + time.Second)
+		}},
+		{"sub-second start", "start", func(p *model.ActivityPut) { p.Start = p.Start.Add(500 * time.Millisecond) }},
+		{"sub-second end", "end", func(p *model.ActivityPut) { p.End = p.End.Add(500 * time.Millisecond) }},
+		{"sub-second pause bound", "pauses", func(p *model.ActivityPut) {
+			p.Pauses = []model.ActivityPause{{Start: at("2026-12-28T17:10:00Z").Add(500 * time.Millisecond), End: at("2026-12-28T17:15:00Z")}}
+			p.ActiveSec = 2400
+		}},
 		{"client_created_at after client_updated_at", "client_updated_at", func(p *model.ActivityPut) {
 			p.ClientCreatedAt = p.ClientUpdatedAt.Add(time.Second)
 		}},

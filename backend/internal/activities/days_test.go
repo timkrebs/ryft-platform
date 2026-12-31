@@ -69,14 +69,74 @@ func TestDays(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := activities.Days(at(tc.start), at(tc.end), tc.tz, tc.pauses, tc.active)
-			if err != nil {
-				t.Fatal(err)
-			}
-			g, _ := json.Marshal(got)
+			g, _ := json.Marshal(daysWithin(t, at(tc.start), at(tc.end), tc.tz, tc.pauses, tc.active))
 			w, _ := json.Marshal(tc.want)
 			if string(g) != string(w) {
 				t.Fatalf("Days = %s, want %s", g, w)
+			}
+		})
+	}
+}
+
+// daysWithin runs Days with a deadline: a loop that never ends (review B1) fails instead of hanging the package.
+func daysWithin(t *testing.T, start, end time.Time, tz string, pauses []model.ActivityPause, active int) []model.ActivityDay {
+	t.Helper()
+	type res struct {
+		d   []model.ActivityDay
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		d, err := activities.Days(start, end, tz, pauses, active)
+		ch <- res{d, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.d
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Days(%s, %s, %s) did not return within 2 s", start, end, tz)
+		return nil
+	}
+}
+
+// TestDaysMidnightDST: zones whose DST change is at 00:00, so a local midnight is skipped or repeated (review
+// B1). The expected numbers are pinned and cross-checked against the brute-force oracle of the generator.
+func TestDaysMidnightDST(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, start, end, tz string
+		want                 []model.ActivityDay
+	}{
+		{"Havana 2026-03-08 10:00-11:00 CDT, the day has no midnight", "2026-03-08T14:00:00Z", "2026-03-08T15:00:00Z", "America/Havana",
+			[]model.ActivityDay{day("2026-03-08", ip(3600))}},
+		{"Havana 2026-03-07 23:30 CST to 03-08 01:30 CDT, across the missing midnight", "2026-03-08T04:30:00Z", "2026-03-08T05:30:00Z", "America/Havana",
+			[]model.ActivityDay{day("2026-03-07", ip(1800)), day("2026-03-08", ip(1800))}},
+		{"Beirut 2026-03-28 23:30 EET to 03-29 01:30 EEST", "2026-03-28T21:30:00Z", "2026-03-28T22:30:00Z", "Asia/Beirut",
+			[]model.ActivityDay{day("2026-03-28", ip(1800)), day("2026-03-29", ip(1800))}},
+		{"Beirut 2026-10-24 23:30 EEST through the repeated 23:00 hour to 10-25 00:30 EET", "2026-10-24T20:30:00Z", "2026-10-24T22:30:00Z", "Asia/Beirut",
+			[]model.ActivityDay{day("2026-10-24", ip(5400)), day("2026-10-25", ip(1800))}},
+		{"Beirut 2026-03-29 10:00-11:00, the day without a midnight", "2026-03-29T07:00:00Z", "2026-03-29T08:00:00Z", "Asia/Beirut",
+			[]model.ActivityDay{day("2026-03-29", ip(3600))}},
+		{"Santiago 2026-09-05 23:30 -04 to 09-06 02:00 -03", "2026-09-06T03:30:00Z", "2026-09-06T05:00:00Z", "America/Santiago",
+			[]model.ActivityDay{day("2026-09-05", ip(1800)), day("2026-09-06", ip(3600))}},
+		{"Santiago 2026-09-06 10:00-11:00, the day without a midnight", "2026-09-06T13:00:00Z", "2026-09-06T14:00:00Z", "America/Santiago",
+			[]model.ActivityDay{day("2026-09-06", ip(3600))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, e := at(tc.start), at(tc.end)
+			active := int(e.Sub(s) / time.Second)
+			want, _ := json.Marshal(tc.want)
+			oracle, _ := json.Marshal(gDays(tc.start, tc.end, tc.tz, []any{}, active))
+			if string(oracle) != string(want) {
+				t.Fatalf("the oracle says %s, the test pins %s", oracle, want)
+			}
+			got, _ := json.Marshal(daysWithin(t, s, e, tc.tz, []model.ActivityPause{}, active))
+			if string(got) != string(want) {
+				t.Fatalf("Days = %s, want %s", got, want)
 			}
 		})
 	}

@@ -468,6 +468,188 @@
       }
     },
     {
+      "label": "S3: a create whose 201 is lost",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000804",
+      "body": {
+        "base_revision": 0,
+        "sport": "tennis",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:50:00Z",
+        "client_updated_at": "2026-12-28T15:50:00Z"
+      },
+      "lost": true,
+      "now": "2026-12-29T09:45:00Z",
+      "consent": {
+        "names_activities": true,
+        "granted_at": "2026-12-20T00:00:00Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000804",
+          "revision": 1,
+          "sport": "tennis",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T15:00:00Z",
+          "end": "2026-12-28T15:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T15:50:00Z",
+          "client_updated_at": "2026-12-28T15:50:00Z",
+          "created_at": "2026-12-29T09:45:00Z",
+          "updated_at": "2026-12-29T09:45:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "S3: withdrawal: the queued retry is refused",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000804",
+      "body": {
+        "base_revision": 0,
+        "sport": "tennis",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:50:00Z",
+        "client_updated_at": "2026-12-28T15:50:00Z"
+      },
+      "now": "2026-12-29T09:46:00Z",
+      "consent": null,
+      "expect": {
+        "status": 403,
+        "code": "consent_required",
+        "body": {
+          "error": "a consent that names activity summaries is required",
+          "code": "consent_required"
+        }
+      }
+    },
+    {
+      "label": "S3: after a re-grant the same body is the stored row: 200 unchanged, not refused for good",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000804",
+      "body": {
+        "base_revision": 0,
+        "sport": "tennis",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T15:50:00Z",
+        "client_updated_at": "2026-12-28T15:50:00Z"
+      },
+      "now": "2026-12-29T09:55:00Z",
+      "consent": {
+        "names_activities": true,
+        "granted_at": "2026-12-29T09:50:00Z"
+      },
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000804",
+          "revision": 1,
+          "sport": "tennis",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T15:00:00Z",
+          "end": "2026-12-28T15:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T15:50:00Z",
+          "client_updated_at": "2026-12-28T15:50:00Z",
+          "created_at": "2026-12-29T09:45:00Z",
+          "updated_at": "2026-12-29T09:45:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
       "label": "after an account switch, account 2 never sees account 1's row",
       "op": "GET",
       "account": "a2000000-0000-4000-8000-000000000002",
@@ -523,6 +705,48 @@
         "client_updated_at": "2026-12-28T17:50:00Z",
         "created_at": "2026-12-29T09:00:00Z",
         "updated_at": "2026-12-29T09:00:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000804",
+        "revision": 1,
+        "sport": "tennis",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T15:00:00Z",
+        "end": "2026-12-28T15:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "elapsed_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": null,
+        "note": null,
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 2700
+          }
+        ],
+        "client_created_at": "2026-12-28T15:50:00Z",
+        "client_updated_at": "2026-12-28T15:50:00Z",
+        "created_at": "2026-12-29T09:45:00Z",
+        "updated_at": "2026-12-29T09:45:00Z",
         "deleted_at": null,
         "scoring": {
           "state": "stored",

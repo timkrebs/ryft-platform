@@ -80,6 +80,17 @@ func (m *om) with(kv ...any) *om {
 	return c
 }
 
+// without is a copy of m without key k.
+func (m *om) without(k string) *om {
+	c := &om{v: map[string]any{}}
+	for _, key := range m.k {
+		if key != k {
+			c.set(key, gDeep(m.v[key]))
+		}
+	}
+	return c
+}
+
 func (m *om) MarshalJSON() ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -176,63 +187,64 @@ func gPauses(ps ...*om) []any {
 	return out
 }
 
-// gDays is the days oracle of design §5.
+// gDays is the days oracle of design §5, by brute force: every whole second [t, t+1) of the window is assigned
+// to the local date t has in the zone (t.In(loc), nothing else), and counts as active unless a pause covers it.
+// It never constructs a local midnight, so a zone whose midnight does not exist (DST at 00:00: Havana,
+// Santiago, Beirut) or repeats cannot trip it. Windows are ≤ 24 h, so ≤ 86 400 steps.
 func gDays(start, end, tzname string, ps any, active int) []any {
+	shares, order := gDaySeconds(start, end, tzname, ps)
+	elapsed := int(gTS(end).Sub(gTS(start)) / time.Second)
+	if len(order) == 1 {
+		return []any{o("day", order[0], "active_sec", active)}
+	}
+	plist, known := ps.([]any)
+	unknown := (!known || plist == nil) && active < elapsed
+	var out []any
+	for _, d := range order {
+		if unknown {
+			out = append(out, o("day", d, "active_sec", nil))
+		} else {
+			out = append(out, o("day", d, "active_sec", shares[d]))
+		}
+	}
+	return out
+}
+
+// gDaySeconds counts the unpaused whole seconds per local date, the dates in the order they occur.
+func gDaySeconds(start, end, tzname string, ps any) (map[string]int, []string) {
 	loc, err := time.LoadLocation(tzname)
 	if err != nil {
 		panic(err)
 	}
 	s, e := gTS(start), gTS(end)
-	elapsed := int(e.Sub(s) / time.Second)
-	type seg struct {
-		day  string
-		a, b time.Time
-	}
-	var segs []seg
-	ls := s.In(loc)
-	d := time.Date(ls.Year(), ls.Month(), ls.Day(), 0, 0, 0, 0, loc)
-	for !d.After(e) {
-		next := time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, loc)
-		a, b := s, e
-		if d.After(a) {
-			a = d
-		}
-		if next.Before(b) {
-			b = next
-		}
-		if b.After(a) {
-			segs = append(segs, seg{d.Format("2006-01-02"), a, b})
-		}
-		d = next
-	}
-	if len(segs) == 1 {
-		return []any{o("day", segs[0].day, "active_sec", active)}
-	}
-	plist, known := ps.([]any)
-	unknown := (!known || plist == nil) && active < elapsed
-	var out []any
-	for _, sg := range segs {
-		if unknown {
-			out = append(out, o("day", sg.day, "active_sec", nil))
-			continue
-		}
-		sec := int(sg.b.Sub(sg.a) / time.Second)
+	type iv struct{ a, b time.Time }
+	var pauses []iv
+	if plist, ok := ps.([]any); ok {
 		for _, pv := range plist {
 			p := pv.(*om)
-			pa, pb := gTS(p.get("start").(string)), gTS(p.get("end").(string))
-			if sg.a.After(pa) {
-				pa = sg.a
-			}
-			if sg.b.Before(pb) {
-				pb = sg.b
-			}
-			if pb.After(pa) {
-				sec -= int(pb.Sub(pa) / time.Second)
+			pauses = append(pauses, iv{gTS(p.get("start").(string)), gTS(p.get("end").(string))})
+		}
+	}
+	shares := map[string]int{}
+	var order []string
+	for t := s; t.Before(e); t = t.Add(time.Second) {
+		d := t.In(loc).Format("2006-01-02")
+		if _, seen := shares[d]; !seen {
+			shares[d] = 0
+			order = append(order, d)
+		}
+		paused := false
+		for _, p := range pauses {
+			if !t.Before(p.a) && t.Before(p.b) {
+				paused = true
+				break
 			}
 		}
-		out = append(out, o("day", sg.day, "active_sec", sec))
+		if !paused {
+			shares[d]++
+		}
 	}
-	return out
+	return shares, order
 }
 
 // gPace is the pace oracle of design §6: tenths = active × 10000 / metres, exactly, half up.
@@ -558,6 +570,10 @@ func genFixtures() map[string]*om {
 		pnew := gPut("note", "neu")
 		rnew := gAct(inew, pnew, 1, gNow)
 		pWithdrawn := gEdit(pnew, "base_revision", 1, "note", "neu, im Widerruf", "client_updated_at", "2026-12-29T09:20:00Z")
+		ilost := rid(804)
+		plost := gPut("sport", "tennis", "start", "2026-12-28T15:00:00Z", "end", "2026-12-28T15:45:00Z",
+			"client_created_at", "2026-12-28T15:50:00Z", "client_updated_at", "2026-12-28T15:50:00Z")
+		rlost := gAct(ilost, plost, 1, "2026-12-29T09:45:00Z")
 		files["a08_old_rows_consent_flags"] = gFixture("A-08",
 			"Old local rows, a queued delete, flags and consent changing: no upload of old rows, no sleep, deletes never blocked",
 			o(), nil, gList(givenDel), []gStep{
@@ -582,9 +598,15 @@ func genFixtures() map[string]*om {
 					status: 409, code: "activity_predates_consent", resp: gErr("activity_predates_consent"),
 					setConsent: true, consent: gConsent("2026-12-29T09:30:00Z"), now: "2026-12-29T09:40:00Z"},
 				{label: "the stored row is unchanged", op: "GET", id: inew, resp: rnew, now: "2026-12-29T09:41:00Z"},
+				{label: "S3: a create whose 201 is lost", op: "PUT", id: ilost, body: plost, status: 201, resp: rlost, lost: true,
+					setConsent: true, consent: gConsent("2026-12-20T00:00:00Z"), now: "2026-12-29T09:45:00Z"},
+				{label: "S3: withdrawal: the queued retry is refused", op: "PUT", id: ilost, body: plost, status: 403,
+					code: "consent_required", resp: gErr("consent_required"), setConsent: true, consent: nil, now: "2026-12-29T09:46:00Z"},
+				{label: "S3: after a re-grant the same body is the stored row: 200 unchanged, not refused for good", op: "PUT", id: ilost,
+					body: plost, resp: rlost, setConsent: true, consent: gConsent("2026-12-29T09:50:00Z"), now: "2026-12-29T09:55:00Z"},
 				{label: "after an account switch, account 2 never sees account 1's row", op: "GET", id: inew, status: 404, resp: gNotFound(), account: acct2},
 				{label: "the old row was never stored", op: "GET", id: iold, status: 404, resp: gNotFound()},
-			}, gThen(gList(rnew), []string{idel}, "2026-12-28"))
+			}, gThen(gList(rnew, rlost), []string{idel}, "2026-12-28"))
 	}
 
 	// ------------------------------------------------------------ A-09
@@ -825,6 +847,30 @@ func genFixtures() map[string]*om {
 		bad("input unknown", "input", "input", "auto")
 		bad("format unknown on write", "format", "format", "tabata")
 		bad("client_created_at after client_updated_at", "client_updated_at", "client_created_at", "2026-12-28T18:00:00Z", "client_updated_at", "2026-12-28T17:50:00Z")
+		var many []*om
+		for i := 0; i < 201; i++ {
+			many = append(many, gPause(gPlus(S, i*10+1), gPlus(S, i*10+6)))
+		}
+		bad("more than 200 pauses", "pauses", "active_sec", 2700-1005, "pauses", gPauses(many...))
+		bad("client_updated_at after now + 5 min", "client_updated_at", "client_updated_at", "2026-12-29T09:05:01Z")
+		bad("sub-second start", "start", "start", "2026-12-28T17:00:00.5Z")
+		bad("sub-second end", "end", "end", "2026-12-28T17:45:00.5Z")
+		bad("sub-second pause bound", "pauses", "active_sec", 2400, "pauses", gPauses(gPause("2026-12-28T17:10:00.5Z", "2026-12-28T17:15:00.5Z")))
+		steps = append(steps,
+			gStep{label: "client_created_at missing", op: "PUT", id: nid(), body: gPut().without("client_created_at"), status: 422, field: "client_created_at"},
+			gStep{label: "client_updated_at missing", op: "PUT", id: nid(), body: gPut().without("client_updated_at"), status: 422, field: "client_updated_at"},
+			gStep{label: "an id key in the body: the closed body refuses it", op: "PUT", id: nid(), body: gPut().with("id", rid(2999)), status: 422, field: "body"},
+		)
+		inofix := nid()
+		pnofix := gPut("sport", "running", "input", "gps", "start", "2026-12-28T08:00:00Z", "end", "2026-12-28T08:25:00Z", "active_sec", 1500,
+			"client_created_at", "2026-12-28T08:25:10Z", "client_updated_at", "2026-12-28T08:25:10Z")
+		rnofix := gAct(inofix, pnofix, 1, gNow)
+		steps = append(steps,
+			gStep{label: "S1: a gps run without a fix (as C-01)", op: "PUT", id: inofix, body: pnofix, status: 201, resp: rnofix},
+			gStep{label: "S1: adding a gps distance later: 422 distance_m (a gps row's pair never changes, also not from null)", op: "PUT", id: inofix,
+				body:   gEdit(pnofix, "base_revision", 1, "distance_m", 5000.0, "distance_source", "gps", "client_updated_at", "2026-12-29T08:30:00Z"),
+				status: 422, field: "distance_m"},
+		)
 		steps = append(steps,
 			gStep{label: "DELETE without revision", op: "DELETE", id: nid(), status: 422, field: "revision"},
 			gStep{label: "DELETE revision 0", op: "DELETE", id: nid(), query: gQ("revision", "0"), status: 422, field: "revision"},
@@ -863,7 +909,7 @@ func genFixtures() map[string]*om {
 		)
 		files["neg_invalid_and_conflicts"] = gFixture("NEG",
 			"Contradictory durations, illegal distance sources, rpe, note, time window, timezone, closed body, and version conflicts",
-			gFlags(fManual, fRecord, fGPSWalk, fGPSRun), consentDec, nil, steps, gThen(gList(rc3), nil, "2026-12-28"))
+			gFlags(fManual, fRecord, fGPSWalk, fGPSRun), consentDec, nil, steps, gThen(gList(rnofix, rc3), nil, "2026-12-28"))
 	}
 	return files
 }

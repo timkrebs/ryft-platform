@@ -31,11 +31,19 @@ func Days(start, end time.Time, timezone string, pauses []model.ActivityPause, a
 		day        string
 		from, till time.Time
 	}
+	// Step through calendar dates (a UTC noon carries the date, free of any zone). Each day is at least one hour
+	// long in every zone, so the bound only trips on a window ValidatePut refuses anyway.
+	maxDays := 2 + int(end.Sub(start)/time.Hour)
 	var spans []span
 	local := start.In(loc)
-	for dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc); dayStart.Before(end); {
-		next := time.Date(dayStart.Year(), dayStart.Month(), dayStart.Day()+1, 0, 0, 0, 0, loc)
-		spans = append(spans, span{day: dayStart.Format(time.DateOnly), from: later(dayStart, start), till: earlier(next, end)})
+	date := time.Date(local.Year(), local.Month(), local.Day(), 12, 0, 0, 0, time.UTC)
+	for dayStart := firstInstant(date, loc); dayStart.Before(end); {
+		if len(spans) == maxDays {
+			return nil, errors.New("activities: the window spans too many local days")
+		}
+		date = date.AddDate(0, 0, 1)
+		next := firstInstant(date, loc)
+		spans = append(spans, span{day: date.AddDate(0, 0, -1).Format(time.DateOnly), from: later(dayStart, start), till: earlier(next, end)})
 		dayStart = next
 	}
 	if len(spans) == 1 {
@@ -64,6 +72,27 @@ func Days(start, end time.Time, timezone string, pauses []model.ActivityPause, a
 		*out[len(out)-1].ActiveSec += diff
 	}
 	return out, nil
+}
+
+// firstInstant is the first instant whose local date in loc is date's (y, m, d). Where midnight does not exist
+// (a DST change at 00:00, e.g. America/Havana, Asia/Beirut, America/Santiago), time.Date may answer an instant of
+// the previous local day; the day then starts at the zone transition that skips midnight.
+func firstInstant(date time.Time, loc *time.Location) time.Time {
+	y, m, d := date.Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	for range 4 { // a zone has at most one transition inside one hour of a midnight; 4 is a safe bound
+		ly, lm, ld := t.In(loc).Date()
+		if ly == y && lm == m && ld == d {
+			break
+		}
+		_, zoneEnd := t.ZoneBounds()
+		if zoneEnd.IsZero() || !zoneEnd.After(t) { // no later transition known: step an hour forward
+			t = t.Add(time.Hour)
+			continue
+		}
+		t = zoneEnd
+	}
+	return t
 }
 
 func overlap(aFrom, aTill, bFrom, bTill time.Time) time.Duration {
