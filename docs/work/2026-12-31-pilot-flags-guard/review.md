@@ -24,5 +24,12 @@ no SQL evaluates the pilot keys outside flags.On, changed tests still prove isol
   (check_api.py and smoke PUT without it). The at-most-one-id rule still holds. Owner call if wanted.
 - SEC8 nit: = CR4.
 
+## Round 2 (650d649e), re-verified read-only
+- code-reviewer: CR1, CR2 (usable after a crash: both placeholders make an unedited command 400), CR4, CR5, CR6 fixed;
+  adminLogPath and `blocked` without regressions.
+- security-privacy-reviewer: SEC1–SEC6 fixed; no new leak. New nit SEC9: a non-clean path (`/v1/admin//users/<id>`)
+  is redirected by the outer mux (cmd/api/main.go:438) before adminLogPath, so that 301 line logs the raw path. The
+  script sends clean paths only. Left open (pre-existing for every route), named in the PR.
+
 ## Dispositions
 Round 2 to the authors: SEC1, SEC3 (server), CR4, CR5, CR6 → T1; CR1/SEC2, CR2+SEC4, SEC3 (script), SEC5, SEC6, CR7 → T2.
