@@ -11,6 +11,9 @@
 .swatch-background {
   background: var(--background);
 }
+.swatch-launch-cloud {
+  background: var(--launch-cloud);
+}
 .swatch-metric-sleep {
   background: var(--metric-sleep);
 }

@@ -6547,6 +6547,113 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
   - Switch off: one line `outcome` `held` per kind, `sleep` and `hrv`.
   - The message key on Cloud Run is `message`, not `msg` (logx.NewCloud).
 
+#### Garmin: the inventory (read only)
+
+`-inventory` shows, for the one pilot account, what arrived from Garmin and from Apple Health, what
+is stored and whether the day has a value: for HRV, respiration and SpO2, per local wake day. It
+writes nothing. It runs one `READ ONLY` transaction (checked, always rolled back) and reads only
+what `ryft_ingest` may select; no migration or grant. Set `DATABASE_URL` for `ryft_ingest` as for
+the replay above. Optionally set `SCORES_DATABASE_URL` for `ryft_api` (it has SELECT on
+`daily_scores` since migration 0009; `ryft_ingest` has none): the tool then also reads the stored
+score per day, in its own checked `READ ONLY` transaction, always rolled back; no new grant, no
+migration. Unset, the stored scores are not read and the tool still exits 0. From the repo root,
+with placeholders only, for the pilot window:
+
+```bash
+DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30
+```
+
+`-from` and `-to` are local wake days (`YYYY-MM-DD`, from ≤ to, at most 92 days); they are refused
+with any other mode. Exit codes: **0** printed; **1** no such account (nothing read); **2** usage;
+**3** a database step failed, the inventory's or the stored scores' (`needs a read-only
+transaction` if a transaction could write). Every read runs before anything is printed, so an exit 3
+prints nothing on stdout, and never the URL, the account or the database's error text.
+
+It prints states, yes/no, whole hours, dates and counts: never a value, an account, a record id, a
+payload or a database error. Garmin payloads (pending, held, failed) are parsed in memory with the
+breathing and oxygen series off, only to place each delivery on its day.
+
+- `account:` link active yes/no (the link status: `connected`, `needs_reauth`, `revoked`, `none`),
+  blocked yes/no (D469), the account's IANA zone (`invalid (days in UTC)` if it does not load).
+- `consent in force names Garmin:` yes when the newest unrevoked grant's version is 2026-12-23 or
+  later and on the direct-connection list (`model.DirectConnectionPolicyVersions`); the version
+  date, or `none`.
+- `permissions:` our own labels for what the link's permissions carry, sorted: `health` (sleep,
+  HRV and the daily data), `activity` (workouts), `other` for a name that carries nothing; never
+  the provider's strings, `none` without any.
+- Two tables, the window first, then the history (every day with a Garmin delivery or a sample of
+  the three signals). A wake day is the local date whose night window (20:00 to 13:00,
+  `scoring.NightWindow`) holds a delivery's night end (a sleep record's last segment, an HRV
+  record's last sample) or a sample's start; one outside every window counts on its own date. Per
+  day six rows: `hrv`, `respiration`, `spo2`, each for `direct` (origin direct, vendor garmin) and
+  `apple` (Apple Health, the HealthKit sync).
+  - `deliv`: a Garmin delivery on that day. Respiration and SpO2 ride inside the sleep delivery,
+    so their delivery is the night's sleep delivery. `n/a` for Apple Health.
+  - `state`: `pending`, `processing` (pending, taken at least once), `held`, `failed`, `processed`,
+    `dropped`; with several deliveries the one furthest along. `n/a` for Apple Health.
+  - `left`: held or failed only, whole hours, rounded down, until the purge deletes the row: held
+    14 days from receipt, failed 7 days after it was processed (`-` for a failed row without a
+    processing time: no purge counts down). This is not the replay line's 2 hours, which is the
+    margin before the expiry (7 days from receipt) once a row is made pending again.
+  - `stored`: samples of the signal from that source with that wake day or inside its window.
+    `window`: samples inside the window scoring reads for the day (`scoring.OvernightOf`: an hour
+    before the night's start to two hours after its end; without a night, 20:00 to 13:00).
+  - `value`: the day has a value from that source. The stored score (`daily_scores`) is not readable
+    as `ryft_ingest` (the stored scores table below reads it as `ryft_api`, presence and labels
+    only), so the tool computes it from the stored rows through scoring's own read
+    (`scoring.DayStart`, `OvernightSpan`, `OvernightOf`, `OvernightSource`, `InventoryHRVType`): the
+    path the scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued
+    and not yet scored prints `no` with `queued`; a day scoring closed without a score (no consent,
+    `score_queue.closed_reason`) prints `no` with `closed`. Scoring prunes queue rows a day after
+    they close, so an older closed day reads as scored.
+  - `reason` when `value` is `no`, the first that applies, from this closed list:
+
+    | reason | meaning |
+    |---|---|
+    | `no_delivery` | direct: no Garmin delivery on the day |
+    | `pending` | the delivery waits for the consumer (`pending` or `processing`) |
+    | `held` | the delivery is held (`CONNECT_GARMIN_APPLY` off) |
+    | `failed_parse` | the delivery failed with error `parse` |
+    | `expired` | the delivery failed with error `expired` |
+    | `failed_other` | the delivery failed with another error |
+    | `dropped` | the delivery was dropped (consent, permission, link or stale) |
+    | `switch_off` | respiration, SpO2: sleep applied, no series sample stored (series off) |
+    | `no_samples` | no sample of the signal from this source (direct: HRV applied, none) |
+    | `outside_window` | samples stored, none inside the window scoring reads |
+    | `not_scored` | in the window, but not the type scoring reads (Garmin RMSSD before step 4) |
+    | `queued` | this source gives the value, but the day waits for scoring |
+    | `closed` | this source would give it, but scoring closed the day without a score |
+    | `other_source_won` | scoring keeps another source (the night's first; another vendor too) |
+    | `no_reading` | no positive reading inside the window |
+
+  - `summary` (HRV, `direct` only; `n/a` elsewhere): `yes` when a stored Garmin night summary
+    belongs to the day: an RMSSD sample of the direct Garmin source whose end is after its start,
+    with a value above 0, placed on the wake day of its end (as a night is). The night's 5-minute
+    points (end equal to start), a value of 0, Apple Health's RMSSD or SDNN and another vendor's
+    samples never count. `sum_win`: `yes` when such a summary starts inside the window scoring
+    reads for the day (the `window` column's window). Neither prints the value or the times.
+- `stored scores (daily_scores):` after the window table, with `SCORES_DATABASE_URL` set: one row
+  per wake day of `-from`..`-to` (`daily_scores.day` is the account's local date, the same day):
+  - `row`: `yes`/`no`, a stored score for the day.
+  - `model`: the stored `model_version` when it has the shape `YYYY.M.D` (`^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$`),
+    else `other`; `none` when NULL or without a row.
+  - `hrv_ms`: `yes`/`no`, presence only; the number is never printed.
+  - `hrv_metric`: the stored label, from the closed set `rmssd`, `sdnn`, `none` (NULL), `other`.
+  - `coverage`: what `GET /v1/days/{day}` returns as `coverage.hrv_metric` on model 2026.12.5:
+    `rmssd` or `sdnn` for that stored label, `absent` when it is NULL (`other` cannot be stored:
+    the CHECK of migration 0042).
+
+  Then `stored scores: N days with a row, H with hrv_ms, R with rmssd label` (counts only).
+  Without `SCORES_DATABASE_URL` one line: `stored scores: not read (SCORES_DATABASE_URL unset)`.
+
+- `earliest usable day, <signal>:` per source the first history day with a value, or `none`.
+- `deliveries without a day:` deliveries no day could be placed for, by kind and state: a payload
+  the adapter refuses, or a processed or dropped row whose records are gone.
+- `replay pair (failed hrv 1 + failed sleep 1, error parse, ≥2 h left): yes/no` is the replay
+  above's `ReplayState.Ready`: exactly one failed/parse HRV and one sleep row with a payload, at
+  least 2 hours before the earlier expires, account not blocked. `yes` means `-check` would exit 0.
+  The expected answer in production is `no`; the inventory never runs the replay.
+
 #### The apply switch (`CONNECT_GARMIN_APPLY`)
 
 `CONNECT_GARMIN_APPLY` in `deploy/run/config.env` is `off` (D468):
@@ -6563,6 +6670,108 @@ re-pin an ingest image from before step 3. An older image ranks a sleep summary 
 change time), below the `rank<<40` versions this image stores. Every later sleep update for an id stored
 since would then be `stale` at the hook and dropped. A TickMissing on ingest's step `connect inbox` with
 `drain held` is the same: switch off first (`docs/OBSERVABILITY.md`, runbook line).
+
+#### Garmin: re-deliver older nights (owner-run)
+
+The owner asks Garmin to send his account's older sleep or HRV records again. The api makes the call
+(`POST /v1/admin/users/{id}/garmin/backfill`, key only; `docs/API.md` → Admin routes → Garmin
+re-delivery). `cmd/garmin-backfill` is the client. It is never automatic, it runs only while
+`CONNECT_GARMIN_USER_CAP=1`, and it never refreshes a token or changes the connection. The records
+arrive later by the normal push, through the inbox and D468's ranking.
+
+**Config.** The code knows no host, path or parameter of the provider. All of it comes from the
+owner's agreement:
+
+- Secrets (api only, pinned by version): `connect-garmin-backfill-sleep-url` →
+  `CONNECT_GARMIN_BACKFILL_SLEEP_URL`, `connect-garmin-backfill-hrv-url` →
+  `CONNECT_GARMIN_BACKFILL_HRV_URL`. Each value is `<METHOD> <url-template>`: `GET` or `POST`, a
+  space, then an `https` URL with `{start}` and `{end}` exactly once each, outside the host. The api
+  fills them with **Unix seconds**, half-open: `{start}` is 00:00 of the first day in the account's
+  zone, `{end}` is 00:00 of the day after the last day. The template must take Unix seconds. A type
+  without its secret is `not_configured`.
+- Limits (secrets, api only, pinned by version in `deploy/run/config.env` like the templates; the
+  values come from the owner's agreement and are never in git): `connect-garmin-backfill-max-days` →
+  `CONNECT_GARMIN_BACKFILL_MAX_DAYS` (days per request), `connect-garmin-backfill-max-age-days` →
+  `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS` (oldest first day, at most 399: ingest drops records ending
+  over 400 days ago), `connect-garmin-backfill-spacing` → `CONNECT_GARMIN_BACKFILL_SPACING` (seconds
+  between two calls). The pins are `CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION`,
+  `CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION` and `CONNECT_GARMIN_BACKFILL_SPACING_VERSION`. All
+  three or the route answers `not_configured`.
+- **A bad value never stops the api.** The five values (two templates, three limits) are all or none:
+  once any is pinned, a missing one, a malformed template (method, `https`, host, `{start}`/`{end}`
+  once each), a limit that is not an integer or is outside the range below turns the **whole
+  backfill route** off: it answers `not_configured` for both types, everything else serves. The api
+  logs one warning per bad value at start, `garmin backfill disabled` with `variable` (the env name,
+  its secret is the lower-case kebab form, `CONNECT_GARMIN_BACKFILL_SPACING` → `connect-garmin-backfill-spacing`) and `reason` (`missing`,
+  `not_a_number`, `out_of_range` or `invalid_template`), never the value. None pinned is silent.
+  CI cannot see secret values, so after a pin check the start-up logs for that warning.
+- **Before pinning a limit version**, check the secret's value is a plain integer in our range
+  (`internal/config/connect.go`; RYFT's bounds, not the provider's): `MAX_DAYS` 1–399,
+  `MAX_AGE_DAYS` 1–399, `SPACING` 1–86400 seconds. Check it without printing the value, for example
+  `gcloud secrets versions access <n> --secret=connect-garmin-backfill-spacing | awk '/^[0-9]+$/ && $0 >= 1 && $0 <= 86400 {print "ok"}'`
+  (399 for the two day limits); no `ok`, no pin.
+- Ingest's `CONNECT_GARMIN_PUSH_TYPES` must list the type, or the deliveries are refused.
+
+**Order.**
+
+1. HRV now. It is stored as RMSSD; it moves scores only after #497.
+2. Sleep with breathing and oxygen only after D471 and the activation (#501). A re-delivered night
+   keeps those series only if the switches are on when it arrives. Otherwise they are dropped after
+   processing, as today.
+3. Then run `garmin-inventory.sh` (#500) to see what arrived.
+
+**Run it.** From `backend/`, with the admin key in the environment (`scripts/lib/admin.sh` says how
+to read production's without showing it). A dry run first; it is the default and calls nothing:
+
+```bash
+go run ./cmd/garmin-backfill -user <uuid> -from 2026-10-01 -to 2026-12-20 -types hrv
+go run ./cmd/garmin-backfill -user <uuid> -from 2026-10-01 -to 2026-12-20 -types hrv -request
+```
+
+- The dry run prints per type the checks (link, consent, permission, token, spacing), the chunks
+  (`max_days` each, the last one partial), the calls and the expected time (calls × spacing). Exit
+  0 when every chunk is `ready`, else 1.
+- `-request` asks chunk by chunk, waits the spacing (plus 2 s) between calls and prints counts and
+  states. It stops at the first state other than `accepted` (exit 1). Fix the cause, then run the
+  remaining range again.
+- `unknown_outcome` means the request left and no answer came. Check `garmin-inventory.sh` before
+  asking again.
+- `token_expired`: the token is refreshed by the api's tick, never here. Run again after
+  `refresh_due_at` (the dry run prints the expiry).
+- `API_URL` defaults to `https://api.ryftlab.de`. The tool never prints the key, the account id, a
+  token or anything of the provider's.
+
+**Can a range be requested twice?** Yes, but the route refuses an overlap of an earlier request of the
+type that the provider took or may have taken (`accepted`, `unknown_outcome`, `provider_duplicate`, or a
+claim with no answer) with `already_requested` unless `-repeat` is given. Inside the spacing it answers
+`too_soon`. Both read the admin audit, so they hold across instances. Requests for one account are
+serialised: under a per-account database lock the route reads the audit and writes its claim row
+(`state` `requested`) before the call, so two concurrent requests make one call and the other is
+`too_soon`. If the answer's audit row is lost (a failed write after the call), the claim still counts
+for the spacing and the repeat guard. Whatever arrives, the inbox makes a repeat harmless:
+
+- The same record with an identical body, while its inbox row exists, is a `duplicate`: nothing new.
+  Rows stay 30 days after processing.
+- The same record with a different body replaces the stored one only when its version is not lower.
+  A provisional copy of a final night is `stale`. The night's records are replaced, never summed, and
+  its days are rescored.
+- A purged row or another id for the same night is stored as new, then ranked by the store against
+  what the applied night itself carries (0132: its version and receipt on its rows, whether or not
+  its inbox row still exists). A provisional copy over a stored final, or an older copy (an earlier
+  change time; for HRV also a copy without a change time over one with), is dropped `stale` and the
+  stored night stays. A copy of the same version replaces it in place (never summed, its day
+  rescored), and so does a newer one. Exception: nights applied before 0132 that 0132 could not place
+  (their inbox row already purged, or its latest revision not applied) carry no version. They rank as
+  the lowest version of their state (HRV: 0) received before any real copy, so any copy with a change
+  time, or of equal version, replaces them; a provisional copy still never replaces a final one.
+  `docs/work/2026-12-28-garmin-backfill/ranking-report.md` shows the effect on a synthetic history.
+
+**Roll back.** Empty all five `CONNECT_GARMIN_BACKFILL_*_VERSION` lines in `deploy/run/config.env`
+(a config PR; the limits are all or none, a single empty one also closes the route): the route
+answers `not_configured`. Nothing is stored but audit rows; requests already accepted still deliver
+as normal pushes. Rolling the api or ingest image back past 0132 leaves the columns: an old ingest
+image keeps the old `record_version` on rows it upserts and ranks those rows as before 0132 (the
+inbox arrival rule), which is harmless; the new image ranks them again by what they carry.
 
 ### First connection (the owner's account)
 
@@ -8016,8 +8225,8 @@ when supplied to the service, takes precedence over the image's commit stamp.
 ## Data protection (logs)
 
 - **What is logged:** one access line per request (method, path, status, bytes,
-  duration, route, request id, user id) and what the services decide: a sync's counts
-  and device id, a training import's counts (`train import`: source, result, items per
+  duration, route, request id, user id) and what the services decide: a sync's counts,
+  a training import's counts (`train import`: source, result, items per
   status, days), which day was scored by which model (`scored day`: `day`,
   `model_version`, `inputs_changed`), a push's category and day, errors with their
   cause. The api's `admin signed in` (D244), once per operator session per instance,

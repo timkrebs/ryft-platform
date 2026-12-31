@@ -490,7 +490,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	countIngested(&req)
 	countOutcomes(ignored, applied.Deleted)
-	h.log.InfoContext(ctx, "sync", "device", req.DeviceID, "samples", ns, "sleep", nsl, "workouts", nw, "days", len(days))
+	h.log.InfoContext(ctx, "sync", "samples", ns, "sleep", nsl, "workouts", nw, "days", len(days))
 	if alreadyStored(ns, nsl, nw, applied, ignored) {
 		w.Header().Set(model.HeaderAlreadyStored, "true")
 	}

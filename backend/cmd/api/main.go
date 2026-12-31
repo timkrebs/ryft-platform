@@ -108,6 +108,7 @@ func spec() app.Spec {
 				return app.ConfigError{Msg: "connect config", Err: err}
 			}
 			log.Info("connect", "providers", conn.Providers, "callback_base", conn.CallbackBase != "")
+			warnBackfillConfig(log, conn.GarminBackfill) // an unusable backfill value only closes that route
 			if plusConfig, err = config.LoadPlus(); err != nil {
 				return app.ConfigError{Msg: "Plus config", Err: err}
 			}

@@ -106,11 +106,11 @@ func splitItem(kind string, raw json.RawMessage) connect.PushItem {
 // by its state first, then by changeTimeInSeconds (D468 step 3, review items 2 and 4): version = rank<<rankShift |
 // change time (0 when absent). A provisional copy after a final one is stale whatever either change time; a final one
 // after a provisional one replaces it; of two finals (or two provisionals) the later change time wins, an equal one
-// (also both absent) goes to the last arrival.
+// (also both absent) goes to the last arrival. The encoding is connect's (the store ranks applied rows by it).
 const (
-	rankProvisional = 1
-	rankFinal       = 2
-	rankShift       = 40 // change times are seconds since 1970: under 2^40 for 34 000 years
+	rankProvisional = connect.NightRankProvisional
+	rankFinal       = connect.NightRankFinal
+	rankShift       = connect.NightRankShift
 )
 
 func sleepVersion(rank int64, changed *int64) int64 {
@@ -172,7 +172,7 @@ func (f fields) unknown(r *connect.Records) {
 
 // ParseRecord maps one item, after the hook has resolved the header. No provider data is applied yet (D452).
 // A failure is a connect.ParseError (connect.ErrBadRecord) with a bounded code (D468).
-func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records, error) {
+func (p *Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records, error) {
 	var f fields
 	var r connect.Records
 	if json.Unmarshal(raw, &f) != nil || f == nil {
@@ -184,7 +184,7 @@ func (*Provider) ParseRecord(kind string, raw json.RawMessage) (connect.Records,
 	code := "type"
 	switch kind {
 	case connect.KindSleep:
-		code = f.sleep(&r)
+		code = f.sleep(&r, p.cfg)
 	case connect.KindHRV:
 		code = f.hrv(&r)
 	case connect.KindDaily:
@@ -297,7 +297,7 @@ func (f fields) span() (time.Time, time.Time, bool) {
 
 // sleep maps a sleep summary (D468): the levels' intervals inside the night's window, sorted, without overlaps,
 // gaps left as gaps. The duration sums are checked, never turned into stages.
-func (f fields) sleep(r *connect.Records) string {
+func (f fields) sleep(r *connect.Records, cfg Config) string {
 	start, end, code := f.night(r)
 	if code != "" {
 		return code
@@ -329,6 +329,7 @@ func (f fields) sleep(r *connect.Records) string {
 		segments = []model.SleepSegment{{Start: start, End: end, Stage: model.SleepInBed}}
 	}
 	r.Sleep = segments
+	f.sleepSignals(r, cfg, start, end)
 	return ""
 }
 

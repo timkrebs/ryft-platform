@@ -310,8 +310,7 @@ func TestScoreRow(t *testing.T) {
 	}
 }
 
-// The invariant behind notify.Morning's argument: scoreRow stores a recovery iff it stores a readiness, so a day
-// the morning alert can be sent for (it has a recovery) always has the readiness its body quotes. Both come from
+// scoreRow stores recovery and readiness together. Both come from
 // rec.Score > 0 (scoreRow, readinessOf); store.UpsertDailyScore is the only writer of the two columns.
 func TestScoreRowSetsRecoveryAndReadinessTogether(t *testing.T) {
 	loc := berlin

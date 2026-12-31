@@ -41,6 +41,13 @@ func (h *handler) registerPush(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "env must be sandbox or production")
 		return
 	}
+	if reg.PushNonce != nil {
+		nonce, err := uuid.Parse(*reg.PushNonce)
+		if err != nil || nonce.Version() != 4 || nonce.Variant() != uuid.RFC4122 || !strings.EqualFold(nonce.String(), *reg.PushNonce) {
+			httpx.WriteError(w, 422, "push_nonce must be a UUIDv4")
+			return
+		}
+	}
 	reg.Locale = notify.Language(reg.Locale)
 	if p, ok := auth.FromContext(r.Context()); ok {
 		reg.AuthIssuedAt = p.IssuedAt
@@ -66,7 +73,8 @@ func (h *handler) deletePush(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 400, "device id must be a UUID")
 		return
 	}
-	if err := h.st.DeletePushToken(r.Context(), userOf(r).ID, device); err != nil {
+	principal, _ := auth.FromContext(r.Context())
+	if err := h.st.DeletePushToken(r.Context(), userOf(r).ID, device, principal.IssuedAt); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}

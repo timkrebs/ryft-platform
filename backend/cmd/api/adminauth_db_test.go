@@ -172,6 +172,7 @@ func (d *adminDB) calls() []adminRouteCall {
 		{"POST", "/v1/admin/users/ffffffff/merge-into/fffffffe", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/resync-hint", "", true},
 		{"DELETE", "/v1/admin/users/" + u8 + "/health-data", "", true}, // a short id is 404: the route takes the whole id
+		{"POST", "/v1/admin/users/" + u8 + "/garmin/backfill", `{"type":"sleep","from":"2026-01-01","to":"2026-01-02"}`, true},
 		{"GET", "/v1/admin/users/" + u8 + "/plus", "", true},
 		{"GET", "/v1/admin/users/" + u8 + "/nutrition-recognition", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/plus", `{"until":"invalid","reason":"support"}`, false},
@@ -200,6 +201,8 @@ func TestAdminRoutesAreClassified(t *testing.T) {
 		"POST /v1/admin/users/{id}/block": false, "DELETE /v1/admin/users/{id}/block": false,
 		"GET /v1/admin/maintenance": false, "POST /v1/admin/maintenance/{scope}": false, "DELETE /v1/admin/maintenance/{scope}": false,
 		"POST /v1/admin/users/{id}/merge-into/{to}": true, "POST /v1/admin/users/{id}/resync-hint": true,
+		// The owner's Garmin re-delivery: it calls the provider with the account's token, so the key alone.
+		"POST /v1/admin/users/{id}/garmin/backfill":                                 true,
 		"GET /v1/admin/audit":                                                       false,
 		"GET /v1/admin/users/{id}/plus":                                             true,
 		"GET /v1/admin/users/{id}/nutrition-recognition":                            true,

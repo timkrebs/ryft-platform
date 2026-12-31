@@ -1,0 +1,55 @@
+# Only via scripts/staging.py with an empty env file and fresh local keys.
+networks:
+  default:
+    internal: true
+services:
+  postgres:
+    ports: !reset []
+    volumes: !override
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+        tmpfs:
+          size: 2147483648
+  pubsub:
+    ports: !reset []
+  api:
+    ports: !reset []
+    environment:
+      CONNECT_CALLBACK_BASE: http://localhost:8080
+  ingest:
+    ports: !reset []
+  notify:
+    ports: !reset []
+  checks:
+    image: python:3.13-bookworm@sha256:13fd93ea124518ab0c504b2eabd13e11d22706a958c82c0091b0399f22c2f82f
+    command: ["sleep", "infinity"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    working_dir: /suite
+    environment:
+      AUTH_MODE: apikey
+      API_KEY: ${API_KEY:?use scripts/staging.py}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?use scripts/staging.py}
+      BETA_GATE: "off"
+      API_URL: http://api:8080
+      INGEST_URL: http://ingest:8080
+      NOTIFY_METRICS_URL: http://notify:9090/metrics
+      CONNECT_SMOKE: "off"
+      PYTHONDONTWRITEBYTECODE: "1"
+      NO_PROXY: "*"
+      no_proxy: "*"
+    volumes:
+      - ./Makefile:/suite/Makefile:ro
+      - ./scripts/smoke.sh:/suite/scripts/smoke.sh:ro
+      - ./scripts/synth.py:/suite/scripts/synth.py:ro
+      - ./scripts/print_days.py:/suite/scripts/print_days.py:ro
+      - ./scripts/check_api.py:/suite/scripts/check_api.py:ro
+      - ./scripts/lib/sync_pages.py:/suite/scripts/lib/sync_pages.py:ro
+      - ./scripts/lib/sync_response.py:/suite/scripts/lib/sync_response.py:ro
+      - ./scripts/lib/smoke_days.py:/suite/scripts/lib/smoke_days.py:ro
+      - ./scripts/lib/smoke_sync.sh:/suite/scripts/lib/smoke_sync.sh:ro
+      - ./backend/internal/model/account.go:/suite/backend/internal/model/account.go:ro
+      - ./backend/internal/model/hydration.go:/suite/backend/internal/model/hydration.go:ro

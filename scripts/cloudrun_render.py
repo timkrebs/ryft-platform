@@ -22,7 +22,10 @@ and where its value comes from), a value of the
 wrong shape, a missing, unknown or repeated key (OTLP_ENDPOINT and OTLP_USER among the unknown since
 D236), an account twice in APP_ATTEST_EXEMPT_USERS, a provider in CONNECT_PROVIDERS twice, fake or not
 one Cloud Run serves (D257; those two keys' values may be empty), a CONNECT_MIN_POLICY_VERSION that is no
-calendar date or is after PRIVACY_POLICY_VERSION (D259; empty is the policy in force). --lint checks the same but lets FILL_ME_IN pass (and names what is left), so CI catches a typo
+calendar date or is after PRIVACY_POLICY_VERSION (D259; empty is the policy in force). The
+re-delivery's five settings (two URL templates, three limits) are optional pins (api only): a
+CONNECT_GARMIN_BACKFILL_<NAME>_VERSION left empty renders no row at all, so no revision reads a secret that has
+no version yet. --lint checks the same but lets FILL_ME_IN pass (and names what is left), so CI catches a typo
 in a config PR before the deploy does.
 Exit 0 rendered (or linted), 1 a finding, 2 usage.
 """
@@ -84,6 +87,12 @@ KEYS = {
     "CONNECT_GARMIN_PUSH_TYPES": (False, r"[a-z]+(?:,[a-z]+)*", "empty, or comma-separated delivery routes"),
     # D468 step 3, ingest only: on applies Garmin sleep and hrv instead of holding them (and drains the held ones).
     "CONNECT_GARMIN_APPLY": (True, r"on|off", "on or off"),
+    # The owner-run re-delivery of older nights, api only (docs/work/2026-12-28-garmin-backfill): the Secret
+    # Manager version of each of its five secrets, the two URL templates and the three limits (empty: no row is
+    # rendered). The values themselves are the owner's, from his agreement, and live in Secret Manager only.
+    # check_cloudrun.py holds the rules between keys and files (pilot only, the push type, all-or-none limits).
+    **{f"CONNECT_GARMIN_BACKFILL_{n}_VERSION": (False, r"[1-9][0-9]*", "empty, or a positive Secret Manager version number")
+       for n in ("SLEEP_URL", "HRV_URL", "MAX_DAYS", "MAX_AGE_DAYS", "SPACING")},
     "CONNECT_GARMIN_USER_CAP": (True, r"0|[1-9][0-9]{0,6}", "0 or a whole number of accounts, no leading zero"),
     # The consent cutoff (D259), ingest only: the line required, its value empty (the policy in force) or a
     # calendar date not after PRIVACY_POLICY_VERSION (checked below, after every key's shape).
@@ -125,11 +134,18 @@ WHERE = {
 }
 # The providers Cloud Run may serve (D257). fake is the compose-only test provider (CONNECT_FAKE=on).
 CONNECT_ON_CLOUD_RUN = ("garmin",)
+# The re-delivery's optional pins (api only): slot placeholder -> (env, secret, config.env version key). Each slot
+# is a list item on its own line in api.yaml; an empty version renders it empty, so no row names the secret.
+BACKFILL_SLOTS = {
+    f"CONNECT_GARMIN_BACKFILL_{n}_ENV": (f"CONNECT_GARMIN_BACKFILL_{n}", "connect-garmin-backfill-" + n.lower().replace("_", "-"),
+                                         f"CONNECT_GARMIN_BACKFILL_{n}_VERSION")
+    for n in ("SLEEP_URL", "HRV_URL", "MAX_DAYS", "MAX_AGE_DAYS", "SPACING")
+}
 # The template placeholders, the only names ever substituted.
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "APP_MIN_BUILD_SOFT", "APP_MIN_BUILD_HARD", "CONNECT_PROVIDERS", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
-        "CONNECT_GARMIN_APPLY", "CONNECT_MIN_POLICY_VERSION",
+        "CONNECT_GARMIN_APPLY", "CONNECT_MIN_POLICY_VERSION", *BACKFILL_SLOTS,
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
         "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TEST_EVENT", "SENTRY_TRACES_SAMPLE_RATE",
         "MEAL_PHOTO_PROVIDER", "MEAL_PHOTO_MODEL", "MEAL_PHOTO_MODEL_CALLS", "MEAL_PHOTO_MONTHLY_CEILING_USD",
@@ -239,6 +255,11 @@ def values_for(name, cfg, digest):
                 '- { name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, '
                 f'key: "{cfg["SENTRY_DSN_VERSION"]}"' + ' } } }'
             )
+    if name == "api":
+        for slot, (env, secret, version) in BACKFILL_SLOTS.items():
+            v[slot] = ""
+            if cfg[version]:
+                v[slot] = f'- {{ name: {env}, valueFrom: {{ secretKeyRef: {{ name: {secret}, key: "{cfg[version]}" }} }} }}'
     return v
 
 
@@ -256,6 +277,9 @@ def template(templates, name):
         raise Finding(f"{path}: migrate is no push target, it has no PUSH_AUDIENCE")
     if "SENTRY_SECRET_ENV" in used and name == "migrate":
         raise Finding(f"{path}: migrate does not use Sentry (D388)")
+    for slot in BACKFILL_SLOTS:
+        if slot in used and name != "api":
+            raise Finding(f"{path}: ${{{slot}}} is api's alone (the re-delivery runs in the api)")
     if name == "api":
         schema_rows = re.findall(r"(?m)^[^#\n]*\bname:\s*[\"']?PLUS_SANDBOX_SCHEMA\b[^\n]*", text)
         if [row.strip() for row in schema_rows] != ['- { name: PLUS_SANDBOX_SCHEMA, value: "testers" }']:

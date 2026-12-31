@@ -29,7 +29,7 @@ import (
 )
 
 // syncLogKeys is every line a sync logs with the keys it may carry besides
-// logx's and the request's, and the kind of each value: counts, the device id,
+// logx's and the request's, and the kind of each value: counts,
 // the status and an error's cause (docs/OPERATIONS.md → Data protection
 // (logs)). Any other line, key or kind of value fails the tests below, so a
 // score under a count key (a float, a number that is not a count) cannot slip
@@ -37,7 +37,7 @@ import (
 var syncLogKeys = logcheck.Lines{
 	"http":           logcheck.HTTP(model.CodeInviteRequired, model.CodeConsentRequired),
 	"request failed": logcheck.RequestFailed(),
-	"sync": {"device": logcheck.UUID, "samples": logcheck.Count, "sleep": logcheck.Count,
+	"sync": {"samples": logcheck.Count, "sleep": logcheck.Count,
 		"workouts": logcheck.Count, "days": logcheck.Count},
 	// Per kind only: a per-record reason could say something about a value (a body mass out of range).
 	"sync records invalid": {"invalid_samples": logcheck.Count, "invalid_sleep": logcheck.Count, "invalid_workouts": logcheck.Count,
@@ -251,7 +251,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// A sync stored in Postgres logs its counts and the device id; a sync that
+// A sync stored in Postgres logs its counts; a sync that
 // fails at its samples, its night or its run (a source Postgres refuses: a
 // check this test adds, since a NUL is a 422 before the database) logs which
 // step failed and the database's reason, never the source or a value.
@@ -287,10 +287,10 @@ func TestSyncLogsCountsOnly(t *testing.T) {
 		post(t, srv, syncBody(part, refused, false), http.StatusInternalServerError)
 	}
 
-	lines := checkSyncLog(t, buf.String(), syncTexts, syncNumbers)
+	lines := checkSyncLog(t, buf.String(), append(append([]string(nil), syncTexts...), sent.DeviceID), syncNumbers)
 	// Exact, not just a count: the kinds are the backstop, the known values the check.
 	if s := lines["sync"]; len(s) != 1 || s[0]["samples"] != 3.0 || s[0]["sleep"] != 1.0 || s[0]["workouts"] != 1.0 ||
-		s[0]["days"] != float64(len(answer.Days)) || s[0]["device"] != sent.DeviceID {
+		s[0]["days"] != float64(len(answer.Days)) {
 		t.Fatalf("one sync line with its counts: %v", s)
 	}
 	assertStatuses(t, lines["http"], 200, 500, 500, 500)

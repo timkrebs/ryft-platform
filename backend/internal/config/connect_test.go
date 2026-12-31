@@ -8,7 +8,7 @@ import (
 // env sets the variables of one case and clears the others this package reads.
 func connectEnv(t *testing.T, kv map[string]string) {
 	t.Helper()
-	for _, k := range []string{"CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_APPLY", "CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
+	for _, k := range []string{"CONNECT_GARMIN_SLEEP_RESPIRATION", "CONNECT_GARMIN_SLEEP_OXYGEN", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_APPLY", "CONNECT_GARMIN_PUSH_TYPES", "CONNECT_GARMIN_PUSH_SEGMENT", "CONNECT_GARMIN_PUSH_SEGMENT_PREVIOUS", "CONNECT_GARMIN_PUSH_CIDRS", "CONNECT_GARMIN_PUSH_MAX_BYTES", "CONNECT_FAKE", "CONNECT_PROVIDERS", "CONNECT_FAKE_PUSH_SECRET", "CONNECT_CALLBACK_BASE", "CONNECT_FAKE_USER_CAP",
 		"CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_CLIENT_ID", "CONNECT_GARMIN_CLIENT_SECRET", "CONNECT_MIN_POLICY_VERSION", "PRIVACY_POLICY_VERSION", "DATA_ENCRYPTION_KEY", "K_SERVICE", "CLOUD_RUN_JOB"} {
 		t.Setenv(k, "")
 	}
@@ -16,6 +16,9 @@ func connectEnv(t *testing.T, kv map[string]string) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("CONNECT_GARMIN_TOKEN_AUTH", "")
+	for _, key := range backfillEnv {
+		t.Setenv(key, "")
+	}
 	for k, v := range kv {
 		t.Setenv(k, v)
 	}
@@ -332,6 +335,16 @@ func TestConnectGarminApply(t *testing.T) {
 		}
 		if c, err := LoadConnect("api"); err != nil || c.GarminApply || c.GarminApplyUnknown {
 			t.Errorf("api read %q", tc.raw)
+		}
+	}
+}
+
+func TestSleepSignalSwitches(t *testing.T) {
+	for _, on := range []string{"off", "on"} {
+		connectEnv(t, map[string]string{"CONNECT_GARMIN_APPLY": on, "CONNECT_GARMIN_SLEEP_RESPIRATION": "on", "CONNECT_GARMIN_SLEEP_OXYGEN": "true"})
+		c, err := LoadConnect("ingest")
+		if err != nil || c.GarminSleepRespiration != (on == "on") || c.GarminSleepOxygen {
+			t.Fatal("unsafe sleep signal switches", err)
 		}
 	}
 }

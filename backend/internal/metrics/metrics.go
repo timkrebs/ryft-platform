@@ -471,6 +471,10 @@ var (
 		Name: "ryft_connect_token_refreshes_total",
 		Help: "Token refreshes by the api's tick, by provider and outcome: ok, needs_reauth (the provider refused the grant), error (transient; retried with backoff).",
 	}, []string{"provider", "outcome"})
+	ConnectBackfillRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_connect_backfill_requests_total",
+		Help: "The owner's Garmin re-delivery requests (POST /v1/admin/users/{id}/garmin/backfill), dry runs included, by type (sleep, hrv, other) and state (the closed set of docs/API.md).",
+	}, []string{"type", "state"})
 	ConnectDeregistrations = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_connect_deregistrations_total",
 		Help: "Attempts to end a grant at the provider, by provider, reason (disconnect, account_deleted, confirm_expired, cap, missing_permission, replaced) and outcome: " +

@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"regexp"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -29,186 +29,6 @@ import (
 )
 
 var berlin, _ = time.LoadLocation("Europe/Berlin")
-
-func TestMorningPayload(t *testing.T) {
-	r := 78
-	m := Morning("2026-10-19", 82, &r, model.StateBalanced, berlin, "en", false)
-	var p struct {
-		APS struct {
-			Alert struct {
-				TitleKey  string   `json:"title-loc-key"`
-				TitleArgs []string `json:"title-loc-args"`
-				Key       string   `json:"loc-key"`
-				Args      []string `json:"loc-args"`
-			} `json:"alert"`
-			Category string `json:"category"`
-			Mutable  int    `json:"mutable-content"`
-		} `json:"aps"`
-		RYFT map[string]string `json:"ryft"`
-	}
-	if err := json.Unmarshal(m.Payload(), &p); err != nil {
-		t.Fatal(err)
-	}
-	if p.APS.Alert.TitleKey != "MORNING_SCORE_TITLE" || p.APS.Alert.TitleArgs[0] != "82%" ||
-		p.APS.Alert.Key != "MORNING_SCORE_BODY_BALANCED" || p.APS.Alert.Args[0] != "78" ||
-		p.APS.Category != "MORNING_SCORE" || p.APS.Mutable != 1 || p.RYFT["url"] != "https://ryftlab.de/day/2026-10-19" {
-		t.Fatalf("payload %s", m.Payload())
-	}
-	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Your recovery is 82%" {
-		t.Fatalf("title %q", got)
-	}
-	de := Morning("2026-10-19", 82, &r, model.StateDepleted, berlin, "de", false)
-	if Render(de.TitleKey, de.TitleArgs, "de") != "Deine Erholung liegt bei 82\u00a0%" || de.BodyKey != "MORNING_SCORE_BODY_DEPLETED" {
-		t.Fatalf("german: %+v", de)
-	}
-	if !de.Expires.Equal(time.Date(2026, 10, 20, 0, 0, 0, 0, berlin)) {
-		t.Fatalf("expires at the end of the local day: %v", de.Expires)
-	}
-	if Morning("2026-10-19", 60, nil, model.StateCalibrating, berlin, "en", false).BodyArgs[0] != "60" {
-		t.Fatal("without readiness the recovery stands in")
-	}
-}
-
-func TestSessionAndRecordMessages(t *testing.T) {
-	now := time.Now()
-	for records, key := range map[int]string{0: "SESSION_SCORED_BODY", 1: "SESSION_SCORED_BODY_PR", 3: "SESSION_SCORED_BODY_PRS"} {
-		m := Session("2026-10-19", "s1", "Upper A", 11.24, records, now, "en")
-		if m.BodyKey != key {
-			t.Errorf("%d records: %s", records, m.BodyKey)
-		}
-	}
-	m := Session("2026-10-19", "s1", "Upper A", 11.24, 3, now, "de")
-	if got := Render(m.BodyKey, m.BodyArgs, "de"); got != "Du hast 3 neue Bestleistungen aufgestellt! Deine Belastung lag bei 11,2." {
-		t.Fatalf("german body %q", got)
-	}
-	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Upper A · Workout summary" {
-		t.Fatalf("title %q", got)
-	}
-	if u := Session("d", "s", " ", 9, 0, now, "en"); u.TitleKey != "SESSION_SCORED_TITLE_UNTITLED" || len(u.TitleArgs) != 0 {
-		t.Fatalf("untitled: %+v", u)
-	}
-	if got := decimal(12.0, "en"); got != "12" {
-		t.Fatalf("whole numbers without a decimal: %s", got)
-	}
-	pr := Record("d", "s", "Kniebeuge", model.PRMaxWeight, 122.5, now, "de")
-	if got := Render(pr.BodyKey, pr.BodyArgs, "de"); got != "122,5 kg! Das ist dein bisher schwerster Satz." {
-		t.Fatalf("record %q", got)
-	}
-	if reps := Record("d", "s", "Pull-up", model.PRMaxReps, 12, now, "en"); reps.BodyArgs[0] != "12" {
-		t.Fatalf("reps: %v", reps.BodyArgs)
-	}
-}
-
-// Every key a builder can produce has English and German text taking the
-// same arguments.
-func TestCatalog(t *testing.T) {
-	placeholder := regexp.MustCompile(`%(\d\$)?@`)
-	for key, texts := range Catalog {
-		en, de := placeholder.FindAllString(texts[0], -1), placeholder.FindAllString(texts[1], -1)
-		if len(en) != len(de) || texts[0] == "" || texts[1] == "" || texts[0] == texts[1] {
-			t.Errorf("%s: en %q de %q", key, texts[0], texts[1])
-		}
-	}
-	r := 70
-	now := time.Now()
-	for _, m := range []Message{Guardrail("d"), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
-		Morning("d", 1, &r, model.StateDepleted, berlin, "en", false), Morning("d", 1, &r, model.StateCalibrating, berlin, "en", false),
-		Session("d", "s", "t", 1, 0, now, "en"), Session("d", "s", "", 1, 1, now, "en"), Session("d", "s", "t", 1, 2, now, "en"),
-		Record("d", "s", "x", model.PRE1RM, 1, now, "en"), Record("d", "s", "x", model.PRMaxWeight, 1, now, "en"),
-		Record("d", "s", "x", model.PRMaxReps, 1, now, "en"), Record("d", "s", "x", model.PRMaxVolume, 1, now, "en"),
-		Stale("d", 21, now), NoNight("2026-12-15", berlin), Activity("d", 9.5, now, "en")} {
-		for _, k := range []struct {
-			key  string
-			args []string
-		}{{m.TitleKey, m.TitleArgs}, {m.BodyKey, m.BodyArgs}} {
-			texts, ok := Catalog[k.key]
-			if !ok {
-				t.Errorf("%s: no catalog entry", k.key)
-				continue
-			}
-			if n := len(placeholder.FindAllString(texts[0], -1)); n != len(k.args) {
-				t.Errorf("%s takes %d arguments, gets %d", k.key, n, len(k.args))
-			}
-			if strings.Contains(Render(k.key, k.args, "de"), "%") && !strings.Contains(k.key, "TITLE") {
-				t.Errorf("%s: unfilled placeholder", k.key)
-			}
-		}
-	}
-}
-
-// The revised reference texts (copy revision of 2026-12-21), rendered the way iOS fills them: one morning per
-// state, the positional session body with a decimal comma, a single-rep record, and the rest of the catalog.
-func TestRenderNewTexts(t *testing.T) {
-	r, now := 70, time.Now()
-	line := func(m Message, lang string) string {
-		return Render(m.TitleKey, m.TitleArgs, lang) + " | " + Render(m.BodyKey, m.BodyArgs, lang)
-	}
-	deTitle := "Deine Erholung liegt bei " + pct(72, "de") + " | "
-	for _, c := range []struct {
-		name   string
-		msg    func(lang string) Message
-		en, de string
-	}{
-		{"morning balanced", func(l string) Message { return Morning("d", 72, &r, model.StateBalanced, berlin, l, false) },
-			"Your recovery is 72% | Readiness 70. Feeling good? Try a slightly harder workout today.",
-			deTitle + "Tagesform 70. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren."},
-		{"morning strained", func(l string) Message { return Morning("d", 72, &r, model.StateStrained, berlin, l, false) },
-			"Your recovery is 72% | Readiness 70. Keep a steady pace and save a little energy for later.",
-			deTitle + "Tagesform 70. Ein moderates Training passt heute gut."},
-		{"morning depleted", func(l string) Message { return Morning("d", 72, &r, model.StateDepleted, berlin, l, false) },
-			"Your recovery is 72% | Readiness 70. Take it easy today and give yourself time for a good night’s sleep.",
-			deTitle + "Tagesform 70. Lass es heute ruhig angehen und nimm dir Zeit für eine erholsame Nacht."},
-		{"morning calibrating", func(l string) Message { return Morning("d", 72, &r, model.StateCalibrating, berlin, l, false) },
-			"Your recovery is 72% | Readiness 70. RYFT is still learning what’s typical for you.",
-			deTitle + "Tagesform 70. RYFT lernt noch, welche Werte für dich typisch sind."},
-		{"morning brief", func(l string) Message { return Morning("d", 72, &r, model.StateBalanced, berlin, l, true) },
-			"Your recovery is 72% | Your daily brief is ready whenever you are.",
-			deTitle + "Dein Tagesüberblick ist da. Schau rein, wenn du magst."},
-		{"no night", func(l string) Message { return NoNight("2026-12-15", berlin) },
-			"No recovery score yet | We need last night’s sleep data before we can show your recovery score.",
-			"Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht."},
-		{"guardrail", func(l string) Message { return Guardrail("d") },
-			"Your plan for today has changed | See what’s changed and why in RYFT.",
-			"Dein Tagesplan hat sich geändert | In RYFT siehst du, was neu ist und warum."},
-		{"activity", func(l string) Message { return Activity("d", 14.2, now, l) },
-			"Your activity summary | Your strain was 14.2. See the details in RYFT.",
-			"Deine Aktivität im Überblick | Deine Belastung lag bei 14,2. In RYFT siehst du die Details."},
-		{"session", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 0, now, l) },
-			"Upper A · Workout summary | Nice work! Your strain was 14.2.",
-			"Upper A · Trainingsübersicht | Gut gemacht! Deine Belastung lag bei 14,2."},
-		{"session untitled", func(l string) Message { return Session("d", "s", " ", 14.2, 0, now, l) },
-			"Your workout summary | Nice work! Your strain was 14.2.",
-			"Dein Training im Überblick | Gut gemacht! Deine Belastung lag bei 14,2."},
-		{"session one record", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 1, now, l) },
-			"Upper A · Workout summary | You set a new personal record! Your strain was 14.2.",
-			"Upper A · Trainingsübersicht | Du hast eine neue Bestleistung aufgestellt! Deine Belastung lag bei 14,2."},
-		{"session three records (positional)", func(l string) Message { return Session("d", "s", "Upper A", 14.2, 3, now, l) },
-			"Upper A · Workout summary | You set 3 new personal records! Your strain was 14.2.",
-			"Upper A · Trainingsübersicht | Du hast 3 neue Bestleistungen aufgestellt! Deine Belastung lag bei 14,2."},
-		{"record e1rm", func(l string) Message { return Record("d", "s", "Squat", model.PRE1RM, 122.5, now, l) },
-			"New personal record · Squat | Your estimated one-rep max is now 122.5 kg.",
-			"Neue Bestleistung · Squat | Dein geschätztes Maximalgewicht für eine Wiederholung liegt jetzt bei 122,5 kg."},
-		{"record max reps of one", func(l string) Message { return Record("d", "s", "Pull-up", model.PRMaxReps, 1, now, l) },
-			"New personal record · Pull-up | You’ve set a new single-set rep record of 1!",
-			"Neue Bestleistung · Pull-up | Dein neuer Rekord für Wiederholungen in einem Satz liegt bei 1!"},
-		{"record max volume", func(l string) Message { return Record("d", "s", "Squat", model.PRMaxVolume, 900, now, l) },
-			"New personal record · Squat | 900 kg of volume in one set! That’s a new personal best.",
-			"Neue Bestleistung · Squat | 900 kg Trainingsvolumen in einem Satz! Das ist deine neue Bestleistung."},
-		{"record max weight", func(l string) Message { return Record("d", "s", "Squat", model.PRMaxWeight, 122.5, now, l) },
-			"New personal record · Squat | 122.5 kg! That’s your heaviest set yet.",
-			"Neue Bestleistung · Squat | 122,5 kg! Das ist dein bisher schwerster Satz."},
-		{"stale", func(l string) Message { return Stale("d", 21, now) },
-			"Time to sync | No new data has come through for 21 hours. Open RYFT to sync.",
-			"Daten aktualisieren | Seit 21 Stunden sind keine neuen Daten angekommen. Öffne RYFT für den nächsten Sync."},
-	} {
-		if got := line(c.msg("en"), "en"); got != c.en {
-			t.Errorf("%s en:\n got %q\nwant %q", c.name, got, c.en)
-		}
-		if got := line(c.msg("de"), "de"); got != c.de {
-			t.Errorf("%s de:\n got %q\nwant %q", c.name, got, c.de)
-		}
-	}
-}
 
 func TestQuietUntil(t *testing.T) {
 	night := model.NotificationPrefs{QuietHours: &model.QuietHours{From: "22:00", To: "07:00"}}
@@ -564,10 +384,9 @@ var tokens = []model.PushToken{{DeviceID: uuid.New(), Token: "aaaa", Env: apns.S
 	{DeviceID: uuid.New(), Token: "bbbb", Env: apns.Production, Locale: "de"}}
 
 func service(now time.Time, prefs model.NotificationPrefs) (*Service, *fakeStore, *fakeAPNs) {
-	rec, ready := 82, 78
 	st := &fakeStore{claims: map[string]int{},
 		recipient: store.Recipient{ID: uuid.New(), Loc: berlin, Prefs: prefs, Tokens: tokens},
-		morning:   store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}}
+		morning:   store.Morning{HasRecovery: true}}
 	ap := &fakeAPNs{}
 	s := &Service{St: st, apns: ap, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
 	st.clock = func() time.Time { return s.Now() }
@@ -653,26 +472,9 @@ func TestMorningSendsOncePerDay(t *testing.T) {
 	if ap.count(apns.PushAlert) != 2 || ap.count(apns.PushBackground) != 2 || st.claims[key("2026-10-19", model.NotifyMorningScore)] != 2 {
 		t.Fatalf("sent %+v claims %v", ap.sent, st.claims)
 	}
-	var en, de []string
-	for _, n := range ap.sent {
-		if n.PushType == apns.PushAlert {
-			var p struct {
-				APS struct {
-					Alert struct {
-						Args []string `json:"title-loc-args"`
-					} `json:"alert"`
-				} `json:"aps"`
-			}
-			_ = json.Unmarshal(n.Payload, &p)
-			if n.Token == "aaaa" {
-				en = p.APS.Alert.Args
-			} else {
-				de = p.APS.Alert.Args
-			}
-		}
-	}
-	if en[0] != "82%" || de[0] != "82\u00a0%" {
-		t.Fatalf("arguments per device language: en %v de %v", en, de)
+	a := alertsOf(t, ap)
+	if len(a) != 2 || a[0] != englishAlert || a[1] != germanAlert {
+		t.Fatal("wrong per-device language")
 	}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || len(ap.sent) != 4 {
 		t.Fatalf("a redelivered event sends nothing: %v, %d sent", err, len(ap.sent))
@@ -1045,19 +847,19 @@ func TestGoneTokenPassesTheInvalidationTime(t *testing.T) {
 
 func TestSessionNotifications(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
-	notice := store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain,
-		PRs: []store.PRNotice{{ExerciseEN: "Bench press", ExerciseDE: "Bankdrücken", Kind: model.PRE1RM, Value: 101.3}}}
+	ended := now.Add(-20 * time.Minute)
+	notice := store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended,
+		HasRecord: true}
 	ev := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: uuid.New(), SessionID: uuid.New(), Day: "2026-10-19"}}
 
 	s, st, ap := service(now, model.NotificationPrefs{})
 	st.session = notice
 	ev.SessionScored.UserID = st.recipient.ID
-	if err := s.Handle(context.Background(), ev); err != nil || len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), "SESSION_SCORED_BODY_PR") {
+	if err := s.Handle(context.Background(), ev); err != nil || len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), "SESSION_SCORED") {
 		t.Fatalf("session scored: %v %+v", err, ap.sent)
 	}
 	want := map[string]string{"category": model.NotifySessionScored, "day": ev.SessionScored.Day,
-		"url": site + "/train/session/" + ev.SessionScored.SessionID.String()}
+		"url": site + "/day/" + ev.SessionScored.Day}
 	for _, n := range ap.sent {
 		assertPushAccount(t, n.Payload, st.recipient.ID, want)
 	}
@@ -1065,7 +867,7 @@ func TestSessionNotifications(t *testing.T) {
 	st.session = notice
 	ev.SessionScored.UserID = st.recipient.ID
 	_ = s.Handle(context.Background(), ev)
-	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[1].Payload), "Bankdrücken") || st.claims[key("2026-10-19", model.NotifyPR)] != 2 {
+	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[1].Payload), `"category":"PR"`) || st.claims[key("2026-10-19", model.NotifyPR)] != 2 {
 		t.Fatalf("records only: %+v", ap.sent)
 	}
 	want["category"] = model.NotifyPR
@@ -1092,9 +894,9 @@ func TestSessionNotifications(t *testing.T) {
 func TestExpirationPerKind(t *testing.T) {
 	morningAt := time.Date(2026, 10, 19, 7, 30, 0, 0, berlin)
 	sessionAt := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := sessionAt.Add(-20*time.Minute), 11.2
-	notice := store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain,
-		PRs: []store.PRNotice{{ExerciseEN: "Bench press", ExerciseDE: "Bankdrücken", Kind: model.PRE1RM, Value: 101.3}}}
+	ended := sessionAt.Add(-20 * time.Minute)
+	notice := store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended,
+		HasRecord: true}
 	session := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: uuid.New(), SessionID: uuid.New(), Day: "2026-10-19"}}
 
 	// expect checks every push of a kind (category prefix of the collapse id).
@@ -1174,7 +976,7 @@ func TestCheckStale(t *testing.T) {
 	if err := s.CheckStale(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), `"loc-args":["21"]`) {
+	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), `"category":"SYNC_STALE"`) {
 		t.Fatalf("only the stale user, both devices: %+v", ap.sent)
 	}
 	for _, n := range ap.sent {
@@ -1444,9 +1246,9 @@ func TestRefreshAcknowledgesPartialDelivery(t *testing.T) {
 // the 5-minute throttle in TestRefreshAfterSync).
 func TestDuplicateSessionScoredSendsOnce(t *testing.T) {
 	now := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
-	ended, strain := now.Add(-20*time.Minute), 11.2
+	ended := now.Add(-20 * time.Minute)
 	s, st, ap := service(now, model.NotificationPrefs{})
-	st.session = store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain}
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended}
 	ev := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: uuid.New(), SessionID: uuid.New(), Day: "2026-10-19"}}
 	for range 3 {
 		if err := s.Handle(context.Background(), ev); err != nil {
@@ -1455,19 +1257,6 @@ func TestDuplicateSessionScoredSendsOnce(t *testing.T) {
 	}
 	if len(ap.sent) != len(tokens) {
 		t.Fatalf("three deliveries, one push per device: %d sent", len(ap.sent))
-	}
-}
-
-func TestMorningExpiresAtSkippedMidnight(t *testing.T) {
-	loc, err := time.LoadLocation("America/Santiago")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, day := range []string{"2026-09-05", "2026-09-06"} {
-		want := time.Date(2026, 9, 6+i, 4-i, 0, 0, 0, time.UTC)
-		if got := Morning(day, 80, nil, model.StateBalanced, loc, "en", false).Expires; !got.Equal(want) {
-			t.Errorf("%s expiry = %s, want %s", day, got, want)
-		}
 	}
 }
 
@@ -1518,7 +1307,7 @@ func TestWithAccount(t *testing.T) {
 		{name: "string ryft", payload: `{"ryft":"refresh"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := WithAccount([]byte(tc.payload), account)
+			got, err := withRecipient([]byte(tc.payload), account, model.PushToken{})
 			if tc.wantRYFT == "" {
 				if err == nil || got != nil {
 					t.Error("invalid payload must return an error and no bytes")
@@ -1574,7 +1363,7 @@ func TestSentMorningPayloadGolden(t *testing.T) {
 		t.Fatalf("APNs received %d pushes, want 2", len(ap.sent))
 	}
 	const silent = `{"aps":{"content-available":1},"ryft":{"account":"` + examplePushAccount + `","day":"2026-10-19","kind":"refresh"}}`
-	const alert = `{"aps":{"alert":{"loc-args":["78"],"loc-key":"MORNING_SCORE_BODY_BALANCED","title-loc-args":["82%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"account":"` + examplePushAccount + `","category":"MORNING_SCORE","day":"2026-10-19","url":"https://ryftlab.de/day/2026-10-19"}}`
+	const alert = `{"aps":{"alert":{"body":"Open RYFT to see what’s new.","title":"RYFT"},"category":"RYFT_GENERIC","sound":"default","thread-id":"RYFT_GENERIC"},"ryft":{"account":"` + examplePushAccount + `","category":"MORNING_SCORE","day":"2026-10-19","url":"https://ryftlab.de/day/2026-10-19"}}`
 	if ap.sent[0].PushType != apns.PushBackground || string(ap.sent[0].Payload) != silent {
 		t.Error("sent silent refresh differs from its golden payload")
 	}
@@ -1704,5 +1493,85 @@ func TestAccountStampFailureClaims(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPrivateAlert(t *testing.T) {
+	for _, category := range []string{model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR,
+		model.NotifyActivityScored, model.NotifyCoachGuardrail, model.NotifySyncStale} {
+		for locale, want := range map[string]alert{"en-US": englishAlert, "de-DE": germanAlert, "fr": englishAlert} {
+			m := Message{Category: category, Day: "2026-12-27", Lang: Language(locale)}
+			var body map[string]any
+			if err := json.Unmarshal(m.Payload(), &body); err != nil {
+				t.Fatal(err)
+			}
+			ryft := map[string]any{"category": category, "day": m.Day}
+			if category != model.NotifySyncStale {
+				ryft["url"] = site + "/day/" + m.Day
+			}
+			presentation := "RYFT_GENERIC"
+			if category == model.NotifySyncStale {
+				presentation = category
+			}
+			expected := map[string]any{"aps": map[string]any{
+				"alert": map[string]any{"title": want.Title, "body": want.Body},
+				"sound": "default", "category": presentation, "thread-id": presentation,
+			}, "ryft": ryft}
+			if !reflect.DeepEqual(body, expected) {
+				t.Errorf("%s %s: unexpected APNs payload", category, locale)
+			}
+		}
+	}
+}
+
+func TestInstallationBoundPush(t *testing.T) {
+	const day = "2026-10-19"
+	const expected = "i1.c8c1b0524c5a05e7c5beb8292d75c341ae516eb6a930c2f95becd239a4df3c4f"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	a := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	device := tokens[0]
+	device.DeviceID = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	device.PushNonce = "33333333-3333-4333-8333-333333333333"
+	st.recipient.ID = a
+	st.recipient.Tokens = []model.PushToken{device, tokens[1]}
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: a, Day: day}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 4 {
+		t.Fatal("missing mixed-version deliveries")
+	}
+	for _, n := range ap.sent {
+		var obj struct{ Ryft map[string]string }
+		if err := json.Unmarshal(n.Payload, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if n.Token == device.Token {
+			if obj.Ryft["account"] != expected {
+				t.Fatal("wrong installation address")
+			}
+			for _, sensitive := range []string{a.String(), device.DeviceID.String(), device.PushNonce} {
+				if bytes.Contains(n.Payload, []byte(sensitive)) {
+					t.Fatal("raw identifier in payload")
+				}
+			}
+		} else if obj.Ryft["account"] != a.String() {
+			t.Fatal("legacy binding lost")
+		}
+	}
+	other, again := device, device
+	other.DeviceID = uuid.New()
+	again.PushNonce = uuid.NewString()
+	for _, tc := range []struct {
+		id    uuid.UUID
+		token model.PushToken
+	}{{uuid.New(), device}, {a, other}, {a, again}} {
+		b, err := withRecipient(SilentPayload(day), tc.id, tc.token)
+		if err != nil || bytes.Contains(b, []byte(expected)) {
+			t.Fatal("installation address reused")
+		}
+	}
+	device.PushNonce = "broken"
+	if _, err := withRecipient(SilentPayload(day), a, device); err == nil {
+		t.Fatal("invalid binding downgraded")
 	}
 }

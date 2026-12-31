@@ -175,7 +175,11 @@ and records in the user window, which also counts the morning refresh. A provide
 refresh checks both windows and records in the provider window. Notify consumes all three
 events, loads what the message needs as `ryft_notify`, checks the category and quiet hours,
 claims `(user, day, category)` in `notifications_sent` and sends one APNs request per
-device (`internal/apns`, token-based, HTTP/2), with localisation keys the app resolves.
+device (`internal/apns`, token-based, HTTP/2), with fixed DE/EN copy. Only routing metadata and the recipient binding accompany the alert.
+Migration 0127 adds a random nonce per sign-in to the push token row. The api stores the nonce,
+and notify derives an installation address from it, the authenticated account and the device
+(see `API.md` → Push notifications). The same check covers silent refreshes and retries.
+The nonce expires with the registration. Legacy rows still use D429 until their next upgraded registration.
 A 15-minute timer sends the no-data reminder. Without an APNs key it counts instead of
 sending. The shared send path reads `push.enabled` from Postgres before each APNs
 request and resend; `enabled: false` stops every send (D416). Rules: D70–D73, payloads: `API.md` → Push notifications.
@@ -245,10 +249,11 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, waitlistmail, wearables | 104 files (Postgres) |
-| `cmd/garmin-replay` | Command garmin-replay checks, replays and counts the effect of one account's Garmin rows that failed with parse (D468). | connect, connect/garmin, db, scoring, store | 1 file (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, flags, gate, goals, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, waitlistmail, wearables | 107 files (Postgres) |
+| `cmd/garmin-backfill` | Command garmin-backfill is the owner's client of the api's Garmin re-delivery route: chunks, dry runs, then requests one by one. | model | 1 file |
+| `cmd/garmin-replay` | Command garmin-replay checks, replays and counts one account's Garmin rows that failed with parse, and lists its inventory (D468). | connect, connect/garmin, db, scoring, store | 2 files (Postgres) |
 | `cmd/garmin-shapes` | Command garmin-shapes replaces one account's retained delivery values with synthetic fixtures (D454). | connect, db, store | 1 file |
-| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 25 files (Postgres) |
+| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 27 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
 | `cmd/nutrition-import` | Command nutrition-import validates or loads a bounded USDA or Open Food Facts release. | db, nutrition, nutrition/importer, store | none |
@@ -265,13 +270,13 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/auth` | owns bearer checks (Supabase JWT or a dev key on /v1, Google OIDC on pushes and ticks), the per-user limit hook and the Supabase admin client. | config, httpx, logx, metrics, model | 9 files |
 | `internal/behavior` | owns the journal's arithmetic: the fixed ids of the built-in behaviors, what an entry may hold, and how a behavior changes the morning after. | model, train | 1 file |
 | `internal/coach` | assembles the daily brief shared by the API and notification producers. | flags, model, periodization, scoring, store | 8 files |
-| `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 8 files |
+| `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 9 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 4 files |
+| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 6 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |
 | `internal/controls` | is the account block, the minimum app build and the maintenance pauses as middleware on the user routes of api and ingest (D469). | auth, config, gate, httpx, metrics, model | 2 files |
-| `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 40 files (Postgres) |
+| `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 41 files (Postgres) |
 | `internal/energy` | models exercise expenditure, training load and energy balance. | model, wearables | 3 files |
 | `internal/evaluation` | computes forecast errors and bounded calibration updates. | energy, model | 2 files |
 | `internal/eventbus` | owns building a service's Pub/Sub transport from its configuration: the Bus, the push verifier, the push and tick handlers and the wait sender. | auth, config, events, events/pubsub | 1 file |
@@ -300,11 +305,11 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
 | `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
-| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, logx, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 55 files (Postgres) |
+| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, logx, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 56 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 105 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 107 files (Postgres) |
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |
@@ -370,7 +375,7 @@ guide formula and uses N2R's shared sweat calculation.
 | `ryft_ingest` | read `users`, insert only `id`, `name`, `email`, `provider`, `last_seen_at` and update only the last four (0125, D469). No writes to `blocked_at` or `consent_rev`. Read/insert/update `devices`, `samples`, `sleep_segments`, `workouts`; read `deleted_users.id` only; all of `provider_inbox`; read the provider-user lookup, `permissions` and `permissions_at` of `connections` and update only its status columns, `last_data_at`, `permissions`, `permissions_at` and, to clear it on revocation, `provider_user_id`; delete `user_sources` (the direct source of a revoked link); read `smoke_account` (0060); never a token (0042) |
 | `ryft_scoring` | read the raw tables, exercises and sessions; insert/update `daily_scores`; update only `strain`, `trimp`, `zone_minutes`, `muscular_load`, `session_id` of `workouts`, and create and delete only its own (`ryft-session`); update only the load columns of `sessions` |
 | `ryft_api` | read everything; insert/update/delete `users`; delete the user's rows (account deletion); insert/update `deleted_users`; all of `apple_tokens`, which no other role can read; all of the Train tables, the journal tables, `feature_flags` and `push_tokens`; read and delete `notifications_sent`; all of `app_attest_keys` and read/insert/delete `app_attest_challenges`, which no other role can read (0037); all of `connections`, `connection_tokens`, `connection_pending`, `connection_deregistrations`, and insert/read/delete `connection_states`, which no other role can read; read and delete `provider_inbox` rows (0042, D257; the columns id, user_id, provider, state, received_at, kind, attempts, processed_at, never the payload: 0067, 0123 D468); read `smoke_account`, which no service writes (0060, D286) |
-| `ryft_notify` | read a user's `id`, `tz` and notification settings only; read and delete `push_tokens`; all of `notifications_sent`; read `devices.last_sync_at`, `samples` (user, type, start), the morning's score columns, a session's title, status and load, `personal_records` and exercise names (migration 0015) |
+| `ryft_notify` | Push registration and delivery, claims, retry outbox, feature and account gates. The coach producer shares this role and reads health and nutrition inputs (0100, 0106). The push queries fetch eligibility flags for the morning and records, and workout IDs and times. Migration 0126 limits session reads to identity, status, origin and timestamps (Coach requires the start). Only user and session IDs are readable on personal records. Exercise reads are revoked. Claims allow insertion of identity columns and updates of device count and send time. No scores, record details or exercise names enter alert text. |
 
 None of them may create, alter or drop anything, or truncate. Every new table must grant
 the roles what they need in the same migration, and the grants test must be extended.

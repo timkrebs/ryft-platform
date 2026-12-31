@@ -109,7 +109,7 @@ func pushRegistry(cfg config.Connect) (*connect.PushRegistry, error) {
 	for _, name := range cfg.Providers {
 		switch name {
 		case "garmin":
-			ps = append(ps, garmin.New(garmin.Config{}))
+			ps = append(ps, garmin.New(garmin.Config{SleepRespiration: cfg.GarminSleepRespiration, SleepOxygen: cfg.GarminSleepOxygen}))
 		case config.FakeName:
 			ps = append(ps, fake.New(cfg.FakePushSecret))
 		default:

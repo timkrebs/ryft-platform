@@ -231,7 +231,7 @@ func TestPushDecisions(t *testing.T) {
 		{name: "staleOutsideHours", outcome: "skipped", reason: "outside_hours", trigger: stale, hour: 21},
 		{name: "noScore", outcome: "skipped", reason: "no_score", setup: func(f *decisionFixture) { f.st.morningErr = store.ErrNotFound }, calls: 1, refresh: 1},
 		{name: "emptiedDay", outcome: "skipped", reason: "no_score", trigger: morning, setup: func(f *decisionFixture) { f.st.morning = store.Morning{} }},
-		{name: "noRecovery", outcome: "skipped", reason: "no_recovery", setup: func(f *decisionFixture) { f.st.morning.Recovery = nil }, calls: 1, refresh: 1},
+		{name: "noRecovery", outcome: "skipped", reason: "no_recovery", setup: func(f *decisionFixture) { f.st.morning.HasRecovery = false }, calls: 1, refresh: 1},
 		{name: "alreadyClaimed", outcome: "skipped", reason: "already_claimed", setup: func(f *decisionFixture) { f.st.claims[key(decisionDay, morningScore)] = 1 }, calls: 1, refresh: 1},
 		{name: "morningCheckAlreadyClaimed", outcome: "skipped", reason: "already_claimed", trigger: morning, setup: func(f *decisionFixture) { f.s.St = decisionClaimRace{f.st} }},
 		{name: "pushDisabled", outcome: "skipped", reason: "push_disabled",
@@ -509,7 +509,7 @@ func TestPushDecisionScopes(t *testing.T) {
 	})
 	t.Run("activity", func(t *testing.T) {
 		f := newDecisionFixture(t, 12)
-		f.st.activities = []store.ScoredActivity{{ID: uuid.New(), StartAt: f.now.Add(-time.Hour), Strain: 9}}
+		f.st.activities = []store.ScoredActivity{{ID: uuid.New(), StartAt: f.now.Add(-time.Hour)}}
 		err := f.s.Handle(f.ctx, events.NotifyMessage{Refresh: &model.RefreshEvent{
 			UserID: f.st.recipient.ID, Day: decisionDay, Reason: model.ReasonSync,
 		}})

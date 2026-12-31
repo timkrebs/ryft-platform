@@ -125,12 +125,10 @@ func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.
 	return heldWith(current)(f.HoldPushBinding(ctx, user, token))
 }
 
-type alert struct {
-	TitleKey  string   `json:"title-loc-key"`
-	TitleArgs []string `json:"title-loc-args"`
-	Key       string   `json:"loc-key"`
-	Args      []string `json:"loc-args"`
-}
+type alert struct{ Title, Body string }
+
+var englishAlert = alert{"RYFT", "Open RYFT to see what’s new."}
+var germanAlert = alert{"RYFT", "Öffne RYFT, um zu sehen, was neu ist."}
 
 func alertsOf(t *testing.T, ap *fakeAPNs) []alert {
 	t.Helper()
@@ -152,14 +150,10 @@ func alertsOf(t *testing.T, ap *fakeAPNs) []alert {
 	return out
 }
 
-func rendered(a alert, lang string) string {
-	return Render(a.TitleKey, a.TitleArgs, lang) + " | " + Render(a.Key, a.Args, lang)
-}
-
 // The five device cases of the morning (D435), on two devices, one English and one German.
 func TestMorningFiveCases(t *testing.T) {
 	day := "2026-12-15"
-	intPtr := func(v int) *int { return &v }
+
 	scored := func(t *testing.T, at time.Time, m store.Morning) (*fakeAPNs, *fakeStore, *Service) {
 		s, st, ap := service(at, model.NotificationPrefs{})
 		st.morning = m
@@ -171,16 +165,16 @@ func TestMorningFiveCases(t *testing.T) {
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
 
 	t.Run("1 watch night with HRV", func(t *testing.T) {
-		ap, _, _ := scored(t, at(7, 10), store.Morning{Recovery: intPtr(82), Readiness: intPtr(78), State: model.StateBalanced})
+		ap, _, _ := scored(t, at(7, 10), store.Morning{HasRecovery: true})
 		a := alertsOf(t, ap)
-		if len(a) != 2 || rendered(a[0], "en") != "Your recovery is 82% | Readiness 78. Feeling good? Try a slightly harder workout today." ||
-			rendered(a[1], "de") != "Deine Erholung liegt bei "+pct(82, "de")+" | Tagesform 78. Wenn du dich gut fühlst, kannst du heute etwas intensiver trainieren." {
+		if len(a) != 2 || a[0] != englishAlert ||
+			a[1] != germanAlert {
 			t.Fatalf("%+v", a)
 		}
 	})
 	t.Run("2 Garmin night without HRV", func(t *testing.T) {
-		ap, _, _ := scored(t, at(7, 40), store.Morning{Recovery: intPtr(64), Readiness: intPtr(61), State: model.StateStrained})
-		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 64% | Readiness 61. Keep a steady pace and save a little energy for later." {
+		ap, _, _ := scored(t, at(7, 40), store.Morning{HasRecovery: true})
+		if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 			t.Fatalf("%+v", a)
 		}
 	})
@@ -196,9 +190,8 @@ func TestMorningFiveCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := alertsOf(t, ap)
-		if len(a) != 2 || rendered(a[0], "en") != "No recovery score yet | We need last night’s sleep data before we can show your recovery score." ||
-			rendered(a[1], "de") != "Noch kein Erholungswert | Für deinen Erholungswert fehlen noch die Schlafdaten der letzten Nacht." ||
-			len(a[0].TitleArgs)+len(a[0].Args) != 0 {
+		if len(a) != 2 || a[0] != englishAlert ||
+			a[1] != germanAlert {
 			t.Fatalf("one honest message, no number: %+v", a)
 		}
 		_ = s.CheckMorning(t.Context())
@@ -214,12 +207,11 @@ func TestMorningFiveCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.Now = func() time.Time { return at(13, 0) }
-		rec, ready := 71, 69
-		st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+		st.morning = store.Morning{HasRecovery: true}
 		if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}); err != nil {
 			t.Fatal(err)
 		}
-		if a := alertsOf(t, ap); len(a) != 2 || a[0].TitleKey != "MORNING_NO_NIGHT_TITLE" {
+		if a := alertsOf(t, ap); len(a) != 2 || a[0] != englishAlert {
 			t.Fatalf("no second morning alert: %+v", a)
 		}
 		if ap.count(apns.PushBackground) != 2 {
@@ -232,24 +224,24 @@ func TestMorningFiveCases(t *testing.T) {
 		if err := s2.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if a := alertsOf(t, ap2); len(a) != 2 || rendered(a[0], "en") != "Your recovery is 82% | Readiness 78. Feeling good? Try a slightly harder workout today." {
+		if a := alertsOf(t, ap2); len(a) != 2 || a[0] != englishAlert {
 			t.Fatalf("%+v", a)
 		}
 	})
 	t.Run("5 calibrating", func(t *testing.T) {
-		ap, _, _ := scored(t, at(7, 0), store.Morning{Recovery: intPtr(57), Readiness: intPtr(55), State: model.StateCalibrating})
-		if a := alertsOf(t, ap); len(a) != 2 || rendered(a[1], "de") != "Deine Erholung liegt bei "+pct(57, "de")+" | Tagesform 55. RYFT lernt noch, welche Werte für dich typisch sind." {
+		ap, _, _ := scored(t, at(7, 0), store.Morning{HasRecovery: true})
+		if a := alertsOf(t, ap); len(a) != 2 || a[1] != germanAlert {
 			t.Fatalf("%+v", a)
 		}
 		// A first day without a night is case 3: no number, whatever calibration says.
 		s, st, ap2 := service(at(11, 0), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{State: model.StateCalibrating, NoNight: true}
+		st.morning = store.Morning{NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		for _, n := range ap2.sent {
-			if strings.Contains(string(n.Payload), "%") || !strings.Contains(string(n.Payload), "MORNING_NO_NIGHT_BODY") {
+			if strings.Contains(string(n.Payload), "%") || !strings.Contains(string(n.Payload), "RYFT") {
 				t.Fatalf("never a percentage that is not served: %s", n.Payload)
 			}
 		}
@@ -310,7 +302,7 @@ func refreshEvent(user uuid.UUID, reason string) events.NotifyMessage {
 func TestActivityPushOncePerWorkout(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
-	run := store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour), Strain: 9.46}
+	run := store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour)}
 	st.activities = []store.ScoredActivity{run}
 	// A retried event (redelivery) and the next sync's event: one alert per device, once.
 	for range 3 {
@@ -319,7 +311,7 @@ func TestActivityPushOncePerWorkout(t *testing.T) {
 		}
 	}
 	a := alertsOf(t, ap)
-	if len(a) != 2 || rendered(a[0], "en") != "Your activity summary | Your strain was 9.5. See the details in RYFT." || rendered(a[1], "de") != "Deine Aktivität im Überblick | Deine Belastung lag bei 9,5. In RYFT siehst du die Details." {
+	if len(a) != 2 || a[0] != englishAlert || a[1] != germanAlert {
 		t.Fatalf("%+v", a)
 	}
 	for _, n := range ap.sent {
@@ -346,7 +338,7 @@ func TestActivityPushOncePerWorkout(t *testing.T) {
 		t.Fatalf("logs: %s", logs.String())
 	}
 	// A second workout gets its own alert.
-	st.activities = append(st.activities, store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-time.Hour), Strain: 4})
+	st.activities = append(st.activities, store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-time.Hour)})
 	_ = s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync))
 	if len(alertsOf(t, ap)) != 4 {
 		t.Fatalf("one more per device: %d", len(alertsOf(t, ap)))
@@ -355,7 +347,7 @@ func TestActivityPushOncePerWorkout(t *testing.T) {
 
 func TestActivityPushRetryAndGates(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
-	run := store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour), Strain: 12}
+	run := store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-2 * time.Hour)}
 
 	// APNs down: the event fails, the claim goes back, the redelivery sends it once.
 	s, st, ap := service(now, model.NotificationPrefs{})
@@ -413,8 +405,7 @@ func TestActivityPushRetryAndGates(t *testing.T) {
 func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
 	day := "2026-12-15"
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
-	rec, ready := 71, 69
-	run := store.ScoredActivity{ID: uuid.New(), StartAt: at.Add(-2 * time.Hour), Strain: 9}
+	run := store.ScoredActivity{ID: uuid.New(), StartAt: at.Add(-2 * time.Hour)}
 	paths := map[string]func(*Service, *fakeStore) error{
 		"no-night check": func(s *Service, st *fakeStore) error {
 			st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
@@ -422,7 +413,7 @@ func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
 			return s.CheckMorning(t.Context())
 		},
 		"scored morning": func(s *Service, st *fakeStore) error {
-			st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+			st.morning = store.Morning{HasRecovery: true}
 			return s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}})
 		},
 		"activity": func(s *Service, st *fakeStore) error {
@@ -472,7 +463,7 @@ func TestActivityClaimRefusedAfterAFold(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
 	old, kept := uuid.New(), uuid.New()
-	st.activities = []store.ScoredActivity{{ID: old, StartAt: now.Add(-time.Hour), Strain: 8}, {ID: kept, StartAt: now.Add(-time.Hour), Strain: 8}}
+	st.activities = []store.ScoredActivity{{ID: old, StartAt: now.Add(-time.Hour)}, {ID: kept, StartAt: now.Add(-time.Hour)}}
 	st.folded = map[uuid.UUID]bool{old: true} // listed by a handler before the sync folded it into kept
 	if err := s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync)); err != nil {
 		t.Fatal(err)
@@ -488,7 +479,7 @@ func TestActivityBatchStopsWithoutDevices(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
 	first, second := uuid.New(), uuid.New()
-	st.activities = []store.ScoredActivity{{ID: first, StartAt: now.Add(-2 * time.Hour), Strain: 8}, {ID: second, StartAt: now.Add(-time.Hour), Strain: 5}}
+	st.activities = []store.ScoredActivity{{ID: first, StartAt: now.Add(-2 * time.Hour)}, {ID: second, StartAt: now.Add(-time.Hour)}}
 	for _, tok := range st.recipient.Tokens {
 		st.move(tok.Token)
 	}

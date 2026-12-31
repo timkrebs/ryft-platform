@@ -88,7 +88,7 @@ var grants = map[string]map[string][]string{
 		"feature_flags": {"SELECT"}, "coach_decision_pending": {"SELECT", "INSERT"}, "coach_decision_due": {"SELECT", "INSERT", "DELETE"},
 	},
 	"ryft_notify": {
-		"push_tokens": {"SELECT", "DELETE"}, "notifications_sent": crud, "personal_records": {"SELECT"},
+		"push_tokens": {"SELECT", "DELETE"}, "notifications_sent": {"SELECT", "DELETE"},
 		"feature_flags": {"SELECT"}, "coach_decisions": {"SELECT", "INSERT", "DELETE"}, "coach_decision_pending": {"SELECT", "DELETE"},
 		"coach_guardrail_periods": {"SELECT", "INSERT", "DELETE"}, // 0101; UPDATE of seen_on only (column grant)
 		"schema_migrations":       {"SELECT"},
@@ -122,6 +122,28 @@ var grants = map[string]map[string][]string{
 		"exercises":               crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
+}
+
+func TestNotifyColumns(t *testing.T) {
+	pool := freshDB(t, false)
+	ctx := context.Background()
+	if err := Migrate(ctx, pool, quiet); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ table, priv, want string }{
+		{"sessions", "SELECT", "ended_at,id,origin,started_at,status,user_id"},
+		{"personal_records", "SELECT", "session_id,user_id"},
+		{"exercises", "SELECT", ""},
+		{"notifications_sent", "INSERT", "category,day,user_id"},
+		{"notifications_sent", "UPDATE", "devices,sent_at"},
+	} {
+		got := scalar[string](t, pool, `SELECT coalesce(string_agg(attname,',' ORDER BY attname COLLATE "C"),'')
+            FROM pg_attribute WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped
+            AND has_column_privilege('ryft_notify',attrelid,attnum,$2)`, "public."+tc.table, tc.priv)
+		if got != tc.want {
+			t.Errorf("notify %s on %s: %q, want %q", tc.priv, tc.table, got, tc.want)
+		}
+	}
 }
 
 func TestServiceRoleGrants(t *testing.T) {
@@ -419,6 +441,14 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", true}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
 		{"ryft_notify", "connections", "status", "SELECT", false},
 		{"ryft_ingest", "daily_scores", "hrv_metric", "SELECT", false},
+		// 0132 (D468 step 3, F3): ingest writes and reads a ranked record's arrival on its rows; scoring and the api
+		// may read it through their table-wide grants and write nothing; notify sees none of it.
+		{"ryft_ingest", "sleep_segments", "record_version", "INSERT", true}, {"ryft_ingest", "sleep_segments", "record_version", "UPDATE", true},
+		{"ryft_ingest", "sleep_segments", "record_received_at", "SELECT", true}, {"ryft_ingest", "samples", "record_version", "INSERT", true},
+		{"ryft_ingest", "samples", "record_received_at", "UPDATE", true}, {"ryft_ingest", "samples", "record_version", "SELECT", true},
+		{"ryft_scoring", "sleep_segments", "record_version", "UPDATE", false}, {"ryft_api", "samples", "record_version", "UPDATE", false},
+		{"ryft_api", "sleep_segments", "record_received_at", "INSERT", false},
+		{"ryft_notify", "sleep_segments", "record_version", "SELECT", false}, {"ryft_notify", "samples", "record_received_at", "SELECT", false},
 	} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, $2, $3, $4)`, c.role, "public."+c.table, c.col, c.priv).Scan(&has); err != nil {
@@ -623,7 +653,9 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	if _, err := notify.Exec(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, current_date, 'MORNING_SCORE')`, id); err != nil {
 		t.Fatalf("notify claims a send: %v", err)
 	}
-	for _, q := range []string{`SELECT email FROM users`, `SELECT source FROM samples`, `UPDATE users SET tz='UTC'`,
+	for _, q := range []string{`SELECT title, strain FROM sessions`, `SELECT value FROM personal_records`, `SELECT name_de FROM exercises`,
+		`UPDATE notifications_sent SET category=category WHERE false`, `INSERT INTO notifications_sent (devices) SELECT 0 WHERE false`,
+		`SELECT email FROM users`, `SELECT source FROM samples`, `UPDATE users SET tz='UTC'`,
 		`INSERT INTO push_tokens (user_id, device_id, token, env) VALUES ('` + id + `', gen_random_uuid(), repeat('a', 64), 'sandbox')`} {
 		if _, err := notify.Exec(ctx, q); err == nil {
 			t.Fatalf("notify must not: %s", q)

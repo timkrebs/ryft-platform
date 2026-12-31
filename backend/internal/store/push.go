@@ -92,21 +92,19 @@ func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUI
 			ORDER BY device_id FOR UPDATE`, reg.Token, deviceID); err != nil {
 			return err
 		}
-		if iat != nil {
-			// Newer than this request: another account's binding of the install or
-			// token, or the account's own binding of the token under another install
-			// ID (moving it back would store the older iat, which a signed-out
-			// account's delayed request could then beat).
-			var newer bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
-				WHERE auth_iat > $4 AND ((token=$1 OR device_id=$2) AND user_id <> $3
-				  OR token=$1 AND user_id=$3 AND device_id <> $2))`,
-				reg.Token, deviceID, userID, *iat).Scan(&newer); err != nil {
-				return err
-			}
-			if newer {
-				return ErrPushSuperseded
-			}
+		// Keep D327 across accounts and installs. Also reject an old
+		// session's nonce or a legacy downgrade of the current binding.
+		var stale bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
+            WHERE (token=$1 OR device_id=$2) AND (
+                (auth_iat > $4 AND (user_id <> $3 OR device_id <> $2))
+                OR (user_id=$3 AND device_id=$2 AND push_nonce IS NOT NULL
+                    AND ($5::uuid IS NULL OR (push_nonce <> $5 AND auth_iat > $4)))
+            ))`, reg.Token, deviceID, userID, iat, reg.PushNonce).Scan(&stale); err != nil {
+			return err
+		}
+		if stale {
+			return ErrPushSuperseded
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE (token=$3 OR device_id=$2) AND (user_id, device_id) <> ($1, $2)`,
 			userID, deviceID, reg.Token); err != nil {
@@ -115,19 +113,26 @@ func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUI
 		// Refresh the timestamp after waiting for locks. An in-place registration
 		// must advance it even if the clock repeats a Postgres microsecond. The
 		// account's iat only moves forward (a delayed request of its own is older).
-		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at, auth_iat)
-			VALUES ($1, $2, $3, $4, $5, clock_timestamp(), $6)
+		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at, auth_iat, push_nonce)
+			VALUES ($1, $2, $3, $4, $5, clock_timestamp(), $6, $7)
 			ON CONFLICT (user_id, device_id) DO UPDATE SET token=EXCLUDED.token, env=EXCLUDED.env,
-			  locale=EXCLUDED.locale, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond'),
+			  locale=EXCLUDED.locale, push_nonce=EXCLUDED.push_nonce, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond'),
 			  auth_iat=GREATEST(push_tokens.auth_iat, EXCLUDED.auth_iat)`,
-			userID, deviceID, reg.Token, reg.Env, reg.Locale, iat)
+			userID, deviceID, reg.Token, reg.Env, reg.Locale, iat, reg.PushNonce)
 		return err
 	})
 }
 
 // DeletePushToken removes the install's token (sign-out); none is fine.
-func (s *Store) DeletePushToken(ctx context.Context, userID, deviceID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE user_id=$1 AND device_id=$2`, userID, deviceID)
+// Ignore an older session's delayed DELETE after re-login. As in registration,
+// a missing issuance time cannot be ordered.
+func (s *Store) DeletePushToken(ctx context.Context, userID, deviceID uuid.UUID, issuedAt time.Time) error {
+	var iat *time.Time
+	if !issuedAt.IsZero() {
+		iat = &issuedAt
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE user_id=$1 AND device_id=$2
+        AND (push_nonce IS NULL OR auth_iat IS NULL OR $3::timestamptz IS NULL OR auth_iat <= $3)`, userID, deviceID, iat)
 	return err
 }
 
@@ -184,13 +189,13 @@ func scanRecipient(row pgx.Row) (Recipient, error) {
 }
 
 func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushToken, error) {
-	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at, COALESCE(push_nonce::text, '') FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.PushToken, error) {
 		var t model.PushToken
-		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt)
+		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt, &t.PushNonce)
 		return t, err
 	})
 }
@@ -271,7 +276,6 @@ func ActivityClaim(workout uuid.UUID) string {
 type ScoredActivity struct {
 	ID      uuid.UUID
 	StartAt time.Time
-	Strain  float64
 }
 
 // ScoredActivities are the user's workouts that ended at or after since and have their strain, while
@@ -281,10 +285,10 @@ type ScoredActivity struct {
 // duplicates hold a claim: a copy that replaces an announced one is the same activity.
 func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time.Time) ([]ScoredActivity, error) {
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE w AS (
-		SELECT id, start_at, strain FROM workouts
+		SELECT id, start_at FROM workouts
 		WHERE user_id = $1 AND end_at >= $2 AND `+announceableWorkout+`
 	), `+activityChainSQL+`
-	SELECT w.id, w.start_at, w.strain FROM w
+	SELECT w.id, w.start_at FROM w
 	WHERE NOT EXISTS (SELECT 1 FROM chain c JOIN notifications_sent n
 		ON n.user_id = $1 AND n.category = $4 || ':' || c.id::text WHERE c.kept = w.id)
 	ORDER BY w.start_at, w.id`, user, since, model.SessionSource, model.NotifyActivityScored)
@@ -293,7 +297,7 @@ func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (ScoredActivity, error) {
 		var a ScoredActivity
-		err := r.Scan(&a.ID, &a.StartAt, &a.Strain)
+		err := r.Scan(&a.ID, &a.StartAt)
 		return a, err
 	})
 }
@@ -699,8 +703,9 @@ func lockPushBinding(ctx context.Context, tx pgx.Tx, userID uuid.UUID, token mod
 	if err == nil {
 		var one int
 		err = tx.QueryRow(ctx, `SELECT 1 FROM push_tokens
-			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4 FOR SHARE`,
-			token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&one)
+			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4
+            AND COALESCE(push_nonce::text, '')=$5 FOR SHARE`,
+			token.Token, userID, token.DeviceID, token.UpdatedAt, token.PushNonce).Scan(&one)
 	}
 	var pgErr *pgconn.PgError
 	switch {
@@ -720,66 +725,39 @@ func (s *Store) PushDelivered(ctx context.Context, token string) error {
 	return err
 }
 
-// SessionNotice is what the session and record notifications say.
+// SessionNotice contains only delivery eligibility, scoped to the recipient.
 type SessionNotice struct {
-	Title         string
-	Status        string
-	EndedAt       *time.Time
-	Strain        *float64
-	MuscularTRIMP *float64
-	Origin        string // "app" or "import": notify sends nothing for an imported session (D125)
-	PRs           []PRNotice
+	Status    string
+	EndedAt   *time.Time
+	Origin    string
+	HasRecord bool
 }
 
-// PRNotice is one record a session set, with the exercise's names.
-type PRNotice struct {
-	ExerciseEN, ExerciseDE string
-	Kind                   string
-	Value                  float64
-}
-
-// SessionNotice loads a session for its notification; ErrNotFound when it is gone.
+// SessionNotice checks the recipient and record existence in one snapshot.
 func (s *Store) SessionNotice(ctx context.Context, userID, sessionID uuid.UUID) (SessionNotice, error) {
 	var n SessionNotice
-	err := s.pool.QueryRow(ctx, `SELECT title, status, ended_at, strain, muscular_trimp, origin FROM sessions
-		WHERE user_id=$1 AND id=$2`, userID, sessionID).Scan(&n.Title, &n.Status, &n.EndedAt, &n.Strain, &n.MuscularTRIMP, &n.Origin)
+	err := s.pool.QueryRow(ctx, `SELECT s.status,s.ended_at,s.origin,
+        EXISTS (SELECT 1 FROM personal_records p WHERE p.user_id=s.user_id AND p.session_id=s.id)
+        FROM sessions s WHERE s.user_id=$1 AND s.id=$2`, userID, sessionID).Scan(&n.Status, &n.EndedAt, &n.Origin, &n.HasRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return n, ErrNotFound
 	}
-	if err != nil {
-		return n, err
-	}
-	rows, err := s.pool.Query(ctx, `SELECT e.name_en, e.name_de, p.kind, p.value FROM personal_records p
-		JOIN exercises e ON e.id = p.exercise_id WHERE p.user_id=$1 AND p.session_id=$2
-		ORDER BY p.kind = 'e1rm' DESC, e.name_en, p.kind`, userID, sessionID)
-	if err != nil {
-		return n, err
-	}
-	n.PRs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PRNotice, error) {
-		var p PRNotice
-		err := r.Scan(&p.ExerciseEN, &p.ExerciseDE, &p.Kind, &p.Value)
-		return p, err
-	})
 	return n, err
 }
 
-// Morning is a day's score as the morning push states it.
+// Morning carries only the gates for sending the daily alert.
 type Morning struct {
-	Recovery  *int
-	Readiness *int
-	State     string
-	// NoNight: the day has no night and some day data (dayWithoutNight), what the no-night alert says (D435).
-	// False for a day a range rescore emptied after the morning check read it.
-	NoNight bool
+	HasRecovery bool
+	NoNight     bool
 }
 
 // MorningScore reads day's score at send time (not the event's copy, which a
 // deferral may have outdated); ErrNotFound when the day has no score.
 func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) (Morning, error) {
 	var m Morning
-	err := s.pool.QueryRow(ctx, `SELECT d.recovery, d.readiness, d.state, `+dayWithoutNight+` FROM daily_scores d
+	err := s.pool.QueryRow(ctx, `SELECT d.recovery IS NOT NULL, `+dayWithoutNight+` FROM daily_scores d
 		WHERE d.user_id=$1 AND d.day=$2::date`,
-		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State, &m.NoNight)
+		userID, day).Scan(&m.HasRecovery, &m.NoNight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}

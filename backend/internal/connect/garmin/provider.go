@@ -8,9 +8,12 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -18,13 +21,26 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// Config is the api's client. Ingest passes an empty Config and retains only the push half.
+// Config is the api's client. Ingest sets only the optional sleep series flags.
 type Config struct {
+	SleepRespiration, SleepOxygen                                      bool
 	ClientID, ClientSecret                                             string
 	AuthorizeURL, TokenURL, UserIDURL, PermissionsURL, RegistrationURL string
 	TokenAuth                                                          string
-	Client                                                             *http.Client
-	Now                                                                func() time.Time
+	// Backfill are the pinned re-delivery requests by kind (connect.KindSleep, connect.KindHRV; api only). Absent:
+	// that kind cannot be requested.
+	Backfill map[string]BackfillEndpoint
+	Client   *http.Client
+	Now      func() time.Time
+}
+
+// BackfillEndpoint is one pinned re-delivery request: the method and the URL template whose {start} and {end} are
+// filled with Unix seconds (the api validates it at start, config.BackfillTemplate).
+type BackfillEndpoint struct{ Method, URL string }
+
+// fill puts the half-open range's Unix seconds into the template. Only digits are inserted.
+func (e BackfillEndpoint) fill(start, end int64) string {
+	return strings.NewReplacer("{start}", strconv.FormatInt(start, 10), "{end}", strconv.FormatInt(end, 10)).Replace(e.URL)
 }
 
 // Provider is the Garmin adapter.
@@ -204,6 +220,87 @@ func (p *Provider) Deregister(ctx context.Context, g connect.Grant) error {
 		return err
 	}
 	return registrationResult(status)
+}
+
+// The failures of Backfill without a status: the request never left (nothing was asked), or it left and no answer
+// came (the provider may or may not have queued the re-delivery).
+var (
+	ErrBackfillNotSent = errors.New("garmin: re-delivery request not sent")
+	ErrBackfillUnknown = errors.New("garmin: re-delivery outcome unknown")
+)
+
+// maxRetryAfter bounds the Retry-After the api passes on (a day).
+const maxRetryAfter = 24 * 60 * 60
+
+// BackfillAnswer is what the api keeps of a re-delivery answer: the status and, for a 429, a bounded numeric
+// Retry-After. Never the body, a header value or the URL.
+type BackfillAnswer struct {
+	Status     int
+	RetryAfter *int
+}
+
+// BackfillConfigured says whether kind has a pinned request.
+func (p *Provider) BackfillConfigured(kind string) bool {
+	_, ok := p.cfg.Backfill[kind]
+	return ok
+}
+
+// Backfill asks the provider once to send kind's records of [start, end) again, by the normal push. It sends the
+// account's access token and nothing else of RYFT's; the body of the answer is drained up to a bound and discarded,
+// never read. No retry, no redirect, the client's timeout (10 s at most). The error says only whether the request
+// left (ErrBackfillNotSent, ErrBackfillUnknown); it carries no URL or provider text.
+func (p *Provider) Backfill(ctx context.Context, kind string, start, end time.Time, access string) (BackfillAnswer, error) {
+	t, ok := p.cfg.Backfill[kind]
+	if !ok || access == "" {
+		return BackfillAnswer{}, ErrBackfillNotSent
+	}
+	req, err := http.NewRequestWithContext(ctx, t.Method, t.fill(start.Unix(), end.Unix()), nil)
+	if err != nil {
+		return BackfillAnswer{}, ErrBackfillNotSent
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(i httptrace.WroteRequestInfo) {
+			if i.Err == nil {
+				sent.Store(true) // once sent, always sent: a later failed write never makes it "not sent"
+			}
+		},
+	}))
+	res, err := p.backfillClient().Do(req)
+	if err != nil {
+		if sent.Load() {
+			return BackfillAnswer{}, ErrBackfillUnknown
+		}
+		return BackfillAnswer{}, ErrBackfillNotSent
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxAnswer))
+	_ = res.Body.Close()
+	a := BackfillAnswer{Status: res.StatusCode}
+	if res.StatusCode == http.StatusTooManyRequests {
+		if n, err := strconv.Atoi(strings.TrimSpace(res.Header.Get("Retry-After"))); err == nil && n >= 0 {
+			n = min(n, maxRetryAfter)
+			a.RetryAfter = &n
+		}
+	}
+	return a, nil
+}
+
+// backfillClient is the provider's client on a fresh connection that is never reused: net/http retries an idempotent
+// request (a GET) whose reused connection broke, and the re-delivery must leave at most once.
+func (p *Provider) backfillClient() *http.Client {
+	c := *p.cfg.Client
+	switch t := c.Transport.(type) {
+	case nil:
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DisableKeepAlives = true
+		c.Transport = tr
+	case *http.Transport:
+		tr := t.Clone()
+		tr.DisableKeepAlives = true
+		c.Transport = tr
+	}
+	return &c
 }
 
 // OwnRoutes keeps unsigned deliveries off the generic hook.
