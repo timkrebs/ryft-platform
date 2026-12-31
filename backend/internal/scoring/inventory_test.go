@@ -62,12 +62,12 @@ func TestOvernightSourceIsOvernightMeans(t *testing.T) {
 	nights := []*string{nil, ptrTo("watch"), ptrTo("ring"), ptrTo("phone"), ptrTo(""), ptrTo("absent")}
 	for name, xs := range sets {
 		for _, night := range nights {
-			got := OvernightSource(xs, night)
+			got, found := OvernightSource(xs, night)
 			mean := overnightMean(xs, night)
 			switch {
-			case mean == nil && got != "":
+			case mean == nil && found:
 				t.Errorf("%s, night %v: source %q without a mean", name, deref2(night), got)
-			case mean != nil && value[got] != *mean:
+			case mean != nil && (!found || value[got] != *mean):
 				t.Errorf("%s, night %v: source %q, mean %.1f", name, deref2(night), got, *mean)
 			}
 		}

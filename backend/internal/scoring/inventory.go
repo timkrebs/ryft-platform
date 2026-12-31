@@ -38,9 +38,9 @@ func OvernightOf(segs []model.SleepSegment, d time.Time) (from, to time.Time, sl
 }
 
 // OvernightSource is the source overnightMean averages for one signal's samples: the night's source when it has a
-// reading, else the one with most readings, a tie to the name that sorts first; "" when none has a reading (a
-// value of zero or less is no reading). It repeats overnightMean's pick (TestOvernightSourceIsOvernightMeans).
-func OvernightSource(xs []model.Sample, sleepSource *string) string {
+// reading, else the one with most readings, a tie to the name that sorts first. The found flag distinguishes an
+// empty source name from no reading (a value of zero or less is no reading). It repeats overnightMean's pick (TestOvernightSourceIsOvernightMeans).
+func OvernightSource(xs []model.Sample, sleepSource *string) (source string, found bool) {
 	count := map[string]int{}
 	for _, x := range xs {
 		if x.Value > 0 {
@@ -48,7 +48,7 @@ func OvernightSource(xs []model.Sample, sleepSource *string) string {
 		}
 	}
 	if sleepSource != nil && count[*sleepSource] > 0 {
-		return *sleepSource
+		return *sleepSource, true
 	}
 	best, most := "", 0
 	for source, n := range count {
@@ -56,5 +56,5 @@ func OvernightSource(xs []model.Sample, sleepSource *string) string {
 			best, most = source, n
 		}
 	}
-	return best
+	return best, most > 0
 }
