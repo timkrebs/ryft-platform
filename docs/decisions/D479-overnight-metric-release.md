@@ -14,14 +14,24 @@ RMSSD, but `scoring/compute_steps.go` reads only SDNN for the night. A Garmin-on
    2. the model change (the merge);
    3. the 455-day recompute for every account with current consent (the one-off job, D337).
    The rollback (back to 2026.12.4) is a separate step in the runbook and needs no decision in advance.
-3. **The check after the recompute is read-only, and it never triggers a delivery.** For the pilot account, it runs
-   #500's inventory with the stored-score table (`SCORES_DATABASE_URL` as `ryft_api`, no new grant). For every account
-   it runs one aggregate query (counts by model version, label and presence of `hrv_ms`). Both print status and
-   counts only. A night that is missing is reported as missing. No Garmin re-delivery (D475) is requested because a
-   screen is empty.
-4. **Merge order with #500.** #500's test pins `scoring.InventoryHRVType == nightHRVType`, and #497 deletes
-   `nightHRVType`. If #500 merges first, #497 merges main again, adapts that pin to the method rule, and goes green
-   before its merge (a `confirm` step in the PR body). #497 carries nothing over from #498.
+3. **The check after the recompute is read-only, and it never triggers a delivery.** Each run, a later re-check
+   included, needs its own approval.
+   - For the pilot account it runs #524's bounded check (`scripts/garmin_inventory_check/check.sh`, reviewed head
+     `15018a9099de49bab58dfb41b7cac87c92ff07a2` or main after its merge). The account ID goes in on a hidden prompt,
+     never as an argument. The check reads local wake days 2026-12-24 to 2026-12-30 and their night windows only, not
+     #500's whole-history `-inventory`. Storage (`ryft_ingest`) and the stored score (`ryft_api`: `model`, `hrv_ms`
+     yes/no, `hrv_metric_db`) are separate tables, and the API's `coverage.hrv_metric` is a separate proof. Expected
+     for a valid Garmin summary inside the night window with no competing method: `model 2026.12.5`, `hrv_ms yes`,
+     `hrv_metric_db rmssd`. No measurement leaves HRV empty. With both methods, the 30 calendar days before decide,
+     and the pilot check is not widened for that.
+   - For every account it runs `scripts/sql/model_2026_12_5_check.sql`, counts only. It reads the job's own window
+     per account: the local date at the execution's start is the cutoff, and the window runs from cutoff − 454 to the
+     cutoff. Skipped accounts (no consent) are counted apart.
+   - Both print status and counts only. A night that is missing is reported as missing. No Garmin re-delivery
+     (D475) is requested because a screen is empty.
+4. **Merge order with #500.** #500 merged first (main 6b47f4f4). #497 merged main again, and its inventory now
+   follows 2026.12.5's pick: `scoring.InventoryHRV`, `HRVReading`, and the reason `method_undecided`. #497 carries
+   nothing over from #498, and no freeze exception.
 
 **Why.** Approving the model is not the same as approving a write over 455 days of every account's history. The
 freeze keeps the recompute on one image. The date was 2026-12-28, and the merge is later.

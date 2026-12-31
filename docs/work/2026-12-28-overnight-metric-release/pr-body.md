@@ -27,6 +27,12 @@ follows 2026.12.5's pick:
   nights; for the mixed night it asserts that `chooseHRV` really picks each method under some history. The
   engine-bounds test now checks both HRV reads. The store and garmin-replay Postgres tests expect the new reasons.
 
+The after-check (owner's review, 2026-12-31): the pilot runs #524's bounded check, and the every-account query
+(`scripts/sql/model_2026_12_5_check.sql`) reads the job's own window per account. That window runs from the local
+cutoff − 454 to the cutoff, and its tests are `TestModelCheckSQLIsTheJobsWindowOnPostgres` (date line, both Berlin
+clock changes, New York evening, a skipped account) and `TestModelCheckSQLReadsOnly`. D428 runs only through the
+launcher.
+
 Everything #511 brought (D475, migration 0132) is unchanged. Nothing from #498 is carried over.
 
 ## Release note for the owner
@@ -80,11 +86,13 @@ N2R next writes them. If the recompute never ran, the rollback still needs steps
 - [ ] confirm #500 is merged, this PR has merged main after it (6b47f4f4 or later), the inventory follows 2026.12.5's pick, and CI is green on the final head
   run: gh pr view 500 --json state,mergedAt; gh pr checks 497
 ```
-The D428 check, from the main checkout on an up-to-date main, after the boxes are ticked:
-`git fetch origin main && scripts/premerge-check.sh 497 <head sha>`. It needs the owner's gcloud login: it mints the
-smoke account's ID token, calls `GET /v1/me` and describes secret versions (read only). Its derived checks for this
-PR: no secret pin, secret container or migration is added. It adds one decision number, D479; no other open PR or
-main holds it.
+The D428 check, after the boxes are ticked, runs one way only: the launcher in docs/OPERATIONS.md → GCP → Deploy,
+roll back, rotate → **Before a merge** (the `premerge-launcher` block, as on main `6b47f4f4`). Run it from the
+`plattform` checkout with `pr='497'` and `sha=` set to this PR's final head. It reads the checker from `origin/main`
+and runs nothing from this branch. It needs the owner's gcloud login: it mints the smoke account's ID token, calls
+`GET /v1/me` and describes secret versions (read only). Its derived checks for this PR: no secret pin, secret
+container or migration is added. It adds one decision number, D479; no other open PR or main holds it. No exception
+from #498 or an earlier head carries over.
 
 ## What the merge does (deploy.yml)
 The migrate job runs with no new migration, so it changes nothing. Then api, ingest, scoring and notify roll to the
@@ -101,19 +109,33 @@ POLICY=$(gcloud run services describe scoring --region=$R --project=$P --format=
 PWV=$(sed -n 's/.*name: db-password-scoring, key: "\([0-9]*\)".*/\1/p' deploy/run/scoring.yaml)
 gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com --set-env-vars="^|^DATABASE_URL=$DBURL|PRIVACY_POLICY_VERSION=$POLICY|LOG_LEVEL=info" --set-secrets="PGPASSWORD=db-password-scoring:$PWV" --args=rescore,-days,455 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
 gcloud run jobs execute rescore --region=$R --project=$P --wait
+gcloud run jobs executions list --job=rescore --region=$R --project=$P    # note the execution's name
+gcloud run jobs executions describe <EXECUTION> --region=$R --project=$P --format='value(status.startTime)'   # JOB_START for the check
 gcloud run jobs delete rescore --region=$R --project=$P --quiet
 ```
 The last log line, `rescore done`, should show `failed` 0 and `model_version` 2026.12.5.
 
 ## After the deploy and the recompute (owner-run, read only)
-OPERATIONS.md → Rescoring → Checking 2026.12.5 after the deploy and the recompute:
-1. **Pilot, per wake day 24–30 Dec.** Run the bounded check (`scripts/garmin_inventory_check/check.sh`, draft #524;
-   #500's `-inventory` reads the account's whole history). Check three cases:
-   - A Garmin-only night with a valid summary gives `hrv_ms yes` and `coverage rmssd` on `model 2026.12.5`.
-   - A night with two sources takes the method the account's nights used more often in the 30 days before
-     (`rmssd` on a tie), never a mix.
-   - Missing nights are listed separately, each with its reason.
-2. **Every account.** One aggregate query: counts by model version, label and `hrv_ms` present.
+OPERATIONS.md → Rescoring → Checking 2026.12.5 after the deploy and the recompute. Each run, and any later re-check,
+needs its own approval.
+1. **Pilot, local wake days 2026-12-24 to 2026-12-30: #524's bounded check.** Run it from a checkout of #524's
+   reviewed head `15018a9099de49bab58dfb41b7cac87c92ff07a2` (or main after #524 merges), from the repository root:
+   `scripts/garmin_inventory_check/check.sh`. The account ID goes in on a hidden prompt, never as an argument. It
+   reads those seven days and their night windows only; #500's `-inventory` reads the whole history and is not used.
+   - Storage (`ryft_ingest`) and the stored score (`ryft_api`: `score_row`, `model`, `hrv_ms` yes/no,
+     `hrv_metric_db`, `recovery` yes/no) are separate tables.
+   - A valid Garmin summary inside the night window with no competing method (`summary_in_win_n` ≥ 1, `win_sdnn_n` 0):
+     expect `model 2026.12.5`, `hrv_ms yes`, `hrv_metric_db rmssd`.
+   - No measurement in the window: HRV stays empty (`hrv_ms no`), and the day is listed separately.
+   - Both methods in the window: the 30 calendar days before decide (`rmssd` on a tie). The pilot check is not
+     widened for that.
+   - The API's `coverage.hrv_metric` `rmssd` is a separate proof (the device check below), listed apart from the
+     database rows.
+2. **Every account: `scripts/sql/model_2026_12_5_check.sql`** (SQL editor, counts only). Fill in the execution's
+   start time for `JOB_START`. Per account the cutoff is the local date at that start, and the window runs from
+   cutoff − 454 to the cutoff, as `rescoreChunks` computes it (`TestModelCheckSQLIsTheJobsWindowOnPostgres`). The
+   query prints `window`, `after_cutoff` and `before_window` apart, and counts skipped accounts (`consent none`)
+   separately.
 
 Never trigger a new Garmin delivery just because the screen is empty.
 
@@ -177,6 +199,6 @@ Review classes, from docs/work/ci-quality/review-classes.md:
 | 5 offline queue | not applicable | No change to it. |
 | 6 failure paths | tested | Missing night; points without their summary; the inventory's points-only and mixed nights. |
 | 7 flags and rollout | tested | Rollback proof #499. No new flag. |
-| 8 secrets and logs | tested | No new logs. The inventory prints a closed reason more, never a value (garmin-replay's private-output check). |
+| 8 secrets and logs | tested | No new logs. The inventory prints a closed reason more, never a value (garmin-replay's private-output check). The every-account check prints counts only, no account or value (`TestModelCheckSQLIsTheJobsWindowOnPostgres`, `TestModelCheckSQLReadsOnly`). |
 | 9 numbers | tested | Model 2026.12.5 and D479 from the brief. No migration. |
 | 10 copy | tested | EN/DE changelog and the science page name the same model and date. The insight copy is unchanged and fires only within one method. |

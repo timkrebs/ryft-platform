@@ -5167,25 +5167,50 @@ ones written under 2026.12.5 keep the RMSSD nights they read then, until N2R nex
 **Checking 2026.12.5 after the deploy and the recompute (D479).** Read only. Status and counts, never a value or an
 account. Never request a Garmin re-delivery (D475) because a screen is empty: a missing night is reported as missing.
 
-1. Pilot account, per wake day: the inventory with the stored-score table (**Garmin: the inventory**, from #500),
-   `DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30`
-   (`DATABASE_URL` as `ryft_ingest`, `SCORES_DATABASE_URL` as `ryft_api`). Read it like this:
-   - **Garmin-only night with a valid summary.** `hrv`/`direct`: `deliv yes`, `summary yes`, `sum_win yes`.
-     `hrv`/`apple`: `window no`. Expect the stored row `model 2026.12.5`, `hrv_ms yes`, `coverage rmssd`.
-   - **Night with both sources.** `hrv`/`direct` `sum_win yes` and `hrv`/`apple` `window yes`. Expect `hrv_ms yes`, and
-     `coverage` the method the account's nights used more often in the 30 days before (`rmssd` on a tie). It is never
-     a mix: the Health HRV view and Today's Recovery name the same method for the day.
-   - **Missing nights** (`deliv no`, `summary no`, `sum_win no`, or `hrv_ms no` above): list them separately, with
-     the row's `reason`. Do not trigger a new delivery.
-2. Every account, in the Supabase SQL editor of production, as postgres (aggregates only):
-   ```sql
-   BEGIN TRANSACTION READ ONLY;
-   SELECT model_version, coalesce(hrv_metric, 'none') AS label, (hrv_ms IS NOT NULL) AS has_hrv, count(*) AS days
-   FROM public.daily_scores WHERE day >= current_date - 455 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
-   ROLLBACK;
-   ```
-   After `rescore done`, the consented accounts' rows are `2026.12.5`. An `rmssd` label appears only on `2026.12.5`
-   rows. Rows still on `2026.12.4` belong to accounts the job skipped (no consent) or days it has not reached yet.
+Every run of this check, the first and any later re-check, needs its own approval from the owner.
+
+1. **Pilot account, local wake days 2026-12-24 to 2026-12-30: the bounded check of #524** (**Garmin: the bounded
+   check of 24–30 Dec**). Run it from a checkout of #524's reviewed head (`15018a9099de49bab58dfb41b7cac87c92ff07a2`)
+   or of main once #524 has merged, from the repository root: `scripts/garmin_inventory_check/check.sh`. It asks for the
+   account ID on a hidden prompt (never an argument, never printed) and reads only that account, those seven days
+   and the night windows that end on them (from the evening of 23 Dec). Do not use #500's `-inventory` for this: it
+   reads the account's whole history. Its two tables, each in a READ ONLY transaction:
+   - **Storage (`ryft_ingest`, what scoring reads), per wake day × source:** `window`, `night_source`, `rmssd`,
+     `rmssd_n`, `summary_n`, `summary_in_win_n`, `rmssd_points_n`, `sdnn`, `sdnn_n`, `resp_n`, `spo2_n` and the
+     `win_*_n` counts inside the night window; deliveries by arrival day (labelled as such) with their state counts.
+   - **The stored score (`ryft_api`, read from the database), per wake day:** `score_row`, `model`, `hrv_ms` (yes/no),
+     `hrv_metric_db`, `recovery` (yes/no).
+
+   Read it like this:
+   - **A valid Garmin summary inside the night window and no competing HRV method** (`garmin-direct`
+     `summary_in_win_n` ≥ 1, `win_sdnn_n` 0 on both source rows): expect `model 2026.12.5`, `hrv_ms yes`,
+     `hrv_metric_db rmssd`.
+   - **No measurement in the window** (no summary in the window, no `win_sdnn_n`; Garmin's 5-minute points in
+     `win_rmssd_points_n` are no reading): HRV stays empty, `hrv_ms no`. List these days separately. Do not trigger a
+     new delivery. A day marked `unknown` is undecidable from the rows and is listed as such.
+   - **Both methods in the window** (`win_sdnn_n` ≥ 1 and a summary in the window): the method used on more scored
+     days of the 30 calendar days before decides (`rmssd` on a tie). The stored `hrv_metric_db` shows the pick; it is
+     never a mix. Do not widen the pilot check to read those 30 days.
+
+   These are rows read from the database. The API's answer (`GET /v1/days/{day}`: `coverage.hrv_metric` `rmssd` and the
+   HRV value) is a separate proof, on the device (TestFlight: "Health → HRV" and "Today → Recovery" for the same day
+   show the same method), and is listed apart from the database rows.
+2. **Every account: the job's own window.** Run `scripts/sql/model_2026_12_5_check.sql` in the Supabase SQL editor of
+   production (aggregates only: no account, no value). Before deleting the job, read the execution's start time
+   (`gcloud run jobs executions list --job=rescore --region=$R --project=$P`, then
+   `gcloud run jobs executions describe <EXECUTION> --region=$R --project=$P --format='value(status.startTime)'`) and
+   put it in place of both `JOB_START` (left as is, the query fails). Per account it takes the job's window,
+   `rescoreChunks`: the account's local date at that start, in its zone, is the cutoff, and the window runs from
+   cutoff − 454 to the cutoff, both included (455 dates, across clock changes). `TestModelCheckSQLIsTheJobsWindowOnPostgres`
+   pins this against `rescoreChunks`. It prints `consent | part | model | label | has_hrv | days | accounts`:
+   - `in_force`, `window`: after `rescore done`, every row is `2026.12.5`. An `rmssd` label appears only on `2026.12.5`.
+   - `in_force`, `after_cutoff`: days the deployed service scored after the job, also `2026.12.5`.
+   - `before_window`: days the job does not touch; they keep their model.
+   - `none`: accounts the job skipped (no health processing consent in force); assess them apart, they keep their model.
+
+   The cutoff uses each account's current zone and consent. An account that changed either since the job, or one
+   the job reached after its local midnight (start the job away from midnight in the accounts' zones), can show one
+   day at the window's edge on `2026.12.4`; count it as such, do not rerun for it.
 
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
