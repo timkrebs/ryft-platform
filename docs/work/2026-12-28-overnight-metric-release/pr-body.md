@@ -27,11 +27,17 @@ follows 2026.12.5's pick:
   nights; for the mixed night it asserts that `chooseHRV` really picks each method under some history. The
   engine-bounds test now checks both HRV reads. The store and garmin-replay Postgres tests expect the new reasons.
 
-The after-check (owner's review, 2026-12-31): the pilot runs #524's bounded check, and the every-account query
-(`scripts/sql/model_2026_12_5_check.sql`) reads the job's own window per account. That window runs from the local
-cutoff − 454 to the cutoff, and its tests are `TestModelCheckSQLIsTheJobsWindowOnPostgres` (date line, both Berlin
-clock changes, New York evening, a skipped account) and `TestModelCheckSQLReadsOnly`. D428 runs only through the
-launcher.
+The after-check (owner's reviews, 2026-12-31): the pilot runs #524's bounded check. The every-account check
+(`scripts/model_2026_12_5_check/check.sh <EXECUTION>`) judges each account by the run's own decision, read from the
+job's log lines. A rescored account has its logged first day to first day + 454. Skipped, failed and `unclear` are
+counted apart, and the consent now is a separate column. Its tests:
+- `TestModelCheckIsTheRunsDecisionOnPostgres`: an account reached after midnight, a zone changed after the run, a
+  consent withdrawn after it, a skip with a later grant, unclear accounts, an unfinished run and no run reference.
+- `TestModelCheckFilesReadOnly`: read only, the reference on stdin only, and `rescore.go` still logs what `run.jq`
+  reads.
+
+The decision is durable only in Cloud Logging (14 days). A run ledger (migration 0136) is proposed to the owner in
+D479, not built. D428 runs only through the launcher.
 
 Everything #511 brought (D475, migration 0132) is unchanged. Nothing from #498 is carried over.
 
@@ -109,8 +115,7 @@ POLICY=$(gcloud run services describe scoring --region=$R --project=$P --format=
 PWV=$(sed -n 's/.*name: db-password-scoring, key: "\([0-9]*\)".*/\1/p' deploy/run/scoring.yaml)
 gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com --set-env-vars="^|^DATABASE_URL=$DBURL|PRIVACY_POLICY_VERSION=$POLICY|LOG_LEVEL=info" --set-secrets="PGPASSWORD=db-password-scoring:$PWV" --args=rescore,-days,455 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
 gcloud run jobs execute rescore --region=$R --project=$P --wait
-gcloud run jobs executions list --job=rescore --region=$R --project=$P    # note the execution's name
-gcloud run jobs executions describe <EXECUTION> --region=$R --project=$P --format='value(status.startTime)'   # JOB_START for the check
+gcloud run jobs executions list --job=rescore --region=$R --project=$P    # note the execution's name for the check
 gcloud run jobs delete rescore --region=$R --project=$P --quiet
 ```
 The last log line, `rescore done`, should show `failed` 0 and `model_version` 2026.12.5.
@@ -132,11 +137,14 @@ needs its own approval.
      widened for that.
    - The API's `coverage.hrv_metric` `rmssd` is a separate proof (the device check below), listed apart from the
      database rows.
-2. **Every account: `scripts/sql/model_2026_12_5_check.sql`** (SQL editor, counts only). Fill in the execution's
-   start time for `JOB_START`. Per account the cutoff is the local date at that start, and the window runs from
-   cutoff − 454 to the cutoff, as `rescoreChunks` computes it (`TestModelCheckSQLIsTheJobsWindowOnPostgres`). The
-   query prints `window`, `after_cutoff` and `before_window` apart, and counts skipped accounts (`consent none`)
-   separately.
+2. **Every account, by the run's own decisions:** run `scripts/model_2026_12_5_check/check.sh <EXECUTION>` from the
+   repository root, within 14 days of the execution. It needs gcloud (Logs Viewer, Secret Manager read), psql and jq,
+   and prints counts only.
+   - The account mapping goes from the job's log lines to psql on stdin, as `ryft_api` in a READ ONLY transaction.
+   - `run rescored`: `window` (logged first day to + 454) should be all `2026.12.5`. `before_window` keeps its model,
+     and `after_window` holds days the deployed service scored since.
+   - `skipped`, `failed` and `unclear` are counted apart, and `consent_now` is separate.
+   - An unclear account or an edge day never triggers a rerun by itself.
 
 Never trigger a new Garmin delivery just because the screen is empty.
 
@@ -193,13 +201,13 @@ Review classes, from docs/work/ci-quality/review-classes.md:
 
 | class | status | why |
 |---|---|---|
-| 1 consent | not applicable | No change to gates. The recompute runs under the existing consent gate. |
+| 1 consent | tested | No change to gates; the recompute runs under the existing consent gate. The check keeps the run's skip apart from the consent now: a withdrawal after the run and a grant after a skip (`TestModelCheckIsTheRunsDecisionOnPostgres`). |
 | 2 stale state | tested | Late delivery and correction (`TestNightMetricLateDeliveryAndMissingNight`, `TestOvernightMetricDeliveryAndCorrection`). |
 | 3 account switch | not applicable | Server-side scoring, per user. |
 | 4 once only | not applicable | No paid or notifying call. The recompute is idempotent. |
 | 5 offline queue | not applicable | No change to it. |
 | 6 failure paths | tested | Missing night; points without their summary; the inventory's points-only and mixed nights. |
 | 7 flags and rollout | tested | Rollback proof #499. No new flag. |
-| 8 secrets and logs | tested | No new logs. The inventory prints a closed reason more, never a value (garmin-replay's private-output check). The every-account check prints counts only, no account or value (`TestModelCheckSQLIsTheJobsWindowOnPostgres`, `TestModelCheckSQLReadsOnly`). |
+| 8 secrets and logs | tested | No new logs. The inventory prints a closed reason more, never a value (garmin-replay's private-output check). The every-account check prints counts only, no account or value (`TestModelCheckIsTheRunsDecisionOnPostgres`, `TestModelCheckFilesReadOnly`); the account mapping reaches psql on stdin only. |
 | 9 numbers | tested | Model 2026.12.5 and D479 from the brief. No migration. |
 | 10 copy | tested | EN/DE changelog and the science page name the same model and date. The insight copy is unchanged and fires only within one method. |

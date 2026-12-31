@@ -5196,22 +5196,37 @@ Every run of this check, the first and any later re-check, needs its own approva
    These are rows read from the database. The API's answer (`GET /v1/days/{day}`: `coverage.hrv_metric` `rmssd` and the
    HRV value) is a separate proof, on the device (TestFlight: "Health → HRV" and "Today → Recovery" for the same day
    show the same method), and is listed apart from the database rows.
-2. **Every account: the job's own window.** Run `scripts/sql/model_2026_12_5_check.sql` in the Supabase SQL editor of
-   production (aggregates only: no account, no value). Before deleting the job, read the execution's start time
-   (`gcloud run jobs executions list --job=rescore --region=$R --project=$P`, then
-   `gcloud run jobs executions describe <EXECUTION> --region=$R --project=$P --format='value(status.startTime)'`) and
-   put it in place of both `JOB_START` (left as is, the query fails). Per account it takes the job's window,
-   `rescoreChunks`: the account's local date at that start, in its zone, is the cutoff, and the window runs from
-   cutoff − 454 to the cutoff, both included (455 dates, across clock changes). `TestModelCheckSQLIsTheJobsWindowOnPostgres`
-   pins this against `rescoreChunks`. It prints `consent | part | model | label | has_hrv | days | accounts`:
-   - `in_force`, `window`: after `rescore done`, every row is `2026.12.5`. An `rmssd` label appears only on `2026.12.5`.
-   - `in_force`, `after_cutoff`: days the deployed service scored after the job, also `2026.12.5`.
-   - `before_window`: days the job does not touch; they keep their model.
-   - `none`: accounts the job skipped (no health processing consent in force); assess them apart, they keep their model.
+2. **Every account, by the run's own decisions.** The job decides each account when it reaches it: it skips one
+   without a health processing consent in force then (`user skipped, no consent`), or rescores the 455 local dates up
+   to that account's today then and logs the first one (`user rescored`, `from`). A failure logs `rescore user` or
+   `load user`. Neither the run's start time nor the zone or consent the account has at the check can rebuild that:
+   a run started at 23:59:50 that reaches a Berlin account at 00:00:10 rescores from one day later, and a zone or a
+   consent changed since then moves nothing the job did.
 
-   The cutoff uses each account's current zone and consent. An account that changed either since the job, or one
-   the job reached after its local midnight (start the job away from midnight in the accounts' zones), can show one
-   day at the window's edge on `2026.12.4`; count it as such, do not rerun for it.
+   Where the decision is kept today: only in the job's log lines in Cloud Logging (`ryft-logs`, 14 days), by
+   account. The database keeps no run reference. `users.sleep_base_reconciled_model` says only that some run of the
+   model reached the account; it keeps no first day, no run and no success. So the check must run within 14 days
+   of the execution. A durable run ledger is a proposal for the owner (D479, migration 0136 if approved), not built.
+
+   From the repository root, with `gcloud auth login` (Logs Viewer and Secret Manager read on `ryftlab-prod`), psql and
+   jq: `scripts/model_2026_12_5_check/check.sh <EXECUTION>` (the name from
+   `gcloud run jobs executions list --job=rescore --region=$R --project=$P`, before or after the job is deleted). It
+   reads that execution's log lines and keeps each account's decision and first day in the pipe to psql (stdin, never
+   an argument, a file or output). Then, as `ryft_api` in one READ ONLY transaction, it prints counts only:
+   - **The run reference:** `run_done` (exactly one `rescore done` line), `users_logged` and `decisions_logged`.
+   - **Days:** `run | consent_now | part | model | label | has_hrv | days | accounts`. For `run rescored`, each
+     account's own window is its logged first day to first day + 454 local dates: `window` should be all
+     `2026.12.5` (an `rmssd` label only there), `before_window` keeps its model, and `after_window` holds days the
+     deployed service scored since, also `2026.12.5`.
+   - **Accounts:** `run | consent_now | accounts`, with or without days.
+
+   `run` is the job's decision: `rescored`, `skipped` or `failed`. `unclear` means no line, two different lines for
+   the account, a rescored line without a valid first day, or no run reference at all (the logs gone). It is counted,
+   never guessed. `consent_now` is the consent in force at the check, a separate column. A `rescored` account with
+   `consent_now none` withdrew after the job; a `skipped` one with `in_force` granted after it. An unclear account or an
+   edge day never triggers a rerun by itself: a rerun is the owner's own decision.
+   `TestModelCheckIsTheRunsDecisionOnPostgres` covers an account reached after midnight, a zone changed after the run,
+   a consent withdrawn after it, a skip with a later grant, and an unclear account.
 
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
