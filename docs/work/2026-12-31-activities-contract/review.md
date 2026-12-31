@@ -61,3 +61,9 @@ runner's; LIST = inclusive local days by `days`; no GET-of-tombstone and no CHAN
   `GET /v1/admin/flags` (owner). Not enforced in this PR: it would change a production grant.
 - Prune: documented (ids are never reused; a create after 90 days is a new activity).
 - Notes as special-category data: added to the owner's privacy decision item.
+
+## 2026-12-31 · re-verify (code-reviewer, at 8097202f)
+B1, S1, S2, S3, nits 5–11, S4, S6 fixed; `gDays` independent (second-by-second); the Days loop is bounded
+(`maxDays`, `firstInstant` ≤ 4 passes). Two doc gaps, fixed by the lead in the final commit: an evicted or pruned
+tombstone lets a late PUT create again (now said, API.md DELETE table); a future `client_created_at` fails on its
+own field (rules table). The security reviewer's S5 stays an owner decision.

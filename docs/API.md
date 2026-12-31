@@ -5399,7 +5399,7 @@ stored, and the same body sent again fails the same way (`a10_invalid_input_not_
 | `rpe` is `null`, or 1–10 in steps of 0.5 | `rpe` | NEG · steps 16–19; A-10 |
 | `note` is `null`, or 1–500 characters (Unicode code points) without NUL | `note` | NEG · steps 20–22 |
 | `client_created_at` and `client_updated_at` present and not the zero time (missing is `422`) | `client_created_at`, `client_updated_at` | NEG · steps 43–44 |
-| `client_created_at ≤ client_updated_at ≤ now + 5 min` | `client_updated_at` | NEG · steps 37, 39 |
+| `client_created_at ≤ client_updated_at ≤ now + 5 min` (a `client_created_at` after `now + 5 min` fails on `client_created_at`) | `client_updated_at`, `client_created_at` | NEG · steps 37, 39 |
 | A body that is not an object, an unknown key (an `id` key included), a wrong type | `body` | NEG · steps 45, 63–66; C-03 · step 8 (wrong type: not in a fixture) |
 | `input: gps` only for a sport with a GPS key (`walking`, `running`) | not a field error: `403 activities_not_enabled` | B-04 · step 4 |
 
@@ -5905,7 +5905,7 @@ A-06 · step 11). Reads need neither a flag nor consent.
 | live, revision r | r | `204`. A tombstone at revision r+1 |
 | live, revision r | anything else | `409 activity_conflict`, `current` = stored. It stays live |
 | tombstone | any | `204` (a repeat) |
-| nothing | any | `204`, and a tombstone is written (revision 1), so a `PUT` that arrives later answers `410` (a delete before a late write). A delete of an unknown id **always** writes its tombstone: past 1 000 tombstones for unknown ids per account, the store evicts the oldest of them and writes the new one (never a `204` that writes nothing) |
+| nothing | any | `204`, and a tombstone is written (revision 1), so a `PUT` that arrives later answers `410` (a delete before a late write). A delete of an unknown id **always** writes its tombstone: past 1 000 tombstones for unknown ids per account, the store evicts the oldest of them and writes the new one (never a `204` that writes nothing). Once a tombstone is evicted (or pruned after 90 days), a late `PUT` for that id creates it again (`201`): the bound and the retention limit the guarantee, and a client never reuses an id |
 
 Steps: `a06_conflict_delete_other_account.json` · A-06 · step 7 (`409`), step 8 (`204`), step 10 (the repeat,
 `204`); `a08_old_rows_consent_flags.json` · A-08 · steps 0 and 5 (no flag, no consent: `204`). Deleting one
