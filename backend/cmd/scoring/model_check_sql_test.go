@@ -32,8 +32,8 @@ func TestModelCheckSQLIsTheJobsWindowOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := string(raw)
-	if strings.Count(query, "JOB_START") != 2 {
-		t.Fatal("JOB_START must appear exactly twice")
+	if n := strings.Count(sqlCode(query), "JOB_START"); n != 2 {
+		t.Fatalf("JOB_START appears %d times in the statement, want 2", n)
 	}
 	newUser := func(zone string, consent bool) uuid.UUID {
 		id := uuid.New()
@@ -141,8 +141,19 @@ func TestModelCheckSQLIsTheJobsWindowOnPostgres(t *testing.T) {
 				t.Fatalf("%s: printed %q", tc.name, bad)
 			}
 		}
-		exec(`DELETE FROM daily_scores WHERE user_id = ANY($1)`, []uuid.UUID{user, skipped})
+		exec(`DELETE FROM daily_scores WHERE user_id = $1 OR user_id = $2`, user, skipped)
 	}
+}
+
+// sqlCode is the file without its comment lines, joined by spaces.
+func sqlCode(s string) string {
+	var code []string
+	for _, line := range strings.Split(s, "\n") {
+		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "--") {
+			code = append(code, l)
+		}
+	}
+	return strings.Join(code, " ")
 }
 
 // The check is one SELECT: nothing in it writes.
@@ -151,13 +162,7 @@ func TestModelCheckSQLReadsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var code []string
-	for _, line := range strings.Split(string(raw), "\n") {
-		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "--") {
-			code = append(code, strings.ToUpper(l))
-		}
-	}
-	body := " " + strings.Join(code, " ") + " "
+	body := " " + strings.ToUpper(sqlCode(string(raw))) + " "
 	for _, w := range []string{"INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER", "CREATE", "GRANT",
 		"REVOKE", "COPY", "CALL", "DO", "SET", "COMMIT"} {
 		if regexp.MustCompile(`\b` + w + `\b`).MatchString(body) {
