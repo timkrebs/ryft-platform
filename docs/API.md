@@ -3451,19 +3451,43 @@ step once:
 | `purposes.<key>.read` | bool | `false` only with `write` `off`. |
 | `purposes.<key>.write` | string | `off`, `not_supported`, `consent_required`, `open` (the table above). Unknown → not `open`, no consent prompt. |
 
-**iOS handover (D478).** Decode `RemoteConfig.purposes` as optional; absent (an older server) keeps today's
-behaviour: try the save and act on the answer. Decode `write` into `PurposeWrite` with an `unknown` case, so a new
-value never fails the config. Gate the save button of meals and water on `write == .open`; with `read` `false`
-hide the purpose and keep local data. With `.consentRequired` show the consent step for `privacy_policy_version`
-once (not on every save, not on app launch), and after `POST /v1/me/consent` succeeds read `GET /v1/config` again;
-drafts refused before the grant stay on the phone until the user reviews and saves them, never auto-sent. With
-`.notSupported` and `.unknown` show no consent prompt; keep drafts and say saving is not available yet. A
-write-time `403 consent_required` or `404` wins over a cached `open`: keep the draft, re-read the config. Clear the
-cached `purposes` on sign-out and on an account switch. Deletes and the exports stay reachable in every state.
-Tests to add: the three examples above decode (and a config without `purposes`); an unknown `write` decodes as
-`.unknown`, disables save and shows no prompt; `consent_required` prompts exactly once and a grant re-reads the
-config without sending queued drafts; a `403 consent_required` under a cached `open` keeps the draft; an account
-switch clears the cached purposes.
+**iOS handover (D478; target of app branch `fix/fuel-purpose-drafts`).** Meals and water are released separately:
+the meal save follows `purposes.food_diary.write` only, the water save `purposes.hydration.write` only, and only
+`.open` enables a save. Decode `RemoteConfig.purposes` as optional (absent = an older server: try the save and act
+on the answer) and `write` into `PurposeWrite` with an `unknown` case, so a new value never fails the config; with
+`read` `false` hide the purpose and keep local data; with `.consentRequired` show the consent step for
+`privacy_policy_version` once (not on every save, not on launch) and read `GET /v1/config` again after
+`POST /v1/me/consent` succeeds; with `.notSupported` and `.unknown` show no prompt and say saving is not available
+yet. **After a refusal** (`403 consent_required` or `404`, whatever the cached config said) the app reads
+`GET /v1/config` again before it decides anything. A refusal rolls the write's transaction back: no row, no request
+key (`client_request_id` / `client_log_id`), no change to any total. So a refused entry, meal or water alike, is
+**kept on the phone as refused**: never removed, kept apart from the daily total and from the outbox (never counted,
+never re-sent automatically, also not after a grant). A `404` on a create (`POST`) means only "purpose closed for this
+account" (the flag); on `PATCH /…/{id}` it can also mean the entry is gone, and the body does not tell them apart
+(flag-gated routes answer a bare `404`, as everywhere). **D478: no new code; the config tells them apart:** after the
+reload, `write` `off` → the purpose is closed, keep the entry as refused; any other value → a `PATCH` `404` means
+the entry is gone on the server. "Gone" never deletes the local copy on its own: the flag can reopen between the `404`
+and the reload, so show the entry as not saved and let the user keep, save again or discard it. Saving a refused entry again happens only when the user does it explicitly, with the **same** ID
+(`client_request_id` for meals, `client_log_id` for water); the server answers `201` (the refused attempt stored
+nothing, the normal case), `200` (an earlier attempt did commit and only its answer was lost; same payload: take it
+as saved) or `409` when the payload under that ID differs from a stored one or the ID belongs to a deleted entry
+(meals: message `nutrition revision or request conflicts with a saved record`, no `code`; water:
+`hydration_conflict`): show the conflict, never retry on its own. Discarding a refused entry needs **no server
+call**: a refused meal has no server id, and for water do **not** send `DELETE /v1/hydration/logs/{client_log_id}`
+for a log the server never stored, because that `DELETE` records an unknown-ID marker (D396) whenever the account
+has had a water write commit before or is eligible at that moment (a consent covering water and the flag on, for
+example after a later grant) and a later save under that ID answers `409 hydration_conflict`; a new save after a discard
+uses a new ID. Cached `purposes` and refused entries belong to the account that made them: clear the cache on
+sign-out and on an account switch, and never send account A's refused entries under account B. Deletes of stored
+entries and the exports stay reachable in every state.
+Tests to add: the three examples above decode, and a config without `purposes`; an unknown `write` decodes as
+`.unknown`, disables save and shows no prompt; meals and water each follow only their own `write`;
+`consent_required` prompts exactly once and a grant re-reads the config without sending refused entries; a `403
+consent_required` and a `404` each (under a cached `open`, for a meal and for water) keep the entry as refused,
+outside the daily total, reload the config and send nothing automatically; a `PATCH` `404` with `write` `off` after
+the reload keeps the entry, with another value treats it as gone; an explicit resave with the same ID handles `201`,
+`200` and `409`; discarding a refused water entry sends no `DELETE`; an account switch clears the cached purposes and
+sends none of the old account's refused entries.
 
 **`flags["sync.fitness_types"]` (D304, not served yet).** `true` when the server stores `basal_energy`,
 `heart_rate_recovery` and `body_mass` for this account (`POST /v1/sync` → **`basal_energy`, `heart_rate_recovery`
@@ -11137,7 +11161,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-30 | **Purposes in the config, the flag inside the write (D478; head architect's brief P0, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: `GET /v1/config` → [Purposes (D478)](#get-v1config--remote-config). **Fields:** `GET /v1/config` → `purposes` (`PurposeStates`: `food_diary` and `hydration`, open keys; each a `PurposeState` with `read` bool and `write` `off` / `not_supported` / `consent_required` / `open`, precedence in that order, an unknown value reads as not `open` and asks for no consent), per account, always present from this server on; absent = an older server. `read` is the route's flag gate (`nutrition.diary_enabled` or `nutrition.enabled`; `hydration.enabled`); `write` adds the privacy version in force and the account's current consent. No new code or route. **Behaviour:** `purposes.food_diary` covers every diary write (meal create and patch, `POST /v1/nutrition/foods/custom`, `PUT /v1/nutrition/foods/{id}/favorite`, `PUT /v1/nutrition/goals`, `POST /v1/nutrition/foods/submissions`, the last also behind the nutrition pilot). The flags are now read again inside the write transaction of all of these, of the photo meal's confirm (outside `purposes`), of hydration log create and patch, and of tag put and restore: a write admitted before the flag closed that commits after answers `404` without a `code` and stores nothing; `DELETE /v1/nutrition/foods/{id}/favorite` stays open. Under `CONSENT_ENFORCE=off` (local and test only) hydration reads `open` without consent; the diary still needs a current grant (D396). The write-time `403 consent_required`, `404` and `409` stay authoritative; reads, deletes and the exports are not gated by `write` (deletes and exports also not by the flag); neither purpose needs Plus or an AI consent. The privacy draft `2026-12-31` (EN, DE) names the food diary and hydration and is **not in force**: `privacy_policy_version` stays `2026-12-17`, under which every diary and water write answers `403 consent_required` and `purposes.*.write` is `not_supported` (or `off`). **Old builds:** they ignore the field and keep trying writes and acting on the answers, as before. **The app:** decode `purposes` as optional; save only on `open`; `consent_required` shows the consent step for the version in force once, then reads the config again and never auto-sends drafts refused before; `not_supported` and an unknown value show no consent prompt and keep drafts; a write-time `403` / `404` beats a cached `open`; an account switch clears the cached purposes (iOS handover in the section). **Swift:** `RemoteConfig.purposes: PurposeStates?`; `PurposeStates`, `PurposeState`, `PurposeWrite` (an unknown value → `.unknown`). Go: `model.RemoteConfig.Purposes` (`*PurposeStates`), `PurposeStates`, `PurposeState`, `PurposeWriteOpen`, `PurposeWriteConsentRequired`, `PurposeWriteNotSupported`, `PurposeWriteOff`. |
+| 2026-12-30 | **Purposes in the config, the flag inside the write (D478; head architect's brief P0, no `API_REQUESTS.md` entry). Additive: no v1 field is renamed, removed or retyped.** New: `GET /v1/config` → [Purposes (D478)](#get-v1config--remote-config). **Fields:** `GET /v1/config` → `purposes` (`PurposeStates`: `food_diary` and `hydration`, open keys; each a `PurposeState` with `read` bool and `write` `off` / `not_supported` / `consent_required` / `open`, precedence in that order, an unknown value reads as not `open` and asks for no consent), per account, always present from this server on; absent = an older server. `read` is the route's flag gate (`nutrition.diary_enabled` or `nutrition.enabled`; `hydration.enabled`); `write` adds the privacy version in force and the account's current consent. No new code or route. **Behaviour:** `purposes.food_diary` covers every diary write (meal create and patch, `POST /v1/nutrition/foods/custom`, `PUT /v1/nutrition/foods/{id}/favorite`, `PUT /v1/nutrition/goals`, `POST /v1/nutrition/foods/submissions`, the last also behind the nutrition pilot). The flags are now read again inside the write transaction of all of these, of the photo meal's confirm (outside `purposes`), of hydration log create and patch, and of tag put and restore: a write admitted before the flag closed that commits after answers `404` without a `code` and stores nothing; `DELETE /v1/nutrition/foods/{id}/favorite` stays open. Under `CONSENT_ENFORCE=off` (local and test only) hydration reads `open` without consent; the diary still needs a current grant (D396). The write-time `403 consent_required`, `404` and `409` stay authoritative; reads, deletes and the exports are not gated by `write` (deletes and exports also not by the flag); neither purpose needs Plus or an AI consent. The privacy draft `2026-12-31` (EN, DE) names the food diary and hydration and is **not in force**: `privacy_policy_version` stays `2026-12-17`, under which every diary and water write answers `403 consent_required` and `purposes.*.write` is `not_supported` (or `off`). **Old builds:** they ignore the field and keep trying writes and acting on the answers, as before. **The app:** decode `purposes` as optional; meals and water each save only on their own `open`; `consent_required` shows the consent step once, then reads the config again; `not_supported` and an unknown value show no prompt; after a `403 consent_required` or `404` reload the config and keep the entry (meal or water) on the phone as refused: never removed, counted or re-sent automatically; resave only by the user with the same ID (`201` / `200` / `409`); a `PATCH` `404` with `write` `off` is a closed purpose, otherwise gone (D478: no new code); discarding a refused water entry sends no `DELETE`; an account switch clears the cached purposes and never sends A's refused entries under B (iOS handover in the section). **Swift:** `RemoteConfig.purposes: PurposeStates?`; `PurposeStates`, `PurposeState`, `PurposeWrite` (an unknown value → `.unknown`). Go: `model.RemoteConfig.Purposes` (`*PurposeStates`), `PurposeStates`, `PurposeState`, `PurposeWriteOpen`, `PurposeWriteConsentRequired`, `PurposeWriteNotSupported`, `PurposeWriteOff`. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |

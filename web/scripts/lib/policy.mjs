@@ -95,7 +95,7 @@ export function consentedVersions(siteRoot) {
   }
 }
 
-/** The `status:` of a legal page's front matter. */
+/** The `status:` of a legal page's front matter (draft, published or review), or null when it has none valid. */
 function pageStatus(file) {
   try {
     return frontOf(file).status;
@@ -155,9 +155,11 @@ export function checkPolicy({ siteRoot, repoRoot }) {
     if (existsSync(page) && pageStatus(page) !== 'published') {
       problems.push(`the ${locale} privacy policy ${version} needs status: published to be in force.`);
     }
+    // A newer page is not in force: draft (its permalink, noindex) or review (not built, D478). The
+    // status set is closed: anything else, or no status, makes pageStatus null.
     for (const name of names) {
       if (PAGE.test(name) && name.slice(0, -4) > version && pageStatus(join(dir, name)) === null) {
-        problems.push(`content/legal/${locale}/privacy/${name}: a newer page needs status: draft.`);
+        problems.push(`content/legal/${locale}/privacy/${name}: a newer page needs status: draft or review.`);
       }
     }
   }

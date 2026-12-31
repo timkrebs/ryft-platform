@@ -53,3 +53,12 @@
 - `make web-build web-test`: brand check ok; `Tests 6 failed | 877 passed` — the 6 are `tests/app-icon.test.ts`
   (local ../app is not at `web/.app-ref`; CI checks out the pin)
 - `make check-api-doc`: ok (model, httpx, gate)
+
+## Follow-up 1 (owner's iOS review, 2026-12-31)
+- Public reachability: on main every `draft` is exported at its permalink, so #522 would have published 2026-12-31.
+  Fixed by a `review` status (web-engineer): not built, not listed; tests in output/legal/german-paths/policy, e2e 404.
+- iOS handover rewritten to the app branch `fix/fuel-purpose-drafts` (api-contract-owner); impact.md corrected.
+- code-reviewer: no blockers. Fixed by the lead: the unknown-ID marker condition (also when eligible now); "gone"
+  never deletes the local copy. Accepted nits: terms alias in output.test.ts:395 lacks the isBuilt filter (no terms
+  review file exists); policy.mjs sitePolicyVersion for non-EN locales; the bare "2026-12-31" scan of out/.
+- web/CLAUDE.md line for `review` refused by the web agent (its rules): owner step.

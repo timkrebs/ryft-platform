@@ -418,7 +418,6 @@ describe.skipIf(!built)('built site', () => {
     'privacy',
     'privacy/2026-12-08',
     'privacy/2026-12-17',
-    'privacy/2026-12-31',
     'terms',
     'terms/2026-11-26',
     'impressum',
@@ -587,15 +586,16 @@ describe.skipIf(!built)('built site', () => {
     expect(sitemap).not.toContain('/de/privacy');
   });
 
-  it('serves the next English privacy draft at its permalink only, and nothing links it (D478)', () => {
-    const draft = '/privacy/2026-12-31';
-    const own = [join(OUT, `${draft}.html`), join(OUT, `de${draft}.html`)];
-    const page = readFileSync(own[0], 'utf8');
-    expect(page).toMatch(/<meta name="robots" content="noindex/);
-    expect(page).toContain(DRAFT_BANNER);
-    expect(page).not.toContain('In force since');
-    expect(html.filter((f) => !own.includes(f) && readFileSync(f, 'utf8').includes(draft))).toEqual([]);
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain(draft);
+  it('holds a text in review out of the build (D478)', () => {
+    const held = '2026-12-31';
+    expect(existsSync(join(OUT, `privacy/${held}.html`))).toBe(false);
+    expect(existsSync(join(OUT, `de/privacy/${held}.html`))).toBe(false);
+    const text = /\.(?:html|xml|json|txt)$/;
+    const mentions = [...files(OUT)]
+      .filter((f) => text.test(f) && readFileSync(f, 'utf8').includes(held))
+      .map((f) => relative(OUT, f));
+    expect(mentions).toEqual([]);
+    expect(readFileSync('firebase.json', 'utf8')).not.toContain(held);
   });
 
   it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {

@@ -39,7 +39,8 @@ describe('the German front matter reader', () => {
       const { data } = matter(readFileSync(file, 'utf8'));
       const doc = file.slice(GERMAN.length + 1, -4);
       const permalink = doc.includes('/') ? `/${doc}` : `/${doc}/${data.version}`;
-      expect(served, file).toContain(permalink);
+      // A text in review is not built: no path at all (D478).
+      expect(served.includes(permalink), file).toBe(data.status !== 'review');
       expect(published.includes(permalink), file).toBe(data.status === 'published');
     }
   });
@@ -59,6 +60,7 @@ describe('the German front matter reader', () => {
         [['status: "published"', 'version: "v1.2"'], { status: 'published', version: 'v1.2' }],
         [['status: published # in force', "version: 'a'"], { status: 'published', version: 'a' }],
         [['title: "x"', 'status: draft'], { status: 'draft' }],
+        [['status: review', "version: '2026-12-31'"], { status: 'review', version: '2026-12-31' }],
       ];
       for (const [lines, want] of cases) {
         const file = write('ok.mdx', FRONT(lines));
@@ -79,6 +81,8 @@ describe('the German front matter reader', () => {
         FRONT(['status:']),
         FRONT(['status: Published']),
         FRONT(['status: archived']),
+        FRONT(['status: Review']),
+        FRONT(['status: reviewed']),
         FRONT(["status: 'draft"]),
         FRONT(['status: draft', 'status: published']),
         FRONT(['status: draft', "version: 'a'", "version: 'b'"]),
@@ -103,6 +107,25 @@ describe('the German front matter reader', () => {
       expect(() => readGermanPaths(dir)).toThrow(/version/);
       make("'../x'");
       expect(() => readGermanPaths(dir)).toThrow(/version/);
+    });
+
+    it('gives a text in review no path, and the alias the newest built version (D478)', () => {
+      const legal = join(dir, 'content/legal/de');
+      rmSync(join(dir, 'content'), { recursive: true, force: true });
+      mkdirSync(join(legal, 'privacy'), { recursive: true });
+      const put = (rel: string, status: string, version: string) =>
+        writeFileSync(join(legal, rel), FRONT([`status: ${status}`, `version: '${version}'`]));
+      put('privacy/2026-01-01.mdx', 'published', '2026-01-01');
+      put('privacy/2026-02-01.mdx', 'review', '2026-02-01');
+      const { served, published } = readGermanPaths(dir);
+      expect(served.filter((p) => p.includes('2026-02-01'))).toEqual([]);
+      expect(published.filter((p) => p.includes('2026-02-01'))).toEqual([]);
+      // The alias shows 2026-01-01, published: it is served and published.
+      expect(served).toContain('/privacy');
+      expect(published).toContain('/privacy');
+      // review is for versioned texts only.
+      put('support.mdx', 'review', '2026-01-01');
+      expect(() => readGermanPaths(dir)).toThrow(/versioned texts only/);
     });
 
     it('cleans up', () => rmSync(dir, { recursive: true, force: true }));

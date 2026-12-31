@@ -25,7 +25,17 @@ No migration.
    Naming lists gain 2026-12-31 for the diary, hydration, the training import, profile body, athlete status, RYFT Age
    and sex in Strain; direct connections and Garmin stay off it on main (D455: Garmin's list lives on #462).
    Activity summaries recorded or entered in the app are covered by none of 2026-12-17, 2026-12-23 or 2026-12-31.
-5. **Not done here:** moving the version in force, any grant, flag, merge or deploy. A later grant never replays a
+5. **A text in review is not built (follow-up 1, 2026-12-31).** On main every legal `draft` is exported at its
+   permalink (noindex), so merging would have made 2026-12-31 reachable before the owner approves it. A third status,
+   `review`, keeps the file in `web/content/legal/` (the naming-list page checks need it) and out of the build: no page,
+   no permalink, nothing in `out/`. Only the owner moves it to `draft` or `published`. An unknown status still fails the
+   build.
+6. **A `404` stays bare (follow-up 1).** On a create it means only "purpose closed"; on a `PATCH` it can also mean the
+   entry is gone. No new code: after a refusal the app reloads `GET /v1/config`, and `write: "off"` tells them apart.
+   The owner's app branch `fix/fuel-purpose-drafts` keeps refused meals and water apart from totals and automatic
+   sending; the server stores nothing on a refusal and answers a later explicit save with the same ID `201`, `200` or
+   `409`.
+7. **Not done here:** moving the version in force, any grant, flag, merge or deploy. A later grant never replays a
    refused write: the server stores nothing on refusal, and the app keeps refused drafts for the user to review.
 
 **Why.** 2026-12-17 names neither purpose, so every diary and water write answers `403` today; the flag was read only

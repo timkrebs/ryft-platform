@@ -1,6 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { sitePath } from '../scripts/check-hosting.mjs';
+import { frontOf, isBuilt } from '../scripts/lib/german-paths.mjs';
 import { germanDraftAliases, germanServed } from '../scripts/lib/hosting.mjs';
 
 // The Direction switch (web D33 step 10, D38): every row of the path table, as Hosting serves it. The
@@ -15,10 +16,10 @@ const STICKER_ID = '3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33';
 // The Direction document: its root layouts set this class on <html>, each page its <main id="main">.
 const direction = (lang: string) => `<html lang="${lang}" class="direction"`;
 
-// Playwright runs from web/.
+// Playwright runs from web/. A text in review is not built (D478).
 const versions = (doc: 'privacy' | 'terms') =>
   readdirSync(`content/legal/en/${doc}`)
-    .filter((name) => name.endsWith('.mdx'))
+    .filter((name) => name.endsWith('.mdx') && isBuilt(frontOf(`content/legal/en/${doc}/${name}`)))
     .map((name) => name.slice(0, -4))
     .sort()
     .reverse();

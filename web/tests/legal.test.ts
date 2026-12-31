@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import matter from 'gray-matter';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
 import { SINGLE, isVersioned, loadLegal, versionParams, versionsOf } from '../src/lib/legal';
 
@@ -17,7 +18,7 @@ type Front = {
   title: string;
   version: string;
   effective: string | null;
-  status: 'draft' | 'published';
+  status: 'draft' | 'published' | 'review';
   versionNote?: string;
   draftNote?: string;
   portedFrom?: string;
@@ -125,8 +126,19 @@ describe('legal content', () => {
       version: published.version,
       ...draft,
     });
-    // The German alias shows the newest German file; while that is a draft, Hosting answers it with a 301.
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-31', ...draft });
+    // The German alias shows the newest built German file (2026-12-31 is held in review, D478); while that
+    // is a draft, Hosting answers it with a 301.
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', ...draft });
+  });
+
+  // D478: the 2026-12-31 texts are held for counsel and the owner: no version, no params, no page.
+  it.each(locales)('holds the %s 2026-12-31 privacy text in review out of the build', async (locale) => {
+    const held = '2026-12-31';
+    expect(frontOf(join(LEGAL, locale, 'privacy', `${held}.mdx`)).status).toBe('review');
+    expect(await versionsOf(locale, 'privacy')).not.toContain(held);
+    expect(await versionParams('privacy', locale)).not.toContainEqual({ version: held });
+    await expect(loadLegal(locale, 'privacy', held)).rejects.toThrow(/review/);
+    expect((await loadLegal(locale, 'privacy')).data.version).not.toBe(held);
   });
 
   it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
@@ -242,7 +254,9 @@ describe('legal content', () => {
         it('has valid front matter', () => {
           expect(typeof front.title).toBe('string');
           expect(front.version).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-          expect(['draft', 'published']).toContain(front.status);
+          expect(['draft', 'published', 'review']).toContain(front.status);
+          // review holds a versioned text out of the build; a single document has no such state.
+          if (front.status === 'review') expect(rel).toContain('/');
           if (front.status === 'published') expect(front.effective).toMatch(/^\d{4}-\d{2}-\d{2}$/);
           // a draft may carry the planned date
           else if (front.effective !== null) expect(front.effective).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -271,6 +285,55 @@ describe('legal content', () => {
       });
     }
   }
+});
+
+// The loader on its own content tree (CONTENT_DIR is read from the cwd when the module loads).
+describe('the legal loader on a fixture tree (D478)', () => {
+  const write = (root: string, rel: string, status: string) => {
+    const file = join(root, 'content/legal', rel);
+    mkdirSync(join(file, '..'), { recursive: true });
+    const version = basename(rel, '.mdx');
+    const front = `title: "T"\nversion: '${version}'\neffective: null\nstatus: ${status}`;
+    writeFileSync(file, `---\n${front}\n---\n\nText.\n`);
+  };
+  const loader = async (root: string) => {
+    vi.resetModules();
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    return import('../src/lib/legal');
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it('leaves a document in review out of the versions, the params and the alias', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'legal-review-'));
+    write(root, 'en/terms/2026-01-01.mdx', 'published');
+    write(root, 'en/terms/2026-02-01.mdx', 'draft');
+    write(root, 'en/terms/2026-03-01.mdx', 'review');
+    const legal = await loader(root);
+    expect(await legal.versionsOf('en', 'terms')).toEqual(['2026-02-01', '2026-01-01']);
+    const params = await legal.versionParams('terms');
+    expect(params).toEqual([{ version: '2026-02-01' }, { version: '2026-01-01' }]);
+    expect((await legal.loadLegal('en', 'terms')).data.version).toBe('2026-02-01');
+    await expect(legal.loadLegal('en', 'terms', '2026-03-01')).rejects.toThrow(/review/);
+  });
+
+  it.each(['', 'reviewed', 'Review', 'public'])('refuses the status %j', async (status) => {
+    const root = mkdtempSync(join(tmpdir(), 'legal-status-'));
+    write(root, 'en/terms/2026-01-01.mdx', 'published');
+    write(root, 'en/terms/2026-02-01.mdx', status);
+    const legal = await loader(root);
+    await expect(legal.versionsOf('en', 'terms')).rejects.toThrow(/status/);
+    await expect(legal.versionParams('terms')).rejects.toThrow(/status/);
+  });
+
+  it('refuses review on a single document', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'legal-single-'));
+    write(root, 'en/impressum.mdx', 'review');
+    const legal = await loader(root);
+    await expect(legal.loadLegal('en', 'impressum')).rejects.toThrow(/versioned texts only/);
+  });
 });
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
