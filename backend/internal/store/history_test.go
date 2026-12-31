@@ -86,7 +86,7 @@ func TestScoreHistoryHasData(t *testing.T) {
 // reason. A new field fails here until it is put in one of the two.
 func TestHistoryInputsCoverHistory(t *testing.T) {
 	inputs := map[string][]string{
-		"HRV": {"hrv_ms"}, "RHR": {"rhr"}, "RespRate": {"resp_rate"}, "Strain": {"strain"},
+		"HRV": {"hrv_ms"}, "HRVMetric": {"hrv_metric"}, "RHR": {"rhr"}, "RespRate": {"resp_rate"}, "Strain": {"strain"},
 		"SleepNeedMin": {"sleep_need_min"}, "SleepActualMin": {"sleep_actual_min"},
 		"SleepStart": {"sleep_start"}, "SleepEnd": {"sleep_end"},
 		"NapMin": {"nap_min"}, // the next day's need subtracts this day's naps
@@ -139,7 +139,7 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 		t.Errorf("historyInputs %v has columns no History field reads", historyInputs)
 	}
 	// The old row's CTE selects each column once, presence entries included.
-	if got := inputColumns(historyInputs); !slices.Equal(got, []string{"hrv_ms", "rhr", "resp_rate", "strain",
+	if got := inputColumns(historyInputs); !slices.Equal(got, []string{"hrv_ms", "hrv_metric", "rhr", "resp_rate", "strain",
 		"sleep_need_min", "sleep_actual_min", "sleep_start", "sleep_end", "nap_min", "steps", "active_kcal", "resting_kcal", "details"}) {
 		t.Errorf("inputColumns: %v", got)
 	}

@@ -16,17 +16,86 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
 
-// The inventory's HRV type is the night's: whichever of this and D468 step 4 (#497) merges second must adapt
-// InventoryHRVType here.
-func TestInventoryHRVTypeIsTheNights(t *testing.T) {
-	if nightHRVType != InventoryHRVType {
-		t.Fatalf("the night's HRV reads %s, the inventory %s", nightHRVType, InventoryHRVType)
+// InventoryHRV is chooseHRV's pick (model 2026.12.5, D479) wherever the night alone decides it, under every history:
+// a Garmin-only night is RMSSD from Garmin's summary, an SDNN-only night SDNN, a night of Garmin's 5-minute points
+// only has no reading. A mixed night is left open, and chooseHRV indeed picks by the 30 days before.
+func TestInventoryHRVIsChooseHRVs(t *testing.T) {
+	garmin := connect.SourceName("garmin")
+	value := map[string]float64{garmin: 37.5, "Apple Watch": 48.5, "Oura": 52.5}
+	start := time.Date(2026, 12, 26, 22, 30, 0, 0, time.UTC)
+	end := start.Add(7 * time.Hour)
+	summary := model.Sample{Type: model.SampleHRVRMSSD, Start: start, End: end, Source: garmin, Value: value[garmin]}
+	point := func(source, typ string, n int) []model.Sample {
+		var xs []model.Sample
+		for i := range n {
+			at := start.Add(time.Duration(i+1) * 5 * time.Minute)
+			xs = append(xs, model.Sample{Type: typ, Start: at, End: at, Source: source, Value: value[source]})
+		}
+		return xs
+	}
+	// Garmin's points get a value of their own: a point read as a reading would show in the mean.
+	points := point(garmin, model.SampleHRVRMSSD, 6)
+	for i := range points {
+		points[i].Value = 99.5
+	}
+	sdnn := point("Apple Watch", model.SampleHRVSDNN, 3)
+	days := func(rm, sd int) []store.History {
+		var h []store.History
+		for range rm {
+			h = append(h, store.History{HRV: ptrTo(40.0), HRVMetric: model.HRVRMSSD})
+		}
+		for range sd {
+			h = append(h, store.History{HRV: ptrTo(50.0), HRVMetric: model.HRVSDNN})
+		}
+		return h
+	}
+	histories := map[string][]store.History{"none": nil, "rmssd more": days(4, 1), "sdnn more": days(1, 4), "tie": days(2, 2),
+		"unlabelled": {{HRV: ptrTo(50.0)}}}
+	for _, tc := range []struct {
+		name        string
+		sdnn, rmssd []model.Sample
+		source      string
+		metric      string
+		decided     bool
+	}{
+		{"garmin only", nil, append([]model.Sample{summary}, points...), garmin, model.HRVRMSSD, true},
+		{"sdnn only", sdnn, nil, "Apple Watch", model.HRVSDNN, true},
+		{"points only", nil, points, "", "", true},
+		{"other rmssd only", nil, point("Oura", model.SampleHRVRMSSD, 2), "Oura", model.HRVRMSSD, true},
+		{"mixed", sdnn, append([]model.Sample{summary}, points...), "", "", false},
+		{"mixed, points only", sdnn, points, "Apple Watch", model.HRVSDNN, true},
+	} {
+		source, metric, decided := InventoryHRV(tc.sdnn, tc.rmssd, nil)
+		if source != tc.source || metric != tc.metric || decided != tc.decided {
+			t.Fatalf("%s: inventory %q %q %v, want %q %q %v", tc.name, source, metric, decided, tc.source, tc.metric, tc.decided)
+		}
+		picked := map[string]bool{}
+		for hname, hist := range histories {
+			n := &overnight{}
+			n.chooseHRV(tc.sdnn, tc.rmssd, hist)
+			if n.hrv != nil {
+				picked[n.hrvMetric] = true
+			}
+			if !decided {
+				continue
+			}
+			switch {
+			case source == "" && n.hrv != nil:
+				t.Errorf("%s, history %s: chooseHRV read %s, the inventory none", tc.name, hname, n.hrvMetric)
+			case source != "" && (n.hrv == nil || *n.hrv != value[source] || n.hrvMetric != metric):
+				t.Errorf("%s, history %s: chooseHRV %v %s, the inventory %s %s", tc.name, hname, n.hrv != nil, n.hrvMetric, source, metric)
+			}
+		}
+		if !decided && (!picked[model.HRVRMSSD] || !picked[model.HRVSDNN]) {
+			t.Errorf("%s: open in the inventory, but chooseHRV picked %v under every history", tc.name, picked)
+		}
 	}
 }
 
@@ -195,7 +264,7 @@ func TestInventoryReadsAreLoadNightsOnPostgres(t *testing.T) {
 		if _, ok := nights[day]; ok != (src != nil) {
 			t.Fatalf("%s: night source %v", day, src)
 		}
-		for _, typ := range []string{InventoryHRVType, model.SampleRespiratoryRate, model.SampleSpO2} {
+		for _, typ := range []string{model.SampleHRVSDNN, model.SampleHRVRMSSD, model.SampleRespiratoryRate, model.SampleSpO2} {
 			if !hasBounds(tr.samples[typ], wf, wt) {
 				t.Errorf("%s %s: loadNight read %v, the inventory %v..%v", day, typ, tr.samples[typ], wf, wt)
 			}

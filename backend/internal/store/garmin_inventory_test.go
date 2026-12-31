@@ -36,7 +36,27 @@ func testInvStart(day string, loc *time.Location) (time.Time, error) {
 	return time.ParseInLocation(time.DateOnly, day, loc)
 }
 
-var testInvDay = DayRule{Start: testInvStart, Span: testInvWindow, Overnight: testInvOvernight, Source: testInvSource, HRVType: model.SampleHRVSDNN}
+var testInvDay = DayRule{Start: testInvStart, Span: testInvWindow, Overnight: testInvOvernight, Source: testInvSource,
+	HRV: testInvHRV, HRVReading: testInvReading}
+
+// testInvReading and testInvHRV are scoring.HRVReading and scoring.InventoryHRV's shape (model 2026.12.5): a
+// Garmin point of zero duration is no reading; one method reading decides, both leave it open.
+func testInvReading(x model.Sample) bool {
+	return x.Source != connect.SourceName("garmin") || x.End.After(x.Start)
+}
+
+func testInvHRV(sdnn, rmssd []model.Sample, night *string) (string, string, bool) {
+	s, r := testInvSource(sdnn, night), testInvSource(rmssd, night)
+	switch {
+	case s != "" && r != "":
+		return "", "", false
+	case r != "":
+		return r, model.HRVRMSSD, true
+	case s != "":
+		return s, model.HRVSDNN, true
+	}
+	return "", "", true
+}
 
 // testInvOvernight is scoring's shape: with a night, from an hour before its first start to two hours after its
 // last end; without one, the night window.
@@ -598,8 +618,21 @@ func TestGarminInventorySummaryOnPostgres(t *testing.T) {
 	if got := cellString(dayOf(t, inv.Window, "2026-12-23").Cells[hrvD]); got != "false  -1 true false false outside_window" {
 		t.Fatalf("the 23rd: %s", got)
 	}
-	if got := cellString(dayOf(t, inv.Window, "2026-12-22").Cells[hrvD]); got != "false  -1 true true false not_scored" {
-		t.Fatalf("the 22nd: %s", got)
+	// Model 2026.12.5 (D479): the 22nd's summary is the night's only reading, so RMSSD gives the value; the 24th's
+	// points are no reading; the 26th reads both methods, so the pick is open (the 30 days before decide it).
+	hrvA := InventoryKey{InventoryHRV, InventoryApple}
+	for _, tc := range []struct {
+		day  string
+		key  InventoryKey
+		want string
+	}{
+		{"2026-12-22", hrvD, "false  -1 true true true "},
+		{"2026-12-24", hrvD, "false  -1 true true false not_scored"},
+		{"2026-12-26", hrvA, "false  -1 true true false method_undecided"},
+	} {
+		if got := cellString(dayOf(t, inv.Window, tc.day).Cells[tc.key]); got != tc.want {
+			t.Errorf("the %s %v: %q, want %q", tc.day, tc.key, got, tc.want)
+		}
 	}
 }
 

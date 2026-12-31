@@ -28,7 +28,7 @@ import (
 // dayRule is scoring's own read of a day's overnight signals: the path of the stored value GET /v1/days/{day}
 // returns (daily_scores itself is not readable as ryft_ingest).
 var dayRule = store.DayRule{Start: scoring.DayStart, Span: scoring.OvernightSpan, Overnight: scoring.OvernightOf, Source: scoring.OvernightSource,
-	HRVType: scoring.InventoryHRVType}
+	HRV: scoring.InventoryHRV, HRVReading: scoring.HRVReading}
 
 // doInventory reads everything first and prints only when every read worked: a failed step prints nothing on
 // stdout. scoresURL is SCORES_DATABASE_URL: "" leaves the stored scores unread (not an error).

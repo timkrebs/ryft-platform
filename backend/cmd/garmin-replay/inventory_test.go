@@ -200,9 +200,11 @@ func TestInventoryBerlinNightsOnPostgres(t *testing.T) {
 	}
 	for _, n := range nights {
 		for _, want := range []string{
-			row(n.wake, "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "yes", "n/a", "n/a", "-"),
+			// Apple Health's SDNN and Garmin's RMSSD summary both read: under 2026.12.5 the 30 days before pick the
+			// method, which the inventory does not read (D479).
+			row(n.wake, "hrv", "apple", "n/a", "n/a", "-", "yes", "yes", "no", "n/a", "n/a", "method_undecided"),
 			// The night's mean is the summary: it starts with the night, inside the window scoring reads.
-			row(n.wake, "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "yes", "yes", "not_scored"),
+			row(n.wake, "hrv", "direct", "yes", "processed", "-", "yes", "yes", "no", "yes", "yes", "method_undecided"),
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("missing %q in\n%s", want, out.String())

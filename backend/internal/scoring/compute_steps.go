@@ -78,21 +78,17 @@ type overnight struct {
 	sleepSource          *string
 	napMin, napYesterday int
 	hrv, resp, spo2, rhr *float64
+	hrvMetric            string
 	rhrCarried           bool
 }
 
 // hasNight: the day has a night of data from the user's device (HasNight).
 func (n overnight) hasNight() bool { return HasNight(n.sleep, n.hrv, n.resp) }
 
-// nightHRVType is the one sample type the night's HRV (hrv_ms, the HRV baseline, Recovery's HRV input) is read
-// from. Only SDNN until D468 step 4 brings RMSSD in per metric (D257): a hrv_rmssd sample (a direct connection's)
-// is stored and moves no score. TestGarminRMSSDDoesNotMoveRecoveryWhileSDNNPath pins it.
-const nightHRVType = model.SampleHRVSDNN
-
 // loadNight reads the sleep ending in yesterday's and today's sleep windows,
 // the HRV, respiratory rate and SpO2 around the night (overnightWindow), and
 // the day's last resting HR or its carry from yesterday.
-func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (overnight, error) {
+func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time, hist []store.History) (overnight, error) {
 	// Yesterday's naps lower last night's need (D66), so both days' sleep.
 	from, _ := DaySleepWindow(scoringDayOffset(d, -1))
 	_, to := DaySleepWindow(d)
@@ -102,7 +98,15 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	}
 	n := splitSleep(segs, d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = e.mean(ctx, userID, nightHRVType, from, to, n.sleepSource)
+	sdnn, err := e.st.SamplesBetween(ctx, userID, model.SampleHRVSDNN, from, to)
+	if err != nil {
+		return overnight{}, err
+	}
+	rmssd, err := e.st.SamplesBetween(ctx, userID, model.SampleHRVRMSSD, from, to)
+	if err != nil {
+		return overnight{}, err
+	}
+	n.chooseHRV(sdnn, rmssd, hist)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to, n.sleepSource)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to, n.sleepSource)
 	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)
@@ -160,6 +164,10 @@ type baselineSet struct {
 // rows in the 30 calendar days before d, newest first), with yesterday's strain
 // and the bedtimes of the last 7 nights; sleep is the day's own night.
 func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet {
+	return metricBaselines(hist, sleep, d, model.HRVSDNN)
+}
+
+func metricBaselines(hist []store.History, sleep SleepTotals, d time.Time, metric string) baselineSet {
 	var b baselineSet
 	var resps []float64
 	yesterday := scoringDayOffset(d, -1).Format(dayLayout)
@@ -172,7 +180,7 @@ func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet
 		if h.Day >= firstNight && h.SleepStart != nil && h.SleepEnd != nil {
 			b.bedtimes = append(b.bedtimes, Bedtime{Bed: *h.SleepStart, Wake: *h.SleepEnd})
 		}
-		if h.HRV != nil && *h.HRV > 0 {
+		if h.HRV != nil && *h.HRV > 0 && (h.HRVMetric == metric || h.HRVMetric == "" && metric == model.HRVSDNN) {
 			b.lnHRV = append(b.lnHRV, math.Log(*h.HRV))
 		}
 		// A resting HR carried from the day before (details.rhr_carried) is that
@@ -610,6 +618,9 @@ func scoreRow(p dayScore) store.ScoreRow {
 		SleepNeedBaseMin: &s.need.Base, SleepNeedStrainMin: &s.need.Strain, SleepNeedDebtMin: &s.need.Debt,
 		SleepNeedNapMin: &s.need.Nap, NapMin: &p.night.napMin, SleepQuality: s.quality, SleepConsistency: s.consistency,
 		ModelVersion: &version,
+	}
+	if p.night.hrvMetric != "" && (p.night.hrv != nil || row.HRVBaselineMS != nil) {
+		row.Coverage = &model.ScoreCoverage{HRVMetric: p.night.hrvMetric}
 	}
 	if st := p.strain.strength; st.Sessions > 0 {
 		minutes, volume := st.Minutes, math.Round(st.VolumeKG*10)/10
