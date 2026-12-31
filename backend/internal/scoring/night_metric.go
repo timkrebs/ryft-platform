@@ -26,16 +26,7 @@ func (n *overnight) chooseHRV(sdnn, rmssd []model.Sample, hist []store.History) 
 		}
 	}
 	s := overnightMean(sdnn, n.sleepSource)
-	// Direct summaries cover the night. Their accompanying 5-minute
-	// points have zero duration and must not give that source extra votes.
-	readings := make([]model.Sample, 0, len(rmssd))
-	for _, x := range rmssd {
-		if x.Source == connect.SourceName("garmin") && !x.End.After(x.Start) {
-			continue
-		}
-		readings = append(readings, x)
-	}
-	r := overnightMean(readings, n.sleepSource)
+	r := overnightMean(hrvReadings(rmssd), n.sleepSource)
 	switch {
 	case r != nil && (s == nil || countRM >= countSD):
 		n.hrv, n.hrvMetric = r, model.HRVRMSSD
@@ -44,4 +35,21 @@ func (n *overnight) chooseHRV(sdnn, rmssd []model.Sample, hist []store.History) 
 	default:
 		n.hrv = nil
 	}
+}
+
+// HRVReading says whether an HRV sample is a reading of the night. Direct
+// summaries cover the night. Their accompanying 5-minute points have zero
+// duration and must not give that source extra votes.
+func HRVReading(x model.Sample) bool {
+	return x.Source != connect.SourceName("garmin") || x.End.After(x.Start)
+}
+
+func hrvReadings(xs []model.Sample) []model.Sample {
+	readings := make([]model.Sample, 0, len(xs))
+	for _, x := range xs {
+		if HRVReading(x) {
+			readings = append(readings, x)
+		}
+	}
+	return readings
 }

@@ -6364,6 +6364,115 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
   - Switch off: one line `outcome` `held` per kind, `sleep` and `hrv`.
   - The message key on Cloud Run is `message`, not `msg` (logx.NewCloud).
 
+#### Garmin: the inventory (read only)
+
+`-inventory` shows, for the one pilot account, what arrived from Garmin and from Apple Health, what
+is stored and whether the day has a value: for HRV, respiration and SpO2, per local wake day. It
+writes nothing. It runs one `READ ONLY` transaction (checked, always rolled back) and reads only
+what `ryft_ingest` may select; no migration or grant. Set `DATABASE_URL` for `ryft_ingest` as for
+the replay above. Optionally set `SCORES_DATABASE_URL` for `ryft_api` (it has SELECT on
+`daily_scores` since migration 0009; `ryft_ingest` has none): the tool then also reads the stored
+score per day, in its own checked `READ ONLY` transaction, always rolled back; no new grant, no
+migration. Unset, the stored scores are not read and the tool still exits 0. From the repo root,
+with placeholders only, for the pilot window:
+
+```bash
+DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30
+```
+
+`-from` and `-to` are local wake days (`YYYY-MM-DD`, from ≤ to, at most 92 days); they are refused
+with any other mode. Exit codes: **0** printed; **1** no such account (nothing read); **2** usage;
+**3** a database step failed, the inventory's or the stored scores' (`needs a read-only
+transaction` if a transaction could write). Every read runs before anything is printed, so an exit 3
+prints nothing on stdout, and never the URL, the account or the database's error text.
+
+It prints states, yes/no, whole hours, dates and counts: never a value, an account, a record id, a
+payload or a database error. Garmin payloads (pending, held, failed) are parsed in memory with the
+breathing and oxygen series off, only to place each delivery on its day.
+
+- `account:` link active yes/no (the link status: `connected`, `needs_reauth`, `revoked`, `none`),
+  blocked yes/no (D469), the account's IANA zone (`invalid (days in UTC)` if it does not load).
+- `consent in force names Garmin:` yes when the newest unrevoked grant's version is 2026-12-23 or
+  later and on the direct-connection list (`model.DirectConnectionPolicyVersions`); the version
+  date, or `none`.
+- `permissions:` our own labels for what the link's permissions carry, sorted: `health` (sleep,
+  HRV and the daily data), `activity` (workouts), `other` for a name that carries nothing; never
+  the provider's strings, `none` without any.
+- Two tables, the window first, then the history (every day with a Garmin delivery or a sample of
+  the three signals). A wake day is the local date whose night window (20:00 to 13:00,
+  `scoring.NightWindow`) holds a delivery's night end (a sleep record's last segment, an HRV
+  record's last sample) or a sample's start; one outside every window counts on its own date. Per
+  day six rows: `hrv`, `respiration`, `spo2`, each for `direct` (origin direct, vendor garmin) and
+  `apple` (Apple Health, the HealthKit sync).
+  - `deliv`: a Garmin delivery on that day. Respiration and SpO2 ride inside the sleep delivery,
+    so their delivery is the night's sleep delivery. `n/a` for Apple Health.
+  - `state`: `pending`, `processing` (pending, taken at least once), `held`, `failed`, `processed`,
+    `dropped`; with several deliveries the one furthest along. `n/a` for Apple Health.
+  - `left`: held or failed only, whole hours, rounded down, until the purge deletes the row: held
+    14 days from receipt, failed 7 days after it was processed (`-` for a failed row without a
+    processing time: no purge counts down). This is not the replay line's 2 hours, which is the
+    margin before the expiry (7 days from receipt) once a row is made pending again.
+  - `stored`: samples of the signal from that source with that wake day or inside its window.
+    `window`: samples inside the window scoring reads for the day (`scoring.OvernightOf`: an hour
+    before the night's start to two hours after its end; without a night, 20:00 to 13:00).
+  - `value`: the day has a value from that source. The stored score (`daily_scores`) is not readable
+    as `ryft_ingest` (the stored scores table below reads it as `ryft_api`, presence and labels
+    only), so the tool computes it from the stored rows through scoring's own read
+    (`scoring.DayStart`, `OvernightSpan`, `OvernightOf`, `OvernightSource`, and for HRV model
+    2026.12.5's method pick `InventoryHRV` with `HRVReading`, D479): the
+    path the scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued
+    and not yet scored prints `no` with `queued`; a day scoring closed without a score (no consent,
+    `score_queue.closed_reason`) prints `no` with `closed`. Scoring prunes queue rows a day after
+    they close, so an older closed day reads as scored.
+  - `reason` when `value` is `no`, the first that applies, from this closed list:
+
+    | reason | meaning |
+    |---|---|
+    | `no_delivery` | direct: no Garmin delivery on the day |
+    | `pending` | the delivery waits for the consumer (`pending` or `processing`) |
+    | `held` | the delivery is held (`CONNECT_GARMIN_APPLY` off) |
+    | `failed_parse` | the delivery failed with error `parse` |
+    | `expired` | the delivery failed with error `expired` |
+    | `failed_other` | the delivery failed with another error |
+    | `dropped` | the delivery was dropped (consent, permission, link or stale) |
+    | `switch_off` | respiration, SpO2: sleep applied, no series sample stored (series off) |
+    | `no_samples` | no sample of the signal from this source (direct: HRV applied, none) |
+    | `outside_window` | samples stored, none inside the window scoring reads |
+    | `not_scored` | in the window, but no reading scoring takes (Garmin's 5-minute RMSSD points) |
+    | `method_undecided` | HRV: SDNN and RMSSD both read in the window; scoring picks the method used on more of the 30 scored days before, which this tool does not read (the stored scores table shows the pick) |
+    | `queued` | this source gives the value, but the day waits for scoring |
+    | `closed` | this source would give it, but scoring closed the day without a score |
+    | `other_source_won` | scoring keeps another source (the night's first; another vendor too) |
+    | `no_reading` | no positive reading inside the window |
+
+  - `summary` (HRV, `direct` only; `n/a` elsewhere): `yes` when a stored Garmin night summary
+    belongs to the day: an RMSSD sample of the direct Garmin source whose end is after its start,
+    with a value above 0, placed on the wake day of its end (as a night is). The night's 5-minute
+    points (end equal to start), a value of 0, Apple Health's RMSSD or SDNN and another vendor's
+    samples never count. `sum_win`: `yes` when such a summary starts inside the window scoring
+    reads for the day (the `window` column's window). Neither prints the value or the times.
+- `stored scores (daily_scores):` after the window table, with `SCORES_DATABASE_URL` set: one row
+  per wake day of `-from`..`-to` (`daily_scores.day` is the account's local date, the same day):
+  - `row`: `yes`/`no`, a stored score for the day.
+  - `model`: the stored `model_version` when it has the shape `YYYY.M.D` (`^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$`),
+    else `other`; `none` when NULL or without a row.
+  - `hrv_ms`: `yes`/`no`, presence only; the number is never printed.
+  - `hrv_metric`: the stored label, from the closed set `rmssd`, `sdnn`, `none` (NULL), `other`.
+  - `coverage`: what `GET /v1/days/{day}` returns as `coverage.hrv_metric` on model 2026.12.5:
+    `rmssd` or `sdnn` for that stored label, `absent` when it is NULL (`other` cannot be stored:
+    the CHECK of migration 0042).
+
+  Then `stored scores: N days with a row, H with hrv_ms, R with rmssd label` (counts only).
+  Without `SCORES_DATABASE_URL` one line: `stored scores: not read (SCORES_DATABASE_URL unset)`.
+
+- `earliest usable day, <signal>:` per source the first history day with a value, or `none`.
+- `deliveries without a day:` deliveries no day could be placed for, by kind and state: a payload
+  the adapter refuses, or a processed or dropped row whose records are gone.
+- `replay pair (failed hrv 1 + failed sleep 1, error parse, ≥2 h left): yes/no` is the replay
+  above's `ReplayState.Ready`: exactly one failed/parse HRV and one sleep row with a payload, at
+  least 2 hours before the earlier expires, account not blocked. `yes` means `-check` would exit 0.
+  The expected answer in production is `no`; the inventory never runs the replay.
+
 #### The apply switch (`CONNECT_GARMIN_APPLY`)
 
 `CONNECT_GARMIN_APPLY` in `deploy/run/config.env` is `off` (D468):
