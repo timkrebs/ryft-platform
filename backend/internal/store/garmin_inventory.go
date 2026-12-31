@@ -65,7 +65,8 @@ const (
 	ReasonSwitchOff      = "switch_off"       // respiration, SpO2: the sleep was applied, no series sample stored
 	ReasonNoSamples      = "no_samples"       // no sample of the signal from this source
 	ReasonOutsideWindow  = "outside_window"   // samples stored, none inside the window scoring reads
-	ReasonNotScored      = "not_scored"       // in the window, but not of the type scoring reads (RMSSD before step 4)
+	ReasonNotScored      = "not_scored"       // in the window, but no reading scoring takes (a Garmin RMSSD point)
+	ReasonUndecided      = "method_undecided" // HRV: both methods read in the window, the pick rests on the 30 days before
 	ReasonQueued         = "queued"           // this source gives the value, but the day waits for scoring
 	ReasonClosed         = "closed"           // this source would give it, but scoring closed the day unscored
 	ReasonOtherSourceWon = "other_source_won" // scoring's pick keeps another source (another vendor's too)
@@ -75,7 +76,7 @@ const (
 // InventoryReasons is the closed list, in the order the checks run.
 var InventoryReasons = []string{ReasonNoDelivery, ReasonPending, ReasonHeld, ReasonFailedParse, ReasonExpired,
 	ReasonFailedOther, ReasonDropped, ReasonSwitchOff, ReasonNoSamples, ReasonOutsideWindow, ReasonNotScored,
-	ReasonQueued, ReasonClosed, ReasonOtherSourceWon, ReasonNoReading}
+	ReasonUndecided, ReasonQueued, ReasonClosed, ReasonOtherSourceWon, ReasonNoReading}
 
 // InventoryConsentFrom is the first privacy version under which the Garmin link may carry data (D468 step 3's
 // publication): a consent in force names Garmin when its version is at least this one and on the direct
@@ -90,13 +91,16 @@ func NamesGarmin(version string) bool {
 // DayRule is scoring's read of a day's overnight signals, passed in as NightRule is (internal/scoring imports
 // store): Span is the sleep it reads for the day starting at day (scoring.OvernightSpan), Overnight the window the
 // signals are averaged over and the night's source (scoring.OvernightOf), Source the source it averages
-// (scoring.OvernightSource) and HRVType the one HRV type it reads (scoring.InventoryHRVType).
+// (scoring.OvernightSource) for respiration and SpO2, HRV its pick of one method and source from the night's SDNN
+// and RMSSD readings (scoring.InventoryHRV; decided false when both methods read), and HRVReading which HRV samples
+// count as readings (scoring.HRVReading).
 type DayRule struct {
-	Start     func(day string, loc *time.Location) (time.Time, error) // the engine's start of a day (scoring.DayBoundsIn)
-	Span      func(day time.Time) (from, to time.Time)
-	Overnight func(segs []model.SleepSegment, day time.Time) (from, to time.Time, sleepSource *string)
-	Source    func(xs []model.Sample, sleepSource *string) (source string, found bool)
-	HRVType   string
+	Start      func(day string, loc *time.Location) (time.Time, error) // the engine's start of a day (scoring.DayBoundsIn)
+	Span       func(day time.Time) (from, to time.Time)
+	Overnight  func(segs []model.SleepSegment, day time.Time) (from, to time.Time, sleepSource *string)
+	Source     func(xs []model.Sample, sleepSource *string) (source string, found bool)
+	HRV        func(sdnn, rmssd []model.Sample, sleepSource *string) (source, metric string, decided bool)
+	HRVReading func(x model.Sample) bool
 }
 
 // InventoryKey names one signal from one source.
@@ -605,10 +609,11 @@ const classOther = "other"
 // dayRead is scoring's read of one day: the window its overnight signals are averaged over, and per signal the
 // class of the source it averages.
 type dayRead struct {
-	won     map[string]string     // signal → InventoryDirect, InventoryApple, classOther, or "" for no reading
-	in      map[InventoryKey]bool // a sample of the signal from the source inside the window
-	scored  map[InventoryKey]bool // of them, one of the type scoring reads
-	summary bool                  // a Garmin night summary (isSummary) starts inside the window
+	won       map[string]string     // signal → InventoryDirect, InventoryApple, classOther, or "" for no reading
+	in        map[InventoryKey]bool // a sample of the signal from the source inside the window
+	scored    map[InventoryKey]bool // of them, one scoring takes as a reading (HRV: DayRule.HRVReading)
+	summary   bool                  // a Garmin night summary (isSummary) starts inside the window
+	undecided bool                  // HRV: both methods read in the window (DayRule.HRV)
 }
 
 // reads is scoring's read per day: the sleep of DayRule.Span, its night's window and source (DayRule.Overnight),
@@ -620,8 +625,7 @@ func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, s
 			classOf[x.source] = x.class
 		}
 	}
-	scoredType := map[string]string{InventoryHRV: rule.HRVType, InventoryRespiration: model.SampleRespiratoryRate,
-		InventorySpO2: model.SampleSpO2}
+	scoredType := map[string]string{InventoryRespiration: model.SampleRespiratoryRate, InventorySpO2: model.SampleSpO2}
 	out := map[string]dayRead{}
 	for _, d := range days {
 		start, err := rule.Start(d, b.loc)
@@ -638,6 +642,7 @@ func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, s
 		from, to, src := rule.Overnight(night, start)
 		r := dayRead{won: map[string]string{}, in: map[InventoryKey]bool{}, scored: map[InventoryKey]bool{}}
 		bySignal := map[string][]model.Sample{}
+		var hrvSD, hrvRM []model.Sample
 		// samples is in start order: the ones starting in [from, to).
 		for i := sort.Search(len(samples), func(i int) bool { return !samples[i].start.Before(from) }); i < len(samples) && samples[i].start.Before(to); i++ {
 			x := samples[i]
@@ -650,18 +655,42 @@ func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, s
 			if isSummary(x) {
 				r.summary = true
 			}
-			if x.typ != scoredType[sig] {
-				continue
-			}
-			r.scored[k] = true
 			v := 0.0
 			if x.positive {
 				v = 1 // a reading; its value is never read
 			}
-			bySignal[sig] = append(bySignal[sig], model.Sample{Type: x.typ, Start: x.start, End: x.end, Source: x.source, Value: v})
+			s := model.Sample{Type: x.typ, Start: x.start, End: x.end, Source: x.source, Value: v}
+			if sig == InventoryHRV {
+				if !rule.HRVReading(s) {
+					continue
+				}
+				r.scored[k] = true
+				if x.typ == model.SampleHRVRMSSD {
+					hrvRM = append(hrvRM, s)
+				} else {
+					hrvSD = append(hrvSD, s)
+				}
+				continue
+			}
+			if x.typ != scoredType[sig] {
+				continue
+			}
+			r.scored[k] = true
+			bySignal[sig] = append(bySignal[sig], s)
 		}
 		for _, sig := range InventorySignals {
-			if won, found := rule.Source(bySignal[sig], src); found {
+			var won string
+			var found bool
+			if sig == InventoryHRV {
+				var metric string
+				var decided bool
+				won, metric, decided = rule.HRV(hrvSD, hrvRM, src)
+				r.undecided = !decided
+				found = decided && metric != "" // a selected reading may have an empty source name
+			} else {
+				won, found = rule.Source(bySignal[sig], src)
+			}
+			if found {
 				r.won[sig] = cmp.Or(classOf[won], classOther)
 			}
 		}
@@ -698,6 +727,8 @@ func (b *inventoryBuild) finish(d string, r dayRead, unscored string) map[Invent
 			cell.Reason = ReasonOutsideWindow
 		case !r.scored[k]:
 			cell.Reason = ReasonNotScored
+		case k.Signal == InventoryHRV && r.undecided:
+			cell.Reason = ReasonUndecided
 		case winner == k.Source && unscored != "":
 			cell.Reason = unscored
 		case winner == k.Source:

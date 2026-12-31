@@ -244,12 +244,12 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `cmd/garmin-backfill` | Command garmin-backfill is the owner's client of the api's Garmin re-delivery route: chunks, dry runs, then requests one by one. | model | 1 file |
 | `cmd/garmin-replay` | Command garmin-replay checks, replays and counts one account's Garmin rows that failed with parse, and lists its inventory (D468). | connect, connect/garmin, db, scoring, store | 2 files (Postgres) |
 | `cmd/garmin-shapes` | Command garmin-shapes replaces one account's retained delivery values with synthetic fixtures (D454). | connect, db, store | 1 file |
-| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 27 files (Postgres) |
+| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 28 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
 | `cmd/nutrition-import` | Command nutrition-import validates or loads a bounded USDA or Open Food Facts release. | db, nutrition, nutrition/importer, store | none |
 | `cmd/pubsub-topology` | pubsub-topology writes the Pub/Sub topology (internal/events/pubsub) as Terraform's variables and as the emulator's init script. | events/pubsub | 1 file |
-| `cmd/scoring` | scoring scores the pushed ingest events and runs the 15-minute tick that keeps today and yesterday fresh. | app, coach, config, controls, db, eventbus, events, events/outbox, httpx, localday, logx, metrics, model, ryftage, scoring, store | 7 files (Postgres) |
+| `cmd/scoring` | scoring scores the pushed ingest events and runs the 15-minute tick that keeps today and yesterday fresh. | app, coach, config, controls, db, eventbus, events, events/outbox, httpx, localday, logx, metrics, model, ryftage, scoring, store | 8 files (Postgres) |
 | `internal/aigateway` | is the single outbound route for meal recognition model calls. | mealphoto, model | 4 files |
 | `internal/aigateway/aigatewaytest` | provides a scripted TLS model provider for tests. | none | via cmd/api, aigateway |
 | `internal/apns` | sends one APNs request per device token with token-based authentication: an ES256 JWT from the team's .p8 key over HTTP/2 (net/http negotiates it). | apple | 2 files |
@@ -296,7 +296,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
 | `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
-| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, logx, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 55 files (Postgres) |
+| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, connect, energy, events, localday, logx, metrics, model, periodization, ryftage, scoring/workoutdup, store, train, wearables | 57 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |

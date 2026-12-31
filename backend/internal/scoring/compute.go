@@ -344,14 +344,14 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 	if e.consent == config.ModeOn {
 		p.admissionGrant = user.Consent
 	}
-	if p.night, err = e.loadNight(ctx, userID, d); err != nil {
-		return p, err
-	}
 	hist, err := e.st.ScoreHistory(ctx, userID, day, baselineDays)
 	if err != nil {
 		return p, err
 	}
-	p.base = baselines(hist, p.night.sleep, d)
+	if p.night, err = e.loadNight(ctx, userID, d, hist); err != nil {
+		return p, err
+	}
+	p.base = metricBaselines(hist, p.night.sleep, d, p.night.hrvMetric)
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, d)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)

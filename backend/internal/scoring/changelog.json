@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.12.5",
+    "date": "2026-12-30",
+    "summary_en": "Overnight HRV comes in two kinds: Apple Health records SDNN, a direct Garmin connection records RMSSD. The two are never mixed: each has its own baseline and its own trend. Each night uses one kind. When a night has both, the kind your nights used more often in the 30 days before counts, and RMSSD on a tie. After a change of kind, your HRV is calibrating until seven nights of the new kind are there. A Garmin night counts once, with its nightly average; its five-minute readings do not count again. The HRV trend shows the kind of your latest night with HRV.",
+    "summary_de": "Die nächtliche HRV gibt es in zwei Arten: Apple Health erfasst SDNN, eine direkte Garmin-Verbindung erfasst RMSSD. Die beiden werden nie gemischt: Jede hat ihren eigenen Basiswert und ihren eigenen Verlauf. Jede Nacht nutzt eine Art. Liegen für eine Nacht beide vor, zählt die Art, die deine Nächte in den 30 Tagen davor häufiger genutzt haben, bei Gleichstand RMSSD. Nach einem Wechsel der Art kalibriert sich deine HRV, bis sieben Nächte der neuen Art vorliegen. Eine Garmin-Nacht zählt einmal, mit ihrem Nachtdurchschnitt; ihre Fünf-Minuten-Werte zählen nicht noch einmal. Der HRV-Verlauf zeigt die Art deiner letzten Nacht mit HRV.",
+    "affects": ["hrv", "readiness", "recovery"]
+  },
+  {
     "version": "2026.12.4",
     "date": "2026-12-15",
     "summary_en": "Recovery and Readiness come from your night. On a day without a night recorded by your device (no sleep, no overnight HRV and no overnight breathing rate), they stay empty, even if a resting heart rate arrived for the day: that value can come from your waking hours. A night with sleep but without HRV is scored as before. When a day shows the previous day's resting heart rate because it has none of its own, that value no longer counts again in your resting heart rate baseline.",
