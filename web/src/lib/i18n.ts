@@ -7,7 +7,7 @@ export type Locale = (typeof locales)[number];
 
 export type Messages = typeof en;
 type GermanMessages = Pick<Messages, 'beta' | 'direction' | 'sticker'> & {
-  licenses: Pick<Messages['licenses'], 'photos'>;
+  licenses: Pick<Messages['licenses'], 'intro' | 'photos'>;
   site: Pick<Messages['site'], 'tagline' | 'description'>;
   a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
   nav: Pick<Messages['nav'], 'how' | 'science' | 'about' | 'beta'>;

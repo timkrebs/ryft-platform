@@ -112,8 +112,8 @@ describe('legal content', () => {
   });
 
   // D440: English 2026-12-17 (the beta-scope text) is in force from 16 December 2026 (the owner moved the
-  // effective day forward; the version ID stays); German stays a draft.
-  it('serves the published English 2026-12-17 policy and keeps the German one a draft', async () => {
+  // effective day forward; the version ID stays). The approved translation covers that same policy.
+  it('serves the same published 2026-12-17 policy in English and German', async () => {
     const published = { version: '2026-12-17', status: 'published', effective: '2026-12-16' };
     expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
@@ -121,14 +121,35 @@ describe('legal content', () => {
       version: '2026-12-08',
       status: 'published',
     });
-    const draft = { status: 'draft', effective: null };
-    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject({
-      version: published.version,
-      ...draft,
-    });
-    // The German alias shows the newest built German file (2026-12-31 is held in review, D478); while that
-    // is a draft, Hosting answers it with a 301.
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', ...draft });
+    expect((await loadLegal('de', 'privacy', published.version)).data).toMatchObject(published);
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject(published);
+  });
+
+  it.each(['support', 'impressum', 'terms'] as const)(
+    'publishes the approved German %s translation',
+    async (doc) => {
+      const { data } = await loadLegal('en', doc);
+      expect((await loadLegal('de', doc)).data).toMatchObject({
+        version: data.version,
+        effective: data.effective,
+        status: 'published',
+      });
+    },
+  );
+
+  it.each(locales)('prepares %s re-consent without serving the review text', async (locale) => {
+    const id = '2027-01-02';
+    const { data, content } = read(locale, `privacy/${id}.mdx`);
+    expect(data).toMatchObject({ version: id, status: 'review', effective: null });
+    expect(content).toContain('www.ryftlab.de');
+    expect(content).toContain(locale === 'de' ? 'ohne dass du darum bitten musst' : 'without a request');
+    expect(content).toContain(
+      locale === 'de'
+        ? 'App- und Gesundheitsdaten nicht für Direktwerbung'
+        : 'app or health data for direct marketing',
+    );
+    expect(await versionsOf(locale, 'privacy')).not.toContain(id);
+    await expect(loadLegal(locale, 'privacy', id)).rejects.toThrow(/review/);
   });
 
   // D478: the 2026-12-31 texts are held for counsel and the owner: no version, no params, no page.
@@ -341,8 +362,8 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   // The imprint and the December 17 privacy policy use the registered company name.
   const company = 'RYFT Lab UG (haftungsbeschränkt)';
   const register = en
-    ? 'Register court: Amtsgericht Traunstein, register number: HRB 36005'
-    : 'Registergericht: Amtsgericht Traunstein, Registernummer: HRB 36005';
+    ? 'Registered with Amtsgericht Traunstein under HRB 36005'
+    : 'Eingetragen beim Amtsgericht Traunstein unter HRB 36005';
   const { content: draft, orig } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
@@ -353,9 +374,9 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     expect(provider).toContain(`${company}<br />`);
     expect(provider).not.toContain('i. G.');
     // The register line follows the representative, in the provider section.
-    expect(provider.indexOf(register)).toBeGreaterThan(
-      provider.indexOf(en ? 'Represented by' : 'Vertreten durch'),
-    );
+    const representative = en ? 'Managing director and legal representative' : 'Vertreten durch';
+    expect(provider).toContain(representative);
+    expect(provider.indexOf(register)).toBeGreaterThan(provider.indexOf(representative));
     expect(content.match(/HRB 36005/g)).toHaveLength(1);
     for (const detail of [
       company,
@@ -370,8 +391,9 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     ]) {
       expect(content).toContain(detail);
     }
-    expect(content.match(/TODO\(user\)/g) ?? []).toHaveLength(en ? 0 : 1);
-    if (!en) expect(content).toContain('<Todo>TODO(user): Welche Sprachfassung verbindlich ist');
+    expect(content).not.toContain('TODO(user)');
+    expect(content).toContain(en ? 'economic identification number' : 'Wirtschafts-Identifikationsnummer');
+    expect(content).toContain(en ? 'chosen not to participate' : 'weder verpflichtet noch bereit');
     expect(content).not.toContain(en ? 'on request' : 'auf Anfrage');
   });
 
