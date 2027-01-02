@@ -1,6 +1,6 @@
 ## Overnight signal preparation (2027-01-02)
 
-- **PR.** #501, connect/garmin-signal-switches, integrated with bfbb209c. The owner confirmed the D479 check and lifted the freeze.
+- **PR.** #501, connect/garmin-signal-switches, integrated through 56161438. The owner confirmed the D479 check and lifted the freeze.
 - **Done.** Both switches stay off. Explicit policy lists default to empty. The renderer and ingest require a separate release for each series.
   No derived logs for disabled series. Preserve the rank from 0132 across corrections, including retained points outside a shifted night.
   Reject mixed oxygen units. An invalid or oversized series cannot erase stored points. Independent budgets preserve long nights.

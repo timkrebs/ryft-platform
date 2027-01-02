@@ -6297,7 +6297,7 @@ For each series separately, before changing its switch:
 #### Verify Garmin direct
 
 Before entering URLs, check the edge and sink. These commands print priorities, actions, preview
-flags and exclusion names only. Expect one enforced allow per network starting at 900, then an
+flags and exclusion names only. Expect one enforced allow per four networks starting at 900 (D453), then an
 enforced 404 at 950 on every host. With an empty list expect only 950. Check that the enabled
 exclusions include `connect-garmin-push`.
 

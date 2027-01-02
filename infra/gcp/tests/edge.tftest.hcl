@@ -325,17 +325,16 @@ run "the_policy" {
       google_compute_security_policy.edge[0].name == "ryft-edge" &&
       google_compute_security_policy.edge[0].type == "CLOUD_ARMOR" &&
       [for a in google_compute_security_policy.edge[0].advanced_options_config : [a.json_parsing, a.log_level]] == [["STANDARD", "NORMAL"]] &&
-      length([for r in google_compute_security_policy.edge[0].rule : r.priority]) == 12
+      length([for r in google_compute_security_policy.edge[0].rule : r.priority]) == 11
     )
-    error_message = "the policy: Cloud Armor, JSON parsing STANDARD, log level NORMAL (never VERBOSE: body snippets), 12 rules"
+    error_message = "the policy: Cloud Armor, JSON parsing STANDARD, log level NORMAL (never VERBOSE: body snippets), 11 rules"
   }
 
   assert {
     condition = { for r in google_compute_security_policy.edge[0].rule :
       tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
       } == {
-      "900" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '192.0.2.0/24')"]
-      "901" = ["allow", false, "request.path.startsWith('/connect/garmin/') && inIpRange(origin.ip, '2001:db8::/32')"]
+      "900" = ["allow", false, "request.path.startsWith('/connect/garmin/') && (inIpRange(origin.ip, '192.0.2.0/24') || inIpRange(origin.ip, '2001:db8::/32'))"]
       "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
     }
     error_message = "Only listed networks may reach the Garmin prefix, before WAF preview and throttling."
@@ -784,6 +783,28 @@ run "garmin_empty_denies_all" {
       "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
     }
     error_message = "An empty network list must leave only the enforced prefix denial before WAF."
+  }
+}
+
+# Four networks a rule, none dropped: seven make two rules, and the path binds every alternative.
+run "garmin_groups_networks" {
+  command = plan
+  variables {
+    edge = "built"
+    garmin_push_cidrs = [
+      "192.0.2.0/27", "192.0.2.32/27", "192.0.2.64/27", "192.0.2.96/27",
+      "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32",
+    ]
+  }
+  assert {
+    condition = { for r in google_compute_security_policy.edge[0].rule :
+      tostring(r.priority) => [r.action, r.preview, r.match[0].expr[0].expression] if r.priority < 1000
+      } == {
+      "900" = ["allow", false, "request.path.startsWith('/connect/garmin/') && (inIpRange(origin.ip, '192.0.2.0/27') || inIpRange(origin.ip, '192.0.2.32/27') || inIpRange(origin.ip, '192.0.2.64/27') || inIpRange(origin.ip, '192.0.2.96/27'))"]
+      "901" = ["allow", false, "request.path.startsWith('/connect/garmin/') && (inIpRange(origin.ip, '198.51.100.0/24') || inIpRange(origin.ip, '203.0.113.0/24') || inIpRange(origin.ip, '2001:db8::/32'))"]
+      "950" = ["deny(404)", false, "request.path.startsWith('/connect/garmin/')"]
+    }
+    error_message = "Every listed network must stay allowed, at most four a rule and only on the Garmin prefix."
   }
 }
 
