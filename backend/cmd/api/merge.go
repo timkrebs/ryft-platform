@@ -154,7 +154,7 @@ func (a admin) merge(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 200, ans)
 		return
 	}
-	if err := a.h.recordsFor(work, to, res.ExerciseIDs); err != nil {
+	if err := a.h.recordsFor(work, to, nil, res.ExerciseIDs); err != nil {
 		a.h.log.ErrorContext(work, "merge: personal records", "err", err)
 	}
 	a.h.cache.forget(to)

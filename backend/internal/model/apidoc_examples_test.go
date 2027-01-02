@@ -54,7 +54,6 @@ var docExampleAllowList = []struct{ firstLine, reason, missingType string }{
 	{`"status": "deleted", "auth_user_deleted"`, "DELETE /v1/me response: an inline map in the handler, no model type", ""},
 	{`"code": "c1b2`, "POST /v1/me/apple-authorization body: decoded into a handler-local struct, no model type", ""},
 	{`"aps": { "alert"`, "APNs payload sent to Apple, not an API type", ""},
-	{`"sleep_hr_minutes": 170`, "TODO(drift, api-contract-owner): documented type ScoreCoverage (DailyScore.coverage) does not exist in the code, see docDrift", "ScoreCoverage"},
 }
 
 // literalReason starts the reason of an allow-list entry whose blocks are literal JSON (no "…", no type names): they
@@ -88,7 +87,6 @@ func literalJSON(body string) error {
 // matches anything fails the test, so it disappears with the drift.
 var docDrift = []struct{ typ, field, todo string }{
 	{"UserSource", "samples_7d", "TODO(drift, api-contract-owner): API.md documents User.sources[].samples_7d (since 2026-10-31); UserSource has no such field"},
-	{"DailyScore", "coverage", "TODO(drift, api-contract-owner): API.md documents DailyScore.coverage (ScoreCoverage, since 2026-10-31); DailyScore has no such field"},
 }
 
 type docBlock struct {

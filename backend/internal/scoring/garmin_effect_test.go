@@ -54,6 +54,9 @@ func watchMissing(k int) bool { return k%7 == 5 }
 type effectAccount struct {
 	sleep   []model.SleepSegment
 	samples []model.Sample
+	// legacy scores as model 2026.12.4 did: the night's HRV from SDNN only, one unlabelled HRV baseline
+	// (overnight_metric_test.go compares the two models on the same rows).
+	legacy bool
 }
 
 func (a *effectAccount) sleepEnding(from, to time.Time) []model.SleepSegment {
@@ -79,12 +82,16 @@ func (a *effectAccount) between(typ string, from, to time.Time) []model.Sample {
 }
 
 // night is Engine.loadNight and restingHR on the account's rows, step for step.
-func (a *effectAccount) night(d time.Time) overnight {
+func (a *effectAccount) night(d time.Time, hist []store.History) overnight {
 	from, _ := DaySleepWindow(scoringDayOffset(d, -1))
 	_, to := DaySleepWindow(d)
 	n := splitSleep(a.sleepEnding(from, to), d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = overnightMean(a.between(nightHRVType, from, to), n.sleepSource)
+	if a.legacy {
+		n.hrv = overnightMean(a.between(model.SampleHRVSDNN, from, to), n.sleepSource)
+	} else {
+		n.chooseHRV(a.between(model.SampleHRVSDNN, from, to), a.between(model.SampleHRVRMSSD, from, to), hist)
+	}
 	n.resp = overnightMean(a.between(model.SampleRespiratoryRate, from, to), n.sleepSource)
 	n.spo2 = overnightMean(a.between(model.SampleSpO2, from, to), n.sleepSource)
 	dayStart, dayEnd := localDay(d)
@@ -104,8 +111,12 @@ func (a *effectAccount) score() []store.ScoreRow {
 		d := scoringDayOffset(effectFirst, k)
 		day := d.Format(dayLayout)
 		hist := effectHistory(rows, day)
-		p := dayScore{day: day, loc: effectLoc, night: a.night(d)}
-		p.base = baselines(hist, p.night.sleep, d)
+		p := dayScore{day: day, loc: effectLoc, night: a.night(d, hist)}
+		if a.legacy {
+			p.base = baselines(hist, p.night.sleep, d)
+		} else {
+			p.base = metricBaselines(hist, p.night.sleep, d, p.night.hrvMetric)
+		}
 		p.sleep = sleepNeed(effectSleepBase, hist, p.base, p.night, d)
 		p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 		row := scoreRow(p)
@@ -130,6 +141,9 @@ func effectHistory(rows []store.ScoreRow, day string) []store.History {
 		h := store.History{Day: r.Day, HRV: r.HRVms, RHR: r.RHR, RHRCarried: carried, RespRate: r.RespRate, Strain: r.Strain,
 			SleepNeedMin: r.SleepNeedMin, SleepActualMin: r.SleepActualMin, SleepInBedOnly: inBedOnly, Recovery: r.Recovery,
 			NapMin: r.NapMin, SleepStart: r.Sleep.Start, SleepEnd: r.Sleep.End}
+		if r.Coverage != nil {
+			h.HRVMetric = r.Coverage.HRVMetric
+		}
 		if r.Sleep.InBedMin != nil && *r.Sleep.InBedMin > 0 && r.SleepActualMin != nil {
 			e := int(math.Round(100 * float64(min(*r.SleepActualMin, *r.Sleep.InBedMin)) / float64(*r.Sleep.InBedMin)))
 			h.Efficiency = &e
@@ -446,27 +460,19 @@ func TestGarminDirectNightIsOneSourceNeverSummed(t *testing.T) {
 	}
 }
 
-// Calibration statement for D468 step 3, to be changed on purpose by step 4 (HRV per metric, D257): the night's
-// HRV is read from SDNN only, so Garmin's hrv_rmssd rows are stored and move nothing. Not recovery, not hrv_ms or
-// its baseline, not readiness, not the calibrating state, not on a night where the watch measured no SDNN either.
-func TestGarminRMSSDDoesNotMoveRecoveryWhileSDNNPath(t *testing.T) {
-	if nightHRVType != model.SampleHRVSDNN {
-		t.Fatalf("the night's HRV reads %s: step 4 changes this test, the model version and SCORING.md together", nightHRVType)
-	}
+// A direct-only night uses the summary once. A competing watch keeps its
+// established SDNN series where both measurements exist.
+func TestGarminRMSSDRecovery(t *testing.T) {
 	nights := hkAccount().withGarminNights(effectGarmin)
 	without, with := nights.score(), nights.withGarminHRV().score()
-	if !reflect.DeepEqual(without, with) {
-		for i := range without {
-			if !reflect.DeepEqual(without[i], with[i]) {
-				t.Fatalf("%s: hrv_rmssd moved the day: recovery %v → %v, hrv_ms %v → %v", without[i].Day,
-					without[i].Recovery, with[i].Recovery, without[i].HRVms, with[i].HRVms)
-			}
-		}
-	}
-	// The Garmin-only nights have a Garmin RMSSD and no SDNN: still no HRV.
 	for k := effectFromDay; k < effectDays; k++ {
-		if watchMissing(k) && with[k].HRVms != nil {
-			t.Fatalf("%s: hrv_ms %v from a hrv_rmssd sample", with[k].Day, *with[k].HRVms)
+		d := with[k]
+		if watchMissing(k) {
+			if d.HRVms == nil || *d.HRVms != float64(55+(k*7)%13-6) || d.Coverage.HRVMetric != model.HRVRMSSD || !d.Calibrating {
+				t.Fatal("expected direct summary and new calibration")
+			}
+		} else if d.Coverage.HRVMetric != model.HRVSDNN || *d.HRVms != *without[k].HRVms {
+			t.Fatal("lost established SDNN series")
 		}
 	}
 }

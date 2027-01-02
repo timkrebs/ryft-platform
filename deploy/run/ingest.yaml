@@ -64,6 +64,9 @@ spec:
             - { name: CONNECT_GARMIN_PUSH_TYPES, value: "${CONNECT_GARMIN_PUSH_TYPES}" }
             # D468 step 3: on applies Garmin sleep and hrv instead of holding them (config.env).
             - { name: CONNECT_GARMIN_APPLY, value: "${CONNECT_GARMIN_APPLY}" }
+            # D471/D472: the overnight breathing and oxygen samples, each on only with the apply switch (config.env).
+            - { name: CONNECT_GARMIN_SLEEP_RESPIRATION, value: "${CONNECT_GARMIN_SLEEP_RESPIRATION}" }
+            - { name: CONNECT_GARMIN_SLEEP_OXYGEN, value: "${CONNECT_GARMIN_SLEEP_OXYGEN}" }
             # D457 activation (RFT-111): the receiver's segment and Garmin's networks, by version number.
             - { name: CONNECT_GARMIN_PUSH_SEGMENT, valueFrom: { secretKeyRef: { name: connect-garmin-push-segment, key: "1" } } }
             - { name: CONNECT_GARMIN_PUSH_CIDRS, valueFrom: { secretKeyRef: { name: connect-garmin-push-cidrs, key: "2" } } }

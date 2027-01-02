@@ -242,3 +242,26 @@ func TestAdminEraseHealthData(t *testing.T) {
 		t.Errorf("dry run log lines: %d, want 1", n)
 	}
 }
+
+// A record refresh must not copy imported sets across an erasure, even for
+// the administrative merge path, which has no user grant.
+func TestRecordsForWaitsForErasure(t *testing.T) {
+	d := newAdminDBLog(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := db.Seed(t.Context(), d.pool, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{st: d.st}
+	user := d.target.ID
+	ids := []uuid.UUID{train.BuiltinExerciseID("back-squat")}
+	release := holdApplyLock(t, d.pool, user)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := h.recordsFor(ctx, user, nil, ids); err == nil || ctx.Err() == nil {
+		t.Fatal("record refresh ran while erasure held the account lock")
+	}
+	release()
+	if err := h.recordsFor(t.Context(), user, nil, ids); err != nil {
+		t.Fatal(err)
+	}
+}

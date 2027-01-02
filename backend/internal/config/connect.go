@@ -262,8 +262,9 @@ func LoadConnect(service string) (Connect, error) {
 			return c, err
 		}
 		c.GarminApply, c.GarminApplyUnknown = garminApply(os.Getenv("CONNECT_GARMIN_APPLY"))
-		c.GarminSleepRespiration = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_RESPIRATION") == "on"
-		c.GarminSleepOxygen = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_OXYGEN") == "on"
+		policy := os.Getenv("PRIVACY_POLICY_VERSION")
+		c.GarminSleepRespiration = c.sleepSignalAllowed(os.Getenv("CONNECT_GARMIN_SLEEP_RESPIRATION"), policy, respirationPolicies)
+		c.GarminSleepOxygen = c.sleepSignalAllowed(os.Getenv("CONNECT_GARMIN_SLEEP_OXYGEN"), policy, oxygenPolicies)
 	}
 	if service != "api" {
 		return c, nil
@@ -461,4 +462,20 @@ func loadGarminPush() (GarminPush, error) {
 		g.CIDRs = append(g.CIDRs, p)
 	}
 	return g, nil
+}
+
+// D471/D472. No published policy covers either series from this provider.
+// Add an exact version independently at release, after unit confirmation.
+// Respiration also requires a model release. Preview never expands its scope.
+const (
+	respirationPolicies = ""
+	oxygenPolicies      = ""
+)
+
+// With no explicit cutoff the hook requires the current policy. Never let a
+// more permissive cutoff admit an older grant for either optional series.
+func (c Connect) sleepSignalAllowed(flag, policy, approved string) bool {
+	return c.GarminApply && flag == "on" && !c.GarminPreview &&
+		(c.MinPolicyVersion == "" || c.MinPolicyVersion == policy) &&
+		slices.Contains(strings.Fields(approved), policy)
 }

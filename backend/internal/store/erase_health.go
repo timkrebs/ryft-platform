@@ -546,27 +546,11 @@ func (e eraser) training(records func([]LoggedSet, model.Exercise) []model.PR) e
 	}
 	// The records of the others: the existing recompute (replacePRs over loggedSets), in a stable order.
 	remaining := slices.DeleteFunc(slices.Clone(used), func(id uuid.UUID) bool { return slices.Contains(gone, id) })
-	slices.SortFunc(remaining, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
-	visible, err := visibleExercises(e.ctx, e.tx, e.user, remaining)
+	rebuilt, err := recomputeRecords(e.ctx, e.tx, e.user, remaining, records)
 	if err != nil {
 		return fmt.Errorf("erase records: %w", err)
 	}
-	until := time.Now().Add(24 * time.Hour)
-	for _, id := range remaining {
-		ex, ok := visible[id]
-		if !ok {
-			continue
-		}
-		sets, err := loggedSets(e.ctx, e.tx, e.user, []uuid.UUID{id}, nil, until, uuid.Nil)
-		if err != nil {
-			return fmt.Errorf("erase records: %w", err)
-		}
-		if err := replacePRs(e.ctx, e.tx, e.user, id, records(sets, ex)); err != nil {
-			return fmt.Errorf("erase records: %w", err)
-		}
-		e.out["records"]++
-	}
-	e.out["records"] += int64(len(gone))
+	e.out["records"] += rebuilt + int64(len(gone))
 	// The sessions logged in the app: the body weight and what was computed with it. Stored numbers that use it:
 	//   - the volume: a bodyweight exercise counts as body weight × factor (scoring.EffectiveWeight);
 	//   - the target the app showed (shown_target_kg): a share of the e1RM, which a bodyweight exercise computes with

@@ -784,3 +784,45 @@ func TestOperatorErasureMarksTheJobDone(t *testing.T) {
 		t.Errorf("the tick after the operator's erasure: ran %v err %v, want nothing to do", ran, err)
 	}
 }
+
+func TestSessionRecordsUnderApplyLock(t *testing.T) {
+	root, pool := testStore(t)
+	api := policyStore(t, pool, jobPolicy)
+	ctx := t.Context()
+	user := uuid.New()
+	ids := seedErasable(t, root, pool, user)
+	grant := currentGrant(t, root, user)
+	exercises := []uuid.UUID{ids.shared, ids.shared}
+	var calls int
+	check := func(sets []LoggedSet, ex model.Exercise) []model.PR {
+		calls++
+		// A separate connection must not be able to acquire the account lock.
+		var free bool
+		if err := pool.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(7419005, hashtext($1::text))", user.String()).Scan(&free); err != nil || free {
+			t.Errorf("apply lock free during record refresh: %v, err %v", free, err)
+		}
+		return erasureRecords(sets, ex)
+	}
+	if err := api.RecomputeSessionRecords(ctx, user, grant, exercises, check); err != nil || calls != 1 {
+		t.Fatalf("first refresh: calls %d, err %v", calls, err)
+	}
+	if err := api.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := api.RunDueHealthErasure(ctx, user, erasureRules); err != nil || !ran {
+		t.Fatalf("erasure: ran %v, err %v", ran, err)
+	}
+	if err := api.GrantConsent(ctx, user, jobPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.RecomputeSessionRecords(ctx, user, grant, exercises, check); err != nil || calls != 1 {
+		t.Fatalf("revoked admission after regrant: calls %d, err %v", calls, err)
+	}
+	if err := api.RecomputeSessionRecords(ctx, user, nil, exercises, check); err != nil || calls != 2 {
+		t.Fatalf("administrative refresh: calls %d, err %v", calls, err)
+	}
+	var session uuid.UUID
+	if err := pool.QueryRow(ctx, "SELECT session_id FROM personal_records WHERE user_id=$1 AND exercise_id=$2 AND kind='max_reps'", user, ids.shared).Scan(&session); err != nil || session != ids.logged {
+		t.Fatalf("expected the retained session's record, err %v", err)
+	}
+}

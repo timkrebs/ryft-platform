@@ -266,6 +266,54 @@ func (s *Store) PRsSince(ctx context.Context, userID uuid.UUID, since time.Time)
 	})
 }
 
+// RecomputeSessionRecords reads the sets and replaces the records in one transaction
+// under the same account lock as withdrawal and erasure (D442). A request admitted
+// before withdrawal may no longer publish records, even after a new grant.
+func (s *Store) RecomputeSessionRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, ids []uuid.UUID, records func([]LoggedSet, model.Exercise) []model.PR) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if grant == nil {
+			// Administrative merges and deployments without consent enforcement
+			// also serialize with erasure, but have no admitting grant to check.
+			if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+				return err
+			}
+		} else if held, err := grantHeld(ctx, tx, user, grant); err != nil || !held {
+			return err
+		}
+		_, err := recomputeRecords(ctx, tx, user, ids, records)
+		return err
+	})
+}
+
+// recomputeRecords requires the caller to hold lockApply through commit.
+// One exercise may occur in both the old and new copies of an edited session.
+func recomputeRecords(ctx context.Context, tx pgx.Tx, user uuid.UUID, ids []uuid.UUID, records func([]LoggedSet, model.Exercise) []model.PR) (int64, error) {
+	ids = slices.Clone(ids)
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	ids = slices.Compact(ids)
+	visible, err := visibleExercises(ctx, tx, user, ids)
+	if err != nil {
+		return 0, err
+	}
+	until := time.Now().Add(24 * time.Hour)
+	var count int64
+	for _, id := range ids {
+		ex, ok := visible[id]
+		if !ok {
+			continue
+		}
+		sets, err := loggedSets(ctx, tx, user, []uuid.UUID{id}, nil, until, uuid.Nil)
+		if err != nil {
+			return 0, err
+		}
+		if err := replacePRs(ctx, tx, user, id, records(sets, ex)); err != nil {
+			return 0, err
+		}
+		count++
+	}
+	return count, nil
+}
+
 // ReplacePRs makes prs the user's records for one exercise: kinds left out are deleted.
 func (s *Store) ReplacePRs(ctx context.Context, userID, exerciseID uuid.UUID, prs []model.PR) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

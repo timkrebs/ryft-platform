@@ -272,6 +272,60 @@ func TestGarminDrainDropsWithoutConsentOrLinkOnPostgres(t *testing.T) {
 	}
 }
 
+// B (D471, D472) through the consumer: on, the series are stored; a duplicate delivery of the night adds no point
+// (D100); off, a redelivery and a correction under another summary id keep the stored points and read nothing new;
+// on again, a correction that omits the series removes the old points.
+func TestOvernightSeriesFollowTheSwitchOnPostgres(t *testing.T) {
+	g := newGarminDB(t)
+	g.rg.hook.apply = true
+	switches := func(on bool) {
+		t.Helper()
+		reg, err := pushRegistry(config.Connect{Providers: []string{"garmin"}, GarminApply: true, GarminSleepRespiration: on, GarminSleepOxygen: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.rg.hook.reg = reg
+	}
+	night := func(summary, resp, spo2 string) []byte {
+		return []byte(strings.NewReplacer(`"summary-2"`, `"`+summary+`"`, `"timeOffsetSleepRespiration":{}`, `"timeOffsetSleepRespiration":`+resp,
+			`"timeOffsetSleepSpo2":{}`, `"timeOffsetSleepSpo2":`+spo2).Replace(string(shape(t, "sleep"))))
+	}
+	const (
+		series   = `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct' AND type IN ('respiratory_rate','spo2')`
+		original = `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct' AND value IN (12,18,97)`
+	)
+	check := func(step string, points, originals, segments int) {
+		t.Helper()
+		if g.count(t, series) != points || g.count(t, original) != originals || g.count(t, nightRows) != segments || g.count(t, pending) != 0 {
+			t.Fatalf("%s: %d points, %d original, %d segments", step, g.count(t, series), g.count(t, original), g.count(t, nightRows))
+		}
+	}
+	switches(true)
+	g.consume(t, g.deliver(t, connect.KindSleep, night("summary-2", `{"0":12,"60":18}`, `{"120":97}`)))
+	check("on", 3, 3, 5)
+	// The same night again (an identical payload is the hook's duplicate; this one differs in a duration sum only),
+	// each event consumed twice.
+	again := strings.Replace(string(night("summary-2", `{"0":12,"60":18}`, `{"120":97}`)), `"awakeDurationInSeconds":600`, `"awakeDurationInSeconds":601`, 1)
+	g.consume(t, g.deliver(t, connect.KindSleep, []byte(again)))
+	check("duplicate delivery", 3, 3, 5)
+
+	switches(false)
+	g.consume(t, g.deliver(t, connect.KindSleep, night("summary-2", `{"0":13,"60":19}`, `{"120":95}`)))
+	check("off, redelivered", 3, 3, 5)
+	g.consume(t, g.deliver(t, connect.KindSleep, night("summary-9", `{"0":13,"60":19}`, `{"120":95}`)))
+	check("off, corrected under another id", 3, 3, 5)
+	if g.count(t, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id LIKE '%summary-9'`) != 5 {
+		t.Fatal("the correction did not replace the night")
+	}
+
+	switches(true)
+	g.consume(t, g.deliver(t, connect.KindSleep, night("summary-9", `{}`, `{}`)))
+	check("on, corrected without the series", 0, 0, 5)
+	if g.ingested() != 5 {
+		t.Fatalf("%d ingested events, want one per applied delivery", g.ingested())
+	}
+}
+
 func TestSleepSignalsReachScoresOnce(t *testing.T) {
 	g := newGarminDB(t)
 	g.rg.hook.apply = true

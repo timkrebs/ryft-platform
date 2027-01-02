@@ -4286,6 +4286,7 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 
 `DailyScore.coverage` (`ScoreCoverage`) says how much data the numbers rest on:
 
+<!-- type: model.ScoreCoverage -->
 ```json
 { "sleep_hr_minutes": 170, "hrv_readings": 0, "sleep_source": "Garmin Connect",
   "hr_source_hours": { "Garmin Connect": 3 }, "night_complete": false, "status": "provisional",
@@ -4303,7 +4304,14 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 | `sleep_origin` | string? | Connections (D257). Where the winning night came from: `healthkit` or `direct` (closed, as `UserSource.origin`). `null` without a night. |
 | `hrv_metric` | string? | Connections (D257). The metric of `hrv_ms`, `hrv_baseline_ms` and `baseline_hrv_days`: `sdnn` or `rmssd`, a **closed** enum. It names the metric, not the path: `rmssd` comes from a direct connection today, but a `hrv_rmssd` sample from `POST /v1/sync` counts too, so read the night's path from `sleep_origin` and the sources, not from this. `null` without an HRV. Absent (a row scored before it, or a server before it) with an `hrv_ms`: read it as `sdnn`. |
 
-**`sleep_origin` and `hrv_metric` arrive with `coverage` itself:** the platform PR `connect/scoring` builds
+**D468 step 4, staged rollout.** Before full coverage is available, a scored day with a labelled
+HRV can return just the metric, e.g. `"coverage": {"hrv_metric":"rmssd"}`. The remaining coverage
+fields are unavailable in this form. Do not infer completion, sample count or source. With no
+HRV the partial object is absent. Legacy scores with HRV and no metric retain SDNN semantics.
+Swift clients can decode this projection as `struct MetricCoverage: Codable { let hrvMetric: HRVMetric? }`
+with the shared snake-case decoder. The full shape below remains the target.
+
+**Full coverage:** the platform PR `connect/scoring` builds
 `coverage` (until then the server does not send it, and `null` reads as final, nothing known, as above), with
 these two keys in it. Rows scored before stay without them until rescored. The rules behind them (D257, `SCORING.md`):
 
@@ -8792,12 +8800,12 @@ enum InsightSeverity: String, Codable { case warn, notice, info }
 enum ScoreStatus: String, Codable { case provisional, final }   // closed in v1
 
 struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignore unknown ones
-    let sleepHrMinutes: Int
-    let hrvReadings: Int
+    let sleepHrMinutes: Int?
+    let hrvReadings: Int?
     let sleepSource: String?
-    let hrSourceHours: [String: Int]   // keys are source names, open
-    let nightComplete: Bool
-    let status: ScoreStatus
+    let hrSourceHours: [String: Int]?  // keys are source names, open
+    let nightComplete: Bool?
+    let status: ScoreStatus?
     let sleepOrigin: SourceOrigin?     // Connections: null without a night; absent before connect/scoring
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
@@ -11099,6 +11107,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-30 | D468 step 4, model 2026.12.5. Metric-only projection of DailyScore.coverage before full coverage. HRV trends and baselines use one metric. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
