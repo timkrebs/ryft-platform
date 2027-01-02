@@ -46,12 +46,12 @@ func TestOptionalSleepSignals(t *testing.T) {
 
 func TestSleepSignalLimitPreservesStages(t *testing.T) {
 	points := map[string]float64{}
-	for i := range connect.MaxRows {
+	for i := range connect.MaxSeriesRows + 1 {
 		points[strconv.Itoa(i)] = 18
 	}
 	raw := item(connect.KindSleep, "timeOffsetSleepRespiration", points, "timeOffsetSleepSpo2", []any{})
 	r, err := New(Config{SleepRespiration: true, SleepOxygen: true}).ParseRecord(connect.KindSleep, raw)
-	if err != nil || len(r.Sleep) != 1 || len(r.Samples) != 0 || r.Dropped != connect.MaxRows+1 {
+	if err != nil || len(r.Sleep) != 1 || len(r.Samples) != 0 || r.Dropped != connect.MaxSeriesRows+2 {
 		t.Fatal("oversized or malformed optional data displaced sleep", err)
 	}
 }

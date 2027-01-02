@@ -136,6 +136,29 @@ heart rate (an iPhone alone, or a tracker that does not share it with Apple Heal
 The card explains which scores a heart-rate source can help fill. Time in bed alone
 gives estimated Sleep and leaves Recovery and Readiness empty.
 
+### Overnight HRV selection (D257, D468 step 4, model 2026.12.5)
+
+On each wake day read SDNN and RMSSD in the existing overnight window. For direct Garmin RMSSD, use
+the summary interval alone. The simultaneous five-minute points are detail, never additional votes.
+Apply the existing sleep-source preference, count and source-name tie break within each metric.
+With both available, choose the method used on more scored days of the preceding 30 calendar days.
+RMSSD wins equal counts. One available method wins by itself. With neither, leave HRV absent and
+keep the most recent method for calibration. A missing method on an older measurement means SDNN.
+
+Only the chosen method supplies log-HRV history and its baseline. A switch therefore starts short
+history if fewer than seven prior measurements of that method exist. RHR and respiration keep their
+own histories. Replacing a method invalidates later scores even if the numeric value stays the same.
+HRV trends use the latest measured day's method within the range, with gaps for other methods.
+The stored RMSSD label reaches the client through coverage.hrv_metric. SDNN retains the legacy
+representation. No conversion. Model 2026.12.5 ships it with the 455-day rescore (OPERATIONS.md →
+Rescoring); a rollback to 2026.12.4 clears the `rmssd` labels before its rescore (same section).
+The insight "Best HRV in 30 days" and a behavior's HRV effect compare only nights of the newest night's method
+(`TestBestHRV30dOneMethod`, `TestImpactsHRVOneMethod`); recovery needs no such care, as each method's night is
+scored against its own baseline.
+The rule is pinned in `overnight_metric_test.go` (selection, missing night, summary and points once, overlapping
+sources, start times, separate baselines, the effect against 2026.12.4) and `night_metric_test.go` (switch, late
+delivery, trend, PostgreSQL); the golden users have no RMSSD, so their files move only by `model_version`.
+
 ## Steps and active energy
 
 `daily_scores.steps` and `active_kcal` are the local day's de-duplicated samples, summed
@@ -1922,7 +1945,7 @@ the target's class turns the extra energy into carbohydrate.
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.4"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.5"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog

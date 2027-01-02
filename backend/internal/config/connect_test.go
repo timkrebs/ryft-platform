@@ -340,11 +340,40 @@ func TestConnectGarminApply(t *testing.T) {
 }
 
 func TestSleepSignalSwitches(t *testing.T) {
-	for _, on := range []string{"off", "on"} {
-		connectEnv(t, map[string]string{"CONNECT_GARMIN_APPLY": on, "CONNECT_GARMIN_SLEEP_RESPIRATION": "on", "CONNECT_GARMIN_SLEEP_OXYGEN": "true"})
-		c, err := LoadConnect("ingest")
-		if err != nil || c.GarminSleepRespiration != (on == "on") || c.GarminSleepOxygen {
-			t.Fatal("unsafe sleep signal switches", err)
+	const policy = "2099-12-30" // synthetic only
+	for _, tc := range []struct {
+		name, flag, version, minimum string
+		apply, preview, want         bool
+	}{
+		{"approved", "on", policy, "", true, false, true},
+		{"explicit current minimum", "on", policy, policy, true, false, true},
+		{"other signal only", "on", "", "", true, false, false},
+		{"off", "off", policy, "", true, false, false},
+		{"unknown flag", "true", policy, "", true, false, false},
+		{"held", "on", policy, "", false, false, false},
+		{"preview", "on", policy, "", true, true, false},
+		{"old consent accepted", "on", policy, "2099-01-01", true, false, false},
+		{"different policy", "on", "2099-12-31", "", true, false, false},
+	} {
+		c := Connect{GarminApply: tc.apply, GarminPreview: tc.preview, MinPolicyVersion: tc.minimum}
+		if c.sleepSignalAllowed(tc.flag, policy, tc.version) != tc.want {
+			t.Error(tc.name)
+		}
+	}
+}
+
+// Preview and general connection consent do not authorize either optional series.
+func TestSleepSignalsNeedSpecificPolicy(t *testing.T) {
+	for _, policy := range []string{"2026-12-08", "2026-12-17", "2026-12-23", "2099-12-31"} {
+		for _, preview := range []string{"off", "on"} {
+			connectEnv(t, map[string]string{
+				"CONNECT_PROVIDERS": "garmin", "PRIVACY_POLICY_VERSION": policy, "CONNECT_GARMIN_PREVIEW": preview,
+				"CONNECT_GARMIN_APPLY": "on", "CONNECT_GARMIN_SLEEP_RESPIRATION": "on", "CONNECT_GARMIN_SLEEP_OXYGEN": "on",
+			})
+			c, err := LoadConnect("ingest")
+			if err != nil || !c.GarminApply || c.GarminSleepOxygen || c.GarminSleepRespiration {
+				t.Fatalf("unapproved series in %s, preview %s: %v", policy, preview, err)
+			}
 		}
 	}
 }

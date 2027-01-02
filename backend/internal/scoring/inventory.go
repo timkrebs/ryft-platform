@@ -10,10 +10,24 @@ import (
 // its window and night source, and overnightMean's choice of one source. inventory_test.go pins each against the
 // engine's own functions, so a drift fails there.
 
-// InventoryHRVType is the HRV type the inventory treats as the day's: SDNN until D468 step 4 (#497) brings RMSSD
-// in. inventory_test.go asserts it equals nightHRVType, so whichever of this and #497 merges second fails to
-// compile or pass its tests and must adapt this constant.
-const InventoryHRVType = model.SampleHRVSDNN
+// InventoryHRV is chooseHRV's pick for a night (model 2026.12.5) as far as the night's own samples decide it: the
+// source and method of the reading the day takes, "" for both without one. A night with readings of both methods is
+// not decided (decided false): chooseHRV then takes the method used on more of the 30 scored days before, which
+// lives in daily_scores and is not the inventory's to read. Only HRVReading samples count, as in chooseHRV.
+// inventory_test.go pins it against chooseHRV for Garmin-only, SDNN-only and mixed nights.
+func InventoryHRV(sdnn, rmssd []model.Sample, sleepSource *string) (source, metric string, decided bool) {
+	s := OvernightSource(sdnn, sleepSource)
+	r := OvernightSource(hrvReadings(rmssd), sleepSource)
+	switch {
+	case s != "" && r != "":
+		return "", "", false
+	case r != "":
+		return r, model.HRVRMSSD, true
+	case s != "":
+		return s, model.HRVSDNN, true
+	}
+	return "", "", true
+}
 
 // DayStart is the start of a day the engine scores from (scoreSteps: DayBoundsIn's start).
 func DayStart(day string, loc *time.Location) (time.Time, error) {

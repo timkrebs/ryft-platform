@@ -25,6 +25,9 @@ locals {
   # End evaluation before preview WAF or the generic throttle can see the secret path (D453).
   garmin_push = "request.path.startsWith('/connect/garmin/')"
 
+  # Cloud Armor bills every rule and allows 5 subexpressions in one: the path and up to four networks.
+  garmin_push_groups = chunklist(var.garmin_push_cidrs, 4)
+
   # Cloud Armor's preconfigured WAF rules, one rule per set (v33-stable, sensitivity 1), so each is
   # enforced on its own: set => preview. Enforcing one is its line here set to false, in a PR of one
   # line, after 7 days of real traffic without a preview match at its priority (runbook step 16 ->
@@ -172,9 +175,10 @@ resource "google_compute_security_policy" "edge" {
     log_level    = "NORMAL"
   }
 
-  # Only the number of rules is public. Addresses stay sensitive, including in the CEL expressions.
+  # Up to four networks a rule (local.garmin_push_groups). Only the number of rules is public. Addresses
+  # stay sensitive, including in the CEL expressions.
   dynamic "rule" {
-    for_each = range(nonsensitive(length(var.garmin_push_cidrs)))
+    for_each = range(nonsensitive(length(local.garmin_push_groups)))
     content {
       description = "Garmin deliveries to ingest (D453)"
       action      = "allow"
@@ -182,7 +186,7 @@ resource "google_compute_security_policy" "edge" {
       preview     = false
       match {
         expr {
-          expression = "${local.garmin_push} && inIpRange(origin.ip, '${var.garmin_push_cidrs[rule.value]}')"
+          expression = "${local.garmin_push} && (${join(" || ", [for prefix in local.garmin_push_groups[rule.value] : "inIpRange(origin.ip, '${prefix}')"])})"
         }
       }
     }

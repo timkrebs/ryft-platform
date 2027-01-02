@@ -94,6 +94,10 @@ type DirectRecord struct {
 	MinPolicy string // consent must still meet this cutoff when the write lock is held
 	Sleep     []model.SleepSegment
 	Samples   []model.Sample
+	// Series are the replaceable overnight sample types (connect.Records.Series),
+	// present in the record or not. Stored points of these types are replaced, and deleted when the record omits
+	// them; points of a type not named here are never touched by this record, so a switch turned off never deletes.
+	Series []string
 	// NightState is the provider's validation state of a night: model.RecordProvisional or RecordFinal.
 	NightState string
 	Loc        *time.Location
@@ -103,7 +107,8 @@ type DirectRecord struct {
 	// their days are queued with this record's and Emit runs once for all (P2-3: one event, not one per row, so a
 	// big push does not put N events ahead of the account's next sync in scoring's per-user order). Their Emit is
 	// not used. A row that is no longer pending by the time the lock is held (another delivery got there first) is
-	// skipped; its own event finds it handled. At most MaxBatchRecords records and MaxBatchRows rows in all.
+	// skipped; its own event finds it handled. At most MaxBatchRecords records; another record joins only while the
+	// rows so far and its own stay within MaxBatchRows.
 	Also []DirectRecord
 	// ReplaceOverlap ranks the record against what is stored (D468 step 3, Garmin sleep and hrv only; the consumer
 	// sets it): it replaces every earlier direct record of the same account, provider and kind whose rows overlap its
@@ -116,6 +121,9 @@ type DirectRecord struct {
 }
 
 // The bounds of one ApplyDirect transaction, which holds the account's apply lock (a sync's apply waits for it).
+// MaxBatchRows bounds what Also adds, not the main record: that one is bound by the consumer's screen alone, at
+// most connect.MaxRows rows plus connect.MaxSeriesRows per overnight series (600 + 2×1440 = 3480), and is then
+// stored without others. So a transaction writes at most max(MaxBatchRows, 3480) rows.
 const (
 	MaxBatchRecords = 25
 	MaxBatchRows    = 1500
@@ -314,31 +322,35 @@ func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, arr *arrival, 
 	}
 	source := connect.SourceName(r.Provider)
 	kinds := map[string]time.Time{}
+	// One record is up to connect.MaxRows rows plus connect.MaxSeriesRows per overnight series (some 3500): the
+	// inserts go as one pipelined batch per table, not a round trip each, so the apply lock is held for little
+	// longer than the writes. Each statement is its own upsert, as before; the first failure fails the transaction.
+	sleep := &pgx.Batch{}
 	for _, x := range r.Sleep {
-		if _, err := tx.Exec(ctx, `INSERT INTO sleep_segments (user_id, start_at, end_at, stage, source, origin, vendor, record_id, record_state,
+		sleep.Queue(`INSERT INTO sleep_segments (user_id, start_at, end_at, stage, source, origin, vendor, record_id, record_state,
 			  record_version, record_received_at)
 			VALUES ($1,$2,$3,$4,$5,'direct',$6,$7,NULLIF($8,''),$9,$10)
 			ON CONFLICT (user_id, start_at, end_at, stage, source) DO UPDATE SET
 			  origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id, record_state=EXCLUDED.record_state,
 			  record_version=EXCLUDED.record_version, record_received_at=EXCLUDED.record_received_at`,
-			r.UserID, x.Start, x.End, x.Stage, source, r.Provider, key, r.NightState, version, received); err != nil {
-			return fmt.Errorf("insert direct sleep: %w", err)
-		}
+			r.UserID, x.Start, x.End, x.Stage, source, r.Provider, key, r.NightState, version, received)
 		days.addTime(x.End)
 		if x.End.After(kinds[model.KindSleep]) {
 			kinds[model.KindSleep] = x.End
 		}
 	}
+	if err := sendBatch(ctx, tx, sleep); err != nil {
+		return fmt.Errorf("insert direct sleep: %w", err)
+	}
+	samples := &pgx.Batch{}
 	for _, x := range r.Samples {
-		if _, err := tx.Exec(ctx, `INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source, origin, vendor, record_id,
+		samples.Queue(`INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source, origin, vendor, record_id,
 			  record_version, record_received_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,'direct',$8,$9,$10,$11)
 			ON CONFLICT (user_id, type, start_at, end_at, source) DO UPDATE SET
 			  value=EXCLUDED.value, origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id,
 			  record_version=EXCLUDED.record_version, record_received_at=EXCLUDED.record_received_at`,
-			r.UserID, x.Type, x.Start, x.End, x.Value, x.Unit, source, r.Provider, key, version, received); err != nil {
-			return fmt.Errorf("insert direct sample: %w", err)
-		}
+			r.UserID, x.Type, x.Start, x.End, x.Value, x.Unit, source, r.Provider, key, version, received)
 		days.addTime(x.Start)
 		if model.SampleSpillsToNextDay(x.Type) {
 			days.addTime(x.Start.Add(24 * time.Hour))
@@ -346,6 +358,9 @@ func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, arr *arrival, 
 		if k := model.SampleKinds[x.Type]; k != "" && x.End.After(kinds[k]) {
 			kinds[k] = x.End
 		}
+	}
+	if err := sendBatch(ctx, tx, samples); err != nil {
+		return fmt.Errorf("insert direct sample: %w", err)
 	}
 	for kind, last := range kinds {
 		if _, err := tx.Exec(ctx, `INSERT INTO user_sources (user_id, name, kind, last_seen, origin) VALUES ($1,$2,$3,$4,'direct')
@@ -358,6 +373,15 @@ func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, arr *arrival, 
 		return fmt.Errorf("last data: %w", err)
 	}
 	return nil
+}
+
+// sendBatch is runBatch for the direct inserts: an empty batch sends nothing.
+func sendBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
+	if b.Len() == 0 {
+		return nil
+	}
+	_, err := runBatch(ctx, tx, b)
+	return err
 }
 
 // span is the first start and the last end of a record's rows.
@@ -381,8 +405,32 @@ func widen(lo, hi, start, end time.Time) (time.Time, time.Time) {
 	return lo, hi
 }
 
+// unreadSeries are the optional sample types a direct sleep record may carry behind a switch (D471, D472) that r's
+// parser did not read.
+func unreadSeries(r DirectRecord) []string {
+	var out []string
+	for _, t := range []string{model.SampleRespiratoryRate, model.SampleSpO2} {
+		if !slices.Contains(r.Series, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// sampleTypes are the types of r's samples, after extra (deduplicated, in order of first appearance).
+func sampleTypes(r DirectRecord, extra []string) []string {
+	types := slices.Clone(extra)
+	for _, x := range r.Samples {
+		if !slices.Contains(types, x.Type) {
+			types = append(types, x.Type)
+		}
+	}
+	return types
+}
+
 // replaceRecord deletes the record's earlier rows in [lo, hi], with the existing indexes (user_id leading), and
-// adds their days.
+// adds their days. Of the samples only the types r carries or names in Series go: an overnight series whose switch
+// is off keeps its stored points (D471, D472).
 func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, lo, hi time.Time, days *daySet) error {
 	var at time.Time
 	var typ string
@@ -393,16 +441,7 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 			return err
 		}
 	}
-	if len(r.Samples) > 0 || len(r.Sleep) > 0 {
-		types := make([]string, 0, 2)
-		if len(r.Sleep) > 0 {
-			types = append(types, model.SampleRespiratoryRate, model.SampleSpO2)
-		}
-		for _, x := range r.Samples {
-			if !slices.Contains(types, x.Type) {
-				types = append(types, x.Type)
-			}
-		}
+	if types := sampleTypes(r, r.Series); len(types) > 0 {
 		if _, err := deleteRows(ctx, tx, "replaced samples",
 			`DELETE FROM samples WHERE user_id=$1 AND type = ANY($2) AND start_at >= $3 AND start_at <= $4
 			   AND origin='direct' AND vendor=$5 AND record_id=$6 RETURNING type, start_at`,
@@ -470,12 +509,9 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, arr arrival,
 	from, to := lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan)
 	prefix := connect.RecordKey(r.Kind, "") // the kind's records only
 	key := connect.RecordKey(r.Kind, r.RecordID)
-	var types []string
-	for _, x := range r.Samples {
-		if !slices.Contains(types, x.Type) {
-			types = append(types, x.Type)
-		}
-	}
+	// Rank exactly the types that can be removed. A correction can omit an enabled
+	// series and still overlap samples beyond another night's last segment.
+	types := sampleTypes(r, r.Series)
 	notFinal := r.NightState != model.RecordFinal
 	var stale bool
 	if len(r.Sleep) > 0 {
@@ -505,14 +541,25 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, arr arrival,
 			[]any{r.UserID, r.Provider, lo, hi, from, to, prefix}, []any{&at, &oldKey}, func() { days.addTime(at); removed[oldKey] = true }); err != nil {
 			return false, err
 		}
-		// A corrected night may omit a series entirely or move the start
-		// past the old point. Delete by the replaced record's identity.
-		if len(removed) > 0 {
+		// A corrected night may omit a series entirely or move the start past the old point. Delete by the replaced
+		// record's identity, only the series the parser read (Series): a switch turned off never deletes.
+		if len(removed) > 0 && len(r.Series) > 0 {
 			if _, err := deleteRows(ctx, tx, "superseded sleep samples",
 				`DELETE FROM samples WHERE user_id=$1 AND origin='direct' AND vendor=$2 AND record_id=ANY($3)
-             AND type IN ('respiratory_rate','spo2') AND start_at >= $4 AND start_at <= $5 RETURNING start_at`,
-				[]any{r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to}, []any{&at}, func() { days.addTime(at); days.addTime(at.Add(24 * time.Hour)) }); err != nil {
+             AND type = ANY($6) AND start_at >= $4 AND start_at <= $5 RETURNING start_at`,
+				[]any{r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to, r.Series}, []any{&at}, func() { days.addTime(at); days.addTime(at.Add(24 * time.Hour)) }); err != nil {
 				return false, err
+			}
+		}
+		// A series the parser did not read (its switch off) keeps its points, but under the superseded record they
+		// would be orphans no later correction finds (it deletes by the record it replaces and by its own span). They
+		// inherit r's identity and rank together, so an older delivery cannot replace them outside r's new span.
+		if unread := unreadSeries(r); len(removed) > 0 && len(unread) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE samples SET record_id=$6, record_version=$8, record_received_at=$9
+				WHERE user_id=$1 AND origin='direct' AND vendor=$2
+				AND record_id=ANY($3) AND type = ANY($7) AND start_at >= $4 AND start_at <= $5`,
+				r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to, key, unread, arr.version, arr.at); err != nil {
+				return false, fmt.Errorf("relabel unread sleep samples: %w", err)
 			}
 		}
 	}

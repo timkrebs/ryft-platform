@@ -266,7 +266,11 @@ func (h *handler) impacts(r *http.Request, today time.Time, list []model.Behavio
 	}
 	mornings := make(map[string]behavior.Morning, len(scores))
 	for _, s := range scores {
-		mornings[s.Day] = behavior.Morning{Recovery: s.Recovery, HRV: s.HRVms, SleepPerf: s.SleepPerformance}
+		m := behavior.Morning{Recovery: s.Recovery, HRV: s.HRVms, SleepPerf: s.SleepPerformance}
+		if s.Coverage != nil {
+			m.HRVMetric = s.Coverage.HRVMetric
+		}
+		mornings[s.Day] = m
 	}
 	var chosen []model.Behavior
 	for _, b := range list {

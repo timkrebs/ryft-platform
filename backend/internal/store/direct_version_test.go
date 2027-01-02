@@ -160,3 +160,50 @@ func TestReplaceOverlapBreaksAnExactTieByRecordKey(t *testing.T) {
 		})
 	}
 }
+
+// An older correction with an empty series can still delete samples outside a newer
+// night's segments. Rank every type the correction would replace, even without points.
+func TestMissingSeriesCannotEraseNewerPoints(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	night := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
+	newer := versionedNight(t, st, pool, u, "newer", finalNight|200, night, model.RecordFinal, "core")
+	at := night.Add(5 * time.Hour)
+	newer.Series = []string{model.SampleSpO2}
+	newer.Samples = []model.Sample{{Type: model.SampleSpO2, Start: at, End: at, Value: 96, Unit: "%"}}
+	if got := applyOutcome(t, st, newer); got != DirectApplied {
+		t.Fatal(got)
+	}
+	older := versionedNight(t, st, pool, u, "older", finalNight|100, night.Add(4*time.Hour), model.RecordFinal, "deep")
+	older.Series = newer.Series
+	if got := applyOutcome(t, st, older); got != DirectStale {
+		t.Fatalf("older correction without points: %s", got)
+	}
+	if countRows(t, pool, `SELECT count(*) FROM samples WHERE user_id=$1 AND type='spo2' AND record_id='sleep:newer'`, u) != 1 {
+		t.Fatal("newer series lost")
+	}
+}
+
+func TestUnreadSeriesInheritsCorrectedNightRank(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	d := time.Now().Add(-30 * time.Hour).UTC().Truncate(time.Second)
+	a := versionedNight(t, st, pool, u, "a", finalNight|100, d, model.RecordFinal, "core")
+	a.Series = []string{model.SampleSpO2}
+	a.Samples = []model.Sample{{Type: model.SampleSpO2, Start: d, End: d, Value: 96, Unit: "%"}}
+	b := versionedNight(t, st, pool, u, "b", finalNight|300, d.Add(time.Hour), model.RecordFinal, "deep")
+	if applyOutcome(t, st, a) != DirectApplied || applyOutcome(t, st, b) != DirectApplied {
+		t.Fatal("night not applied")
+	}
+	if countRows(t, pool, `SELECT count(*) FROM samples s JOIN sleep_segments n USING (user_id,record_id,record_version,record_received_at) WHERE user_id=$1 AND s.record_id='sleep:b'`, u) != 1 {
+		t.Fatal("retained point lost corrected night rank")
+	}
+	c := versionedNight(t, st, pool, u, "c", finalNight|200, d.Add(-time.Hour), model.RecordFinal, "core")
+	c.Series = a.Series
+	c.Samples = a.Samples
+	if got := applyOutcome(t, st, c); got != DirectStale {
+		t.Fatalf("older copy at the edge: %s", got)
+	}
+}

@@ -509,7 +509,8 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 		return nil
 	}
 	var out []store.DirectRecord
-	rows := 0
+	// Count the main record as the store does. A long night is applied alone.
+	rows := len(main.Sleep) + len(main.Samples)
 	for _, o := range others {
 		held := o.Provider == heldProvider
 		if held && (!c.garminApplies(o.Kind) || !c.garminEnabled(o.Kind) || max(c.minPolicy, c.routes[o.Kind].minPolicy) != main.MinPolicy) {
@@ -594,9 +595,25 @@ func (c *connectHook) screenRecord(row store.InboxItem, rec connect.Records, loc
 	outside := func(start, end time.Time) bool {
 		return start.After(now.Add(futureSlackDirect)) || end.Before(now.Add(-pastWindowDirect))
 	}
-	if len(rec.Sleep)+len(rec.Samples)+len(rec.Workouts) > connect.MaxRows {
+	// Segments, workouts and other samples share MaxRows; each overnight series the parser read has MaxSeriesRows of
+	// its own (D471, D472), as the parser bounds them.
+	rows, series := len(rec.Sleep)+len(rec.Workouts), map[string]int{}
+	for _, s := range rec.Samples {
+		if slices.Contains(rec.Series, s.Type) {
+			series[s.Type]++
+		} else {
+			rows++
+		}
+	}
+	if rows > connect.MaxRows {
 		return r, "parse"
 	}
+	for _, n := range series {
+		if n > connect.MaxSeriesRows {
+			return r, "parse"
+		}
+	}
+	r.Series = slices.Clone(rec.Series)
 	var lo, hi time.Time
 	widen := func(start, end time.Time) {
 		if lo.IsZero() || start.Before(lo) {

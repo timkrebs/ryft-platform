@@ -1,0 +1,6 @@
+## Exercise diary and water permissions under single-account pilot limits (2027-01-02)
+
+- **PR.** #522
+- **Done.** Verified D478 together with D442 and D483 in an isolated PostgreSQL 17 copy. The purpose matrix, account change, stale admission and invalid pilot rows are exercised with synthetic accounts. The earlier deploy note about publishing a draft is superseded. Both locales keep the text under review out of the web build.
+- **Open.** Owner and counsel approval, global re-consent, any pilot assignment and the on-device refusal and retry checks remain separate. Verify that nutrition.enabled grants no wider access before a pilot because it also opens the diary flag gate.
+- **Deploy.** No migration. Leave the serving policy at 2026-12-17 and all switches unchanged. Verify the site job and both review URLs after deployment. After CI on the current base, set `sha="$(git rev-parse HEAD)"` and use the D428 launcher from `origin/main:docs/OPERATIONS.md` under Before a merge with `pr=522` and that SHA. Only on success run `gh pr merge 522 --squash --match-head-commit "$sha"`, then `gh run list --workflow deploy.yml --branch main --limit 3` and `gh run watch RUN_ID --exit-status` for the merge SHA.
