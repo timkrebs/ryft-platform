@@ -1,22 +1,22 @@
 module github.com/timkrebs/ryft
 
-go 1.26.0
+go 1.27.0
 
 toolchain go1.27.5
 
 require (
-	github.com/MicahParks/jwkset v0.12.0
+	github.com/MicahParks/jwkset v0.13.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/getsentry/sentry-go v0.50.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/getsentry/sentry-go v0.50.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/muktihari/fit v0.28.7
+	github.com/muktihari/fit v0.28.8
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	go.uber.org/goleak v1.3.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
 )
 
