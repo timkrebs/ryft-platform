@@ -6,11 +6,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// The activities flag keys and the contract version (D480, D481). Contract only, not served yet (P1, D480): the
-// keys are open keys in GET /v1/config → flags; absent is off. The two GPS keys are allow-list-only (D481).
+// GPS flags and contract version (D480, D481). The single-account manual and timer flags live in config.go (D483).
+// GPS access also requires the sport-specific allow-list. The activity routes are not served yet.
 const (
-	FlagActivitiesManual      = "activities.manual"
-	FlagActivitiesRecording   = "activities.recording"
 	FlagActivitiesGPSWalking  = "activities.gps.walking"
 	FlagActivitiesGPSRunning  = "activities.gps.running"
 	ActivitiesContractVersion = "2026-12-31"

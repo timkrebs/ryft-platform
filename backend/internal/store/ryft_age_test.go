@@ -265,7 +265,7 @@ func TestRyftAgeSaveTriesOnceMoreAfterLosingTheLockWait(t *testing.T) {
 	// Class 1: the second try rechecks the grant under the lock.
 	held = hold()
 	done = save(ctx, write(at(9), 8), true)
-	if err := revokeConsent(ctx, held, user); err != nil {
+	if err := revokeConsent(ctx, held, user, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := held.Commit(ctx); err != nil {

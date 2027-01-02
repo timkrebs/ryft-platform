@@ -123,7 +123,7 @@ func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurp
 	switch {
 	case !flags.Enabled(all, model.FlagNutritionRecognition, u.ID):
 		return model.AIConsentPurposeState{}, errPhotoFlag
-	case !nutritionPilotEnabled(all, u.ID) && !flags.Enabled(all, model.FlagNutritionDiary, u.ID):
+	case !flags.FoodDiaryOn(all, u.ID):
 		return model.AIConsentPurposeState{}, errPhotoDiary
 	case !store.RecognitionAdult(u, time.Now()):
 		return model.AIConsentPurposeState{}, store.ErrRecognitionAge
@@ -403,7 +403,8 @@ func photoError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errPhotoFlag):
 		photoNotFound(w, r, "flag")
-	case errors.Is(err, errPhotoDiary):
+	case errors.Is(err, errPhotoDiary), errors.Is(err, store.ErrPurposeOff):
+		// ErrPurposeOff: the diary flag closed before the confirm committed (D478), answered as the route gate does.
 		photoNotFound(w, r, "diary")
 	case errors.Is(err, store.ErrRecognitionAge):
 		photoNotFound(w, r, "age")

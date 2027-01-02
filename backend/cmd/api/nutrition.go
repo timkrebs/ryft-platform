@@ -111,18 +111,7 @@ func (h *handler) nutritionRoutes(mux routeMux) {
 	erasure := func(path string, fn http.HandlerFunc) {
 		mux.HandleFunc("DELETE "+nutritionPrefix+path, fn)
 	}
-	diaryWrite := func(fn http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			user := userOf(r)
-			if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) || user.Consent == nil || !model.NamesFoodDiary(user.Consent.PolicyVersion) {
-				h.healthConsentRequired(w, r)
-				return
-			}
-			if gate.Consent(w, r, h.writeConsentBeta(), user, "api") {
-				fn(w, r)
-			}
-		}
-	}
+	diaryWrite := h.diaryWrite
 	register("POST", "/foods/search", nutritionBody(http.StatusOK, h.searchNutritionFoods))
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
 	register("GET", "/foods/{id}", h.nutritionFoodDetail)
@@ -148,6 +137,18 @@ func (h *handler) nutritionRoutes(mux routeMux) {
 	advanced("GET", "/guidance/current", h.currentN2RGuidance)
 }
 
+// diaryWrite admits a diary write by diaryWriteState, the rule GET /v1/config's purposes report (D478); anything but
+// open is 403 consent_required.
+func (h *handler) diaryWrite(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.diaryWriteState(userOf(r)) != model.PurposeWriteOpen {
+			h.healthConsentRequired(w, r)
+			return
+		}
+		fn(w, r)
+	}
+}
+
 func (h *handler) nutritionGate(fn http.HandlerFunc) http.HandlerFunc {
 	return h.nutritionAccess(true, fn)
 }
@@ -168,7 +169,8 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 			return
 		}
 		pilot := nutritionPilotEnabled(all, user.ID)
-		if !pilot && (advancedOnly || !flags.Enabled(all, model.FlagNutritionDiary, user.ID)) {
+		// The diary routes' gate is flags.FoodDiaryOn, the one the store re-reads and GET /v1/config reports (D478).
+		if advancedOnly && !pilot || !advancedOnly && !flags.FoodDiaryOn(all, user.ID) {
 			httpx.NotFound(w, r)
 			return
 		}
@@ -196,7 +198,8 @@ func nutritionAnswer(w http.ResponseWriter, r *http.Request, status int, body an
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid nutrition input")
 	case errors.Is(err, nutrition.ErrConversion):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, nutrition.ErrConversion.Error())
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrPurposeOff):
+		// ErrPurposeOff: the flag closed before the write committed; answered as the route's flag gate does (D478).
 		httpx.NotFound(w, r)
 	case errors.Is(err, store.ErrNutritionConflict):
 		httpx.WriteError(w, http.StatusConflict, "nutrition revision or request conflicts with a saved record")

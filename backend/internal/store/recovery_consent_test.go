@@ -199,7 +199,7 @@ func TestDailyScoreWaitsForUncommittedWithdrawal(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			if err := revokeConsent(ctx, tx, user); err != nil {
+			if err := revokeConsent(ctx, tx, user, false); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)

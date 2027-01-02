@@ -140,8 +140,7 @@ func TestMealPhotoRecognitionRollout(t *testing.T) {
 	}
 }
 
-// D481: the GPS keys take no rollout (a timer account on activities.recording by percentage never gets GPS);
-// activities.recording keeps its rollout.
+// D481 and D483: GPS and recording have separate allow-lists. Neither accepts a percentage.
 func TestActivitiesGPSIgnoresRollout(t *testing.T) {
 	for _, key := range []string{model.FlagActivitiesGPSWalking, model.FlagActivitiesGPSRunning} {
 		t.Run(key, func(t *testing.T) {
@@ -157,12 +156,87 @@ func TestActivitiesGPSIgnoresRollout(t *testing.T) {
 			}
 		})
 	}
-	rec := model.FeatureFlag{Key: model.FlagActivitiesRecording, Enabled: true, RolloutPct: 100}
-	if AllowListOnly(rec.Key) || !On(rec, bob) {
-		t.Error("activities.recording must keep its rollout")
+	for _, key := range []string{model.FlagActivitiesRecording, model.FlagActivitiesManual} {
+		pilot := model.FeatureFlag{Key: key, Enabled: true, RolloutPct: 100}
+		if !Pilot(key) || !AllowListOnly(key) || On(pilot, bob) {
+			t.Errorf("%s must ignore a stored rollout", key)
+		}
+		pilot.AllowUserIDs = []uuid.UUID{alice}
+		enabled := Evaluate([]model.FeatureFlag{pilot}, alice)
+		if !enabled[key] || enabled[model.FlagActivitiesGPSWalking] || enabled[model.FlagActivitiesGPSRunning] {
+			t.Errorf("%s enabled GPS or failed to admit the pilot", key)
+		}
 	}
-	if AllowListOnly(model.FlagActivitiesManual) {
-		t.Error("activities.manual must keep its rollout")
+}
+
+// D483: a pilot key is on only for the single account its row lists; a percentage, a second id (even the same id
+// twice) or a disabled row is off for everyone.
+func TestPilotKeysSingleAccount(t *testing.T) {
+	for _, key := range PilotKeys {
+		if !Pilot(key) || !AllowListOnly(key) {
+			t.Fatalf("%s: Pilot %v, AllowListOnly %v, want both", key, Pilot(key), AllowListOnly(key))
+		}
+		for _, c := range []struct {
+			name         string
+			enabled      bool
+			pct          int
+			ids          []uuid.UUID
+			wantA, wantB bool
+		}{
+			{"rollout 100, empty list", true, 100, []uuid.UUID{}, false, false},
+			{"exactly A", true, 0, []uuid.UUID{alice}, true, false},
+			{"exactly A with an old percentage", true, 100, []uuid.UUID{alice}, true, false},
+			{"A and B", true, 0, []uuid.UUID{alice, bob}, false, false},
+			{"A twice", true, 0, []uuid.UUID{alice, alice}, false, false},
+			{"disabled A", false, 0, []uuid.UUID{alice}, false, false},
+		} {
+			f := model.FeatureFlag{Key: key, Enabled: c.enabled, RolloutPct: c.pct, AllowUserIDs: c.ids}
+			all := []model.FeatureFlag{f}
+			for _, u := range []struct {
+				id   uuid.UUID
+				name string
+				want bool
+			}{{alice, "A", c.wantA}, {bob, "B", c.wantB}} {
+				if got := On(f, u.id); got != u.want {
+					t.Errorf("%s %s: On(%s) = %v, want %v", key, c.name, u.name, got, u.want)
+				}
+				if got := Enabled(all, key, u.id); got != u.want {
+					t.Errorf("%s %s: Enabled(%s) = %v, want %v", key, c.name, u.name, got, u.want)
+				}
+				if got := Evaluate(all, u.id)[key]; got != u.want {
+					t.Errorf("%s %s: Evaluate(%s) = %v, want %v", key, c.name, u.name, got, u.want)
+				}
+			}
+		}
+	}
+	if len(PilotKeys) != 4 {
+		t.Fatalf("PilotKeys = %v, want the four of D483", PilotKeys)
+	}
+}
+
+// D483 changes only the four pilot keys: the others keep their allow-list and rollout semantics.
+func TestNonPilotKeysUnchanged(t *testing.T) {
+	two := []uuid.UUID{alice, bob}
+	for _, c := range []struct {
+		f            model.FeatureFlag
+		wantA, wantB bool
+	}{
+		{model.FeatureFlag{Key: model.FlagPlusEnabled, Enabled: true, RolloutPct: 100}, true, true},
+		{model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: two}, true, true},
+		{model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, RolloutPct: 100}, true, true},
+		{model.FeatureFlag{Key: model.FlagConnectGarmin, Enabled: true, RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}, true, false},
+		{model.FeatureFlag{Key: "today.redesign", Enabled: true, AllowUserIDs: two}, true, true},
+		{model.FeatureFlag{Key: "push.enabled", Enabled: true, RolloutPct: Bucket(bob, "push.enabled") + 1}, false, true},
+	} {
+		if Pilot(c.f.Key) {
+			t.Fatalf("%s is not a pilot key", c.f.Key)
+		}
+		if got := On(c.f, alice); got != c.wantA {
+			t.Errorf("%+v: On(A) = %v, want %v", c.f, got, c.wantA)
+		}
+		if got := On(c.f, bob); got != c.wantB {
+			t.Errorf("%+v: On(B) = %v, want %v", c.f, got, c.wantB)
+		}
 	}
 }
 

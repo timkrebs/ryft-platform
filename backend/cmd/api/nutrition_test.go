@@ -195,10 +195,11 @@ func TestNutritionFavoriteOwnershipAndErasure(t *testing.T) {
 	rig := newNutritionRig(t)
 	ctx := context.Background()
 	a, b, noConsent := rig.account(), rig.account(), rig.account(true)
-	putFlag := func(enabled bool) {
+	// The diary is a single-account pilot (D483): putFlag lists the account that acts next.
+	putFlag := func(enabled bool, who uuid.UUID) {
 		t.Helper()
 		if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionDiary,
-			Enabled: enabled, AllowUserIDs: []uuid.UUID{a, b, noConsent}}); err != nil {
+			Enabled: enabled, AllowUserIDs: []uuid.UUID{who}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -210,7 +211,7 @@ func TestNutritionFavoriteOwnershipAndErasure(t *testing.T) {
 		}
 		return r.Body.Bytes()
 	}
-	putFlag(true)
+	putFlag(true, a)
 	body := check(a, http.MethodPost, "/foods/custom", model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Private fixture"}, 200)
 	var f model.FoodDetail
 	if err := json.Unmarshal(body, &f); err != nil {
@@ -219,19 +220,24 @@ func TestNutritionFavoriteOwnershipAndErasure(t *testing.T) {
 	detail := "/foods/" + f.ID.String()
 	favorite := detail + "/favorite"
 	check(uuid.Nil, http.MethodPut, favorite, nil, 401)
+	putFlag(true, noConsent)
 	check(noConsent, http.MethodPut, favorite, nil, 403)
+	putFlag(true, b)
 	check(b, http.MethodPut, favorite, nil, 404)
+	putFlag(true, a)
 	check(a, http.MethodPut, favorite, nil, 204)
 	check(a, http.MethodPut, favorite, nil, 204)
+	putFlag(true, b)
 	check(b, http.MethodDelete, favorite, nil, 204)
+	putFlag(true, a)
 	body = check(a, http.MethodGet, detail+"?language=de-DE", nil, 200)
 	if err := json.Unmarshal(body, &f); err != nil || f.Favorited == nil || !*f.Favorited {
 		t.Fatal("owner's favorite missing after another user's DELETE")
 	}
-	putFlag(false)
+	putFlag(false, a)
 	check(a, http.MethodPut, favorite, nil, 404)
 	check(a, http.MethodDelete, favorite, nil, 204)
-	putFlag(true)
+	putFlag(true, a)
 	body = check(a, http.MethodGet, detail, nil, 200)
 	if err := json.Unmarshal(body, &f); err != nil || f.Favorited == nil || *f.Favorited {
 		t.Fatal("detail must advertise explicit false after erasure")

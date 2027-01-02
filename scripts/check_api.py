@@ -375,8 +375,15 @@ check(set(cfg["plus"]) == {"product_ids", "subscription_group_id", "features"},
       "/v1/config includes the Plus configuration")
 # The messages name the keys, never the values: analytics.project_key is a credential of its own (D231).
 check(set(cfg) == {"flags", "evaluated_at", "ttl_sec", "privacy_policy_version", "privacy_policy_url", "analytics",
-                   "app_attest", "plus", "invite_required", "maintenance", "app_update"}
+                   "app_attest", "plus", "invite_required", "maintenance", "app_update", "purposes"}
       and cfg["ttl_sec"] == 21600 and cfg["app_attest"] == "off", f"/v1/config shape: {sorted(cfg)}")
+# The manual-entry purposes (D478): both keys, read a bool, write one of four; read false only with write off.
+pu = cfg["purposes"]
+check(isinstance(pu, dict) and set(pu) == {"food_diary", "hydration"}
+      and all(isinstance(p, dict) and set(p) == {"read", "write"} and isinstance(p["read"], bool)
+              and p["write"] in ("off", "not_supported", "consent_required", "open")
+              and (p["read"] or p["write"] == "off") and (p["write"] != "off" or not p["read"]) for p in pu.values()),
+      f"/v1/config purposes: {pu!r}")
 # The launch controls (D469): the invite flag is BETA_GATE=on (compose's default: off; a stack elsewhere is checked
 # against BETA_GATE only when it is set here), nothing is paused, and without a build header app_update is none (no
 # minimums) or unknown (minimums set).
@@ -552,6 +559,10 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey":
     status, _, err = raw("POST", "/v1/sync", jbody(tiny), base=INGEST, key=KEY_D)
     check(status == 403 and err.get("code") == "consent_required", f"sync after withdrawing: {status} {err}")
     check(get("/v1/me", key=KEY_D)["consent"] is None, "no consent after withdrawing")
+    if POLICY >= "2026-12-23":
+        # D442: from this policy a withdrawal erases the health data before it answers 204 (a failure would be retried
+        # by the tick, so a flake here is a real finding): the app's source list, read from the stored data, is empty.
+        check(get("/v1/me", key=KEY_D)["sources"] == [], "the withdrawal erased the health data (User.sources is empty)")
     if ADMIN:
         status, _, inv = raw("POST", "/v1/admin/invites", jbody({"note": "check_api", "max_uses": 1}), key=ADMIN)
         check(status == 201 and inv["code"].startswith("RYFT-") and len(inv["code"]) == 14, f"create invite: {status} {inv}")

@@ -24,12 +24,29 @@ var allowListOnlyKeys = map[string]struct{}{
 	model.FlagNutritionRecognitionMemory: {}, // Meal recognition cohort (D406).
 	model.FlagActivitiesGPSWalking:       {}, // D481, GPS pilot allow-list only.
 	model.FlagActivitiesGPSRunning:       {}, // D481, GPS pilot allow-list only.
+	// The pilot keys (D483): no percentage, and at most one account (Pilot).
+	model.FlagNutritionDiary:      {},
+	model.FlagHydration:           {},
+	model.FlagActivitiesManual:    {},
+	model.FlagActivitiesRecording: {},
 }
+
+// PilotKeys are the single-account pilot flags (D483): on only for the one account the row lists.
+var PilotKeys = []string{model.FlagNutritionDiary, model.FlagHydration, model.FlagActivitiesManual, model.FlagActivitiesRecording}
 
 // AllowListOnly reports whether a flag has no percentage rollout.
 func AllowListOnly(key string) bool {
 	_, ok := allowListOnlyKeys[key]
 	return ok
+}
+
+// Pilot reports whether key is a single-account pilot flag (PilotKeys; a switch, so no caller can widen it).
+func Pilot(key string) bool {
+	switch key {
+	case model.FlagNutritionDiary, model.FlagHydration, model.FlagActivitiesManual, model.FlagActivitiesRecording:
+		return true
+	}
+	return false
 }
 
 // ValidKey says whether key may name a flag.
@@ -44,10 +61,14 @@ func Bucket(user uuid.UUID, key string) int {
 }
 
 // On says whether user gets flag f: it is enabled, and the user is on its
-// allow-list or in its first rollout_pct buckets, where rollout is supported.
+// allow-list or in its first rollout_pct buckets, where rollout is supported. A pilot key is on only when its
+// list is exactly the user: a row with two entries, even a duplicate, is off for everyone (D483, the D459 rule).
 func On(f model.FeatureFlag, user uuid.UUID) bool {
 	if !f.Enabled {
 		return false
+	}
+	if Pilot(f.Key) {
+		return len(f.AllowUserIDs) == 1 && f.AllowUserIDs[0] == user
 	}
 	return OnAllowList(f, user) || (!AllowListOnly(f.Key) && Bucket(user, f.Key) < f.RolloutPct)
 }
@@ -74,6 +95,17 @@ func Evaluate(all []model.FeatureFlag, user uuid.UUID) map[string]bool {
 		out[f.Key] = On(f, user)
 	}
 	return out
+}
+
+// FoodDiaryOn is the diary routes' flag gate (D478): the nutrition pilot or the diary cohort. The api's route gate,
+// GET /v1/config's purposes and the store's write transaction all read it.
+func FoodDiaryOn(all []model.FeatureFlag, user uuid.UUID) bool {
+	return Enabled(all, model.FlagNutrition, user) || Enabled(all, model.FlagNutritionDiary, user)
+}
+
+// HydrationOn is the hydration routes' flag gate (D478), read like FoodDiaryOn.
+func HydrationOn(all []model.FeatureFlag, user uuid.UUID) bool {
+	return Enabled(all, model.FlagHydration, user)
 }
 
 // Enabled says whether user gets the flag key; a flag that does not exist is off.

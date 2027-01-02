@@ -7,8 +7,8 @@ input for any other sport is refused. Manual entries need `activities.manual`. E
 
 1. **The GPS keys are allow-list-only on the server, from this merge** (`flags.AllowListOnly`):
    `PUT /v1/admin/flags/activities.gps.*` with `rollout_pct > 0` answers `422`, and evaluation ignores any rollout.
-   No percentage can widen GPS beyond the listed pilot accounts. Timer accounts on a rollout of
-   `activities.recording` never get GPS.
+   No percentage can widen GPS beyond the listed pilot accounts. D483 restricts manual and timer access to one
+   listed account per key. A timer grant alone never enables GPS.
 2. **Old builds read `activities.recording` as GPS** (every build before app #363, including TestFlight 1.1.0
    (20261230.083434)). P2 serves `activities.recording` as `false` to a request whose `X-RYFT-App-Build` is
    missing, malformed or below `ACTIVITIES_RECORDING_MIN_BUILD`. When the variable is unset, the flag is `false`

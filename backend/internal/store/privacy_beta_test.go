@@ -32,8 +32,10 @@ func TestOlderReplicaRefusesDraftInboxGrant(t *testing.T) {
 func TestDiaryMutationsRequireTheAdmittingAccountsGrant(t *testing.T) {
 	st, _, user, other := nutritionTestStore(t)
 	ctx := t.Context()
-	grant := diaryGrant(t, st, user)
+	// Each fixture grant sets the sole pilot account. Keep the writer eligible
+	// while testing rejection of a foreign grant and a replaced grant.
 	otherGrant := diaryGrant(t, st, other)
+	grant := diaryGrant(t, st, user)
 	food, err := st.CreateCustomFood(ctx, user, grant, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Fixture"})
 	if err != nil {
 		t.Fatal(err)

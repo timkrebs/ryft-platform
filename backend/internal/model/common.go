@@ -9,6 +9,9 @@ const (
 	CodeConsentChanged = "consent_changed"
 	// CodePreconditionFailed: 412 on a conditional goal-profile replacement or opt-out (D381).
 	CodePreconditionFailed = "precondition_failed"
+	// CodeFlagChanged: 412 on PUT or DELETE /v1/admin/flags/{key} whose If-Match or If-None-Match failed (D483):
+	// the row changed since it was read (or exists, for a create-only PUT); nothing was written. Admin only.
+	CodeFlagChanged = "flag_changed"
 	// CodeImportInProgress: POST /v1/train/import while another import of the account
 	// runs (429, Retry-After: 10; D129).
 	CodeImportInProgress = "import_in_progress"
@@ -46,6 +49,9 @@ const (
 	CodeConnectExpired = "connect_expired"
 	// CodeMergeHasConnections: 409 on the admin merge: the source account still holds a connection.
 	CodeMergeHasConnections = "merge_has_connections"
+	// CodeConsentActive: 409 on the admin erasure of an account's health data (DELETE /v1/admin/users/{id}/health-data):
+	// the account still holds a current health-data consent. The user withdraws it in the app first.
+	CodeConsentActive = "consent_active"
 )
 
 // Meal recognition error codes (D370).

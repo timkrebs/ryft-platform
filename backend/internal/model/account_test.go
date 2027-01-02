@@ -17,6 +17,7 @@ func TestNamesProfileBody(t *testing.T) {
 		"2026-12-01":  true,
 		"2026-12-08":  true,
 		"2026-12-17":  true,
+		"2026-12-31":  true, // draft, D478
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -85,15 +86,18 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 	if err := json.Unmarshal(data, &published); err != nil {
 		t.Fatal(err)
 	}
+	// The 2026-12-31 draft (D478) names training import and the food diary again; it is not published yet.
+	const draft = "2026-12-31"
 	for _, tc := range []struct {
 		use, first string
 		listed     []string
 		names      func(string) bool
+		draft      bool
 	}{
-		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport},
-		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary},
-		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections},
-		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief},
+		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport, true},
+		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary, true},
+		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections, false},
+		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief, false},
 	} {
 		t.Run(tc.use, func(t *testing.T) {
 			var want []string
@@ -105,6 +109,15 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 				if tc.names(version) != listed {
 					t.Errorf("unexpected naming for published version %s", version)
 				}
+			}
+			if slices.Contains(published, draft) {
+				t.Fatalf("%s is published now: move its naming into the published rows", draft)
+			}
+			if tc.draft {
+				want = append(want, draft)
+			}
+			if tc.names(draft) != tc.draft {
+				t.Errorf("draft %s naming = %t, want %t", draft, tc.names(draft), tc.draft)
 			}
 			if !slices.Equal(tc.listed, want) {
 				t.Errorf("listed %v, want %v", tc.listed, want)
@@ -152,6 +165,33 @@ func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
 	for _, version := range RyftAgePolicyVersions() {
 		if !NamesProfileBody(version) {
 			t.Errorf("RYFT Age policy %s must also cover profile body", version)
+		}
+	}
+}
+
+// D442: a withdrawal erases the health data by itself only under a valid policy version from 2026-12-23 on. The text
+// in force before it tells users that stored data stays until they ask.
+func TestErasesHealthDataOnWithdrawal(t *testing.T) {
+	for version, want := range map[string]bool{
+		"2026-12-23":  true,
+		"2026-12-24":  true,
+		"2027-01-12":  true,
+		"2026-12-22":  false, // withdrawn before publication (D458): never in force, never erases
+		"2026-12-21":  false,
+		"2026-12-17":  false,
+		"2026-12-08":  false,
+		"2026-10-20":  false,
+		"":            false,
+		"2026-12-2":   false,
+		"2026-12-23x": false,
+		" 2026-12-23": false,
+		"2026-13-01":  false,
+		"2027-02-30":  false,
+		"20261222":    false,
+		"test-policy": false,
+	} {
+		if got := ErasesHealthDataOnWithdrawal(version); got != want {
+			t.Errorf("ErasesHealthDataOnWithdrawal(%q) = %v, want %v", version, got, want)
 		}
 	}
 }

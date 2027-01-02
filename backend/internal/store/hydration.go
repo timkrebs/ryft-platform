@@ -75,6 +75,8 @@ func scanHydrationLog(row pgx.Row) (hydrationLogRow, error) {
 // A replay or a refused write rolls the reservation back. The account row lock
 // orders this transaction with account erasure before any foreign key checks.
 // Read Committed sees any withdrawal that commits while we wait for the consent lock.
+// A gated write (tag put and restore, log create and patch) re-reads hydration.enabled after the grant (D478);
+// deletes never read it, so erasure works with the flag off.
 func (s *Store) hydrationWrite(ctx context.Context, user uuid.UUID, grant *model.Consent, gated bool, write func(pgx.Tx, int64) error) error {
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockGrant(ctx, tx, user, grant); err != nil {
@@ -87,6 +89,12 @@ func (s *Store) hydrationWrite(ctx context.Context, user uuid.UUID, grant *model
 		}
 		if err != nil {
 			return err
+		}
+		// After the users row: account erasure locks that row before it edits the flags' allow-lists.
+		if gated {
+			if err := requireHydrationFlag(ctx, tx, user); err != nil {
+				return err
+			}
 		}
 		var seq int64
 		// D396: record eligibility only when a gated write commits, even in consent mode off.

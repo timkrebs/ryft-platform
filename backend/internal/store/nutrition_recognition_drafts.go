@@ -438,6 +438,11 @@ func (s *Store) confirmRecognition(ctx context.Context, user, id uuid.UUID, now 
 				return err
 			}
 		}
+		// Saving the meal is a diary write: re-read the diary flags after the grant, as CreateNutritionMeal does
+		// (D478). A confirmed replay is refused too, like a replayed POST /meals.
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
+			return err
+		}
 		if d.State == "confirmed" {
 			if d.MealID == nil {
 				return ErrNotFound

@@ -20,6 +20,13 @@ const FlagConsentGrants = "consent.grants"
 // FlagSyncGzip tells the app whether to send gzipped sync pages (D430).
 const FlagSyncGzip = "sync.gzip"
 
+// The activities pilot (D483): manual entry and recording, each on for at most one listed account, like
+// FlagNutritionDiary and FlagHydration (internal/flags.PilotKeys).
+const (
+	FlagActivitiesManual    = "activities.manual"
+	FlagActivitiesRecording = "activities.recording"
+)
+
 // ModelInfo is GET /v1/model.
 type ModelInfo struct {
 	Current   string             `json:"current"`
@@ -82,6 +89,38 @@ type RemoteConfig struct {
 	Maintenance *MaintenanceState `json:"maintenance,omitempty"`
 	// AppUpdate compares the request's X-RYFT-App-Build with the minimum builds.
 	AppUpdate *AppUpdate `json:"app_update,omitempty"`
+	// Purposes is the account's state per manual-entry purpose (D478), always set by the handler from the same
+	// predicates the write routes use. The write-time 403 consent_required and 404 stay authoritative.
+	Purposes *PurposeStates `json:"purposes,omitempty"`
+}
+
+// PurposeStates is RemoteConfig.Purposes (D478).
+type PurposeStates struct {
+	FoodDiary PurposeState `json:"food_diary"`
+	Hydration PurposeState `json:"hydration"`
+}
+
+// PurposeState is one purpose for the caller: Read is the route's flag gate; Write is one of the PurposeWrite values.
+type PurposeState struct {
+	Read  bool   `json:"read"`
+	Write string `json:"write"`
+}
+
+// The values of PurposeState.Write, with precedence off > not_supported > consent_required > open. A client reads
+// any other value as not open.
+const (
+	PurposeWriteOpen            = "open"             // the write route admits the account
+	PurposeWriteConsentRequired = "consent_required" // the policy in force names the purpose, the account's consent does not
+	PurposeWriteNotSupported    = "not_supported"    // the policy in force does not name the purpose: consent cannot help
+	PurposeWriteOff             = "off"              // the route's flag is off for the account (Read is false)
+)
+
+// PurposeStateOf combines a route's flag gate with its write state: off when the flag is off.
+func PurposeStateOf(read bool, write string) PurposeState {
+	if !read {
+		return PurposeState{Write: PurposeWriteOff}
+	}
+	return PurposeState{Read: true, Write: write}
 }
 
 // The values of RemoteConfig.AppAttest, a closed enum.

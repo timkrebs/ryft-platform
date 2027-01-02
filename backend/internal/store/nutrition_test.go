@@ -20,9 +20,25 @@ import (
 
 var fixtureApple = uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db01")
 
-// Seed a naming grant for fixture accounts that have not yet made a consent choice.
+// allowFlag enables a feature for the single acting account (D483).
+// Do not lock an unchanged row when a concurrent transaction holds a shared lock.
+func allowFlag(t *testing.T, st *Store, key string, user uuid.UUID) {
+	t.Helper()
+	if _, err := st.pool.Exec(t.Context(), `WITH changed AS (
+            UPDATE feature_flags SET enabled = true, rollout_pct = 0, allow_user_ids = ARRAY[$2::uuid]
+            WHERE key = $1::text AND NOT (enabled AND rollout_pct = 0 AND allow_user_ids = ARRAY[$2::uuid]) RETURNING key
+        )
+        INSERT INTO feature_flags (key, enabled, allow_user_ids) SELECT $1::text, true, ARRAY[$2::uuid]
+        WHERE NOT EXISTS (SELECT 1 FROM feature_flags WHERE key = $1::text)`, key, user); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Seed a naming grant for fixture accounts that have not yet made a consent choice. The meal writes re-read the
+// diary flags in their transaction (D478), so the account joins the diary cohort too.
 func diaryGrant(t *testing.T, st *Store, user uuid.UUID) *model.Consent {
 	t.Helper()
+	allowFlag(t, st, model.FlagNutritionDiary, user)
 	if g := currentGrant(t, st, user); g != nil {
 		return g
 	}

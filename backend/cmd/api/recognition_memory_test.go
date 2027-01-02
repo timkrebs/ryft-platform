@@ -177,7 +177,10 @@ func TestRecognitionMemoryDraftConfirmAndExport(t *testing.T) {
 		"purpose": "meal_photo", "choice": "granted", "policy_version": nutritionPolicy,
 		"revision": otherProfile.AIConsents[model.AIPurposeMealPhoto].Revision,
 	}), 204, "")
+	// The diary is a single-account pilot (D483): hand its one slot to the other account for its draft, then back.
+	rig.flag(model.FlagNutritionDiary, true, 0, []uuid.UUID{other})
 	noPersonal(draft(other))
+	rig.flag(model.FlagNutritionDiary, true, 0, []uuid.UUID{rig.user})
 
 	rig.flag(memoryFlagForTest, false, 0, nil)
 	noPersonal(draft(rig.user))

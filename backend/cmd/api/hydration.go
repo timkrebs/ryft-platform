@@ -57,25 +57,27 @@ func (h *handler) hydrationAccess(next http.HandlerFunc) http.HandlerFunc {
 			hydrationAnswer(w, r, 0, nil, err)
 			return
 		}
-		if !flags.Enabled(all, model.FlagHydration, user.ID) {
+		if !flags.HydrationOn(all, user.ID) {
 			httpx.NotFound(w, r)
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			if !h.namesHydration(h.beta.PrivacyPolicyVersion) {
-				h.healthConsentRequired(w, r)
-				return
-			}
-			// D396: a current grant must also name hydration when consent is enforced.
-			if !h.hydrationConsented(user) {
-				user.Consent = nil
-			}
-			if !gate.Consent(w, r, h.writeConsentBeta(), user, "api") {
+			if !h.admitHydrationWrite(w, r) {
 				return
 			}
 		}
 		next(w, r)
 	}
+}
+
+// admitHydrationWrite admits a hydration write by hydrationWriteState, the rule GET /v1/config's purposes report
+// (D396, D478); anything but open is 403 consent_required.
+func (h *handler) admitHydrationWrite(w http.ResponseWriter, r *http.Request) bool {
+	if h.hydrationWriteState(userOf(r)) != model.PurposeWriteOpen {
+		h.healthConsentRequired(w, r)
+		return false
+	}
+	return true
 }
 
 func hydrationAnswer(w http.ResponseWriter, r *http.Request, status int, out any, err error) {
@@ -84,7 +86,8 @@ func hydrationAnswer(w http.ResponseWriter, r *http.Request, status int, out any
 		w.WriteHeader(status)
 	case err == nil:
 		httpx.WriteJSON(w, status, out)
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrPurposeOff):
+		// ErrPurposeOff: the flag closed before the write committed; answered as the route's flag gate does (D478).
 		httpx.NotFound(w, r)
 	case errors.Is(err, store.ErrHydrationInvalid):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "invalid hydration input")
@@ -187,7 +190,7 @@ func (h *handler) deleteHydrationLog(w http.ResponseWriter, r *http.Request) {
 	var eligible bool
 	if h.hydrationConsented(user) {
 		all, err := h.st.Flags(ctx)
-		eligible = err == nil && flags.Enabled(all, model.FlagHydration, user.ID)
+		eligible = err == nil && flags.HydrationOn(all, user.ID)
 	}
 	err := h.st.DeleteHydrationLog(ctx, user.ID, id, eligible)
 	hydrationAnswer(w, r, http.StatusNoContent, nil, err)

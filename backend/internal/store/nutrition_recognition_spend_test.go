@@ -58,7 +58,8 @@ func TestRecognitionConcurrentSpendReservations(t *testing.T) {
 		r.grant(t, user)
 	}
 	r.flag(t, model.FlagNutritionRecognition, r.user, r.other, third)
-	r.flag(t, model.FlagNutritionDiary, r.user, r.other, third)
+	// The diary is a single-account pilot (D483); nutrition.enabled opens the same admission leg for a cohort.
+	r.flag(t, model.FlagNutrition, r.user, r.other, third)
 	const fits = 3
 	type result struct {
 		a   RecognitionAdmission

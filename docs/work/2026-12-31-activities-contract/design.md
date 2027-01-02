@@ -127,8 +127,8 @@ false for everyone**, fail closed). The floor = the first TestFlight build with 
 need). **Until P2 serves the floor:** `activities.recording` stays off (no row, or `enabled: false`) for every
 account; nobody gets timer or GPS from the server. The pilot account gets GPS back after its update by: (1) the
 P2 floor deployed, (2) the account on `activities.recording`'s allow-list, (3) the account on the allow-lists of
-`activities.gps.walking` and `activities.gps.running` (allow-list-only: no percentage can widen them). Timer
-accounts on `activities.recording` by rollout never get GPS: the GPS keys cannot take a rollout.
+`activities.gps.walking` and `activities.gps.running` (allow-list-only: no percentage can widen them). D483 limits
+manual and timer access to one account per key. A timer grant alone cannot grant GPS.
 
 Validity, expiry, revocation: a grant is "valid" on the phone while the last config answer is younger than
 `ttl_sec` (21600). GPS starts need a valid answer; offline beyond `ttl_sec` → no GPS start (timer and manual by the

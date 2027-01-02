@@ -53,11 +53,14 @@ test('the site makes no third-party requests', async ({ page }) => {
 const LEGAL_DIR = join(process.cwd(), 'content', 'legal'); // Playwright runs from web/
 const LEGAL_DOCS = ['privacy', 'terms', 'impressum', 'support', 'website-privacy'];
 
-type Status = 'draft' | 'published';
+// `review`: a versioned text held for counsel and the owner, not built at all (D478).
+type Status = 'draft' | 'published' | 'review';
 
 function statusOf(file: string): Status {
   const status = matter(readFileSync(file, 'utf8')).data.status;
-  if (status !== 'draft' && status !== 'published') throw new Error(`${file}: bad status`);
+  if (status !== 'draft' && status !== 'published' && status !== 'review') {
+    throw new Error(`${file}: bad status`);
+  }
   return status;
 }
 
@@ -71,14 +74,19 @@ function legalPages(doc: string): [string, Status][] {
     const path = `/${doc}/${f.replace(/\.mdx$/, '')}`;
     return [path, statusOf(join(LEGAL_DIR, 'en', doc, f))];
   });
-  const published = pages.some(([, status]) => status === 'published');
-  return [[`/${doc}`, published ? 'published' : pages[0]![1]], ...pages];
+  const built = pages.filter(([, status]) => status !== 'review');
+  const published = built.some(([, status]) => status === 'published');
+  return [[`/${doc}`, published ? 'published' : built[0]![1]], ...pages];
 }
 
 test('the draft banner shows on every legal draft and on no published page', async ({ page }) => {
   for (const doc of LEGAL_DOCS) {
     for (const [path, status] of legalPages(doc)) {
-      await page.goto(path);
+      const res = await page.goto(path);
+      if (status === 'review') {
+        expect(res?.status(), `${path} is held in review`).toBe(404);
+        continue;
+      }
       const text = page.getByText('Draft — not yet in force');
       if (status === 'draft') await expect(text, `${path} is a draft`).toBeVisible();
       else await expect(text, `${path} is published`).toHaveCount(0);
