@@ -37,9 +37,10 @@ func TestOwnerMealExportAfterWithdrawalAndFlagDisable(t *testing.T) {
 	}
 	// The meal writes re-read the diary flags in their transaction (D478): open the cohort for the seeds, then close
 	// it again, so the export below runs with the flag off.
-	allowFlags(t, rg.st, []uuid.UUID{a, b}, model.FlagNutritionDiary)
+	allowFlags(t, rg.st, a, model.FlagNutritionDiary)
 	first := seed(a, uuid.MustParse("00000000-0000-4000-9000-000000000001"), "First fixture meal")
 	second := seed(a, uuid.MustParse("20000000-0000-4000-9000-000000000001"), "Second fixture meal")
+	allowFlags(t, rg.st, b, model.FlagNutritionDiary)
 	other := seed(b, uuid.MustParse("10000000-0000-4000-9000-000000000001"), "Other fixture meal")
 	if _, _, err := rg.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionDiary}); err != nil {
 		t.Fatal(err)

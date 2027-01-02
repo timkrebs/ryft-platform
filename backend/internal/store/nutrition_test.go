@@ -20,17 +20,16 @@ import (
 
 var fixtureApple = uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db01")
 
-// allowFlag puts a fixture account on a flag's allow-list and enables the flag, as an operator would. A row that
-// already admits the account is left alone and unlocked (an UPDATE locks only the rows it changes).
+// allowFlag enables a feature for the single acting account (D483).
+// Do not lock an unchanged row when a concurrent transaction holds a shared lock.
 func allowFlag(t *testing.T, st *Store, key string, user uuid.UUID) {
 	t.Helper()
 	if _, err := st.pool.Exec(t.Context(), `WITH changed AS (
-			UPDATE feature_flags SET enabled = true, allow_user_ids = CASE WHEN $2::uuid = ANY(allow_user_ids)
-				THEN allow_user_ids ELSE array_append(allow_user_ids, $2::uuid) END
-			WHERE key = $1::text AND NOT (enabled AND $2::uuid = ANY(allow_user_ids)) RETURNING key
-		)
-		INSERT INTO feature_flags (key, enabled, allow_user_ids) SELECT $1::text, true, ARRAY[$2::uuid]
-		WHERE NOT EXISTS (SELECT 1 FROM feature_flags WHERE key = $1::text)`, key, user); err != nil {
+            UPDATE feature_flags SET enabled = true, rollout_pct = 0, allow_user_ids = ARRAY[$2::uuid]
+            WHERE key = $1::text AND NOT (enabled AND rollout_pct = 0 AND allow_user_ids = ARRAY[$2::uuid]) RETURNING key
+        )
+        INSERT INTO feature_flags (key, enabled, allow_user_ids) SELECT $1::text, true, ARRAY[$2::uuid]
+        WHERE NOT EXISTS (SELECT 1 FROM feature_flags WHERE key = $1::text)`, key, user); err != nil {
 		t.Fatal(err)
 	}
 }

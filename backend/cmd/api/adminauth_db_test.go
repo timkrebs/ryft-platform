@@ -171,6 +171,7 @@ func (d *adminDB) calls() []adminRouteCall {
 		{"DELETE", "/v1/admin/maintenance/push", `{"reason":"matrix"}`, false},
 		{"POST", "/v1/admin/users/ffffffff/merge-into/fffffffe", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/resync-hint", "", true},
+		{"DELETE", "/v1/admin/users/" + u8 + "/health-data", "", true}, // a short id is 404: the route takes the whole id
 		{"POST", "/v1/admin/users/" + u8 + "/garmin/backfill", `{"type":"sleep","from":"2026-01-01","to":"2026-01-02"}`, true},
 		{"GET", "/v1/admin/users/" + u8 + "/plus", "", true},
 		{"GET", "/v1/admin/users/" + u8 + "/nutrition-recognition", "", true},
@@ -210,6 +211,7 @@ func TestAdminRoutesAreClassified(t *testing.T) {
 		"POST /v1/admin/users/{id}/plus/revoke":                                     false,
 		"POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind": true,
 		"POST /v1/admin/users/{id}/plus/link":                                       true,
+		"DELETE /v1/admin/users/{id}/health-data":                                   true,
 	}
 	got := map[string]bool{}
 	for _, r := range (admin{}).routes() {

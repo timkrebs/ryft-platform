@@ -28,11 +28,11 @@ const (
 	p0At        = p0Day + "T12:00:00Z"
 )
 
-// allowFlags enables each key for exactly users (the store re-reads the purpose flags in the write tx, D478).
-func allowFlags(t *testing.T, st *store.Store, users []uuid.UUID, keys ...string) {
+// allowFlags enables each key for the acting pilot account (the store re-reads the purpose flags in the write tx, D478).
+func allowFlags(t *testing.T, st *store.Store, user uuid.UUID, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
-		if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: users}); err != nil {
+		if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,9 +46,9 @@ func closeFlag(t *testing.T, st *store.Store, key string) {
 	}
 }
 
-// newP0Rig is the nutrition rig with policy in force (the draft unless overridden) and the handler, so a test can
+// newPurposeRig is the nutrition rig with policy in force (the draft unless overridden) and the handler, so a test can
 // move the policy or the consent mode between requests. The hydration naming list is the model's, not an override.
-func newP0Rig(t *testing.T, policy string) (*nutritionRig, *handler) {
+func newPurposeRig(t *testing.T, policy string) (*nutritionRig, *handler) {
 	t.Helper()
 	var h *handler
 	rig := newNutritionRig(t, func(handler *handler) {
@@ -58,7 +58,7 @@ func newP0Rig(t *testing.T, policy string) (*nutritionRig, *handler) {
 	return rig, h
 }
 
-// withDiaryFlag runs seed with user added to the diary cohort, then puts the flag row back as it was (or removes it
+// withDiaryFlag runs seed with user as the only diary pilot, then puts the flag row back as it was (or removes it
 // when there was none). A seed through a diary store write needs the flag (D478); the test's flag state must not move.
 func withDiaryFlag(t *testing.T, st *store.Store, user uuid.UUID, seed func()) {
 	t.Helper()
@@ -74,9 +74,6 @@ func withDiaryFlag(t *testing.T, st *store.Store, user uuid.UUID, seed func()) {
 		}
 	}
 	open := model.FeatureFlag{Key: model.FlagNutritionDiary, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
-	if saved != nil {
-		open.RolloutPct, open.AllowUserIDs = saved.RolloutPct, append([]uuid.UUID{user}, saved.AllowUserIDs...)
-	}
 	if _, _, err := st.PutFlag(ctx, open); err != nil {
 		t.Fatal(err)
 	}
@@ -91,9 +88,9 @@ func withDiaryFlag(t *testing.T, st *store.Store, user uuid.UUID, seed func()) {
 	}
 }
 
-// p0Food is a private drink of 60 kcal per 100 ml; creating it needs a grant naming the diary (and, for the seed
+// purposeFood is a private drink of 60 kcal per 100 ml; creating it needs a grant naming the diary (and, for the seed
 // only, the diary flag).
-func p0Food(t *testing.T, rig *nutritionRig, user uuid.UUID) uuid.UUID {
+func purposeFood(t *testing.T, rig *nutritionRig, user uuid.UUID) uuid.UUID {
 	t.Helper()
 	energy := 60.
 	var food model.FoodDetail
@@ -109,12 +106,12 @@ func p0Food(t *testing.T, rig *nutritionRig, user uuid.UUID) uuid.UUID {
 	return food.ID
 }
 
-func p0Meal(request, food uuid.UUID, ml int) map[string]any {
+func purposeMeal(request, food uuid.UUID, ml int) map[string]any {
 	return map[string]any{"client_request_id": request, "consumed_at": p0At, "timezone": "UTC", "meal_type": "snack",
 		"input_method": "manual_entry", "items": []map[string]any{{"food_id": food, "quantity": ml, "unit": "ml"}}}
 }
 
-func p0Drink(id uuid.UUID, ml int) map[string]any {
+func purposeDrink(id uuid.UUID, ml int) map[string]any {
 	return map[string]any{"client_log_id": id, "volume_ml": ml, "drink_type": "water", "source": "manual",
 		"timezone": "UTC", "logged_at": p0At}
 }
@@ -160,8 +157,8 @@ func p0Purposes(t *testing.T, rig *nutritionRig, user uuid.UUID) model.PurposeSt
 	return *cfg.Purposes
 }
 
-// p0Expect checks one response's status and, for 403 and 409 hydration, its code.
-func p0Expect(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
+// purposeExpect checks one response's status and, for 403 and 409 hydration, its code.
+func purposeExpect(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if w.Code != status || code != "" && !strings.Contains(w.Body.String(), `"code":"`+code+`"`) {
 		t.Fatalf("got %d %s, want %d %s", w.Code, w.Body, status, code)
@@ -171,7 +168,7 @@ func p0Expect(t *testing.T, w *httptest.ResponseRecorder, status int, code strin
 func p0Kcal(t *testing.T, rig *nutritionRig, user uuid.UUID) (meals int, kcal float64) {
 	t.Helper()
 	w := rig.do(user, http.MethodGet, nutritionPrefix+"/daily?date="+p0Day, nil)
-	p0Expect(t, w, http.StatusOK, "")
+	purposeExpect(t, w, http.StatusOK, "")
 	day := p0Decode[model.NutritionDaily](t, w)
 	return day.Meals, day.Nutrients["energy_kcal"].KnownSubtotal
 }
@@ -179,7 +176,7 @@ func p0Kcal(t *testing.T, rig *nutritionRig, user uuid.UUID) (meals int, kcal fl
 func p0Water(t *testing.T, rig *nutritionRig, user uuid.UUID) model.HydrationDay {
 	t.Helper()
 	w := rig.do(user, http.MethodGet, hydrationPrefix+"/daily?date="+p0Day, nil)
-	p0Expect(t, w, http.StatusOK, "")
+	purposeExpect(t, w, http.StatusOK, "")
 	return p0Decode[model.HydrationDay](t, w)
 }
 
@@ -237,8 +234,8 @@ func TestPurposeWriteStateTable(t *testing.T) {
 // Every combination of flag × policy × consent × consent mode, through the real routes: the config's write is open
 // iff the route writes (201), consent_required or not_supported iff it answers 403 consent_required, off iff 404.
 func TestPurposeStatusMatchesWriteRoutes(t *testing.T) {
-	rig, h := newP0Rig(t, p0Draft)
-	allowed := map[string][]uuid.UUID{}
+	rig, h := newPurposeRig(t, p0Draft)
+
 	for _, policy := range []string{p0Draft, p0Published} {
 		for _, mode := range []config.Mode{config.ModeOff, config.ModeWarn, config.ModeOn} {
 			for _, consent := range []string{"none", "withdrawn", "old", "current"} {
@@ -271,16 +268,15 @@ func TestPurposeStatusMatchesWriteRoutes(t *testing.T) {
 								t.Fatal(err)
 							}
 							if version == p0Draft {
-								food = p0Food(t, rig, user)
+								food = purposeFood(t, rig, user)
 							}
 						}
-						key, path, body, names := model.FlagHydration, hydrationPrefix+"/logs", p0Drink(uuid.New(), 250), model.NamesHydration
+						key, path, body, names := model.FlagHydration, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250), model.NamesHydration
 						if diary {
-							key, path, body, names = model.FlagNutritionDiary, nutritionPrefix+"/meals", p0Meal(uuid.New(), food, 250), model.NamesFoodDiary
+							key, path, body, names = model.FlagNutritionDiary, nutritionPrefix+"/meals", purposeMeal(uuid.New(), food, 250), model.NamesFoodDiary
 						}
 						if flagOn {
-							allowed[key] = append(allowed[key], user)
-							allowFlags(t, rig.st, allowed[key], key)
+							allowFlags(t, rig.st, user, key)
 						}
 						// The rule written out once more, independently of the handler.
 						want := model.PurposeWriteOpen
@@ -328,16 +324,16 @@ func TestPurposeStatusMatchesWriteRoutes(t *testing.T) {
 
 // With 2026-12-17 in force and the flags on, both writes are 403 and nothing is stored; config says not_supported.
 func TestP0PublishedPolicyRefusesBothWrites(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Published)
+	rig, _ := newPurposeRig(t, p0Published)
 	user := rig.account()
-	allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary, model.FlagHydration)
+	allowFlags(t, rig.st, user, model.FlagNutritionDiary, model.FlagHydration)
 	for _, s := range []model.PurposeState{p0Purposes(t, rig, user).FoodDiary, p0Purposes(t, rig, user).Hydration} {
 		if !s.Read || s.Write != model.PurposeWriteNotSupported {
 			t.Fatalf("config: %+v", s)
 		}
 	}
-	p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), uuid.New(), 250)), 403, model.CodeConsentRequired)
-	p0Expect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", p0Drink(uuid.New(), 250)), 403, model.CodeConsentRequired)
+	purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), uuid.New(), 250)), 403, model.CodeConsentRequired)
+	purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250)), 403, model.CodeConsentRequired)
 	if meals, kcal := p0Kcal(t, rig, user); meals != 0 || kcal != 0 || p0Meals(t, rig, user) != 0 {
 		t.Fatal("a refused meal moved the day")
 	}
@@ -348,7 +344,7 @@ func TestP0PublishedPolicyRefusesBothWrites(t *testing.T) {
 
 // Each route opens and closes on its own flag: no flags, water only, meals only (cohort or pilot), both.
 func TestP0PurposesOpenIndependently(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	type account struct {
 		name         string
 		meals, water bool
@@ -357,23 +353,15 @@ func TestP0PurposesOpenIndependently(t *testing.T) {
 	accounts := []account{{"neither", false, false, ""}, {"water only", false, true, ""},
 		{"meals only", true, false, model.FlagNutritionDiary}, {"meals by the pilot", true, false, model.FlagNutrition},
 		{"both", true, true, model.FlagNutritionDiary}}
-	ids := make([]uuid.UUID, len(accounts))
-	on := map[string][]uuid.UUID{}
-	for i, a := range accounts {
-		ids[i] = rig.account()
-		if a.meals {
-			on[a.mealFlag] = append(on[a.mealFlag], ids[i])
-		}
-		if a.water {
-			on[model.FlagHydration] = append(on[model.FlagHydration], ids[i])
-		}
-	}
-	for key, users := range on {
-		allowFlags(t, rig.st, users, key)
-	}
-	for i, a := range accounts {
+	for _, a := range accounts {
 		t.Run(a.name, func(t *testing.T) {
-			user := ids[i]
+			user := rig.account()
+			if a.meals {
+				allowFlags(t, rig.st, user, a.mealFlag)
+			}
+			if a.water {
+				allowFlags(t, rig.st, user, model.FlagHydration)
+			}
 			states := p0Purposes(t, rig, user)
 			for _, c := range []struct {
 				open  bool
@@ -381,8 +369,8 @@ func TestP0PurposesOpenIndependently(t *testing.T) {
 				path  string
 				body  map[string]any
 			}{
-				{a.meals, states.FoodDiary, nutritionPrefix + "/meals", p0Meal(uuid.New(), p0Food(t, rig, user), 250)},
-				{a.water, states.Hydration, hydrationPrefix + "/logs", p0Drink(uuid.New(), 250)},
+				{a.meals, states.FoodDiary, nutritionPrefix + "/meals", purposeMeal(uuid.New(), purposeFood(t, rig, user), 250)},
+				{a.water, states.Hydration, hydrationPrefix + "/logs", purposeDrink(uuid.New(), 250)},
 			} {
 				want, status := model.PurposeState{Write: model.PurposeWriteOff}, http.StatusNotFound
 				if c.open {
@@ -391,7 +379,7 @@ func TestP0PurposesOpenIndependently(t *testing.T) {
 				if c.state != want {
 					t.Errorf("%s: config %+v, want %+v", c.path, c.state, want)
 				}
-				p0Expect(t, rig.do(user, http.MethodPost, c.path, c.body), status, "")
+				purposeExpect(t, rig.do(user, http.MethodPost, c.path, c.body), status, "")
 			}
 			if got, want := p0Meals(t, rig, user), map[bool]int{true: 1}[a.meals]; got != want {
 				t.Errorf("meals %d, want %d", got, want)
@@ -405,20 +393,20 @@ func TestP0PurposesOpenIndependently(t *testing.T) {
 
 // Missing and stale consent refuse both writes; a later grant does not replay them (nothing was stored).
 func TestP0ConsentMissingStaleAndLaterGrant(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	missing, stale := rig.account(true), rig.account(true)
 	if err := rig.st.GrantConsent(t.Context(), stale, p0Published, nil); err != nil {
 		t.Fatal(err)
 	}
-	allowFlags(t, rig.st, []uuid.UUID{missing, stale}, model.FlagNutritionDiary, model.FlagHydration)
 	for _, user := range []uuid.UUID{missing, stale} {
+		allowFlags(t, rig.st, user, model.FlagNutritionDiary, model.FlagHydration)
 		states := p0Purposes(t, rig, user)
 		if states.FoodDiary.Write != model.PurposeWriteConsentRequired || states.Hydration.Write != model.PurposeWriteConsentRequired {
 			t.Fatalf("config: %+v", states)
 		}
 		meal, drink := uuid.New(), uuid.New()
-		p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(meal, uuid.New(), 250)), 403, model.CodeConsentRequired)
-		p0Expect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", p0Drink(drink, 250)), 403, model.CodeConsentRequired)
+		purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(meal, uuid.New(), 250)), 403, model.CodeConsentRequired)
+		purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(drink, 250)), 403, model.CodeConsentRequired)
 		if err := rig.st.GrantConsent(t.Context(), user, p0Draft, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -430,8 +418,8 @@ func TestP0ConsentMissingStaleAndLaterGrant(t *testing.T) {
 			t.Fatal("the grant moved the day")
 		}
 		// The same ids are new to the server: the app sends them again itself.
-		p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(meal, p0Food(t, rig, user), 250)), 201, "")
-		p0Expect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", p0Drink(drink, 250)), 201, "")
+		purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(meal, purposeFood(t, rig, user), 250)), 201, "")
+		purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(drink, 250)), 201, "")
 	}
 }
 
@@ -463,7 +451,7 @@ func p0DuringBody(t *testing.T, rig *nutritionRig, user uuid.UUID, method, path 
 // A withdrawal after admission refuses the write in the store (403, nothing stored); a flag switched off after
 // admission is caught by the re-read in the write transaction (404, nothing stored).
 func TestP0ChangesDuringTheWrite(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	for _, tc := range []struct {
 		name   string
 		key    string
@@ -489,10 +477,10 @@ func TestP0ChangesDuringTheWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user := rig.account()
-			allowFlags(t, rig.st, []uuid.UUID{user}, tc.key)
-			body := p0Drink(uuid.New(), 250)
+			allowFlags(t, rig.st, user, tc.key)
+			body := purposeDrink(uuid.New(), 250)
 			if tc.key == model.FlagNutritionDiary {
-				body = p0Meal(uuid.New(), p0Food(t, rig, user), 250)
+				body = purposeMeal(uuid.New(), purposeFood(t, rig, user), 250)
 			}
 			change := tc.change
 			if change == nil {
@@ -503,7 +491,7 @@ func TestP0ChangesDuringTheWrite(t *testing.T) {
 				}
 			}
 			w := p0DuringBody(t, rig, user, http.MethodPost, tc.path, body, func() { change(user) })
-			p0Expect(t, w, tc.status, tc.code)
+			purposeExpect(t, w, tc.status, tc.code)
 			if p0Meals(t, rig, user) != 0 || p0Drinks(t, rig, user) != 0 ||
 				p0Count(t, rig, `SELECT count(*) FROM hydration_sync_state WHERE user_id=$1`, user) != 0 {
 				t.Fatal("a refused write left a row")
@@ -512,10 +500,10 @@ func TestP0ChangesDuringTheWrite(t *testing.T) {
 	}
 	// A patch whose flag closes during the write keeps the stored revision.
 	user := rig.account()
-	allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary, model.FlagHydration)
-	meal := p0Decode[model.NutritionMeal](t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), p0Food(t, rig, user), 250)))
+	allowFlags(t, rig.st, user, model.FlagNutritionDiary, model.FlagHydration)
+	meal := p0Decode[model.NutritionMeal](t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), purposeFood(t, rig, user), 250)))
 	drink := uuid.New()
-	p0Expect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", p0Drink(drink, 250)), 201, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(drink, 250)), 201, "")
 	for _, c := range []struct {
 		key, path string
 		body      map[string]any
@@ -528,7 +516,7 @@ func TestP0ChangesDuringTheWrite(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		p0Expect(t, w, 404, "")
+		purposeExpect(t, w, 404, "")
 	}
 	if p0Count(t, rig, `SELECT count(*) FROM nutrition.meals WHERE user_id=$1 AND revision=1 AND coalesce(notes,'')=''`, user) != 1 ||
 		p0Count(t, rig, `SELECT count(*) FROM hydration_logs WHERE user_id=$1 AND revision=1 AND volume_ml=250`, user) != 1 {
@@ -539,7 +527,7 @@ func TestP0ChangesDuringTheWrite(t *testing.T) {
 // The custom-food and goals writes re-read the diary flag in their transaction too: closed after admission, the
 // store's ErrPurposeOff is answered 404 (not 500) and nothing is stored.
 func TestP0DiaryCatalogWritesFlagClosedDuringWrite(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	for _, tc := range []struct {
 		name, method, path, rows string
 		body                     map[string]any
@@ -551,13 +539,13 @@ func TestP0DiaryCatalogWritesFlagClosedDuringWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user := rig.account()
-			allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary)
+			allowFlags(t, rig.st, user, model.FlagNutritionDiary)
 			w := p0DuringBody(t, rig, user, tc.method, tc.path, tc.body, func() {
 				if _, _, err := rig.st.PutFlag(context.Background(), model.FeatureFlag{Key: model.FlagNutritionDiary}); err != nil {
 					t.Error(err)
 				}
 			})
-			p0Expect(t, w, http.StatusNotFound, "")
+			purposeExpect(t, w, http.StatusNotFound, "")
 			if n := p0Count(t, rig, tc.rows, user); n != 0 {
 				t.Fatalf("%d rows after a refused write", n)
 			}
@@ -568,34 +556,34 @@ func TestP0DiaryCatalogWritesFlagClosedDuringWrite(t *testing.T) {
 // Repeats are stored once; the same id with another payload is 409; a stale revision is 409 and overwrites nothing;
 // a delete twice is two 204s; a late repeat after the delete does not bring the record back.
 func TestP0RepeatsConflictsAndDeletes(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	user := rig.account()
-	allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary, model.FlagHydration)
-	food := p0Food(t, rig, user)
+	allowFlags(t, rig.st, user, model.FlagNutritionDiary, model.FlagHydration)
+	food := purposeFood(t, rig, user)
 
 	// Meals: 250 ml at 60 kcal per 100 ml is 150 kcal, counted once.
 	request := uuid.New()
-	first := rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(request, food, 250))
-	p0Expect(t, first, 201, "")
-	p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(request, food, 250)), 200, "")
+	first := rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(request, food, 250))
+	purposeExpect(t, first, 201, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(request, food, 250)), 200, "")
 	meal := p0Decode[model.NutritionMeal](t, first)
 	if meals, kcal := p0Kcal(t, rig, user); meals != 1 || kcal != 150 || p0Meals(t, rig, user) != 1 {
 		t.Fatalf("after the repeat: %d meals, %g kcal", meals, kcal)
 	}
-	p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(request, food, 300)), 409, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(request, food, 300)), 409, "")
 	mealPath := nutritionPrefix + "/meals/" + meal.ID.String()
-	p0Expect(t, rig.do(user, http.MethodPatch, mealPath, `{"revision":1,"notes":"first"}`), 200, "")
-	p0Expect(t, rig.do(user, http.MethodPatch, mealPath, `{"revision":1,"notes":"stale"}`), 409, "")
+	purposeExpect(t, rig.do(user, http.MethodPatch, mealPath, `{"revision":1,"notes":"first"}`), 200, "")
+	purposeExpect(t, rig.do(user, http.MethodPatch, mealPath, `{"revision":1,"notes":"stale"}`), 409, "")
 	if got := p0Decode[model.NutritionMeal](t, rig.do(user, http.MethodGet, mealPath, nil)); got.Revision != 2 || got.Notes != "first" {
 		t.Fatalf("stale patch overwrote: revision %d", got.Revision)
 	}
 	if meals, kcal := p0Kcal(t, rig, user); meals != 1 || kcal != 150 {
 		t.Fatalf("after the conflicts: %d meals, %g kcal", meals, kcal)
 	}
-	p0Expect(t, rig.do(user, http.MethodDelete, mealPath, nil), 204, "")
-	p0Expect(t, rig.do(user, http.MethodDelete, mealPath, nil), 204, "")
+	purposeExpect(t, rig.do(user, http.MethodDelete, mealPath, nil), 204, "")
+	purposeExpect(t, rig.do(user, http.MethodDelete, mealPath, nil), 204, "")
 	// main keeps the request key after the delete (DeleteNutritionMeal), so a late repeat is 409, not a new meal.
-	p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(request, food, 250)), 409, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(request, food, 250)), 409, "")
 	if meals, kcal := p0Kcal(t, rig, user); meals != 0 || kcal != 0 || p0Meals(t, rig, user) != 0 {
 		t.Fatal("a late repeat brought the meal back")
 	}
@@ -603,20 +591,20 @@ func TestP0RepeatsConflictsAndDeletes(t *testing.T) {
 	// Water: the same client_log_id twice is 250 ml once.
 	drink := uuid.New()
 	logs, logPath := hydrationPrefix+"/logs", hydrationPrefix+"/logs/"+drink.String()
-	p0Expect(t, rig.do(user, http.MethodPost, logs, p0Drink(drink, 250)), 201, "")
-	p0Expect(t, rig.do(user, http.MethodPost, logs, p0Drink(drink, 250)), 200, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, logs, purposeDrink(drink, 250)), 201, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, logs, purposeDrink(drink, 250)), 200, "")
 	if day := p0Water(t, rig, user); day.VolumeML != 250 || day.TotalML != 250 || day.LogCount != 1 || p0Drinks(t, rig, user) != 1 {
 		t.Fatalf("after the repeat: %+v", day)
 	}
-	p0Expect(t, rig.do(user, http.MethodPost, logs, p0Drink(drink, 300)), 409, model.CodeHydrationConflict)
-	p0Expect(t, rig.do(user, http.MethodPatch, logPath, `{"revision":1,"volume_ml":300}`), 200, "")
-	p0Expect(t, rig.do(user, http.MethodPatch, logPath, `{"revision":1,"volume_ml":999}`), 409, model.CodeRevisionConflict)
+	purposeExpect(t, rig.do(user, http.MethodPost, logs, purposeDrink(drink, 300)), 409, model.CodeHydrationConflict)
+	purposeExpect(t, rig.do(user, http.MethodPatch, logPath, `{"revision":1,"volume_ml":300}`), 200, "")
+	purposeExpect(t, rig.do(user, http.MethodPatch, logPath, `{"revision":1,"volume_ml":999}`), 409, model.CodeRevisionConflict)
 	if day := p0Water(t, rig, user); day.VolumeML != 300 || day.LogCount != 1 {
 		t.Fatalf("stale patch overwrote: %+v", day)
 	}
-	p0Expect(t, rig.do(user, http.MethodDelete, logPath, nil), 204, "")
-	p0Expect(t, rig.do(user, http.MethodDelete, logPath, nil), 204, "")
-	p0Expect(t, rig.do(user, http.MethodPost, logs, p0Drink(drink, 250)), 409, model.CodeHydrationConflict)
+	purposeExpect(t, rig.do(user, http.MethodDelete, logPath, nil), 204, "")
+	purposeExpect(t, rig.do(user, http.MethodDelete, logPath, nil), 204, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, logs, purposeDrink(drink, 250)), 409, model.CodeHydrationConflict)
 	if day := p0Water(t, rig, user); day.TotalML != 0 || day.LogCount != 0 || p0Drinks(t, rig, user) != 0 {
 		t.Fatalf("a late repeat brought the drink back: %+v", day)
 	}
@@ -624,24 +612,31 @@ func TestP0RepeatsConflictsAndDeletes(t *testing.T) {
 
 // Account B never sees A's meal or drink; B's own export and DELETE work; deletes and exports work with the flag off.
 func TestP0AccountSwitch(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	a, b := rig.account(), rig.account()
-	allowFlags(t, rig.st, []uuid.UUID{a, b}, model.FlagNutritionDiary, model.FlagHydration)
-	meal := p0Decode[model.NutritionMeal](t, rig.do(a, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), p0Food(t, rig, a), 250)))
+	allowFlags(t, rig.st, a, model.FlagNutritionDiary, model.FlagHydration)
+	meal := p0Decode[model.NutritionMeal](t, rig.do(a, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), purposeFood(t, rig, a), 250)))
 	drink := uuid.New()
-	p0Expect(t, rig.do(a, http.MethodPost, hydrationPrefix+"/logs", p0Drink(drink, 250)), 201, "")
+	purposeExpect(t, rig.do(a, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(drink, 250)), 201, "")
 	mealPath, logPath := nutritionPrefix+"/meals/"+meal.ID.String(), hydrationPrefix+"/logs/"+drink.String()
 
-	p0Expect(t, rig.do(b, http.MethodGet, mealPath, nil), 404, "")
-	p0Expect(t, rig.do(b, http.MethodPatch, mealPath, `{"revision":1,"notes":"b"}`), 404, "")
-	p0Expect(t, rig.do(b, http.MethodPatch, logPath, `{"revision":1,"volume_ml":300}`), 404, "")
+	allowFlags(t, rig.st, b, model.FlagNutritionDiary, model.FlagHydration)
+	previous := p0Purposes(t, rig, a)
+	if previous.FoodDiary.Write != model.PurposeWriteOff || previous.Hydration.Write != model.PurposeWriteOff {
+		t.Fatal("previous pilot still admitted after reassignment")
+	}
+	purposeExpect(t, rig.do(a, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250)), 404, "")
+	purposeExpect(t, rig.do(a, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), uuid.New(), 250)), 404, "")
+	purposeExpect(t, rig.do(b, http.MethodGet, mealPath, nil), 404, "")
+	purposeExpect(t, rig.do(b, http.MethodPatch, mealPath, `{"revision":1,"notes":"b"}`), 404, "")
+	purposeExpect(t, rig.do(b, http.MethodPatch, logPath, `{"revision":1,"volume_ml":300}`), 404, "")
 	list := rig.do(b, http.MethodGet, nutritionPrefix+"/meals?from="+p0Day+"&to="+p0Day, nil)
-	p0Expect(t, list, 200, "")
+	purposeExpect(t, list, 200, "")
 	if page := p0Decode[model.NutritionMealPage](t, list); len(page.Meals) != 0 {
 		t.Fatal("B lists A's meal")
 	}
 	changes := rig.do(b, http.MethodGet, hydrationPrefix+"/changes", nil)
-	p0Expect(t, changes, 200, "")
+	purposeExpect(t, changes, 200, "")
 	if page := p0Decode[model.HydrationChanges](t, changes); len(page.Logs) != 0 {
 		t.Fatal("B lists A's drink")
 	}
@@ -649,37 +644,37 @@ func TestP0AccountSwitch(t *testing.T) {
 		t.Fatal("A's records count in B's day")
 	}
 	// B's deletes of A's ids are no-ops for A.
-	p0Expect(t, rig.do(b, http.MethodDelete, mealPath, nil), 204, "")
-	p0Expect(t, rig.do(b, http.MethodDelete, logPath, nil), 204, "")
+	purposeExpect(t, rig.do(b, http.MethodDelete, mealPath, nil), 204, "")
+	purposeExpect(t, rig.do(b, http.MethodDelete, logPath, nil), 204, "")
 	if p0Meals(t, rig, a) != 1 || p0Drinks(t, rig, a) != 1 {
 		t.Fatal("B's delete reached A's records")
 	}
 	// B's own record, export and delete.
-	own := p0Decode[model.NutritionMeal](t, rig.do(b, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), p0Food(t, rig, b), 250)))
+	own := p0Decode[model.NutritionMeal](t, rig.do(b, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), purposeFood(t, rig, b), 250)))
 	export := rig.do(b, http.MethodGet, nutritionDiaryExportPath, nil)
-	p0Expect(t, export, 200, "")
+	purposeExpect(t, export, 200, "")
 	if page := p0Decode[model.NutritionMealExportPage](t, export); len(page.Meals) != 1 || page.Meals[0].ID != own.ID {
 		t.Fatal("B's export is not B's own")
 	}
 	water := rig.do(b, http.MethodGet, hydrationExportPath, nil)
-	p0Expect(t, water, 200, "")
+	purposeExpect(t, water, 200, "")
 	for _, l := range p0Decode[model.HydrationExportPage](t, water).Logs {
 		if l.ClientLogID == drink && l.VolumeML != nil {
 			t.Fatal("B's hydration export holds A's drink")
 		}
 	}
-	p0Expect(t, rig.do(b, http.MethodDelete, nutritionPrefix+"/meals/"+own.ID.String(), nil), 204, "")
+	purposeExpect(t, rig.do(b, http.MethodDelete, nutritionPrefix+"/meals/"+own.ID.String(), nil), 204, "")
 
 	// With both flags off for everyone, A still exports and erases.
 	closeFlag(t, rig.st, model.FlagNutritionDiary)
 	closeFlag(t, rig.st, model.FlagHydration)
-	p0Expect(t, rig.do(a, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), uuid.New(), 250)), 404, "")
-	p0Expect(t, rig.do(a, http.MethodPost, hydrationPrefix+"/logs", p0Drink(uuid.New(), 250)), 404, "")
+	purposeExpect(t, rig.do(a, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), uuid.New(), 250)), 404, "")
+	purposeExpect(t, rig.do(a, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250)), 404, "")
 	for _, path := range []string{nutritionDiaryExportPath, hydrationExportPath} {
-		p0Expect(t, rig.do(a, http.MethodGet, path, nil), 200, "")
+		purposeExpect(t, rig.do(a, http.MethodGet, path, nil), 200, "")
 	}
-	p0Expect(t, rig.do(a, http.MethodDelete, mealPath, nil), 204, "")
-	p0Expect(t, rig.do(a, http.MethodDelete, logPath, nil), 204, "")
+	purposeExpect(t, rig.do(a, http.MethodDelete, mealPath, nil), 204, "")
+	purposeExpect(t, rig.do(a, http.MethodDelete, logPath, nil), 204, "")
 	if p0Meals(t, rig, a) != 0 || p0Drinks(t, rig, a) != 0 {
 		t.Fatal("erasure with the flags off left a record")
 	}
@@ -687,10 +682,10 @@ func TestP0AccountSwitch(t *testing.T) {
 
 // No Plus anywhere: an account without Plus, with plus.enabled off and without any AI consent writes both.
 func TestP0WritesNeedNoPlusAndNoAI(t *testing.T) {
-	rig, _ := newP0Rig(t, p0Draft)
+	rig, _ := newPurposeRig(t, p0Draft)
 	user := rig.account()
 	closeFlag(t, rig.st, model.FlagPlusEnabled)
-	allowFlags(t, rig.st, []uuid.UUID{user}, model.FlagNutritionDiary, model.FlagHydration)
+	allowFlags(t, rig.st, user, model.FlagNutritionDiary, model.FlagHydration)
 	// A new account may carry an undecided AI row (choice NULL); what must be absent is a grant of either.
 	ai := p0Count(t, rig, `SELECT count(*) FROM ai_consents WHERE user_id=$1 AND choice = 'granted'`, user)
 	plus := p0Count(t, rig, `SELECT count(*) FROM plus_grants WHERE user_id=$1 AND ended_at IS NULL`, user)
@@ -701,6 +696,36 @@ func TestP0WritesNeedNoPlusAndNoAI(t *testing.T) {
 	if states.FoodDiary.Write != model.PurposeWriteOpen || states.Hydration.Write != model.PurposeWriteOpen {
 		t.Fatalf("config: %+v", states)
 	}
-	p0Expect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", p0Meal(uuid.New(), p0Food(t, rig, user), 250)), 201, "")
-	p0Expect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", p0Drink(uuid.New(), 250)), 201, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), purposeFood(t, rig, user), 250)), 201, "")
+	purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250)), 201, "")
+}
+
+// Stored rows from before D483 must not open either purpose when the draft is served.
+func TestP0InvalidPilotRowsKeepBothPurposesClosed(t *testing.T) {
+	rig, _ := newPurposeRig(t, p0Draft)
+	a, b := rig.account(), rig.account()
+	for _, row := range []model.FeatureFlag{
+		{Enabled: true, RolloutPct: 100},
+		{Enabled: true, AllowUserIDs: []uuid.UUID{a, b}},
+		{Enabled: true, AllowUserIDs: []uuid.UUID{a, a}},
+	} {
+		for _, key := range []string{model.FlagNutritionDiary, model.FlagHydration} {
+			row.Key = key
+			if _, _, err := rig.st.PutFlag(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, user := range []uuid.UUID{a, b} {
+			states := p0Purposes(t, rig, user)
+			off := model.PurposeState{Write: model.PurposeWriteOff}
+			if states.FoodDiary != off || states.Hydration != off {
+				t.Fatal("invalid pilot row admitted an account")
+			}
+			purposeExpect(t, rig.do(user, http.MethodPost, nutritionPrefix+"/meals", purposeMeal(uuid.New(), uuid.New(), 250)), 404, "")
+			purposeExpect(t, rig.do(user, http.MethodPost, hydrationPrefix+"/logs", purposeDrink(uuid.New(), 250)), 404, "")
+			if p0Meals(t, rig, user) != 0 || p0Drinks(t, rig, user) != 0 {
+				t.Fatal("invalid pilot row allowed a write")
+			}
+		}
+	}
 }

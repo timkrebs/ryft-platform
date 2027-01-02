@@ -20,6 +20,13 @@ const FlagConsentGrants = "consent.grants"
 // FlagSyncGzip tells the app whether to send gzipped sync pages (D430).
 const FlagSyncGzip = "sync.gzip"
 
+// The activities pilot (D483): manual entry and recording, each on for at most one listed account, like
+// FlagNutritionDiary and FlagHydration (internal/flags.PilotKeys).
+const (
+	FlagActivitiesManual    = "activities.manual"
+	FlagActivitiesRecording = "activities.recording"
+)
+
 // ModelInfo is GET /v1/model.
 type ModelInfo struct {
 	Current   string             `json:"current"`

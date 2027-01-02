@@ -130,7 +130,7 @@ func TestOwnerExportListsFavoritesOnFirstPageOnly(t *testing.T) {
 		})
 	}
 	energy := 100.
-	allowFlags(t, rg.st, []uuid.UUID{a}, model.FlagNutritionDiary) // the meal writes re-read it (D478)
+	allowFlags(t, rg.st, a, model.FlagNutritionDiary) // the meal writes re-read it (D478)
 	for _, id := range []string{"00000000-0000-4000-9000-000000000001", "20000000-0000-4000-9000-000000000001"} {
 		custom, err := rg.st.CreateCustomFood(ctx, a, currentGrant(t, rg.st, a), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Meal food " + id,
 			Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})

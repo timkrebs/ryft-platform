@@ -391,6 +391,10 @@ func TestDeleteUserRemovesTheIDFromEveryAllowList(t *testing.T) {
 		}
 		return m
 	}
+	// D483: updated_at is the row version and moves strictly forward, even past a stored value ahead of the clock.
+	if _, err := pool.Exec(ctx, `UPDATE feature_flags SET updated_at = clock_timestamp() + interval '1 hour' WHERE key = 'test.alpha'`); err != nil {
+		t.Fatal(err)
+	}
 	before := flags()
 
 	if err := st.DeleteUser(ctx, a); err != nil {
@@ -406,8 +410,8 @@ func TestDeleteUserRemovesTheIDFromEveryAllowList(t *testing.T) {
 	if !after["test.gamma"].UpdatedAt.Equal(before["test.gamma"].UpdatedAt) {
 		t.Error("a list without the id must not be updated")
 	}
-	if after["test.alpha"].UpdatedAt.Equal(before["test.alpha"].UpdatedAt) {
-		t.Error("a changed list moves updated_at")
+	if !after["test.alpha"].UpdatedAt.After(before["test.alpha"].UpdatedAt) {
+		t.Error("a changed list moves updated_at strictly forward")
 	}
 
 	if err := st.DeleteUser(ctx, a); err != nil {
