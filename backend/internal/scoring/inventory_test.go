@@ -28,7 +28,7 @@ import (
 // only has no reading. A mixed night is left open, and chooseHRV indeed picks by the 30 days before.
 func TestInventoryHRVIsChooseHRVs(t *testing.T) {
 	garmin := connect.SourceName("garmin")
-	value := map[string]float64{garmin: 37.5, "Apple Watch": 48.5, "Oura": 52.5}
+	value := map[string]float64{garmin: 37.5, "Apple Watch": 48.5, "Oura": 52.5, "": 43.5}
 	start := time.Date(2026, 12, 26, 22, 30, 0, 0, time.UTC)
 	end := start.Add(7 * time.Hour)
 	summary := model.Sample{Type: model.SampleHRVRMSSD, Start: start, End: end, Source: garmin, Value: value[garmin]}
@@ -46,6 +46,7 @@ func TestInventoryHRVIsChooseHRVs(t *testing.T) {
 		points[i].Value = 99.5
 	}
 	sdnn := point("Apple Watch", model.SampleHRVSDNN, 3)
+	unnamed := point("", model.SampleHRVSDNN, 3)
 	days := func(rm, sd int) []store.History {
 		var h []store.History
 		for range rm {
@@ -67,6 +68,9 @@ func TestInventoryHRVIsChooseHRVs(t *testing.T) {
 	}{
 		{"garmin only", nil, append([]model.Sample{summary}, points...), garmin, model.HRVRMSSD, true},
 		{"sdnn only", sdnn, nil, "Apple Watch", model.HRVSDNN, true},
+		{"unnamed SDNN only", unnamed, nil, "", model.HRVSDNN, true},
+		{"unnamed mixed", unnamed, append([]model.Sample{summary}, points...), "", "", false},
+		{"unnamed with Garmin points only", unnamed, points, "", model.HRVSDNN, true},
 		{"points only", nil, points, "", "", true},
 		{"other rmssd only", nil, point("Oura", model.SampleHRVRMSSD, 2), "Oura", model.HRVRMSSD, true},
 		{"mixed", sdnn, append([]model.Sample{summary}, points...), "", "", false},
@@ -87,9 +91,9 @@ func TestInventoryHRVIsChooseHRVs(t *testing.T) {
 				continue
 			}
 			switch {
-			case source == "" && n.hrv != nil:
+			case metric == "" && n.hrv != nil:
 				t.Errorf("%s, history %s: chooseHRV read %s, the inventory none", tc.name, hname, n.hrvMetric)
-			case source != "" && (n.hrv == nil || *n.hrv != value[source] || n.hrvMetric != metric):
+			case metric != "" && (n.hrv == nil || *n.hrv != value[source] || n.hrvMetric != metric):
 				t.Errorf("%s, history %s: chooseHRV %v %s, the inventory %s %s", tc.name, hname, n.hrv != nil, n.hrvMetric, source, metric)
 			}
 		}
@@ -131,12 +135,12 @@ func TestOvernightSourceIsOvernightMeans(t *testing.T) {
 	nights := []*string{nil, ptrTo("watch"), ptrTo("ring"), ptrTo("phone"), ptrTo(""), ptrTo("absent")}
 	for name, xs := range sets {
 		for _, night := range nights {
-			got := OvernightSource(xs, night)
+			got, found := OvernightSource(xs, night)
 			mean := overnightMean(xs, night)
 			switch {
-			case mean == nil && got != "":
+			case mean == nil && found:
 				t.Errorf("%s, night %v: source %q without a mean", name, deref2(night), got)
-			case mean != nil && value[got] != *mean:
+			case mean != nil && (!found || value[got] != *mean):
 				t.Errorf("%s, night %v: source %q, mean %.1f", name, deref2(night), got, *mean)
 			}
 		}

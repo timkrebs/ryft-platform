@@ -98,7 +98,7 @@ type DayRule struct {
 	Start      func(day string, loc *time.Location) (time.Time, error) // the engine's start of a day (scoring.DayBoundsIn)
 	Span       func(day time.Time) (from, to time.Time)
 	Overnight  func(segs []model.SleepSegment, day time.Time) (from, to time.Time, sleepSource *string)
-	Source     func(xs []model.Sample, sleepSource *string) string
+	Source     func(xs []model.Sample, sleepSource *string) (source string, found bool)
 	HRV        func(sdnn, rmssd []model.Sample, sleepSource *string) (source, metric string, decided bool)
 	HRVReading func(x model.Sample) bool
 }
@@ -411,14 +411,34 @@ func garminInventory(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to st
 	if err := b.inbox(ctx, tx, user, segs, samples, parse, inv.Undated); err != nil {
 		return inv, err
 	}
-	history := slices.Sorted(maps.Keys(b.cells))
-	for _, d := range window {
-		b.cell(d) // an empty day of the window still prints
+	// Include nights whose expanded scoring window contains a sample outside the fixed
+	// night window. A sleep alone is not a history row, nor is an empty requested day.
+	historyDays := map[string]bool{}
+	for d := range b.cells {
+		historyDays[d] = true
 	}
-	reads, err := b.reads(slices.Sorted(maps.Keys(b.cells)), day, segs, samples)
+	readDays := maps.Clone(historyDays)
+	for _, g := range segs {
+		if d, in := b.place(g.seg.End); in {
+			readDays[d] = true
+		}
+	}
+	for _, d := range window {
+		readDays[d] = true
+	}
+	reads, err := b.reads(slices.Sorted(maps.Keys(readDays)), day, segs, samples)
 	if err != nil {
 		return inv, err
 	}
+	for d, r := range reads {
+		for k := range r.in {
+			if k.Source == InventoryDirect || k.Source == InventoryApple {
+				historyDays[d] = true
+				break
+			}
+		}
+	}
+	history := slices.Sorted(maps.Keys(historyDays))
 	out := func(d string) InventoryDay {
 		return InventoryDay{Day: d, Cells: b.finish(d, reads[d], unscored[d])}
 	}
@@ -659,15 +679,18 @@ func (b *inventoryBuild) reads(days []string, rule DayRule, segs []invSegment, s
 			bySignal[sig] = append(bySignal[sig], s)
 		}
 		for _, sig := range InventorySignals {
-			won := ""
+			var won string
+			var found bool
 			if sig == InventoryHRV {
+				var metric string
 				var decided bool
-				won, _, decided = rule.HRV(hrvSD, hrvRM, src)
+				won, metric, decided = rule.HRV(hrvSD, hrvRM, src)
 				r.undecided = !decided
+				found = decided && metric != "" // a selected reading may have an empty source name
 			} else {
-				won = rule.Source(bySignal[sig], src)
+				won, found = rule.Source(bySignal[sig], src)
 			}
-			if won != "" {
+			if found {
 				r.won[sig] = cmp.Or(classOf[won], classOther)
 			}
 		}

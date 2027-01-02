@@ -11,19 +11,19 @@ import (
 // engine's own functions, so a drift fails there.
 
 // InventoryHRV is chooseHRV's pick for a night (model 2026.12.5) as far as the night's own samples decide it: the
-// source and method of the reading the day takes, "" for both without one. A night with readings of both methods is
+// source and method of the reading the day takes, an empty method without one (the source may be blank). A night with readings of both methods is
 // not decided (decided false): chooseHRV then takes the method used on more of the 30 scored days before, which
 // lives in daily_scores and is not the inventory's to read. Only HRVReading samples count, as in chooseHRV.
 // inventory_test.go pins it against chooseHRV for Garmin-only, SDNN-only and mixed nights.
 func InventoryHRV(sdnn, rmssd []model.Sample, sleepSource *string) (source, metric string, decided bool) {
-	s := OvernightSource(sdnn, sleepSource)
-	r := OvernightSource(hrvReadings(rmssd), sleepSource)
+	s, hasSD := OvernightSource(sdnn, sleepSource)
+	r, hasRM := OvernightSource(hrvReadings(rmssd), sleepSource)
 	switch {
-	case s != "" && r != "":
+	case hasSD && hasRM:
 		return "", "", false
-	case r != "":
+	case hasRM:
 		return r, model.HRVRMSSD, true
-	case s != "":
+	case hasSD:
 		return s, model.HRVSDNN, true
 	}
 	return "", "", true
@@ -52,9 +52,9 @@ func OvernightOf(segs []model.SleepSegment, d time.Time) (from, to time.Time, sl
 }
 
 // OvernightSource is the source overnightMean averages for one signal's samples: the night's source when it has a
-// reading, else the one with most readings, a tie to the name that sorts first; "" when none has a reading (a
-// value of zero or less is no reading). It repeats overnightMean's pick (TestOvernightSourceIsOvernightMeans).
-func OvernightSource(xs []model.Sample, sleepSource *string) string {
+// reading, else the one with most readings, a tie to the name that sorts first. The found flag distinguishes an
+// empty source name from no reading (a value of zero or less is no reading). It repeats overnightMean's pick (TestOvernightSourceIsOvernightMeans).
+func OvernightSource(xs []model.Sample, sleepSource *string) (source string, found bool) {
 	count := map[string]int{}
 	for _, x := range xs {
 		if x.Value > 0 {
@@ -62,7 +62,7 @@ func OvernightSource(xs []model.Sample, sleepSource *string) string {
 		}
 	}
 	if sleepSource != nil && count[*sleepSource] > 0 {
-		return *sleepSource
+		return *sleepSource, true
 	}
 	best, most := "", 0
 	for source, n := range count {
@@ -70,5 +70,5 @@ func OvernightSource(xs []model.Sample, sleepSource *string) string {
 			best, most = source, n
 		}
 	}
-	return best
+	return best, most > 0
 }

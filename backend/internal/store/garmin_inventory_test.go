@@ -46,13 +46,14 @@ func testInvReading(x model.Sample) bool {
 }
 
 func testInvHRV(sdnn, rmssd []model.Sample, night *string) (string, string, bool) {
-	s, r := testInvSource(sdnn, night), testInvSource(rmssd, night)
+	s, hasSD := testInvSource(sdnn, night)
+	r, hasRM := testInvSource(rmssd, night)
 	switch {
-	case s != "" && r != "":
+	case hasSD && hasRM:
 		return "", "", false
-	case r != "":
+	case hasRM:
 		return r, model.HRVRMSSD, true
-	case s != "":
+	case hasSD:
 		return s, model.HRVSDNN, true
 	}
 	return "", "", true
@@ -78,7 +79,7 @@ func testInvOvernight(segs []model.SleepSegment, d time.Time) (time.Time, time.T
 	return lo.Add(-time.Hour), hi.Add(2 * time.Hour), &s
 }
 
-func testInvSource(xs []model.Sample, night *string) string {
+func testInvSource(xs []model.Sample, night *string) (string, bool) {
 	n := map[string]int{}
 	for _, x := range xs {
 		if x.Value > 0 {
@@ -86,7 +87,7 @@ func testInvSource(xs []model.Sample, night *string) string {
 		}
 	}
 	if night != nil && n[*night] > 0 {
-		return *night
+		return *night, true
 	}
 	best := ""
 	for s, c := range n {
@@ -94,7 +95,7 @@ func testInvSource(xs []model.Sample, night *string) string {
 			best = s
 		}
 	}
-	return best
+	return best, n[best] > 0
 }
 
 func testInvParse(kind string, raw []byte) (connect.Records, error) {
@@ -351,6 +352,56 @@ func TestGarminInventoryEmptyAccountOnPostgres(t *testing.T) {
 	}
 	if inv := r.read(t); inv.Consent != "" || inv.NamesGarmin {
 		t.Fatalf("withdrawn: %q %v", inv.Consent, inv.NamesGarmin)
+	}
+}
+
+// A positive sample before the fixed night window belongs to the scoring window
+// on the wake day, even when there is no Garmin delivery or other sample that day.
+func TestGarminInventoryExpandedWindowHistoryOnPostgres(t *testing.T) {
+	r := newInvRig(t)
+	start := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	r.segment(t, start, start.Add(10*time.Hour), "watch", "")
+	r.sample(t, model.SampleHRVSDNN, start.Add(-30*time.Minute), 42, "watch", "")
+	// A separate night with no samples must not become a history entry.
+	r.segment(t, start.AddDate(0, 0, 2), start.AddDate(0, 0, 2).Add(10*time.Hour), "watch", "")
+	inv := r.read(t)
+	key := InventoryKey{InventoryHRV, InventoryApple}
+	got := dayOf(t, inv.History, "2026-12-24").Cells[key]
+	if !got.Stored || !got.InWindow || !got.Value || inv.Earliest[key] != "2026-12-24" {
+		t.Fatalf("expanded window: %+v earliest %v", got, inv.Earliest)
+	}
+	if slices.ContainsFunc(inv.History, func(d InventoryDay) bool { return d.Day == "2026-12-26" }) {
+		t.Fatal("sleep without a signal became a history day")
+	}
+}
+
+// Empty is an allowed HealthKit source name, not a missing reading.
+func TestGarminInventoryEmptySourceOnPostgres(t *testing.T) {
+	r := newInvRig(t)
+	start := invEvening("2026-12-24")
+	r.segment(t, start, start.Add(8*time.Hour), "", "")
+	r.sample(t, model.SampleHRVSDNN, start.Add(time.Hour), 42, "", "")
+	r.sample(t, model.SampleRespiratoryRate, start.Add(time.Hour), 0, "", "")
+	r.sample(t, model.SampleSpO2, start.Add(time.Hour), 97, "", "")
+	inv := r.read(t)
+	row := dayOf(t, inv.History, "2026-12-24")
+	key := InventoryKey{InventoryHRV, InventoryApple}
+	if got := row.Cells[key]; !got.Value || got.Reason != "" || inv.Earliest[key] != row.Day {
+		t.Fatalf("empty source: %+v earliest %v", got, inv.Earliest)
+	}
+	if got := row.Cells[InventoryKey{InventoryRespiration, InventoryApple}]; got.Value || got.Reason != ReasonNoReading {
+		t.Fatalf("zero reading: %+v", got)
+	}
+	if got := row.Cells[InventoryKey{InventorySpO2, InventoryApple}]; !got.Value {
+		t.Fatalf("empty source for single-signal picker: %+v", got)
+	}
+	// With both methods, the inventory has no history to decide which method wins.
+	r.spanSample(t, model.SampleHRVRMSSD, start, start.Add(8*time.Hour), 51, connect.SourceName("garmin"), "garmin", "hrv:mixed")
+	row = dayOf(t, r.read(t).History, "2026-12-24")
+	for _, source := range InventorySources {
+		if got := row.Cells[InventoryKey{InventoryHRV, source}]; got.Value || got.Reason != ReasonUndecided {
+			t.Fatalf("mixed method %s: %+v", source, got)
+		}
 	}
 }
 
