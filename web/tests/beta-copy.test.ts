@@ -57,7 +57,7 @@ describe.each(locales)('beta copy in $locale', ({ locale, invite, plan, path }) 
     const page = await DirectionDocument({ locale, doc: 'support' });
     const stream = await renderToReadableStream(page);
     const doc = parseDocument(await new Response(stream).text());
-    expect(Boolean(DomUtils.getElementById('dd-draft-label', doc.children))).toBe(locale === 'de');
+    expect(DomUtils.getElementById('dd-draft-label', doc.children)).toBeNull();
     const main = DomUtils.getElementById('main', doc.children)!;
     const support = DomUtils.textContent(main);
     expect(support).toMatch(/not verified|nicht geprüft/i);
@@ -68,8 +68,8 @@ describe.each(locales)('beta copy in $locale', ({ locale, invite, plan, path }) 
     expect(DomUtils.textContent(invites)).toMatch(/invitation|Einladung/);
     expect(DomUtils.textContent(invites)).not.toMatch(/2027|invitation only|nur mit Einladung/);
     expect(DomUtils.getElementsByTagName('a', invites.children).map((a) => a.attribs.href)).toEqual([
+      'https://www.ryftlab.de' + path,
       'mailto:support@ryftlab.de',
-      locale === 'en' ? 'https://www.ryftlab.de/beta' : path,
     ]);
   });
 });

@@ -46,10 +46,16 @@
   gap: 12px;
 }
 
+.dd-guidance,
 .dd-draft,
 .dd-archived {
   max-width: 860px;
   margin: 0 0 28px;
+}
+
+.dd-guidance p {
+  margin: 0.5em 0;
+  max-width: 68ch;
 }
 
 .dd-draft {

@@ -39,6 +39,15 @@
     "noTracking": "Keine Cookies, keine Analyse, nichts von Drittanbietern."
   },
   "legal": {
+    "guidance": {
+      "scope": "Zur App und zur Website",
+      "hosting": "Google Firebase Hosting liefert unsere Hilfe- und Rechtsseiten auf ryftlab.de aus. Diese Seiten verwenden keine Analyse-Cookies. Unsere Produktseiten auf www.ryftlab.de laufen über Framer.",
+      "marketing": "Wir nutzen deine App- und Gesundheitsdaten nicht für Direktwerbung. Für die E-Mails, die du auf der Website abonnierst, gilt der gesonderte Datenschutzhinweis für die Website.",
+      "siteLink": "Datenschutzhinweis für die Website",
+      "export": "Wenn die Beta endet",
+      "end": "Du kannst deine Daten bis zum Ende der Beta in der App exportieren. Danach löschen wir die Beta-Konten und die zugehörigen Daten. Zu Ausnahmen und Fristen siehe Abschnitt 8 der App-Datenschutzerklärung.",
+      "appLink": "Datenschutzerklärung für die App"
+    },
     "draftTitle": "Entwurf – noch nicht in Kraft",
     "version": "Version {version}",
     "inForce": "In Kraft seit {date}",
@@ -168,6 +177,7 @@
     "wellness": "ryft ist eine Wellness-App, kein Medizinprodukt."
   },
   "licenses": {
+    "intro": "Hier findest du die Lizenzen für die Software, Schriften und Datenquellen, die wir in ryft und auf dieser Website verwenden.",
     "photos": "Wir verwenden unter anderem Fotos von Pexels."
   },
   "sticker": {

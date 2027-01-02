@@ -320,3 +320,27 @@ describe.skipIf(!built)('built Direction documents', () => {
     expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).toContain(`<loc>${SITE_URL}/licenses</loc>`);
   });
 });
+
+describe.skipIf(!built)('published document explanations', () => {
+  it.each(legalPages)(
+    'keeps new guidance outside accepted text and archives on /$path',
+    ({ path, doc, version, locale }) => {
+      const body = main(read(path));
+      const note = DomUtils.findOne((el) => hasClass(el, 'dd-guidance'), body.children);
+      expect(Boolean(note)).toBe(!version && ['privacy', 'terms', 'support'].includes(doc));
+      if (!note) return;
+      const de = locale === 'de';
+      expect(DomUtils.findOne((el) => 'data-legal-text' in el.attribs, note.children)).toBeNull();
+      if (doc === 'privacy') {
+        expect(textOf(note)).toContain('www.ryftlab.de');
+        expect(textOf(note)).toContain(de ? 'Direktwerbung' : 'direct marketing');
+        expect(tags('a', note.children).map((a) => a.attribs.href)).toContain(
+          localePath(locale, '/website-privacy'),
+        );
+      } else {
+        expect(textOf(note)).toContain(de ? 'bis zum Ende der Beta' : 'until the beta ends');
+        expect(tags('a', note.children).map((a) => a.attribs.href)).toContain(localePath(locale, '/privacy'));
+      }
+    },
+  );
+});

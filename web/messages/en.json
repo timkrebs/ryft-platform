@@ -509,7 +509,7 @@
   },
   "open": {
     "title": "Open this in ryft",
-    "body": "This link opens a screen in the ryft app. You're seeing this page because ryft isn't installed on this device, or the link was opened outside the iPhone.",
+    "body": "This link opens in ryft. Try it on an iPhone with ryft installed.",
     "beta": "ryft is an iPhone app, in beta on TestFlight.",
     "testflight": "Open in TestFlight",
     "about": "Go to the homepage"
@@ -532,6 +532,15 @@
     }
   },
   "legal": {
+    "guidance": {
+      "scope": "How the app and website differ",
+      "hosting": "Google Firebase Hosting serves our help and legal pages at ryftlab.de. These pages don’t use analytics cookies. Framer hosts our product pages at www.ryftlab.de.",
+      "marketing": "We don’t use your app or health data for direct marketing. Emails you sign up for on our website are covered by our separate website privacy notice.",
+      "siteLink": "Website privacy notice",
+      "export": "When the beta ends",
+      "end": "You can export your data in the app until the beta ends. After that we delete beta accounts and their data. Section 8 of our app privacy policy explains exceptions and retention periods.",
+      "appLink": "App privacy policy"
+    },
     "draftTitle": "Draft — not yet in force",
     "version": "Version {version}",
     "inForce": "In force since {date}",
@@ -577,7 +586,7 @@
     "copyright": "ryft, the app, this website and their designs: © {year} {holder}. All rights reserved.",
     "holder": "the provider named in the legal notice",
     "photos": "We use photographs from Pexels, among other sources.",
-    "intro": "ryft is built on open-source software and the Satoshi typeface. The app shows the same list under Profile → About → Licences.",
+    "intro": "Here you’ll find the licences for the software, fonts and data sources we use in ryft and on this website. In the app, go to Profile → About → Licences.",
     "app": "In the app",
     "appIntro": "Swift packages at the versions the app pins, and the typeface.",
     "web": "On this website",

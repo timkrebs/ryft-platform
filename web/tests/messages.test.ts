@@ -33,6 +33,7 @@ describe('UI strings', () => {
     const expected = new Map(
       [...enKeys].filter(
         ([key]) =>
+          key === 'licenses.intro' ||
           key === 'licenses.photos' ||
           key === 'landing.betaOpens' ||
           (shared.includes(key.split('.')[0]) && !englishOnly.has(key)),

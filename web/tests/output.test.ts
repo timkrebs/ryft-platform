@@ -453,7 +453,7 @@ describe.skipIf(!built)('built site', () => {
       const en = readFileSync(join(OUT, `${english}.html`), 'utf8');
       const published = isPublishedGerman(english);
       // A draft's own address is its permalink (its alias is a 301); a published page's is the alias.
-      const own = published ? english : path;
+      const own = published ? english.split('/')[0] : path;
       expect(de, path).toContain('<html lang="de"');
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
@@ -573,21 +573,25 @@ describe.skipIf(!built)('built site', () => {
       expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
       expect(page).toContain('href="/privacy/2026-12-08"');
     }
-    // The German translation stays a draft (RFT-156): banner, noindex, its alias a 301.
-    const german = readFileSync(join(OUT, 'de/privacy/2026-12-17.html'), 'utf8');
-    expect(german).toMatch(/<meta name="robots" content="noindex/);
-    expect(german).toContain('Entwurf – noch nicht in Kraft');
+    for (const path of ['de/privacy', 'de/privacy/2026-12-17']) {
+      const german = readFileSync(join(OUT, path + '.html'), 'utf8');
+      expect(german).toContain('Version 2026-12-17');
+      expect(german).toContain('16. Dezember 2026');
+      expect(german).toContain('<link rel="canonical" href="https://ryftlab.de/de/privacy"');
+      expect(german).not.toContain('noindex');
+      expect(german).not.toContain(DRAFT_BANNER);
+      expect(german).not.toContain('TODO(user)');
+    }
     expect(archived).toContain('Version 2026-12-08');
     expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-08"');
     expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17<');
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
     expect(sitemap).not.toContain('/privacy/2026-12-');
-    expect(sitemap).not.toContain('/de/privacy');
+    expect(sitemap).toContain('<loc>https://ryftlab.de/de/privacy</loc>');
   });
 
-  it('holds a text in review out of the build (D478)', () => {
-    const held = '2026-12-31';
+  it.each(['2026-12-31', '2027-01-02'])('holds %s in review out of the build (D478)', (held) => {
     expect(existsSync(join(OUT, `privacy/${held}.html`))).toBe(false);
     expect(existsSync(join(OUT, `de/privacy/${held}.html`))).toBe(false);
     const text = /\.(?:html|xml|json|txt)$/;

@@ -127,6 +127,11 @@ export function discoveryTests() {
         ).toHaveLength(1);
     }
     expect(read('robots.txt')).toMatch(/User-Agent: \*\s+Allow: \/\s/);
-    expect(page('/de/support').meta('robots')).toContain('noindex');
+    for (const doc of ['support', 'impressum', 'privacy', 'terms', 'website-privacy']) {
+      const path = '/de/' + doc;
+      expect(page(path).meta('robots')).toBeUndefined();
+      expect(page(path).canonical).toBe(SITE_URL + path);
+      expect(read('sitemap.xml')).toContain('<loc>' + SITE_URL + path + '</loc>');
+    }
   });
 }

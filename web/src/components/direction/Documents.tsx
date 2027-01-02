@@ -49,6 +49,14 @@ const descriptions: Record<Locale, Partial<Record<LegalDoc, string>>> = {
       'Find out how the RYFT website handles your data when you browse, join the waitlist or sign up for updates, and how to manage analytics consent.',
   },
   de: {
+    privacy:
+      'Wie RYFT deine Gesundheits- und Kontodaten verarbeitet, wie lange sie gespeichert bleiben und wie du sie einsehen oder löschen kannst.',
+    terms:
+      'Wer an der RYFT-Beta teilnehmen kann, was für die Nutzung der App gilt und was nach der Beta passiert.',
+    impressum:
+      'Wer hinter RYFT steht, wie du uns erreichst und wer für die Inhalte dieser Website verantwortlich ist.',
+    support:
+      'Hilfe zu RYFT auf dem iPhone. So meldest du dich an, prüfst die Verbindung zu Apple Health und exportierst oder löschst deine Daten.',
     'website-privacy':
       'Erfahre, welche Daten RYFT beim Besuch der Website und bei der Anmeldung zur Warteliste verarbeitet und wie du deine Einwilligung zur Analyse änderst.',
   },
@@ -223,6 +231,23 @@ async function DocumentMeta({
   );
 }
 
+// These explanations belong to the current help pages, outside the versioned legal text.
+function DocumentGuidance({ locale, doc }: { locale: Locale; doc: LegalDoc }) {
+  if (doc !== 'privacy' && doc !== 'terms' && doc !== 'support') return null;
+  const t = messages(locale).legal.guidance;
+  const privacy = doc === 'privacy';
+  return (
+    <aside className="dd-guidance dx-card dx-card-sm" aria-labelledby="dd-guidance-label">
+      <strong id="dd-guidance-label">{privacy ? t.scope : t.export}</strong>
+      {privacy && <p>{t.hosting}</p>}
+      <p>{privacy ? t.marketing : t.end}</p>
+      <a href={localePath(locale, privacy ? '/website-privacy' : '/privacy')}>
+        {privacy ? t.siteLink : t.appLink}
+      </a>
+    </aside>
+  );
+}
+
 async function DocumentNotice({
   locale,
   doc,
@@ -377,6 +402,7 @@ export async function DirectionDocument({
         )}
       </PageHeader>
       <DocumentNotice locale={locale} doc={doc} version={version} data={data} />
+      {!version && !isDraft(data) && <DocumentGuidance locale={locale} doc={doc} />}
       <DocumentLayout
         locale={locale}
         headings={contents}
@@ -480,6 +506,7 @@ export function DirectionLicences() {
         <div className="dd-lead">
           <p>{brand(format(t.copyright, { year: BUILD_YEAR, holder: t.holder }))}</p>
           <p>{brand(t.intro)}</p>
+          <p lang="de">{brand(messages('de').licenses.intro)}</p>
           <p>{brand(t.photos)}</p>
           <p lang="de">{brand(messages('de').licenses.photos)}</p>
         </div>
