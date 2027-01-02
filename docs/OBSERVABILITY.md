@@ -184,26 +184,6 @@ affected kinds. Remaining holds purge 14 days from receipt. Check
 `ryft_connect_token_refreshes_total{provider="garmin"}` on api for `error` (retry) and
 `needs_reauth` (grant refused, D451).
 
-**`garmin sleep series shape` (D471, D472, proposed).** While an overnight series switch
-(`CONNECT_GARMIN_SLEEP_RESPIRATION`, `CONNECT_GARMIN_SLEEP_OXYGEN`) is off, ingest writes one INFO line per
-non-empty unread series of a sleep delivery. It is written once per row revision, with the transaction that holds
-or stores the row; a retry, a redelivered event or a held row's drain writes none.
-
-The fields:
-- `series`: `respiration` or `spo2`.
-- `points_bucket`: `<100`, `100-499`, `500-999`, `1000-1440` or `>1440`.
-- `spacing_s`: the median gap between offsets, whole seconds.
-- `unit_class`: `fraction`, `percent` or `other`.
-
-The line has no request id, user, record, date or value. Query:
-`resource.type="cloud_run_revision" resource.labels.service_name="ingest" jsonPayload.message="garmin sleep series shape"`.
-
-What it decides for the activation PR:
-- `spacing_s` × the hours of the longest nights must stay under 1440. A series with more points is dropped whole,
-  and `>1440` lines say it would be.
-- `unit_class` must read `percent` for `spo2` before oxygen goes on. `fraction` lines would be refused whole, and
-  `other` means the unit is not known.
-
 ### The edge (D242)
 
 From `edge = "built"` on (`infra/gcp/edge.tf`, runbook GCP 16) api and ingest can sit behind a
@@ -453,6 +433,7 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_connect_callbacks_total` | counter | `provider`, `status` | api | `GET /v1/connect/{provider}/callback`, by the status it redirects with: `ok`, `denied`, `expired`, `error` (the line `connect callback` has the closed `reason`). |
 | `ryft_connect_confirms_total` | counter | `provider`, `outcome` | api | `POST …/confirm`: `ok`, `repeat`, `invalid` (another account's or an unknown ticket: many is someone's authorize URL sent around), `expired`, `replaced` (another provider account replaced the connection), `relinked` (the provider account moved from another RYFT account). |
 | `ryft_connect_token_refreshes_total` | counter | `provider`, `outcome` | api | `ConnectRefreshes` in the api’s `connect refresh` tick counts outcomes by provider, including both failure paths. The outcomes are `ok`, `needs_reauth` (the grant is gone: the app asks to reconnect), `error` (transient, backed off; also a refreshed grant that could not be saved within its own 5 s, detached from the step's deadline, with the ERROR line `connect refresh: the refreshed grant was not saved`). |
+| `ryft_connect_backfill_requests_total` | counter | `type`, `state` | api | The owner's Garmin re-delivery requests (`POST /v1/admin/users/{id}/garmin/backfill`, key only; `docs/OPERATIONS.md` → Garmin: re-deliver older nights), dry runs included. `type` is `sleep`, `hrv` or `other`; `state` is the closed set of `docs/API.md` (`ready`, `accepted`, the refusals before the call, the provider's by status class, `unknown_outcome`). No alert: it never runs unattended. The arrival shows on the push and inbox signals (`ryft_connect_push_items_total`, `over_cap` included, and the inbox notices). The line `garmin backfill` carries the short target id, type, dry run, state and `status_class` only, never a token, URL or body. |
 | `ryft_connect_deregistrations_total` | counter | `provider`, `reason`, `outcome` | api | Deregistrations at the provider, inline and from the queue: `ok`, `gone` (the provider no longer knew the grant), `invalid_grant` (credential refused, registration unconfirmed, retry scheduled), `retry`, `given_up` (30 days; the step `connect deregister` gives up on those first, before it calls the provider), `skipped_live` (a live connection holds that provider account: nothing called, the tokens deleted, design §6.3). `reason` is the queue's (`disconnect`, `account_deleted`, `confirm_expired`, `cap`, `missing_permission`, `replaced`). |
 | `go_*`, `process_*` | | | all | Go runtime and process collectors; part of what a push would carry (about 50 series per instance). |
 

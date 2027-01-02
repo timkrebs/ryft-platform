@@ -69,7 +69,7 @@ describe.each(locales)('beta copy in $locale', ({ locale, invite, plan, path }) 
     expect(DomUtils.textContent(invites)).not.toMatch(/2027|invitation only|nur mit Einladung/);
     expect(DomUtils.getElementsByTagName('a', invites.children).map((a) => a.attribs.href)).toEqual([
       'mailto:support@ryftlab.de',
-      path,
+      locale === 'en' ? 'https://www.ryftlab.de/beta' : path,
     ]);
   });
 });

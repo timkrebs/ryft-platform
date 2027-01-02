@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "access_expires_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "refresh_due_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "access_expires_at",
+    "refresh_due_at"
+  ],
+  "title": "GarminBackfillToken",
+  "type": "object"
+}

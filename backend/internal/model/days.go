@@ -25,6 +25,24 @@ const (
 	RecoveryMissingNoNight = "no_night" // no sleep, overnight HRV or overnight breathing rate from the device
 )
 
+// HRV metric names from the coverage contract (D257).
+const (
+	HRVSDNN  = "sdnn"
+	HRVRMSSD = "rmssd"
+)
+
+// ScoreCoverage is the D468 metric projection. Missing fields are unknown.
+type ScoreCoverage struct {
+	HRVMetric      string         `json:"hrv_metric,omitempty"`
+	SleepHRMinutes *int           `json:"sleep_hr_minutes,omitempty"`
+	HRVReadings    *int           `json:"hrv_readings,omitempty"`
+	SleepSource    *string        `json:"sleep_source,omitempty"`
+	HRSourceHours  map[string]int `json:"hr_source_hours,omitempty"`
+	NightComplete  *bool          `json:"night_complete,omitempty"`
+	Status         string         `json:"status,omitempty"`
+	SleepOrigin    *string        `json:"sleep_origin,omitempty"`
+}
+
 // DailyScore is what the app renders on the Today / Trends screens.
 type DailyScore struct {
 	Day       string `json:"day"`       // YYYY-MM-DD
@@ -48,27 +66,28 @@ type DailyScore struct {
 	SleepEstimated   bool     `json:"sleep_estimated,omitempty"`
 	SleepDebtMin     *int     `json:"sleep_debt_min"`
 	// The need term by term (M4): need = base + strain + debt − nap credit.
-	SleepNeedBaseMin   *int     `json:"sleep_need_base_min"`
-	SleepNeedStrainMin *int     `json:"sleep_need_strain_min"`
-	SleepNeedDebtMin   *int     `json:"sleep_need_debt_min"`
-	SleepNeedNapMin    *int     `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
-	NapMin             *int     `json:"nap_min"`            // naps that day (credited to the next night)
-	SleepQuality       *int     `json:"sleep_quality"`
-	SleepConsistency   *int     `json:"sleep_consistency"`
-	HRVms              *float64 `json:"hrv_ms"`
-	RHR                *float64 `json:"rhr"`
-	RespRate           *float64 `json:"resp_rate"`
-	SpO2               *float64 `json:"spo2"`
-	VO2Max             *float64 `json:"vo2max"`
-	VO2MaxDelta7D      *float64 `json:"vo2max_delta_7d"`
-	HRRBpm             *float64 `json:"hrr_bpm"`
-	HRVBaselineMS      *float64 `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
-	RHRBaseline        *float64 `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
-	BaselineDays       int      `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
-	BaselineHRVDays    *int     `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
-	BaselineRHRDays    *int     `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
-	Calibrating        bool     `json:"calibrating"`        // baseline_days < 7, exactly (D20)
-	CalibratingReason  *string  `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
+	SleepNeedBaseMin   *int           `json:"sleep_need_base_min"`
+	SleepNeedStrainMin *int           `json:"sleep_need_strain_min"`
+	SleepNeedDebtMin   *int           `json:"sleep_need_debt_min"`
+	SleepNeedNapMin    *int           `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
+	NapMin             *int           `json:"nap_min"`            // naps that day (credited to the next night)
+	SleepQuality       *int           `json:"sleep_quality"`
+	SleepConsistency   *int           `json:"sleep_consistency"`
+	Coverage           *ScoreCoverage `json:"coverage,omitempty"`
+	HRVms              *float64       `json:"hrv_ms"`
+	RHR                *float64       `json:"rhr"`
+	RespRate           *float64       `json:"resp_rate"`
+	SpO2               *float64       `json:"spo2"`
+	VO2Max             *float64       `json:"vo2max"`
+	VO2MaxDelta7D      *float64       `json:"vo2max_delta_7d"`
+	HRRBpm             *float64       `json:"hrr_bpm"`
+	HRVBaselineMS      *float64       `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
+	RHRBaseline        *float64       `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
+	BaselineDays       int            `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
+	BaselineHRVDays    *int           `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
+	BaselineRHRDays    *int           `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
+	Calibrating        bool           `json:"calibrating"`        // baseline_days < 7, exactly (D20)
+	CalibratingReason  *string        `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
 	// The two D334 day keys, typed (D336) so the app's export carries them (DailyScore has no details). Set by the
 	// api on read from details under the same rule as the keys: the current consent names RYFT Age and the row is
 	// of the heart-zone model or later; nil otherwise, never 0 for "unknown".

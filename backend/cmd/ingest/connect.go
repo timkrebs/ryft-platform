@@ -26,7 +26,6 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/httpx"
-	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
@@ -438,17 +437,13 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 				if err != nil {
 					return c.retry(ctx, row.Provider, row.Kind, err)
 				}
-				if o == store.DirectHeld {
-					c.logShapes(ctx, rec.Shapes)
-				}
 				return c.done(ctx, row, o, nil)
 			}
 			// D468 step 3: one night per real night, whatever the summary id (store.DirectRecord.ReplaceOverlap).
 			r.ReplaceOverlap = true
 		}
 		r.Emit = emit(model.ReasonConnect)
-		var alsoShapes map[int64][]connect.SeriesShape
-		r.Also, alsoShapes = c.alsoPending(ctx, row, ps, loc, r)
+		r.Also = c.alsoPending(ctx, row, ps, loc, r)
 		if afterDirectParse != nil {
 			afterDirectParse()
 		}
@@ -467,16 +462,12 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 			controls.Skipped("ingest", "connect_inbox", controls.CauseBlocked)
 			return nil
 		}
-		if res.Outcome == store.DirectApplied {
-			c.logShapes(ctx, rec.Shapes)
-		}
 		kinds := map[int64]string{}
 		for _, x := range r.Also {
 			kinds[x.InboxID] = x.Kind
 		}
 		for _, id := range res.Also {
 			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), "processed").Inc()
-			c.logShapes(ctx, alsoShapes[id])
 		}
 		for _, id := range res.NotShared {
 			metrics.ConnectInboxProcessed.WithLabelValues(row.Provider, labelKind(kinds[id]), string(store.DirectNotShared)).Inc()
@@ -511,16 +502,14 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 // drops there); a failed read of the list is no batch. A Garmin row joins only when it would be applied on its own
 // (garminApplies, its route enabled, main's consent cutoff) and is ranked like main (ReplaceOverlap); a Garmin row
 // of a kind already in the batch whose span overlaps it is left to its own delivery, so the batch's order never
-// decides which copy of a night stays (the copies are ranked one delivery after the other). shapes are the
-// records' unread series (D472), logged by the caller for the rows the transaction stored.
-func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps connect.PushSide, loc *time.Location, main store.DirectRecord) (out []store.DirectRecord, shapes map[int64][]connect.SeriesShape) {
+// decides which copy of a night stays (the copies are ranked one delivery after the other).
+func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps connect.PushSide, loc *time.Location, main store.DirectRecord) []store.DirectRecord {
 	others, err := c.st.PendingDirect(ctx, row.UserID, row.Provider, row.ID, store.MaxBatchRecords-1)
 	if err != nil {
-		return nil, nil
+		return nil
 	}
-	// The store adds others only while main's rows and theirs stay within MaxBatchRows. Main itself is not bound by
-	// it: one record may hold connect.MaxRows rows plus connect.MaxSeriesRows per overnight series (600 + 2×1440),
-	// and a record that large is stored alone. Counting main here keeps others the store would skip out of the list.
+	var out []store.DirectRecord
+	// Count the main record as the store does. A long night is applied alone.
 	rows := len(main.Sleep) + len(main.Samples)
 	for _, o := range others {
 		held := o.Provider == heldProvider
@@ -541,25 +530,8 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 		r.MinPolicy, r.ReplaceOverlap = main.MinPolicy, held
 		rows += len(r.Sleep) + len(r.Samples)
 		out = append(out, r)
-		if len(rec.Shapes) > 0 {
-			if shapes == nil {
-				shapes = map[int64][]connect.SeriesShape{}
-			}
-			shapes[o.ID] = rec.Shapes
-		}
 	}
-	return out, shapes
-}
-
-// logShapes writes D472's shape evidence for the unread series of one row, called once per row revision when a
-// transaction holds or stores it (pending → held or processed happens once; a retry or a redelivered event finds
-// the row no longer pending). A held row's later drain does not log again: its hold did. Bucketed counts, the
-// spacing and the class only, without the request's fields (request id, user, route), so the line names no
-// account, record, day or value.
-func (c *connectHook) logShapes(ctx context.Context, shapes []connect.SeriesShape) {
-	for _, s := range shapes {
-		c.log.InfoContext(logx.WithoutFields(ctx), "garmin sleep series shape", "series", s.Series, "points_bucket", s.PointsBucket, "spacing_s", s.SpacingS, "unit_class", s.UnitClass)
-	}
+	return out
 }
 
 // overlaps says whether two records of one kind share any instant of their spans (closed, so an instant sample counts).

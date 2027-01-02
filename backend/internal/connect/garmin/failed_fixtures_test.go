@@ -122,11 +122,6 @@ func TestFailedSleepFixture(t *testing.T) {
 		json.Unmarshal(top["timeOffsetSleepSpo2"], &spo2) != nil || spo2 == nil || len(spo2) != 0 {
 		t.Fatal("fixture structure changed")
 	}
-	// D: with both switches off the respiration series is described, never read; the empty oxygen map has no shape.
-	// The keys are renumbered and the values scrambled, so neither the spacing nor the unit class is evidence.
-	if len(r.Shapes) != 1 || r.Shapes[0].Series != "respiration" || r.Shapes[0].PointsBucket != "100-499" || r.Series != nil {
-		t.Fatalf("shapes %d series %v", len(r.Shapes), r.Series)
-	}
 	for name, s := range scores {
 		if s.QualifierKey == "" {
 			t.Fatalf("sleepScores.%s has no qualifierKey", name)

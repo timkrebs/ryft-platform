@@ -439,6 +439,14 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", true}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
 		{"ryft_notify", "connections", "status", "SELECT", false},
 		{"ryft_ingest", "daily_scores", "hrv_metric", "SELECT", false},
+		// 0132 (D468 step 3, F3): ingest writes and reads a ranked record's arrival on its rows; scoring and the api
+		// may read it through their table-wide grants and write nothing; notify sees none of it.
+		{"ryft_ingest", "sleep_segments", "record_version", "INSERT", true}, {"ryft_ingest", "sleep_segments", "record_version", "UPDATE", true},
+		{"ryft_ingest", "sleep_segments", "record_received_at", "SELECT", true}, {"ryft_ingest", "samples", "record_version", "INSERT", true},
+		{"ryft_ingest", "samples", "record_received_at", "UPDATE", true}, {"ryft_ingest", "samples", "record_version", "SELECT", true},
+		{"ryft_scoring", "sleep_segments", "record_version", "UPDATE", false}, {"ryft_api", "samples", "record_version", "UPDATE", false},
+		{"ryft_api", "sleep_segments", "record_received_at", "INSERT", false},
+		{"ryft_notify", "sleep_segments", "record_version", "SELECT", false}, {"ryft_notify", "samples", "record_received_at", "SELECT", false},
 	} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, $2, $3, $4)`, c.role, "public."+c.table, c.col, c.priv).Scan(&has); err != nil {

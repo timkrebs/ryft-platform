@@ -7,21 +7,15 @@
   and every segment, in the parser and in the consumer's screen.
 - **Replace.** `Records.Series` / `DirectRecord.Series` name the series read, and the store replaces or deletes
   only those, so a switch turned off never deletes stored points. Points kept while off move to the correcting
-  record, so a later correction with the switch on removes them whatever its span. A correction with the switch on
-  still removes omitted series.
-- **Oxygen.** A series that reads as a fraction (every value in (0,1]) is refused whole: no factor is assumed.
-- **Shape line.** While a switch is off, ingest logs `garmin sleep series shape` once per row revision (series,
-  points_bucket, spacing_s, unit_class; no ids, values or request fields), including rows stored in a batch. It is
-  proposed; the owner may drop it.
+  record, so a later correction with the switch on removes them whatever its span. An enabled series clears old points on omission.
+  Rejected series leave stored points intact.
+- **Follow-up.** The 2027-01-02 revision rejects fractional and mixed oxygen series and removes
+  the proposed telemetry for disabled series. See the latest #501 fragment for release conditions.
 - **Other.** Direct inserts are pipelined. Both decisions are drafted as proposed.
 - **Controls.** This PR adds two ingest env switches, `CONNECT_GARMIN_SLEEP_RESPIRATION` and
   `CONNECT_GARMIN_SLEEP_OXYGEN`, both `off` in `deploy/run/config.env`. No migration, no model version, no policy
   version.
-- **Open.** The owner decides D471 and D472, including whether to keep the shape line. Neither series is named in
-  any privacy text for Garmin, the unmerged 2026-12-23 draft (#462) included, so activation needs a later privacy
-  version. Respiration changes Recovery, its baseline and `HasNight`, so it needs a model release (number from the
-  head architect) and a rescore. Oxygen is display only. Read the evidence first: spacing × hours must stay under
-  1440, and unit_class must be percent before oxygen goes on. Activation is a later PR.
+- **Open.** Confirm units and cadence and follow D471 and D472 before activation. Both switches stay off.
 - **Deploy.** After review and merge: `gh run list --workflow deploy.yml --branch main --limit 3`, then
   `gh run watch RUN_ID --exit-status`. Both switches stay off. Rollback is a revert: no data or schema change.
 - **Checks.** `make lint`, `go vet ./...`, `go test ./...` and `make cloudrun-check` in the worktree. The Postgres

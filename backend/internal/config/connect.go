@@ -44,6 +44,141 @@ type Connect struct {
 	Caps         map[string]int
 	Clients      map[string]ConnectClient
 	DataKey      string
+
+	// GarminBackfill is the owner-run re-delivery of older Garmin nights (api only; docs/OPERATIONS.md → Garmin).
+	GarminBackfill GarminBackfill
+}
+
+// GarminBackfill configures POST /v1/admin/users/{id}/garmin/backfill. Templates holds the kinds whose request is
+// pinned (CONNECT_GARMIN_BACKFILL_SLEEP_URL, CONNECT_GARMIN_BACKFILL_HRV_URL from Secret Manager). The limits have no
+// default. The five are all or none (loadGarminBackfill): Limits is false and Templates empty unless all five are
+// usable, and the route then answers not_configured. No value here is ever logged or answered; Problems names the
+// unusable variables only.
+type GarminBackfill struct {
+	Templates  map[string]BackfillTemplate // by connect kind ("sleep", "hrv")
+	Problems   []BackfillProblem           // the unusable variables when some are set but the set is unusable
+	Limits     bool                        // all five are set and usable
+	MaxDays    int                         // CONNECT_GARMIN_BACKFILL_MAX_DAYS: the longest range of one request
+	MaxAgeDays int                         // CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS: the oldest first day, at most MaxBackfillAgeDays
+	Spacing    time.Duration               // CONNECT_GARMIN_BACKFILL_SPACING (seconds): between two calls to the provider
+}
+
+// BackfillTemplate is one pinned request: the method and the URL template whose {start} and {end} the api fills with
+// Unix seconds.
+type BackfillTemplate struct{ Method, URL string }
+
+// Fill is the request URL for the half-open range [start, end) in Unix seconds. Only digits are inserted.
+func (t BackfillTemplate) Fill(start, end int64) string {
+	return strings.NewReplacer(BackfillStart, strconv.FormatInt(start, 10), BackfillEnd, strconv.FormatInt(end, 10)).Replace(t.URL)
+}
+
+// The placeholders of a backfill template, and the bounds of its limits. MaxBackfillAgeDays stays under ingest's
+// window: records ending more than 400 days ago are dropped stale on arrival.
+const (
+	BackfillStart      = "{start}"
+	BackfillEnd        = "{end}"
+	MaxBackfillAgeDays = 399
+	maxBackfillSpacing = 24 * 60 * 60
+)
+
+// The reason classes of an unusable backfill value (BackfillProblem.Reason).
+const (
+	BackfillMissing         = "missing"
+	BackfillNotANumber      = "not_a_number"
+	BackfillOutOfRange      = "out_of_range"
+	BackfillInvalidTemplate = "invalid_template"
+)
+
+// BackfillKeys are the five backfill variables (each from its own Secret Manager secret on Cloud Run).
+var BackfillKeys = []string{"CONNECT_GARMIN_BACKFILL_SLEEP_URL", "CONNECT_GARMIN_BACKFILL_HRV_URL", "CONNECT_GARMIN_BACKFILL_MAX_DAYS",
+	"CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS", "CONNECT_GARMIN_BACKFILL_SPACING"}
+
+// BackfillProblem is one unusable backfill value: its variable and a reason class, never the value.
+type BackfillProblem struct{ Key, Reason string }
+
+// loadGarminBackfill reads the backfill pins and limits. It never refuses the start: the feature is all or none. With
+// none of the five set it is off, silently (not_configured). With any set, every one must be usable, or the whole
+// feature is off (no template, no limits: the route answers not_configured) and Problems lists each unusable one
+// (missing, not_a_number, out_of_range, invalid_template), for the api to warn once per variable at start.
+func loadGarminBackfill() GarminBackfill {
+	b := GarminBackfill{Templates: map[string]BackfillTemplate{}}
+	cloud := slices.ContainsFunc(cloudRunEnv, func(k string) bool { return os.Getenv(k) != "" })
+	if !slices.ContainsFunc(BackfillKeys, func(k string) bool { return strings.TrimSpace(os.Getenv(k)) != "" }) {
+		return b
+	}
+	var problems []BackfillProblem
+	bad := func(key, reason string) { problems = append(problems, BackfillProblem{Key: key, Reason: reason}) }
+	for _, kt := range []struct{ kind, key string }{{"sleep", BackfillKeys[0]}, {"hrv", BackfillKeys[1]}} {
+		raw := strings.TrimSpace(os.Getenv(kt.key))
+		if raw == "" {
+			bad(kt.key, BackfillMissing)
+			continue
+		}
+		t, ok := parseBackfillTemplate(raw, cloud)
+		if !ok {
+			bad(kt.key, BackfillInvalidTemplate)
+			continue
+		}
+		b.Templates[kt.kind] = t
+	}
+	for _, l := range []struct {
+		key      string
+		dest     *int
+		min, max int
+	}{
+		{BackfillKeys[2], &b.MaxDays, 1, MaxBackfillAgeDays},
+		{BackfillKeys[3], &b.MaxAgeDays, 1, MaxBackfillAgeDays},
+		{BackfillKeys[4], nil, 1, maxBackfillSpacing},
+	} {
+		raw := strings.TrimSpace(os.Getenv(l.key))
+		if raw == "" {
+			bad(l.key, BackfillMissing)
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		switch {
+		case err != nil && !integerText.MatchString(raw):
+			bad(l.key, BackfillNotANumber)
+			continue
+		case err != nil || n < l.min || n > l.max:
+			bad(l.key, BackfillOutOfRange)
+			continue
+		}
+		if l.dest != nil {
+			*l.dest = n
+		} else {
+			b.Spacing = time.Duration(n) * time.Second
+		}
+	}
+	if len(problems) > 0 {
+		return GarminBackfill{Templates: map[string]BackfillTemplate{}, Problems: problems}
+	}
+	b.Limits = true
+	return b
+}
+
+// integerText is an optionally signed run of digits: one that does not fit an int is out of range, not "not a number".
+var integerText = regexp.MustCompile(`^[+-]?[0-9]+$`)
+
+// parseBackfillTemplate reads "<METHOD> <url-template>": GET or POST, then a URL with {start} and {end} exactly once
+// each, outside the host. With both replaced by digits it must be https (http only off Cloud Run, as the other
+// endpoints), with a host, no userinfo and no fragment.
+func parseBackfillTemplate(raw string, cloud bool) (BackfillTemplate, bool) {
+	method, tmpl, ok := strings.Cut(raw, " ")
+	tmpl = strings.TrimSpace(tmpl)
+	if !ok || (method != "GET" && method != "POST") || strings.ContainsAny(tmpl, " \t\r\n#") ||
+		strings.Count(tmpl, BackfillStart) != 1 || strings.Count(tmpl, BackfillEnd) != 1 {
+		return BackfillTemplate{}, false
+	}
+	t := BackfillTemplate{Method: method, URL: tmpl}
+	const a, b = 1111111111, 2222222222
+	u, err := url.Parse(t.Fill(a, b))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Opaque != "" ||
+		strings.Contains(u.Host, strconv.Itoa(a)) || strings.Contains(u.Host, strconv.Itoa(b)) ||
+		(u.Scheme != "https" && (cloud || u.Scheme != "http")) {
+		return BackfillTemplate{}, false
+	}
+	return t, true
 }
 
 // ConnectClient is a provider's OAuth client. Cloud Run injects Garmin's credentials
@@ -127,14 +262,16 @@ func LoadConnect(service string) (Connect, error) {
 			return c, err
 		}
 		c.GarminApply, c.GarminApplyUnknown = garminApply(os.Getenv("CONNECT_GARMIN_APPLY"))
-		c.GarminSleepRespiration = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_RESPIRATION") == "on"
-		c.GarminSleepOxygen = c.GarminApply && os.Getenv("CONNECT_GARMIN_SLEEP_OXYGEN") == "on"
+		policy := os.Getenv("PRIVACY_POLICY_VERSION")
+		c.GarminSleepRespiration = c.sleepSignalAllowed(os.Getenv("CONNECT_GARMIN_SLEEP_RESPIRATION"), policy, respirationPolicies)
+		c.GarminSleepOxygen = c.sleepSignalAllowed(os.Getenv("CONNECT_GARMIN_SLEEP_OXYGEN"), policy, oxygenPolicies)
 	}
 	if service != "api" {
 		return c, nil
 	}
 	// The key is read whatever is served: the api pins it, and tokens queued earlier still have to be opened.
 	c.DataKey = os.Getenv("DATA_ENCRYPTION_KEY")
+	c.GarminBackfill = loadGarminBackfill()
 	if len(c.Providers) == 0 {
 		return c, nil
 	}
@@ -325,4 +462,20 @@ func loadGarminPush() (GarminPush, error) {
 		g.CIDRs = append(g.CIDRs, p)
 	}
 	return g, nil
+}
+
+// D471/D472. No published policy covers either series from this provider.
+// Add an exact version independently at release, after unit confirmation.
+// Respiration also requires a model release. Preview never expands its scope.
+const (
+	respirationPolicies = ""
+	oxygenPolicies      = ""
+)
+
+// With no explicit cutoff the hook requires the current policy. Never let a
+// more permissive cutoff admit an older grant for either optional series.
+func (c Connect) sleepSignalAllowed(flag, policy, approved string) bool {
+	return c.GarminApply && flag == "on" && !c.GarminPreview &&
+		(c.MinPolicyVersion == "" || c.MinPolicyVersion == policy) &&
+		slices.Contains(strings.Fields(approved), policy)
 }

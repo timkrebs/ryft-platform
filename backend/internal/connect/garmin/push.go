@@ -106,11 +106,11 @@ func splitItem(kind string, raw json.RawMessage) connect.PushItem {
 // by its state first, then by changeTimeInSeconds (D468 step 3, review items 2 and 4): version = rank<<rankShift |
 // change time (0 when absent). A provisional copy after a final one is stale whatever either change time; a final one
 // after a provisional one replaces it; of two finals (or two provisionals) the later change time wins, an equal one
-// (also both absent) goes to the last arrival.
+// (also both absent) goes to the last arrival. The encoding is connect's (the store ranks applied rows by it).
 const (
-	rankProvisional = 1
-	rankFinal       = 2
-	rankShift       = 40 // change times are seconds since 1970: under 2^40 for 34 000 years
+	rankProvisional = connect.NightRankProvisional
+	rankFinal       = connect.NightRankFinal
+	rankShift       = connect.NightRankShift
 )
 
 func sleepVersion(rank int64, changed *int64) int64 {

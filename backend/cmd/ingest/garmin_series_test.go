@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +13,6 @@ import (
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect"
-	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -111,7 +107,7 @@ func TestLongNightsReachTheStoreWhole(t *testing.T) {
 			}
 			r := rg.st.applied[0]
 			if len(r.Sleep) != 1 || typeCount(r.Samples, model.SampleRespiratoryRate) != tc.keptResp || typeCount(r.Samples, model.SampleSpO2) != tc.keptO2 ||
-				!slices.Equal(r.Series, []string{model.SampleRespiratoryRate, model.SampleSpO2}) {
+				slices.Contains(r.Series, model.SampleRespiratoryRate) != (tc.resp <= connect.MaxSeriesRows) || slices.Contains(r.Series, model.SampleSpO2) != (tc.o2 <= connect.MaxSeriesRows) {
 				t.Fatalf("segments %d respiration %d oxygen %d series %v", len(r.Sleep), typeCount(r.Samples, model.SampleRespiratoryRate), typeCount(r.Samples, model.SampleSpO2), r.Series)
 			}
 		})
@@ -167,144 +163,47 @@ func TestScreenBoundsEachSeriesApart(t *testing.T) {
 	}
 }
 
-// D: with a switch off, one line per non-empty unread series, on the delivery's first attempt only, and nothing on
-// it but the counts and classes: no value, offset, account, record, inbox id, date or request field.
-func TestShapeLineHoldsNothingElse(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		resp, o2  bool
-		hold      bool
-		wantLines []string
-	}{
-		{"both off, held", false, false, true, []string{"respiration", "spo2"}},
-		{"oxygen off", true, false, false, []string{"spo2"}},
-		{"both on", true, true, false, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rg := garminSeriesRig(t, tc.resp, tc.o2)
-			rg.hook.apply = !tc.hold
-			user := uuid.New()
-			row := garminRow(t, 41, user, connect.KindSleep, "pending")
-			row.RecordID = "rec-secret-7"
-			row.Payload = seriesNight(t, "summary-secret-7", 8, 60, 480, 240)
-			ctx, f := logx.NewContext(context.Background())
-			f.RequestID, f.UserID, f.Route, f.ClientRequestID = "req-secret-7", user.String(), "POST /secret-route", "client-secret-7"
-			ev := model.InboxReceivedEvent{InboxID: row.ID, UserID: row.UserID, Provider: row.Provider, Kind: row.Kind, Revision: row.Revision}
-			// A failed first write is retried: the line comes with the write that holds or stores the row.
-			if tc.hold {
-				rg.st.holdErr = errors.New("transient")
-			} else {
-				rg.st.applyErr = errors.New("transient")
-			}
-			rg.st.row = row
-			if err := rg.hook.consume(ctx, ev); err == nil || len(shapeLines(t, rg)) != 0 {
-				t.Fatal("a failed write logged a shape")
-			}
-			rg.st.holdErr, rg.st.applyErr = nil, nil
-			if err := rg.hook.consume(ctx, ev); err != nil {
-				t.Fatal(err)
-			}
-			// The event again, the row no longer pending: nothing.
-			rg.st.row.State = "processed"
-			if err := rg.hook.consume(ctx, ev); err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, line := range shapeLines(t, rg) {
-				series := line["series"].(string)
-				got = append(got, series)
-				want := map[string][3]any{"respiration": {"100-499", 60.0, connect.UnitPercent}, "spo2": {"100-499", 60.0, connect.UnitPercent}}[series]
-				if line["points_bucket"] != want[0] || line["spacing_s"] != want[1] || line["unit_class"] != want[2] || line["level"] != "INFO" {
-					t.Fatalf("line %v", line)
-				}
-			}
-			for _, secret := range []string{"secret", user.String(), "41", "2023-11-1", "1700000000", `"96"`, `"15"`, "480", "240"} {
-				for _, l := range strings.Split(rg.log.String(), "\n") {
-					if strings.Contains(l, "garmin sleep series shape") && strings.Contains(l, secret) {
-						t.Fatalf("the shape line holds %q", secret)
-					}
-				}
-			}
-			if !slices.Equal(got, tc.wantLines) {
-				t.Fatalf("lines %v, want %v", got, tc.wantLines)
-			}
-		})
-	}
-}
-
-// shapeLines are the log's shape lines; each must hold exactly the shape fields and the logger's own.
-func shapeLines(t *testing.T, rg *hookRig) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	sc := bufio.NewScanner(strings.NewReader(rg.log.String()))
-	for sc.Scan() {
-		var line map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+// Disabled series stay out of all consumer logs, including a retry, an additional
+// batched night and a held row drained later. Use only synthetic fixtures here.
+func TestDisabledSeriesLeaveNoTelemetry(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		rg := garminSeriesRig(t, false, false)
+		rg.hook.apply = !hold
+		row := garminRow(t, 1, uuid.New(), connect.KindSleep, "pending")
+		row.Payload = seriesNight(t, "summary-2", 8, 60, 480, 240)
+		if hold {
+			rg.st.holdErr = errors.New("transient")
+		} else {
+			other := garminRow(t, 2, row.UserID, connect.KindSleep, "pending")
+			other.Payload = seriesNightAt(t, "summary-3", -24*3600, 8, 60, 240, 240)
+			rg.st.pending = []store.InboxItem{other}
+			rg.st.applyErr = errors.New("transient")
+		}
+		if err := rg.consume(row); err == nil {
+			t.Fatal("expected transient write failure")
+		}
+		rg.st.holdErr, rg.st.applyErr = nil, nil
+		if err := rg.consume(row); err != nil {
 			t.Fatal(err)
 		}
-		if line["msg"] != "garmin sleep series shape" {
-			continue
+		if hold {
+			rg.hook.apply = true
+			row.State = "held"
+			rg.st.heldRows = []store.InboxItem{row}
+			if err := rg.hook.tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(rg.st.appliedHeld) == 0 {
+				t.Fatal("held row did not drain")
+			}
+		} else if len(rg.st.applied) == 0 || len(rg.st.applied[len(rg.st.applied)-1].Also) != 1 {
+			t.Fatal("second night did not join the batch")
 		}
-		if keys := slices.Sorted(maps.Keys(line)); !slices.Equal(keys, []string{"level", "msg", "points_bucket", "series", "service", "spacing_s", "time", "unit_class"}) {
-			t.Fatalf("keys %v", keys)
+		for _, key := range []string{"garmin sleep series shape", "points_bucket", "spacing_s", "unit_class", "timeOffsetSleep"} {
+			if strings.Contains(rg.log.String(), key) {
+				t.Fatalf("logged disabled series metadata: %s", key)
+			}
 		}
-		out = append(out, line)
-	}
-	return out
-}
-
-// D472, once per row: a row stored with another in one transaction (alsoPending) logs its own shapes with that
-// transaction; one left out logs nothing until its own delivery; its own event afterwards finds it processed.
-func TestShapeLineOncePerBatchedRow(t *testing.T) {
-	rg := garminSeriesRig(t, false, false)
-	user := uuid.New()
-	row := garminRow(t, 1, user, connect.KindSleep, "pending")
-	row.Payload = seriesNight(t, "summary-2", 8, 60, 480, 0)
-	other := garminRow(t, 2, user, connect.KindSleep, "pending")
-	// another night, a day earlier: not a copy of main's, so it joins the batch
-	other.Payload = seriesNightAt(t, "summary-3", -24*3600, 8, 60, 0, 120)
-	rg.st.pending = []store.InboxItem{other}
-	if err := rg.consume(row); err != nil {
-		t.Fatal(err)
-	}
-	if len(rg.st.applied) != 1 || len(rg.st.applied[0].Also) != 1 {
-		t.Fatalf("batch %d", len(rg.st.applied[0].Also))
-	}
-	if got := shapeLines(t, rg); len(got) != 2 || got[0]["series"] != "respiration" || got[1]["series"] != "spo2" || got[1]["points_bucket"] != "100-499" {
-		t.Fatalf("lines %v", got)
-	}
-	other.State, other.Payload = "processed", nil
-	rg.st.pending = nil
-	if err := rg.consume(other); err != nil {
-		t.Fatal(err)
-	}
-	if len(shapeLines(t, rg)) != 2 {
-		t.Fatal("the batched row logged again on its own event")
-	}
-}
-
-// D472, once per row: a row held while the switch is off logs with the hold; its drain later does not log again.
-func TestShapeLineOncePerHeldRow(t *testing.T) {
-	rg := garminSeriesRig(t, false, false)
-	rg.hook.apply = false
-	row := garminRow(t, 1, uuid.New(), connect.KindSleep, "pending")
-	row.Payload = seriesNight(t, "summary-2", 8, 60, 480, 0)
-	if err := rg.consume(row); err != nil {
-		t.Fatal(err)
-	}
-	if len(rg.st.held) != 1 || len(shapeLines(t, rg)) != 1 {
-		t.Fatalf("held %d lines %d", len(rg.st.held), len(shapeLines(t, rg)))
-	}
-	rg.hook.apply = true
-	row.State = "held"
-	rg.st.heldRows = []store.InboxItem{row}
-	for range 2 {
-		if err := rg.hook.tick(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(rg.st.appliedHeld) == 0 || len(shapeLines(t, rg)) != 1 {
-		t.Fatalf("drained %d lines %d", len(rg.st.appliedHeld), len(shapeLines(t, rg)))
 	}
 }
 

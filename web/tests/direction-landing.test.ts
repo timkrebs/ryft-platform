@@ -270,10 +270,10 @@ describe.skipIf(!built)('the built homes (/ and /de)', () => {
       }
     }
   });
-  it('are in the sitemap and robots.txt blocks nothing; no page links to /preview any more', () => {
+  it('are excluded from the apex sitemap and robots.txt blocks nothing; no page links to /preview any more', () => {
     const sitemap = read('out/sitemap.xml');
     for (const url of ['https://ryftlab.de/', 'https://ryftlab.de/de'])
-      expect(sitemap).toContain(`<loc>${url}</loc>`);
+      expect(sitemap).not.toContain(`<loc>${url}</loc>`);
     expect(sitemap).not.toContain('preview');
     expect(read('out/robots.txt')).not.toMatch(/preview|disallow/i);
     expect(html.length).toBeGreaterThan(10);

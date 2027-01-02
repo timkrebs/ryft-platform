@@ -6,6 +6,10 @@ import { betaCopy } from './landing-copy';
 import { Button } from './Parts';
 import { Wordmark } from './Wordmark';
 
+// D463: documents link straight to Framer. Keep local navigation in the static marketing previews.
+const marketingLink = (publicPage: boolean) => (path: string) =>
+  publicPage && path.startsWith('/') ? 'https://www.ryftlab.de' + path : path;
+
 export function SkipLink({ locale = 'en' }: { locale?: Locale }) {
   return (
     <a className="dx-skip" href="#main">
@@ -18,6 +22,7 @@ export function DirectionNav({
   home,
   how,
   faq,
+  publicPage = false,
   locale = 'en',
   alternate,
   open = BETA_OPEN,
@@ -25,13 +30,19 @@ export function DirectionNav({
   home: string;
   how?: string;
   faq?: string;
+  publicPage?: boolean;
   locale?: Locale;
   alternate?: string;
   open?: boolean;
 }) {
   const t = messages(locale);
+  const marketing = marketingLink(publicPage);
   const other = locale === 'en' ? 'de' : 'en';
-  const cta = betaCopy(open, locale);
+  const cta =
+    publicPage && !open
+      ? { href: ownPath(locale, '/beta'), hero: locale === 'de' ? 'Zur Warteliste' : 'Join waitlist' }
+      : betaCopy(open, locale);
+  const faqLink = faq ?? (publicPage ? ownPath(locale, '/faq') : undefined);
   // A native popover stays open across fragment navigation. On the homes,
   // #menu, #how and #faq instead compete for the same document target.
   const local = how?.startsWith('#');
@@ -53,24 +64,24 @@ export function DirectionNav({
   return (
     <header className="dx-nav-wrap dx-container">
       <nav className="dx-nav" data-beta-open={open || undefined} aria-label={t.a11y.mainNav}>
-        <a className="dx-nav-home" href={home} aria-label={brand(t.direction.home)}>
-          <Wordmark className="dx-nav-mark" />
+        <a className="dx-nav-home" href={marketing(home)} aria-label={brand(t.direction.home)}>
+          <Wordmark publicPage={publicPage} className="dx-nav-mark" />
         </a>
         <div className="dx-nav-panel" id="menu" popover={local ? undefined : 'auto'}>
           <ul className="dx-nav-links">
             <li>
-              <a href={how ?? howHref(locale)}>{t.nav.how}</a>
+              <a href={marketing(how ?? howHref(locale))}>{t.nav.how}</a>
             </li>
             <li>
-              <a href="/science">{t.nav.science}</a>
+              <a href={marketing(publicPage ? ownPath(locale, '/science') : '/science')}>{t.nav.science}</a>
             </li>
-            {faq && (
+            {faqLink && (
               <li>
-                <a href={faq}>{t.direction.faq}</a>
+                <a href={marketing(faqLink)}>{t.direction.faq}</a>
               </li>
             )}
             <li>
-              <a href={localePath(locale, '/about')}>{t.nav.about}</a>
+              <a href={marketing(localePath(locale, '/about'))}>{t.nav.about}</a>
             </li>
           </ul>
           {alternate && (
@@ -86,7 +97,7 @@ export function DirectionNav({
             </a>
           )}
         </div>
-        <Button href={cta.href} small>
+        <Button href={marketing(cta.href)} small>
           {cta.hero}
         </Button>
         <a className="dx-menu-toggle" id="navigation" href="#menu" aria-label={menuName}>
@@ -109,25 +120,26 @@ export function DirectionNav({
   );
 }
 
-const groups = (locale: Locale, how: string) => {
+const groups = (locale: Locale, how: string, publicPage: boolean) => {
   const t = messages(locale);
   // A German page is linked only once its file is published; until then the English page.
+  const marketing = marketingLink(publicPage);
   const to = (path: string) => localePath(locale, path);
   const sections: { title: string; links: [label: string, href: string][] }[] = [
     {
       title: t.direction.product,
       links: [
-        [t.nav.how, how],
-        [t.nav.science, '/science'],
-        [t.nav.beta, ownPath(locale, '/beta')],
-        [t.nav.about, to('/about')],
+        [t.nav.how, marketing(how)],
+        [t.nav.science, marketing(publicPage ? ownPath(locale, '/science') : '/science')],
+        [t.nav.beta, marketing(ownPath(locale, '/beta'))],
+        [t.nav.about, marketing(to('/about'))],
       ],
     },
     {
       title: t.direction.help,
       links: [
         [t.footer.support, to('/support')],
-        [t.direction.faq, '/faq'],
+        [t.direction.faq, marketing(publicPage ? ownPath(locale, '/faq') : '/faq')],
       ],
     },
     {
@@ -140,6 +152,17 @@ const groups = (locale: Locale, how: string) => {
       ],
     },
   ];
+  if (publicPage) {
+    sections[1].links.push([
+      locale === 'de' ? 'Dokumentation' : 'Guides',
+      marketing(ownPath(locale, '/docs')),
+    ]);
+    sections[2].links[0][0] = locale === 'de' ? 'App-Datenschutz' : 'App privacy';
+    sections[2].links.unshift([
+      locale === 'de' ? 'Website-Datenschutz' : 'Website privacy',
+      to('/website-privacy'),
+    ]);
+  }
   return sections;
 };
 
@@ -171,10 +194,12 @@ function AppSummary({ locale }: { locale: Locale }) {
 
 export function DirectionFooter({
   how,
+  publicPage = false,
   locale = 'en',
   showApp = false,
 }: {
   how?: string;
+  publicPage?: boolean;
   locale?: Locale;
   showApp?: boolean;
 }) {
@@ -183,21 +208,41 @@ export function DirectionFooter({
     <footer className="dx-footer dx-container">
       <div className="dx-footer-top">
         <div>
-          <Wordmark className="dx-footer-mark" />
+          <Wordmark publicPage={publicPage} className="dx-footer-mark" />
           {showApp ? (
             <AppSummary locale={locale} />
           ) : (
-            <p className="dx-footer-tagline">{brand(t.site.tagline)}</p>
+            <p className="dx-footer-tagline">
+              {publicPage
+                ? locale === 'de'
+                  ? 'Schlaf, Erholung und Training auf deinem iPhone.'
+                  : 'Sleep, recovery and training on your iPhone.'
+                : brand(t.site.tagline)}
+            </p>
           )}
         </div>
         <nav className="dx-footer-groups" aria-label={t.a11y.footerNav}>
-          {groups(locale, how ?? howHref(locale)).map((group) => (
+          {groups(locale, how ?? howHref(locale), publicPage).map((group) => (
             <div className="dx-footer-group" key={group.title}>
               <h2 className="dx-footer-heading">{group.title}</h2>
               <ul className="dx-footer-list">
                 {group.links.map(([label, href]) => (
                   <li key={href}>
-                    <a href={href}>{label}</a>
+                    <a
+                      href={href}
+                      hrefLang={
+                        publicPage && locale === 'de' && href.startsWith('/') && !href.startsWith('/de')
+                          ? 'en'
+                          : undefined
+                      }
+                    >
+                      {label}
+                      {publicPage &&
+                        locale === 'de' &&
+                        href.startsWith('/') &&
+                        !href.startsWith('/de') &&
+                        ' (EN)'}
+                    </a>
                   </li>
                 ))}
               </ul>
@@ -208,7 +253,13 @@ export function DirectionFooter({
       <div className="dx-footer-legal">
         <p>{brand(format(t.direction.copyright, { year: BUILD_YEAR }))}</p>
         <p>{t.footer.wellness}</p>
-        <p>{t.footer.noTracking}</p>
+        <p>
+          {publicPage
+            ? locale === 'de'
+              ? 'Diese Seite verwendet keine Cookies und lädt keine Analyse- oder Drittanbieterdienste.'
+              : 'This page uses no cookies and loads no analytics or third-party services.'
+            : t.footer.noTracking}
+        </p>
       </div>
     </footer>
   );

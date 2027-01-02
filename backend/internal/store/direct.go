@@ -94,7 +94,7 @@ type DirectRecord struct {
 	MinPolicy string // consent must still meet this cutoff when the write lock is held
 	Sleep     []model.SleepSegment
 	Samples   []model.Sample
-	// Series are the optional overnight sample types the parser read (connect.Records.Series: their switch is on),
+	// Series are the replaceable overnight sample types (connect.Records.Series),
 	// present in the record or not. Stored points of these types are replaced, and deleted when the record omits
 	// them; points of a type not named here are never touched by this record, so a switch turned off never deletes.
 	Series []string
@@ -114,7 +114,9 @@ type DirectRecord struct {
 	// sets it): it replaces every earlier direct record of the same account, provider and kind whose rows overlap its
 	// span, whole records, so two copies of one night never sum even under another record id. A provisional night
 	// that overlaps a stored final one is not written at all (DirectStale): a final replaces a provisional or a final,
-	// a provisional replaces a provisional, never the other way.
+	// a provisional replaces a provisional, never the other way. A copy ranks by its inbox row's version and receipt
+	// against the ones the stored rows carry (0132), so an older copy never replaces a newer one, also once the
+	// stored record's inbox row is purged.
 	ReplaceOverlap bool
 }
 
@@ -286,16 +288,35 @@ func (s *Store) applyDirect(ctx context.Context, r DirectRecord, from string) (D
 func storeDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, days *daySet) (stale bool, err error) {
 	key := connect.RecordKey(r.Kind, r.RecordID)
 	lo, hi := span(r)
+	var arr *arrival
 	if r.ReplaceOverlap {
-		if stale, err := replaceOverlap(ctx, tx, r, lo, hi, days); err != nil || stale {
+		// The locked inbox row's version and receipt at the revision read: what the applied rows carry (0132).
+		arr = &arrival{}
+		if err := tx.QueryRow(ctx, `SELECT version, received_at FROM provider_inbox WHERE id=$1`, r.InboxID).Scan(&arr.version, &arr.at); err != nil {
+			return false, fmt.Errorf("arrival: %w", err)
+		}
+		if stale, err := replaceOverlap(ctx, tx, r, *arr, lo, hi, days); err != nil || stale {
 			return stale, err
 		}
 	}
-	return false, insertDirect(ctx, tx, r, key, lo, hi, days)
+	return false, insertDirect(ctx, tx, r, arr, key, lo, hi, days)
 }
 
-// insertDirect is storeDirect's write: the record's own earlier rows go, the new ones are inserted.
-func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, lo, hi time.Time, days *daySet) error {
+// arrival is what a ranked record (ReplaceOverlap) carries onto its rows: its inbox row's version (for a night
+// connect.NightRank<x> << NightRankShift | change time; for HRV the change time, 0 without one) and its receipt.
+type arrival struct {
+	version int64
+	at      time.Time
+}
+
+// insertDirect is storeDirect's write: the record's own earlier rows go, the new ones are inserted. A ranked
+// record's rows carry its arrival (record_version, record_received_at); any other record's rows carry none.
+func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, arr *arrival, key string, lo, hi time.Time, days *daySet) error {
+	var version *int64
+	var received *time.Time
+	if arr != nil {
+		version, received = &arr.version, &arr.at
+	}
 	if err := replaceRecord(ctx, tx, r, key, lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan), days); err != nil {
 		return err
 	}
@@ -306,11 +327,13 @@ func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, lo
 	// longer than the writes. Each statement is its own upsert, as before; the first failure fails the transaction.
 	sleep := &pgx.Batch{}
 	for _, x := range r.Sleep {
-		sleep.Queue(`INSERT INTO sleep_segments (user_id, start_at, end_at, stage, source, origin, vendor, record_id, record_state)
-			VALUES ($1,$2,$3,$4,$5,'direct',$6,$7,NULLIF($8,''))
+		sleep.Queue(`INSERT INTO sleep_segments (user_id, start_at, end_at, stage, source, origin, vendor, record_id, record_state,
+			  record_version, record_received_at)
+			VALUES ($1,$2,$3,$4,$5,'direct',$6,$7,NULLIF($8,''),$9,$10)
 			ON CONFLICT (user_id, start_at, end_at, stage, source) DO UPDATE SET
-			  origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id, record_state=EXCLUDED.record_state`,
-			r.UserID, x.Start, x.End, x.Stage, source, r.Provider, key, r.NightState)
+			  origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id, record_state=EXCLUDED.record_state,
+			  record_version=EXCLUDED.record_version, record_received_at=EXCLUDED.record_received_at`,
+			r.UserID, x.Start, x.End, x.Stage, source, r.Provider, key, r.NightState, version, received)
 		days.addTime(x.End)
 		if x.End.After(kinds[model.KindSleep]) {
 			kinds[model.KindSleep] = x.End
@@ -321,11 +344,13 @@ func insertDirect(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, lo
 	}
 	samples := &pgx.Batch{}
 	for _, x := range r.Samples {
-		samples.Queue(`INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source, origin, vendor, record_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,'direct',$8,$9)
+		samples.Queue(`INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source, origin, vendor, record_id,
+			  record_version, record_received_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'direct',$8,$9,$10,$11)
 			ON CONFLICT (user_id, type, start_at, end_at, source) DO UPDATE SET
-			  value=EXCLUDED.value, origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id`,
-			r.UserID, x.Type, x.Start, x.End, x.Value, x.Unit, source, r.Provider, key)
+			  value=EXCLUDED.value, origin='direct', vendor=EXCLUDED.vendor, record_id=EXCLUDED.record_id,
+			  record_version=EXCLUDED.record_version, record_received_at=EXCLUDED.record_received_at`,
+			r.UserID, x.Type, x.Start, x.End, x.Value, x.Unit, source, r.Provider, key, version, received)
 		days.addTime(x.Start)
 		if model.SampleSpillsToNextDay(x.Type) {
 			days.addTime(x.Start.Add(24 * time.Hour))
@@ -437,49 +462,67 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 const sleepOverlapSQL = `SELECT 1 FROM sleep_segments WHERE user_id=$1 AND origin='direct' AND vendor=$2
 	AND end_at > $3 AND end_at <= $5 AND start_at < $4 AND starts_with(record_id, $6::text)`
 
-// newerSleepSQL: an overlapping stored sleep row (sleepOverlapSQL's $1–$6) whose record's inbox row is still there
-// and arrived after r's ($7 kind, $8 r's inbox id); with r final ($9 false) only a stored final one counts, so a
-// later provisional never outranks a final. A record whose inbox row is purged does not count.
-const newerSleepSQL = `SELECT 1 FROM sleep_segments s JOIN provider_inbox i
-	  ON i.provider=$2 AND i.kind=$7 AND i.record_id=substr(s.record_id, length($6::text)+1) AND i.user_id=$1
+// The rank of a stored row is what the row itself carries (0132), never its inbox row, which the purge removes: its
+// record_version and record_received_at. A row applied before 0132 that 0132 could not place (its inbox row gone,
+// or not processed) has neither: it ranks as the lowest version of its rank (a night by record_state, provisional
+// when unknown; samples 0) received at -infinity, before any real receipt. So it never blocks a copy with a known
+// change time or any copy of equal version for ever (an HRV copy without a change time replaces it too), and a
+// provisional still never replaces a final one.
+var (
+	storedSleepVersion = fmt.Sprintf(`COALESCE(s.record_version, (CASE WHEN s.record_state='final' THEN %d ELSE %d END)::bigint << %d)`,
+		connect.NightRankFinal, connect.NightRankProvisional, connect.NightRankShift)
+	storedSampleVersion = `COALESCE(s.record_version, 0)`
+	storedReceived      = `COALESCE(s.record_received_at, '-infinity'::timestamptz)`
+)
+
+// outranks is the order of two arrivals: the stored row (version v, its receipt, its record key) outranks r
+// (version, at, key) with a higher version, or the same version received later, or, received at the same instant, a
+// greater record key (a fixed tie-break, never the order of the events). A record never outranks itself on a tie.
+func outranks(v, version, at, key string) string {
+	return `(` + v + ` > ` + version + ` OR (` + v + ` = ` + version + ` AND (` + storedReceived + ` > ` + at +
+		` OR (` + storedReceived + ` = ` + at + ` AND s.record_id > ` + key + `))))`
+}
+
+// newerSleepSQL: an overlapping stored sleep row (sleepOverlapSQL's $1–$6) that outranks r ($7 r's version, $8 r's
+// receipt, $10 r's record key).
+var newerSleepSQL = `SELECT 1 FROM sleep_segments s
 	WHERE s.user_id=$1 AND s.origin='direct' AND s.vendor=$2 AND s.end_at > $3 AND s.end_at <= $5 AND s.start_at < $4
-	  AND starts_with(s.record_id, $6::text) AND i.id <> $8
-	  AND i.received_at > (SELECT received_at FROM provider_inbox WHERE id=$8) AND ($9::bool OR s.record_state='final')`
+	  AND starts_with(s.record_id, $6::text) AND ` + outranks(storedSleepVersion, "$7", "$8", "$10::text")
 
 // newerSamplesSQL is newerSleepSQL for samples of r's types: $1 user, $2 types, $3 provider, $4 lo, $5 hi, $6
-// lo-MaxSpan, $7 the key prefix, $8 kind, $9 r's inbox id.
-const newerSamplesSQL = `SELECT 1 FROM samples s JOIN provider_inbox i
-	  ON i.provider=$3 AND i.kind=$8 AND i.record_id=substr(s.record_id, length($7::text)+1) AND i.user_id=$1
+// lo-MaxSpan, $7 the key prefix, $8 r's version, $9 r's receipt, $10 r's record key.
+var newerSamplesSQL = `SELECT 1 FROM samples s
 	WHERE s.user_id=$1 AND s.type = ANY($2) AND s.origin='direct' AND s.vendor=$3 AND s.start_at >= $6 AND s.start_at <= $5
-	  AND s.end_at >= $4 AND starts_with(s.record_id, $7::text) AND i.id <> $9
-	  AND i.received_at > (SELECT received_at FROM provider_inbox WHERE id=$9)`
+	  AND s.end_at >= $4 AND starts_with(s.record_id, $7::text) AND ` + outranks(storedSampleVersion, "$8", "$9", "$10::text")
 
 // replaceOverlap ranks r against the stored direct records of the same account, provider and kind whose rows overlap
-// [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3). r is stale (nothing is deleted or written) when, for sleep, a
-// stored final row is in the span and r is not final; or when an overlapping stored record's inbox row arrived
-// after r's (newerSleepSQL, newerSamplesSQL: the order is arrival, not apply time, so an older held copy drained
-// late never replaces a newer one). Otherwise the overlapping records' rows go (every row with their record key; a
-// record spans at most connect.MaxSpan, so the rows lie within [lo-MaxSpan, hi+MaxSpan], which keeps the indexes in
-// use): for sleep their sleep segments, for samples only their samples of r's sample types. Their days are added.
-func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.Time, days *daySet) (bool, error) {
+// [lo, hi] (DirectRecord.ReplaceOverlap, D468 step 3), by what the stored rows carry, whether or not their inbox rows
+// are still there. r is stale (nothing is deleted or written) when, for sleep, a stored final row is in the span and
+// r is not final; or when an overlapping stored row outranks r's arrival (newerSleepSQL, newerSamplesSQL: a higher
+// version, or an equal one received later, so an older copy, a provisional after a final, or an older held copy
+// drained late never replaces a newer one). A night is ranked by its sleep rows and then by its samples (its
+// breathing and oxygen series may reach past the stored night's segments). Otherwise the overlapping records' rows go
+// (every row with their record key; a record spans at most connect.MaxSpan, so the rows lie within [lo-MaxSpan,
+// hi+MaxSpan], which keeps the indexes in use): for sleep their sleep segments, for samples only their samples of
+// r's sample types. Their days are added.
+func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, arr arrival, lo, hi time.Time, days *daySet) (bool, error) {
 	from, to := lo.Add(-connect.MaxSpan), hi.Add(connect.MaxSpan)
 	prefix := connect.RecordKey(r.Kind, "") // the kind's records only
-	// types rank r against newer records; replaced are the types whose overlapping points go: those plus the
-	// overnight series the parser read (Series), so a correction that omits a series still removes its old points,
-	// while a series whose switch is off keeps them.
-	types := sampleTypes(r, nil)
-	replaced := sampleTypes(r, r.Series)
+	key := connect.RecordKey(r.Kind, r.RecordID)
+	// Rank exactly the types that can be removed. A correction can omit an enabled
+	// series and still overlap samples beyond another night's last segment.
+	types := sampleTypes(r, r.Series)
 	notFinal := r.NightState != model.RecordFinal
 	var stale bool
 	if len(r.Sleep) > 0 {
 		if err := tx.QueryRow(ctx, `SELECT ($9::bool AND EXISTS (`+sleepOverlapSQL+` AND record_state='final')) OR EXISTS (`+newerSleepSQL+`)`,
-			r.UserID, r.Provider, lo, hi, to, prefix, r.Kind, r.InboxID, notFinal).Scan(&stale); err != nil {
+			r.UserID, r.Provider, lo, hi, to, prefix, arr.version, arr.at, notFinal, key).Scan(&stale); err != nil {
 			return false, fmt.Errorf("rank sleep: %w", err)
 		}
 	}
 	if !stale && len(types) > 0 {
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (`+newerSamplesSQL+`)`,
-			r.UserID, types, r.Provider, lo, hi, from, prefix, r.Kind, r.InboxID).Scan(&stale); err != nil {
+			r.UserID, types, r.Provider, lo, hi, from, prefix, arr.version, arr.at, key).Scan(&stale); err != nil {
 			return false, fmt.Errorf("rank samples: %w", err)
 		}
 	}
@@ -510,16 +553,17 @@ func replaceOverlap(ctx context.Context, tx pgx.Tx, r DirectRecord, lo, hi time.
 		}
 		// A series the parser did not read (its switch off) keeps its points, but under the superseded record they
 		// would be orphans no later correction finds (it deletes by the record it replaces and by its own span). They
-		// move to r's record id in this transaction, so the next copy of the night replaces them with r's.
+		// inherit r's identity and rank together, so an older delivery cannot replace them outside r's new span.
 		if unread := unreadSeries(r); len(removed) > 0 && len(unread) > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE samples SET record_id=$6 WHERE user_id=$1 AND origin='direct' AND vendor=$2
+			if _, err := tx.Exec(ctx, `UPDATE samples SET record_id=$6, record_version=$8, record_received_at=$9
+				WHERE user_id=$1 AND origin='direct' AND vendor=$2
 				AND record_id=ANY($3) AND type = ANY($7) AND start_at >= $4 AND start_at <= $5`,
-				r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to, connect.RecordKey(r.Kind, r.RecordID), unread); err != nil {
+				r.UserID, r.Provider, slices.Sorted(maps.Keys(removed)), from, to, key, unread, arr.version, arr.at); err != nil {
 				return false, fmt.Errorf("relabel unread sleep samples: %w", err)
 			}
 		}
 	}
-	if types := replaced; len(types) > 0 {
+	if len(types) > 0 {
 		var typ string
 		if _, err := deleteRows(ctx, tx, "overlapping samples",
 			`DELETE FROM samples WHERE user_id=$1 AND type = ANY($2) AND origin='direct' AND vendor=$3 AND start_at >= $6 AND start_at <= $7

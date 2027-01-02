@@ -67,9 +67,7 @@ func TestSleepSeriesBoundaries(t *testing.T) {
 	}
 }
 
-// C, D472: no factor for oxygen. A series whose every value lies in (0,1] reads as a fraction and drops whole, so
-// it is never stored as percent; respiration has no such rule. A percent series is kept; a series with both is kept
-// by the 0 < v <= 100 rule (the shape is unconfirmed: D472 leaves it open).
+// A fractional or mixed oxygen series must never be treated as percent or replace good samples.
 func TestSpO2FractionSeriesIsRefused(t *testing.T) {
 	p := New(Config{SleepRespiration: true, SleepOxygen: true})
 	for _, tc := range []struct {
@@ -80,19 +78,38 @@ func TestSpO2FractionSeriesIsRefused(t *testing.T) {
 		{"fraction", map[string]float64{"0": 0.97, "60": 0.95, "120": 1}, 0, 3},
 		{"fraction with a bad point", map[string]float64{"0": 0.97, "60": 0.95, "120": -1}, 0, 3},
 		{"percent", map[string]float64{"0": 97, "60": 95.5, "120": 100}, 3, 0},
-		{"mixed", map[string]float64{"0": 0.97, "60": 95}, 2, 0},
+		{"mixed", map[string]float64{"0": 0.97, "60": 95}, 0, 2},
 	} {
 		r, err := p.ParseRecord(connect.KindSleep, item(connect.KindSleep, "timeOffsetSleepSpo2", tc.spo2, "timeOffsetSleepRespiration", map[string]float64{"0": 0.5, "60": 1}))
 		if err != nil || count(r, model.SampleSpO2) != tc.kept || r.Dropped != tc.dropped || count(r, model.SampleRespiratoryRate) != 2 {
 			t.Fatalf("%s: oxygen %d dropped %d %v", tc.name, count(r, model.SampleSpO2), r.Dropped, err)
 		}
-		if !slices.Equal(r.Series, []string{model.SampleRespiratoryRate, model.SampleSpO2}) {
+		want := []string{model.SampleRespiratoryRate}
+		if tc.kept > 0 {
+			want = append(want, model.SampleSpO2)
+		}
+		if !slices.Equal(r.Series, want) {
 			t.Fatalf("%s: series %v", tc.name, r.Series)
 		}
 	}
 }
 
-// B: Series names exactly the types whose switch is on, present in the record or not.
+// A valid correction may omit a series. A corrupt or oversized series is not an omission.
+func TestInvalidSeriesCannotClearStoredPoints(t *testing.T) {
+	large := make(map[string]int)
+	for i := range connect.MaxSeriesRows + 1 {
+		large[strconv.Itoa(i)] = 17
+	}
+	for _, data := range []any{large, []int{1}, map[string]int{"-1": 17}, map[string]int{"0": 0}} {
+		r, err := New(Config{SleepRespiration: true, SleepOxygen: true}).ParseRecord(connect.KindSleep,
+			item(connect.KindSleep, "timeOffsetSleepRespiration", data, "timeOffsetSleepSpo2", map[string]int{"60": 98}))
+		if err != nil || !slices.Equal(r.Series, []string{model.SampleSpO2}) || len(r.Samples) != 1 || len(r.Sleep) != 1 {
+			t.Fatal("invalid series would replace stored respiration or interfere with oxygen")
+		}
+	}
+}
+
+// An enabled, omitted series represents a correction.
 func TestSleepSeriesNamesWhatWasRead(t *testing.T) {
 	absent := item(connect.KindSleep)
 	for _, tc := range []struct {
@@ -105,8 +122,8 @@ func TestSleepSeriesNamesWhatWasRead(t *testing.T) {
 		{Config{SleepRespiration: true, SleepOxygen: true}, []string{model.SampleRespiratoryRate, model.SampleSpO2}},
 	} {
 		r, err := New(tc.cfg).ParseRecord(connect.KindSleep, absent)
-		if err != nil || !slices.Equal(r.Series, tc.want) || len(r.Shapes) != 0 {
-			t.Fatalf("%+v: series %v shapes %v", tc.cfg, r.Series, r.Shapes)
+		if err != nil || !slices.Equal(r.Series, tc.want) {
+			t.Fatalf("%+v: series %v", tc.cfg, r.Series)
 		}
 	}
 	if r := parse(t, connect.KindHRV, item(connect.KindHRV)); r.Series != nil {
@@ -114,66 +131,24 @@ func TestSleepSeriesNamesWhatWasRead(t *testing.T) {
 	}
 }
 
-// D: a disabled, non-empty series is described, never read: its entry count, the median gap between its valid
-// offsets and its unit class. An enabled, empty, null or malformed series has no shape.
-func TestSleepSeriesShapeWhileOff(t *testing.T) {
-	n := func(v string) json.RawMessage { return json.RawMessage(v) }
-	for _, tc := range []struct {
-		name   string
-		points map[string]json.RawMessage
-		want   connect.SeriesShape
-	}{
-		{"percent at 60 s", map[string]json.RawMessage{"0": n(`96`), "60": n(`95.5`), "120": n(`100`), "180": n(`97`)},
-			connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitPercent}},
-		{"fraction, uneven", map[string]json.RawMessage{"0": n(`0.96`), "60": n(`1`), "180": n(`0.9`), "190": n(`0.91`)},
-			connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitFraction}},
-		{"even gap count takes the lower middle", map[string]json.RawMessage{"0": n(`14`), "30": n(`14`), "90": n(`14`)},
-			connect.SeriesShape{PointsBucket: "<100", SpacingS: 30, UnitClass: connect.UnitPercent}},
-		{"one point", map[string]json.RawMessage{"0": n(`14`)}, connect.SeriesShape{PointsBucket: "<100", UnitClass: connect.UnitPercent}},
-		{"bad keys count, not spaced", map[string]json.RawMessage{"0": n(`14`), "x": n(`14`), "01": n(`14`), "-5": n(`14`), "300": n(`14`), strconv.Itoa(nightLen): n(`14`)},
-			connect.SeriesShape{PointsBucket: "<100", SpacingS: 300, UnitClass: connect.UnitPercent}},
-		{"a string is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`"96"`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"over 100 is other", map[string]json.RawMessage{"0": n(`96`), "60": n(`101`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"zero is other", map[string]json.RawMessage{"0": n(`0`), "60": n(`0.5`)}, connect.SeriesShape{PointsBucket: "<100", SpacingS: 60, UnitClass: connect.UnitOther}},
-		{"null is other", map[string]json.RawMessage{"0": n(`null`)}, connect.SeriesShape{PointsBucket: "<100", UnitClass: connect.UnitOther}},
-		{"over the bound still described", nil, connect.SeriesShape{PointsBucket: ">1440", SpacingS: 1, UnitClass: connect.UnitPercent}},
-	} {
-		if tc.points == nil {
-			tc.points = map[string]json.RawMessage{}
-			for i := range connect.MaxSeriesRows + 1 {
-				tc.points[strconv.Itoa(i)] = n(`15`)
+// A disabled series must be indistinguishable from an absent one, including metadata and counters.
+func TestOffSleepSeriesIsOpaque(t *testing.T) {
+	for _, cfg := range []Config{{}, {SleepRespiration: true}, {SleepOxygen: true}} {
+		for _, data := range []any{map[string]any{"0": 97, "60": 95}, map[string]any{"0": "bad"}, []any{1}} {
+			base := item(connect.KindSleep)
+			with := item(connect.KindSleep, "timeOffsetSleepRespiration", data, "timeOffsetSleepSpo2", data)
+			if cfg.SleepRespiration {
+				base = item(connect.KindSleep, "timeOffsetSleepRespiration", data)
 			}
-		}
-		raw := item(connect.KindSleep, "timeOffsetSleepRespiration", tc.points, "timeOffsetSleepSpo2", tc.points)
-		for _, cfg := range []Config{{}, {SleepRespiration: true}, {SleepOxygen: true}} {
-			r, err := New(cfg).ParseRecord(connect.KindSleep, raw)
-			if err != nil {
-				t.Fatal(err)
+			if cfg.SleepOxygen {
+				base = item(connect.KindSleep, "timeOffsetSleepSpo2", data)
 			}
-			var want []connect.SeriesShape
-			if !cfg.SleepRespiration {
-				w := tc.want
-				w.Series = "respiration"
-				want = append(want, w)
+			p := New(cfg)
+			want, e := p.ParseRecord(connect.KindSleep, base)
+			got, err := p.ParseRecord(connect.KindSleep, with)
+			if e != nil || err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("disabled series changed parsed record")
 			}
-			if !cfg.SleepOxygen {
-				w := tc.want
-				w.Series = "spo2"
-				want = append(want, w)
-			}
-			if !reflect.DeepEqual(r.Shapes, want) {
-				t.Fatalf("%s %+v: %+v", tc.name, cfg, r.Shapes)
-			}
-			for _, s := range r.Samples {
-				if cfg.SleepRespiration != (s.Type == model.SampleRespiratoryRate) {
-					t.Fatalf("%s: a disabled series was read", tc.name)
-				}
-			}
-		}
-	}
-	for _, empty := range []any{map[string]any{}, nil, []any{1}, "x"} {
-		if r := parse(t, connect.KindSleep, item(connect.KindSleep, "timeOffsetSleepRespiration", empty, "timeOffsetSleepSpo2", empty)); len(r.Shapes) != 0 || r.Dropped != 0 {
-			t.Fatalf("%v: shapes %v dropped %d", empty, r.Shapes, r.Dropped)
 		}
 	}
 }

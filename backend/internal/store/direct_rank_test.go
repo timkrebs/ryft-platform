@@ -240,9 +240,9 @@ func heldRow(t *testing.T, st *Store, pool *pgxpool.Pool, u uuid.UUID, rec strin
 	return r
 }
 
-// Review 2: arrival orders two copies, not apply time. An older held copy drained after a newer one was applied is
-// stale (dropped stale, nothing written) and the newer stays; once the newer's inbox row is purged, the older wins
-// as before. Sleep (two finals) and HRV.
+// Review 2: arrival orders two copies of equal version, not apply time. An older held copy drained after a newer one
+// was applied is stale (dropped stale, nothing written) and the newer stays, also once the newer's inbox row is
+// purged (F3: the applied rows carry their own receipt, 0132). Sleep (two finals) and HRV.
 func TestReplaceOverlapOrdersByArrival(t *testing.T) {
 	for _, kind := range []string{"sleep", "hrv"} {
 		for _, purged := range []bool{false, true} {
@@ -282,12 +282,6 @@ func TestReplaceOverlapOrdersByArrival(t *testing.T) {
 				rowsOf := func(key string) int {
 					return countRows(t, pool, `SELECT (SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id=$2)
 						+ (SELECT count(*) FROM samples WHERE user_id=$1 AND record_id=$2)`, u, key)
-				}
-				if purged {
-					if res.Outcome != DirectApplied || rowsOf(keyOlder) == 0 || rowsOf(keyNewer) != 0 {
-						t.Fatalf("purged: %+v older %d newer %d", res, rowsOf(keyOlder), rowsOf(keyNewer))
-					}
-					return
 				}
 				if res.Outcome != DirectStale || rowsOf(keyOlder) != 0 || rowsOf(keyNewer) == 0 {
 					t.Fatalf("%+v older %d newer %d", res, rowsOf(keyOlder), rowsOf(keyNewer))

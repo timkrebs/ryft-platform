@@ -161,6 +161,36 @@ func TestBestHRV30d(t *testing.T) {
 	}
 }
 
+// D257, model 2026.12.5: SDNN and RMSSD are never compared. After a switch from SDNN (~50) to RMSSD (~60) the first
+// RMSSD night is no "best" against the SDNN nights, and the best of 14 or more RMSSD nights still is; a day without
+// the label is SDNN.
+func TestBestHRV30dOneMethod(t *testing.T) {
+	days := make([]func(*Day), Window)
+	for k := range days {
+		v := 48.0 + float64(k%5)
+		days[k] = func(d *Day) { d.HRV = f(v) } // unlabelled: SDNN
+	}
+	days[Window-1] = func(d *Day) { d.HRV, d.HRVMetric = f(60), model.HRVRMSSD }
+	if in := bestHRV30d(hist(days...)); in != nil {
+		t.Fatalf("an RMSSD night judged against SDNN nights: %+v", in)
+	}
+	for k := Window - 15; k < Window-1; k++ {
+		v := 55.0 + float64(k%3)
+		days[k] = func(d *Day) { d.HRV, d.HRVMetric = f(v), model.HRVRMSSD }
+	}
+	if in := bestHRV30d(hist(days...)); in == nil {
+		t.Fatal("the best of 15 RMSSD nights must fire")
+	}
+	days[2] = func(d *Day) { d.HRV, d.HRVMetric = f(80), model.HRVSDNN } // a higher SDNN night does not count
+	if in := bestHRV30d(hist(days...)); in == nil {
+		t.Fatal("an SDNN night outvoted an RMSSD best")
+	}
+	days[4] = func(d *Day) { d.HRV, d.HRVMetric = f(61), model.HRVRMSSD }
+	if bestHRV30d(hist(days...)) != nil {
+		t.Fatal("a higher RMSSD night earlier in the window must stop it")
+	}
+}
+
 func TestEvaluateOrdersBySeverity(t *testing.T) {
 	h := hist(
 		func(d *Day) { hrv(50, 55)(d); ready(50)(d) },

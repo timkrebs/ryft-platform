@@ -13,11 +13,11 @@ import (
 
 // The optional overnight series of a sleep summary (D471 respiration, D472 oxygen), each behind its own switch.
 var sleepSeries = []struct {
-	key, name, typ, unit string
-	on                   func(Config) bool
+	key, typ, unit string
+	on             func(Config) bool
 }{
-	{"timeOffsetSleepRespiration", "respiration", model.SampleRespiratoryRate, "breaths/min", func(c Config) bool { return c.SleepRespiration }},
-	{"timeOffsetSleepSpo2", "spo2", model.SampleSpO2, "%", func(c Config) bool { return c.SleepOxygen }},
+	{"timeOffsetSleepRespiration", model.SampleRespiratoryRate, "breaths/min", func(c Config) bool { return c.SleepRespiration }},
+	{"timeOffsetSleepSpo2", model.SampleSpO2, "%", func(c Config) bool { return c.SleepOxygen }},
 }
 
 // sleepSignals decodes only explicitly enabled series from a sleep record. Offsets are whole seconds since the UTC
@@ -25,31 +25,22 @@ var sleepSeries = []struct {
 //
 // Each series has its own bound (connect.MaxSeriesRows), apart from the segments' and from the other series': an
 // oversized series drops whole, never an arbitrary subset, and never displaces the stages or the other series. An
-// enabled type goes into r.Series whether the record carries it or not, so a correction that omits it replaces the
-// stored points; a disabled one is never read, only described (r.Shapes, D472).
+// omitted, enabled type clears previous points. Invalid data is not an omission.
 func (f fields) sleepSignals(r *connect.Records, cfg Config, start, end time.Time) {
 	window := int64(end.Sub(start) / time.Second)
 	for _, s := range sleepSeries {
 		raw := f[s.key]
 		delete(f, s.key)
-		enabled := s.on(cfg)
-		if enabled {
-			r.Series = append(r.Series, s.typ)
+		if !s.on(cfg) {
+			continue // No point decoding, derived metadata or log line while off.
 		}
 		if raw == nil || string(raw) == "null" {
+			r.Series = append(r.Series, s.typ)
 			continue
 		}
 		var points map[string]json.RawMessage
 		if json.Unmarshal(raw, &points) != nil || points == nil {
-			if enabled {
-				r.Dropped++
-			}
-			continue
-		}
-		if !enabled {
-			if len(points) > 0 {
-				r.Shapes = append(r.Shapes, seriesShape(s.name, points, window))
-			}
+			r.Dropped++
 			continue
 		}
 		if len(points) > connect.MaxSeriesRows {
@@ -57,7 +48,7 @@ func (f fields) sleepSignals(r *connect.Records, cfg Config, start, end time.Tim
 			continue
 		}
 		series := make([]model.Sample, 0, len(points))
-		fraction := true
+		ambiguous := false
 		for k, v := range points {
 			off, okOff := seriesOffset(k, window)
 			value, okValue := seriesValue(v)
@@ -66,16 +57,19 @@ func (f fields) sleepSignals(r *connect.Records, cfg Config, start, end time.Tim
 				r.Dropped++
 				continue
 			}
-			fraction = fraction && value <= 1
+			if s.typ == model.SampleSpO2 && value <= 1 {
+				ambiguous = true
+			}
 			at := start.Add(time.Duration(off) * time.Second)
 			series = append(series, model.Sample{Type: s.typ, Unit: s.unit, Start: at, End: at, Value: value})
 		}
-		// D472: the oxygen unit is unconfirmed and no factor is assumed. A series that reads as a fraction (every
-		// value in (0,1]) is never stored as percent: it drops whole.
-		if s.typ == model.SampleSpO2 && fraction && len(series) > 0 {
+		// D472: never infer a factor or combine fractions with percentages.
+		// An entirely malformed non-empty series is also not a valid correction.
+		if ambiguous || (len(points) > 0 && len(series) == 0) {
 			r.Dropped += len(series)
 			continue
 		}
+		r.Series = append(r.Series, s.typ)
 		slices.SortFunc(series, func(a, b model.Sample) int { return a.Start.Compare(b.Start) })
 		r.Samples = append(r.Samples, series...)
 	}
@@ -94,43 +88,4 @@ func seriesValue(v json.RawMessage) (float64, bool) {
 		return 0, false
 	}
 	return value, value > 0
-}
-
-// seriesShape describes an unread series without a value or an offset (D472): its bucketed entry count, the median gap
-// between its sorted valid offsets in whole seconds, and the class of its values (connect.UnitFraction when every
-// entry is a number in (0,1], connect.UnitPercent when every entry is one in (1,100], else connect.UnitOther).
-func seriesShape(name string, points map[string]json.RawMessage, window int64) connect.SeriesShape {
-	offsets := make([]int64, 0, len(points))
-	fraction, percent := true, true
-	for k, v := range points {
-		if off, ok := seriesOffset(k, window); ok {
-			offsets = append(offsets, off)
-		}
-		value, ok := seriesValue(v)
-		fraction = fraction && ok && value <= 1
-		percent = percent && ok && value > 1 && value <= 100
-	}
-	class := connect.UnitOther
-	switch {
-	case fraction:
-		class = connect.UnitFraction
-	case percent:
-		class = connect.UnitPercent
-	}
-	return connect.SeriesShape{Series: name, PointsBucket: connect.PointsBucket(len(points)), SpacingS: medianGap(offsets), UnitClass: class}
-}
-
-// medianGap is the median of the gaps between the sorted offsets (the lower of the two middle ones for an even
-// count, so it is always a gap that occurs); 0 under two offsets. The offsets are distinct map keys.
-func medianGap(offsets []int64) int64 {
-	if len(offsets) < 2 {
-		return 0
-	}
-	slices.Sort(offsets)
-	gaps := make([]int64, 0, len(offsets)-1)
-	for i := 1; i < len(offsets); i++ {
-		gaps = append(gaps, offsets[i]-offsets[i-1])
-	}
-	slices.Sort(gaps)
-	return gaps[(len(gaps)-1)/2]
 }

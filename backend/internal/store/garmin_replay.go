@@ -61,12 +61,8 @@ func (s *Store) readOnlyTx(ctx context.Context, fn func(pgx.Tx) error) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var readOnly string
-	if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
+	if err := checkReadOnly(ctx, tx); err != nil {
 		return err
-	}
-	if readOnly != "on" {
-		return ErrNotReadOnly
 	}
 	return fn(tx)
 }

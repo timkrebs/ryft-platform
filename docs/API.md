@@ -4255,6 +4255,7 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 
 `DailyScore.coverage` (`ScoreCoverage`) says how much data the numbers rest on:
 
+<!-- type: model.ScoreCoverage -->
 ```json
 { "sleep_hr_minutes": 170, "hrv_readings": 0, "sleep_source": "Garmin Connect",
   "hr_source_hours": { "Garmin Connect": 3 }, "night_complete": false, "status": "provisional",
@@ -4272,7 +4273,14 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 | `sleep_origin` | string? | Connections (D257). Where the winning night came from: `healthkit` or `direct` (closed, as `UserSource.origin`). `null` without a night. |
 | `hrv_metric` | string? | Connections (D257). The metric of `hrv_ms`, `hrv_baseline_ms` and `baseline_hrv_days`: `sdnn` or `rmssd`, a **closed** enum. It names the metric, not the path: `rmssd` comes from a direct connection today, but a `hrv_rmssd` sample from `POST /v1/sync` counts too, so read the night's path from `sleep_origin` and the sources, not from this. `null` without an HRV. Absent (a row scored before it, or a server before it) with an `hrv_ms`: read it as `sdnn`. |
 
-**`sleep_origin` and `hrv_metric` arrive with `coverage` itself:** the platform PR `connect/scoring` builds
+**D468 step 4, staged rollout.** Before full coverage is available, a scored day with a labelled
+HRV can return just the metric, e.g. `"coverage": {"hrv_metric":"rmssd"}`. The remaining coverage
+fields are unavailable in this form. Do not infer completion, sample count or source. With no
+HRV the partial object is absent. Legacy scores with HRV and no metric retain SDNN semantics.
+Swift clients can decode this projection as `struct MetricCoverage: Codable { let hrvMetric: HRVMetric? }`
+with the shared snake-case decoder. The full shape below remains the target.
+
+**Full coverage:** the platform PR `connect/scoring` builds
 `coverage` (until then the server does not send it, and `null` reads as final, nothing known, as above), with
 these two keys in it. Rows scored before stay without them until rescored. The rules behind them (D257, `SCORING.md`):
 
@@ -7996,6 +8004,7 @@ answer a token with `403` (no `code`); the attempt is audited.
 | `GET /v1/admin/users/{id}` | yes | **403** | no (sync details; `scripts/user.sh`) |
 | `POST /v1/admin/users/{id}/merge-into/{to}` | yes | **403** | no (refused with `409 merge_has_connections` while `{id}` holds a connection, below) |
 | `POST /v1/admin/users/{id}/resync-hint` | yes | **403** | no |
+| `POST /v1/admin/users/{id}/garmin/backfill` | yes | **403** | no (the owner's Garmin re-delivery of older nights, `cmd/garmin-backfill`; below) |
 | `GET /v1/admin/users/{id}/plus` | yes | **403** | no (an account's purchase state for support; RYFT Plus, D362, not served yet) |
 | `POST /v1/admin/users/{id}/plus`, `POST /v1/admin/users/{id}/plus/revoke` | yes | yes | not yet (grant and revoke Plus; RYFT Plus, D362, not served yet) |
 | `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` | yes | **403** | no (release a purchase bound to the wrong account; D365, not served yet) |
@@ -8392,6 +8401,126 @@ The audit rows of a pause and a block:
 ]
 ```
 
+### Garmin re-delivery of older nights (key only)
+
+#### `POST /v1/admin/users/{id}/garmin/backfill` — ask Garmin to send one kind's older records again
+
+Owner tooling, called by `cmd/garmin-backfill` (docs/OPERATIONS.md → Garmin → Re-deliver older nights), never by
+the app or the page. **Key only**: a token gets `403` (no `code`). It asks the provider **once** to send the
+account's `sleep` or `hrv` records of a range again. The records then arrive later by the normal push and go
+through the inbox and the ranking every delivery goes through: nothing is stored by this route, and it never
+changes the connection (no refresh, no `needs_reauth`, no disconnect). A dry run (the default) runs every check
+and calls nothing.
+
+Body `GarminBackfillPost`: `type` `sleep` or `hrv`; `from` and `to` the first and the last day (`YYYY-MM-DD`,
+both included, in the account's zone); `dry_run` (absent = `true`: only an explicit `false` calls the provider);
+`repeat` (default `false`: also request a range an earlier accepted request of the type overlaps).
+
+<!-- type: model.GarminBackfillPost -->
+```json
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": true }
+```
+
+**Answers:** `200` with `GarminBackfillAnswer` for every evaluated request, whatever its state; `400` for a body
+that is not JSON or has an unknown field, `422` when `from` or `to` is not a day, `404` for an unknown account
+(`409` for an ambiguous short id), `500` when the database cannot be read. The checks run in this order and the
+first that fails is the answer's `state`; each entry of `checks` is `true` (passed), `false` (failed: the state)
+or `null` (not reached):
+
+| # | `checks` | Refused as `state` |
+| --- | --- | --- |
+| 1 | `served`: Garmin is served and `connect.garmin` is on for the account (or it is the preview account) | `not_served` |
+| 2 | `cap_one`: `CONNECT_GARMIN_USER_CAP` is exactly 1 | `cap_not_one` |
+| 3 | `configured`: the type is `sleep` or `hrv`, its request is pinned and all three limits are set (`CONNECT_GARMIN_BACKFILL_MAX_DAYS`, `_MAX_AGE_DAYS`, `_SPACING`, each from its own Secret Manager secret pinned by version; docs/OPERATIONS.md) | `not_configured` |
+| 4 | `range`: `from` ≤ `to` ≤ yesterday; at most `max_days` days; `from` no earlier than `max_age_days` days ago and than the day the link was made (`history` is `none`) | `range_invalid`, `range_too_long`, `range_too_old`, `before_connection` |
+| 5 | `not_blocked`: the account is not blocked | `account_blocked` |
+| 6 | `not_paused`: `connections` (or `all`) is not paused | `paused` |
+| 7 | `connected`: the link is `connected` and holds a token | `not_connected`, `needs_reauth` |
+| 8 | `consent`: the consent in force names Garmin (read here, and read again right before the call) | `no_consent` |
+| 9 | `permission`: the user shares the type with RYFT | `not_shared` |
+| 10 | `token_valid`: the access token opens and lives past the call (never refreshed here: the scheduled refresh does) | `token_unreadable`, `token_expired` |
+| 11 | `spacing`: the account's last call (or claimed request) is at least `spacing_seconds` ago (`retry_after_seconds` says how long to wait) | `too_soon` |
+| 12 | `not_repeated`: no earlier request of the type that ended `accepted`, `unknown_outcome` or `provider_duplicate`, or is claimed with no answer, overlaps the range, unless `repeat` | `already_requested` |
+
+A dry run that passes them all is `ready`. A request then makes the one call; its state comes from the provider's
+status class only: `accepted` (2xx), `provider_rate_limited` (429, with `retry_after_seconds` when the provider
+gave a number of seconds, at most 86400, else `null`), `provider_duplicate` (409), `provider_token_rejected` (401),
+`provider_forbidden` (403), `provider_refused` (any other 3xx or 4xx), `provider_unavailable` (5xx, or the request
+never left), `unknown_outcome` (it left and no answer came: the provider may have taken it). **`state` is a closed
+set**: `ready`, `accepted`, `not_served`, `cap_not_one`, `not_configured`, `range_invalid`, `range_too_long`,
+`range_too_old`, `before_connection`, `account_blocked`, `paused`, `not_connected`, `needs_reauth`, `no_consent`,
+`not_shared`, `token_unreadable`, `token_expired`, `too_soon`, `already_requested`, `provider_rate_limited`,
+`provider_duplicate`, `provider_token_rejected`, `provider_forbidden`, `provider_refused`, `provider_unavailable`,
+`unknown_outcome`.
+
+The other fields: `limits` (`null` while any limit is unset), `token` (the access token's `access_expires_at` and
+the next scheduled `refresh_due_at`, once the link is read), `stored_nights` (the account's direct Garmin records of
+the type ending in the range: one per night), `earlier_requests` (the earlier requests of the type that overlap
+the range and count for check 12), `retry_after_seconds`. Counts, limits and times only: no provider text, URL,
+host, status line or token, in the answer, the log or the audit row. The audit row's `details` carry `op`
+(`garmin_backfill`), `type`, `from`, `to`, `state`, `dry_run` and `repeat`; the spacing and the repeat guard read
+them back. A request (not a dry run) is serialised per account: under a database lock checks 11 and 12 read the
+audit and, when they pass, write a claim row first (`details.state` `requested`, `status` 0, the request's
+`request_id`), then the call is made; the answer's row follows with the same `request_id` and the final state. A
+claim whose answer row is missing still counts for checks 11 and 12. `requested` is an audit state only, never
+an answer's `state`.
+
+The `limits` in the examples below (3, 111, 33) are invented: the real values live only in Secret Manager and in
+the answers.
+
+A dry run, ready:
+
+<!-- type: model.GarminBackfillAnswer -->
+```json
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": true, "repeat": false, "state": "ready",
+  "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
+    "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
+    "spacing": true, "not_repeated": true },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
+  "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
+  "stored_nights": 2, "earlier_requests": 0, "retry_after_seconds": null }
+```
+
+Accepted (the same body with `"dry_run": false`):
+
+<!-- type: model.GarminBackfillAnswer -->
+```json
+{ "type": "sleep", "from": "2026-11-01", "to": "2026-11-03", "dry_run": false, "repeat": false, "state": "accepted",
+  "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
+    "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
+    "spacing": true, "not_repeated": true },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
+  "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
+  "stored_nights": 2, "earlier_requests": 0, "retry_after_seconds": null }
+```
+
+Refused before the call (an expired access token: no call, no refresh; run again after the scheduled refresh):
+
+<!-- type: model.GarminBackfillAnswer -->
+```json
+{ "type": "hrv", "from": "2026-11-01", "to": "2026-11-03", "dry_run": false, "repeat": false, "state": "token_expired",
+  "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
+    "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": false,
+    "spacing": null, "not_repeated": null },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
+  "token": { "access_expires_at": "2026-12-28T09:00:00Z", "refresh_due_at": "2026-12-28T08:00:00Z" },
+  "stored_nights": 0, "earlier_requests": null, "retry_after_seconds": null }
+```
+
+Refused by the provider (rate limited):
+
+<!-- type: model.GarminBackfillAnswer -->
+```json
+{ "type": "sleep", "from": "2026-11-04", "to": "2026-11-06", "dry_run": false, "repeat": false,
+  "state": "provider_rate_limited",
+  "checks": { "served": true, "cap_one": true, "configured": true, "range": true, "not_blocked": true,
+    "not_paused": true, "connected": true, "consent": true, "permission": true, "token_valid": true,
+    "spacing": true, "not_repeated": true },
+  "limits": { "max_days": 3, "max_age_days": 111, "spacing_seconds": 33 },
+  "token": { "access_expires_at": "2026-12-28T18:00:00Z", "refresh_due_at": "2026-12-31T06:00:00Z" },
+  "stored_nights": 0, "earlier_requests": 0, "retry_after_seconds": 120 }
+```
+
 ### RYFT Plus sandbox testers
 
 - `GET /v1/admin/plus/sandbox-testers` returns `200` with the tester records ordered by account UUID, or `[]`.
@@ -8559,12 +8688,12 @@ enum InsightSeverity: String, Codable { case warn, notice, info }
 enum ScoreStatus: String, Codable { case provisional, final }   // closed in v1
 
 struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignore unknown ones
-    let sleepHrMinutes: Int
-    let hrvReadings: Int
+    let sleepHrMinutes: Int?
+    let hrvReadings: Int?
     let sleepSource: String?
-    let hrSourceHours: [String: Int]   // keys are source names, open
-    let nightComplete: Bool
-    let status: ScoreStatus
+    let hrSourceHours: [String: Int]?  // keys are source names, open
+    let nightComplete: Bool?
+    let status: ScoreStatus?
     let sleepOrigin: SourceOrigin?     // Connections: null without a night; absent before connect/scoring
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
@@ -10865,6 +10994,8 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-30 | D468 step 4, model 2026.12.5. Metric-only projection of DailyScore.coverage before full coverage. HRV trends and baselines use one metric. |
+| 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
 | 2026-12-26 | **Connections: delivery state per kind (D468 step 3b; platform PR `garmin/delivery-state`). Additive: no v1 field is renamed, removed or retyped; no score changes.** New: `Connection.deliveries` (`ConnectionDeliveries`: `state` `known` / `unknown`, closed; `kinds` `[DeliveryKindState]` with `kind` (the `User.sources[].kinds` vocabulary, open here), `state` (`pending` / `processing` / `held` / `failed` / `applied`, open: an unknown value reads as `pending`) and `at` (receipt time); `last_applied_at` timestamp or `null`, the last use for scores within 30 days). Present on every `GET /v1/me/connections` entry from that server on; absent from older servers and from the `confirm` answer. **Behaviour:** `kinds` reflects, per kind, the latest delivery the server still keeps (`held` 14 days from receipt, `applied` 30 and `failed` 7 from processing; only the kinds in `provides`; `pending` / `processing` until processed). Dropped deliveries (a superseded copy, data not shared, no consent) are never shown and never decide a kind's state, so a stale copy never reads `failed`. A failed read gives `state` `unknown` with `kinds: []` and `last_applied_at: null`, never a failed list. A `revoked` connection has `kinds: []`, `last_applied_at: null`. No ids, values, counts or error text. `last_data_at` is unchanged (it still moves on `held`). **Old builds** ignore the field. **The app:** absent → `last_data_at` only; `unknown` → nothing new, conclude nothing; `held` → "Received and kept. Not used for your scores yet."; `failed` → one generic line, never a reason, code or alert (Connections → Deliveries). **Swift:** `Connection.deliveries`; `ConnectionDeliveries`, `DeliveryKindState`, `DeliveryState` (unknown → `.pending`). Go: `model.Connection.Deliveries`, `ConnectionDeliveries`, `DeliveryKindState`, the `Deliveries*` and `Delivery*` constants; the three examples are `json` blocks tied to `model.ConnectionsResponse` (same content). |

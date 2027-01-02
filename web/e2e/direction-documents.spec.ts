@@ -4,6 +4,7 @@ import { frontOf } from '../scripts/lib/german-paths.mjs';
 
 const germanSupport = frontOf('content/legal/de/support.mdx');
 const PAGES = [
+  { path: '/preview/privacy/2026-12-08', locale: 'en' as const },
   ...['privacy', 'terms', 'impressum', 'support', 'website-privacy', 'licenses'].map((doc) => ({
     path: `/preview/${doc}`,
     locale: 'en' as const,
@@ -71,9 +72,9 @@ for (const { path, locale } of PAGES) {
         expect(headers['content-security-policy']).not.toContain('unsafe-inline');
         expect(headers['set-cookie']).toBeUndefined();
         await expect(page.locator('html')).toHaveAttribute('lang', locale);
-        // A draft is noindex (and says so in its banner); a published text is indexable (web D38).
+        // Drafts and superseded versions stay out of search.
         const robots = page.locator('meta[name="robots"]');
-        if (await page.locator('.dd-draft').count())
+        if (await page.locator('.dd-draft, .dd-archived').count())
           await expect(robots).toHaveAttribute('content', /noindex/);
         else await expect(robots).toHaveCount(0);
         await expect(page.locator('script, form')).toHaveCount(0);
@@ -171,3 +172,10 @@ for (const { path, locale } of PAGES) {
     for (const link of links) expect((await page.request.get(link)).status(), link).toBe(200);
   });
 }
+
+test('the document title is visible immediately even with motion enabled', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/privacy');
+  const title = page.locator('.dd-page h1');
+  expect(await title.evaluate((node) => getComputedStyle(node).animationName)).toBe('none');
+});

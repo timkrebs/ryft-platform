@@ -48,7 +48,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_SLEEP_RESPIRATION=off" "CONNECT_GARMIN_SLEEP_OXYGEN=off" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_SLEEP_RESPIRATION=off" "CONNECT_GARMIN_SLEEP_OXYGEN=off" "CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_SPACING_VERSION=" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -242,7 +242,9 @@ for mode in off ON 12345678-1234-4321-8765-123456789abc; do
   o=$(render "${R[@]}" --lint 2>&1) || rc=$?
   [ "$rc" = 1 ] || fail "invalid Sentry test switch was accepted"
   case $o in *"SENTRY_TEST_EVENT does not have the shape on or empty"*) ;; *) fail "missing Sentry test switch diagnostic" ;; esac
-  case $o in *"$mode"*) fail "Sentry test switch diagnostic echoed its value" ;; esac
+  # mktemp can put ON or off in the config path. Check the full diagnostic
+  # after removing only the known filename, including any echoed value.
+  case ${o//"$cfg"/} in *"$mode"*) fail "Sentry test switch diagnostic echoed its value" ;; esac
 done
 setcfg SENTRY_TEST_EVENT ""
 setcfg SENTRY_ENABLED -
@@ -327,10 +329,7 @@ bad "no apply switch" "CONNECT_GARMIN_APPLY is missing" "${R[@]}" --out "$out" "
 for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
   setcfg CONNECT_GARMIN_APPLY on
   setcfg "$k" on
-  o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "$k=on with the apply switch on does not render: $o"
-  has ingest.yaml "name: $k, value: \"on\" }"
-  rm -rf "$out"
-  fresh
+  bad "$k on without release" "$k=on needs a released series policy" "${R[@]}" --out "$out" "${D[@]}"
   setcfg "$k" on
   bad "$k on while apply is off" "$k=on requires CONNECT_GARMIN_APPLY=on (D471, D472)" "${R[@]}" --out "$out" "${D[@]}"
   setcfg "$k" yes
@@ -339,6 +338,76 @@ for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
   bad "an empty $k" "$k is empty" "${R[@]}" --out "$out" "${D[@]}"
   setcfg "$k" -
   bad "no $k" "$k is missing" "${R[@]}" --out "$out" "${D[@]}"
+done
+# Simulate a future approval for one signal in a disposable copy. The real release lists remain empty.
+mkdir -p "$tmp/release/scripts" "$tmp/release/backend/internal/config"
+cp "$HERE/scripts/cloudrun_render.py" "$tmp/release/scripts/"
+for signal in respiration oxygen; do
+  fresh
+  k=CONNECT_GARMIN_SLEEP_RESPIRATION
+  other=CONNECT_GARMIN_SLEEP_OXYGEN
+  if [ "$signal" = oxygen ]; then k=CONNECT_GARMIN_SLEEP_OXYGEN; other=CONNECT_GARMIN_SLEEP_RESPIRATION; fi
+  printf '  %sPolicies = "%s"\n' "$signal" "$policy" > "$tmp/release/backend/internal/config/connect.go"
+  setcfg CONNECT_GARMIN_APPLY on
+  setcfg CONNECT_MIN_POLICY_VERSION ""
+  setcfg CONNECT_GARMIN_USER_CAP 1
+  setcfg "$k" on
+  future() { "$py" -I "$tmp/release/scripts/cloudrun_render.py" "${R[@]}" --out "$out" "${D[@]}"; }
+  o=$(future 2>&1) || fail "approved synthetic $signal: $o"
+  has ingest.yaml "name: $k, value: \"on\" }"
+  has ingest.yaml "name: $other, value: \"off\" }"
+  rm -rf "$out"
+  for setting in "$other=on" "CONNECT_GARMIN_USER_CAP=2" "CONNECT_GARMIN_PREVIEW=on" "CONNECT_MIN_POLICY_VERSION=$cutoff" "CONNECT_GARMIN_PUSH_TYPES=hrv"; do
+    cp "$cfg" "$cfg.approved"
+    setcfg "${setting%%=*}" "${setting#*=}"
+    if future >/dev/null 2>&1 || [ -e "$out" ]; then fail "rendered unsafe synthetic release with $setting"; fi
+    mv "$cfg.approved" "$cfg"
+  done
+done
+fresh
+# The re-delivery (api only): five pins (two URL templates, three limits), each rendered from its config.env
+# version; an empty version renders no row naming the setting or its secret, a version the pin at that number in
+# api alone, never a plain value. The version numbers are synthetic.
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "the re-delivery unconfigured does not render: $o"
+if grep -q 'connect-garmin-backfill\|CONNECT_GARMIN_BACKFILL' "$out"/*.yaml; then fail "an empty version rendered a re-delivery row"; fi
+rm -rf "$out"
+fresh
+n=2
+for k in SLEEP_URL HRV_URL MAX_DAYS MAX_AGE_DAYS SPACING; do setcfg "CONNECT_GARMIN_BACKFILL_${k}_VERSION" "$((n += 1))"; done
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "the re-delivery with every version does not render: $o"
+n=2
+for k in SLEEP_URL HRV_URL MAX_DAYS MAX_AGE_DAYS SPACING; do
+  s=$(printf '%s' "$k" | tr 'A-Z_' 'a-z-')
+  has api.yaml "- { name: CONNECT_GARMIN_BACKFILL_$k, valueFrom: { secretKeyRef: { name: connect-garmin-backfill-$s, key: \"$((n += 1))\" } } }"
+done
+if grep -q 'name: CONNECT_GARMIN_BACKFILL_[A-Z_]*, value:' "$out/api.yaml"; then fail "a re-delivery setting rendered as a plain value"; fi
+if grep -q 'CONNECT_GARMIN_BACKFILL\|connect-garmin-backfill' "$out/ingest.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then
+  fail "only api reads the re-delivery's env"
+fi
+rm -rf "$out"
+fresh
+setcfg CONNECT_GARMIN_BACKFILL_SPACING_VERSION 4
+o=$(render "${R[@]}" --out "$out" "${D[@]}" 2>&1) || fail "one version alone does not render: $o"
+has api.yaml '- { name: CONNECT_GARMIN_BACKFILL_SPACING, valueFrom: { secretKeyRef: { name: connect-garmin-backfill-spacing, key: "4" } } }'
+if grep -q 'connect-garmin-backfill-max-\|connect-garmin-backfill-[a-z]*-url' "$out/api.yaml"; then fail "a pin rendered without its version"; fi
+rm -rf "$out"
+fresh
+for k in SLEEP_URL HRV_URL MAX_DAYS MAX_AGE_DAYS SPACING; do
+  for v in 0 07 1.5 x; do
+    setcfg "CONNECT_GARMIN_BACKFILL_${k}_VERSION" "$v"
+    bad "CONNECT_GARMIN_BACKFILL_${k}_VERSION=$v" "CONNECT_GARMIN_BACKFILL_${k}_VERSION='$v' does not have the shape empty, or a positive" "${R[@]}" --out "$out" "${D[@]}"
+  done
+  setcfg "CONNECT_GARMIN_BACKFILL_${k}_VERSION" -
+  bad "no CONNECT_GARMIN_BACKFILL_${k}_VERSION line" "CONNECT_GARMIN_BACKFILL_${k}_VERSION is missing" "${R[@]}" --lint
+done
+# The limits' values are no longer config.env keys (they are the owner's, in Secret Manager).
+for k in MAX_DAYS MAX_AGE_DAYS SPACING; do
+  printf 'CONNECT_GARMIN_BACKFILL_%s=1\n' "$k" >> "$cfg"
+  bad "a plain $k in config.env" "CONNECT_GARMIN_BACKFILL_$k is not a key" "${R[@]}" --lint
+done
+for k in SLEEP_URL HRV_URL MAX_DAYS MAX_AGE_DAYS SPACING; do
+  printf '            ${CONNECT_GARMIN_BACKFILL_%s_ENV}\n' "$k" >> "$tpl/notify.yaml"
+  bad "the $k slot outside api" "CONNECT_GARMIN_BACKFILL_${k}_ENV} is api's alone" "${R[@]}" --out "$out" "${D[@]}"
 done
 setcfg BETA_GATE -
 bad "no gate mode, linted" "BETA_GATE is missing" "${R[@]}" --lint

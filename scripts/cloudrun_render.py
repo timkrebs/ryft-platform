@@ -23,7 +23,10 @@ wrong shape, a missing, unknown or repeated key (OTLP_ENDPOINT and OTLP_USER amo
 D236), an account twice in APP_ATTEST_EXEMPT_USERS, a provider in CONNECT_PROVIDERS twice, fake or not
 one Cloud Run serves (D257; those two keys' values may be empty), a CONNECT_MIN_POLICY_VERSION that is no
 calendar date or is after PRIVACY_POLICY_VERSION (D259; empty is the policy in force), CONNECT_GARMIN_SLEEP_RESPIRATION
-or CONNECT_GARMIN_SLEEP_OXYGEN on while CONNECT_GARMIN_APPLY is not on (D471, D472). --lint checks the same but lets FILL_ME_IN pass (and names what is left), so CI catches a typo
+or CONNECT_GARMIN_SLEEP_OXYGEN on while CONNECT_GARMIN_APPLY is not on (D471, D472). The
+re-delivery's five settings (two URL templates, three limits) are optional pins (api only): a
+CONNECT_GARMIN_BACKFILL_<NAME>_VERSION left empty renders no row at all, so no revision reads a secret that has
+no version yet. --lint checks the same but lets FILL_ME_IN pass (and names what is left), so CI catches a typo
 in a config PR before the deploy does.
 Exit 0 rendered (or linted), 1 a finding, 2 usage.
 """
@@ -88,6 +91,12 @@ KEYS = {
     # D471/D472, ingest only: the overnight breathing and oxygen samples, each on only with the apply switch on.
     "CONNECT_GARMIN_SLEEP_RESPIRATION": (True, r"on|off", "on or off"),
     "CONNECT_GARMIN_SLEEP_OXYGEN": (True, r"on|off", "on or off"),
+    # The owner-run re-delivery of older nights, api only (docs/work/2026-12-28-garmin-backfill): the Secret
+    # Manager version of each of its five secrets, the two URL templates and the three limits (empty: no row is
+    # rendered). The values themselves are the owner's, from his agreement, and live in Secret Manager only.
+    # check_cloudrun.py holds the rules between keys and files (pilot only, the push type, all-or-none limits).
+    **{f"CONNECT_GARMIN_BACKFILL_{n}_VERSION": (False, r"[1-9][0-9]*", "empty, or a positive Secret Manager version number")
+       for n in ("SLEEP_URL", "HRV_URL", "MAX_DAYS", "MAX_AGE_DAYS", "SPACING")},
     "CONNECT_GARMIN_USER_CAP": (True, r"0|[1-9][0-9]{0,6}", "0 or a whole number of accounts, no leading zero"),
     # The consent cutoff (D259), ingest only: the line required, its value empty (the policy in force) or a
     # calendar date not after PRIVACY_POLICY_VERSION (checked below, after every key's shape).
@@ -128,14 +137,22 @@ WHERE = {
     "APNS_KEY_ID": "set it to the APNs key's ID in Apple Developer -> Keys",
 }
 # D471/D472: the sleep sample switches, each on only with CONNECT_GARMIN_APPLY=on.
-SLEEP_SAMPLE_SWITCHES = ("CONNECT_GARMIN_SLEEP_RESPIRATION", "CONNECT_GARMIN_SLEEP_OXYGEN")
+SLEEP_SAMPLE_SWITCHES = {"CONNECT_GARMIN_SLEEP_RESPIRATION": "respirationPolicies",
+                         "CONNECT_GARMIN_SLEEP_OXYGEN": "oxygenPolicies"}
 # The providers Cloud Run may serve (D257). fake is the compose-only test provider (CONNECT_FAKE=on).
 CONNECT_ON_CLOUD_RUN = ("garmin",)
+# The re-delivery's optional pins (api only): slot placeholder -> (env, secret, config.env version key). Each slot
+# is a list item on its own line in api.yaml; an empty version renders it empty, so no row names the secret.
+BACKFILL_SLOTS = {
+    f"CONNECT_GARMIN_BACKFILL_{n}_ENV": (f"CONNECT_GARMIN_BACKFILL_{n}", "connect-garmin-backfill-" + n.lower().replace("_", "-"),
+                                         f"CONNECT_GARMIN_BACKFILL_{n}_VERSION")
+    for n in ("SLEEP_URL", "HRV_URL", "MAX_DAYS", "MAX_AGE_DAYS", "SPACING")
+}
 # The template placeholders, the only names ever substituted.
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "APP_MIN_BUILD_SOFT", "APP_MIN_BUILD_HARD", "CONNECT_PROVIDERS", "CONNECT_GARMIN_PREVIEW", "CONNECT_GARMIN_USER_CAP", "CONNECT_GARMIN_PUSH_TYPES",
-        "CONNECT_GARMIN_APPLY", "CONNECT_GARMIN_SLEEP_RESPIRATION", "CONNECT_GARMIN_SLEEP_OXYGEN", "CONNECT_MIN_POLICY_VERSION",
+        "CONNECT_GARMIN_APPLY", *SLEEP_SAMPLE_SWITCHES, "CONNECT_MIN_POLICY_VERSION", *BACKFILL_SLOTS,
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
         "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TEST_EVENT", "SENTRY_TRACES_SAMPLE_RATE",
         "MEAL_PHOTO_PROVIDER", "MEAL_PHOTO_MODEL", "MEAL_PHOTO_MODEL_CALLS", "MEAL_PHOTO_MONTHLY_CEILING_USD",
@@ -220,10 +237,22 @@ def read_config(path, lint):
     if date.fullmatch(cut) and date.fullmatch(pol) and cut > pol:
         errs.append(f"{path}: CONNECT_MIN_POLICY_VERSION={cut} is after PRIVACY_POLICY_VERSION={pol}: the cutoff is "
                     "the oldest consent version still accepted, never a later one (D259)")
-    # D471/D472: a sample switch on only with CONNECT_GARMIN_APPLY=on (ingest would read it as off).
-    for k in SLEEP_SAMPLE_SWITCHES:
-        if vals.get(k) == "on" and vals.get("CONNECT_GARMIN_APPLY") != "on":
+    # Match ingest's exact release lists. Neither a later date nor pilot preview grants a new series.
+    for k, field in SLEEP_SAMPLE_SWITCHES.items():
+        if vals.get(k) != "on":
+            continue
+        if vals.get("CONNECT_GARMIN_APPLY") != "on":
             errs.append(f"{path}: {k}=on requires CONNECT_GARMIN_APPLY=on (D471, D472)")
+            continue
+        source = ROOT / "backend/internal/config/connect.go"
+        rules = source.read_text(encoding="utf-8") if source.is_file() else ""
+        versions = re.findall(rf'^\s*{field}\s*=\s*"([^"]*)"\s*$', rules, re.M)
+        if len(versions) != 1 or pol not in versions[0].split():
+            errs.append(f"{path}: {k}=on needs a released series policy (D471, D472)")
+        elif (vals.get("CONNECT_GARMIN_PREVIEW") != "off" or cut not in ("", pol)
+              or vals.get("CONNECT_GARMIN_USER_CAP") != "1" or "garmin" not in vals.get("CONNECT_PROVIDERS", "").split(",")
+              or "sleeps" not in vals.get("CONNECT_GARMIN_PUSH_TYPES", "").split(",")):
+            errs.append(f"{path}: {k}=on requires pilot cap 1, sleeps, preview off and current consent (D471, D472)")
     if vals.get("SENTRY_ENABLED") == "on" and date.fullmatch(pol) and pol < SENTRY_MIN_POLICY_VERSION:
         errs.append(f"{path}: SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION={SENTRY_MIN_POLICY_VERSION} or later "
                     f"(got {pol}, D388)")
@@ -249,6 +278,11 @@ def values_for(name, cfg, digest):
                 '- { name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, '
                 f'key: "{cfg["SENTRY_DSN_VERSION"]}"' + ' } } }'
             )
+    if name == "api":
+        for slot, (env, secret, version) in BACKFILL_SLOTS.items():
+            v[slot] = ""
+            if cfg[version]:
+                v[slot] = f'- {{ name: {env}, valueFrom: {{ secretKeyRef: {{ name: {secret}, key: "{cfg[version]}" }} }} }}'
     return v
 
 
@@ -266,6 +300,9 @@ def template(templates, name):
         raise Finding(f"{path}: migrate is no push target, it has no PUSH_AUDIENCE")
     if "SENTRY_SECRET_ENV" in used and name == "migrate":
         raise Finding(f"{path}: migrate does not use Sentry (D388)")
+    for slot in BACKFILL_SLOTS:
+        if slot in used and name != "api":
+            raise Finding(f"{path}: ${{{slot}}} is api's alone (the re-delivery runs in the api)")
     if name == "api":
         schema_rows = re.findall(r"(?m)^[^#\n]*\bname:\s*[\"']?PLUS_SANDBOX_SCHEMA\b[^\n]*", text)
         if [row.strip() for row in schema_rows] != ['- { name: PLUS_SANDBOX_SCHEMA, value: "testers" }']:

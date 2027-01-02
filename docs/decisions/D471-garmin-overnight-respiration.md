@@ -8,10 +8,9 @@ seconds. RYFT would store it as `respiratory_rate` samples (breaths per minute, 
 point per key, from the direct source `ryft-direct-garmin`. This is how Apple Health respiratory rate is stored.
 
 **What the code does now (PR `connect/garmin-signal-switches`).**
-- The switch is ingest-only and needs `CONNECT_GARMIN_APPLY=on` (`internal/config/connect.go`). Absent, empty or
-  any value but `on` is off. The deploy config adds it off.
-- Off: the series is not read and nothing is stored or deleted. A non-empty series is described once per row
-  revision by the shape line (D472; that line is itself proposed).
+- The ingest switch requires apply, an exact released policy in respirationPolicies and a current
+  consent cutoff. Preview does not cover this series. The release list is empty.
+- Off: skip the field before decoding points. No derived metadata or log line. No new sample or deletion.
 - On: keys are canonical whole seconds since the UTC start, inside `[0, duration)`. The local offset is never
   added. A value must be a finite JSON number with 0 < v <= 100 (#498's parser bound). Fractions are kept. Any
   other key or value is dropped and counted.
@@ -21,8 +20,8 @@ point per key, from the direct source `ryft-direct-garmin`. This is how Apple He
   480, 600 and 720 points and every segment. The consumer's screen counts the same way.
 - Replace: `connect.Records.Series` and `store.DirectRecord.Series` name the series the parser read. The store
   replaces and deletes stored points of those types only. With the switch on, a correction that omits the series
-  deletes the old points (#498's behaviour). With it off, a redelivery or a correction keeps them. A correction
-  under another record id moves the kept points to its own record id in the same transaction. So after the
+  deletes the old points (#498's behaviour). When disabled or rejected as malformed or oversized, a series keeps its old points. A correction
+  under another record id moves the kept points to its own record id and rank in the same transaction. So after the
   switch goes on again, the next correction finds and replaces them, whatever its span.
 - Inserts are pipelined (`pgx.Batch`). One record holds at most 600 + 2 × 1440 = 3480 rows. A record above
   `store.MaxBatchRows` (1500) is stored without other records.
@@ -30,10 +29,9 @@ point per key, from the direct source `ryft-direct-garmin`. This is how Apple He
 **Unit evidence.** Nothing confirms the unit or the cadence yet. The owner's anonymized night shows only the
 structure: an object of integer-keyed entries. Its keys were renumbered and its values scrambled, so the spacing
 and unit class computed from it are artefacts, not evidence. Breaths per minute is an assumption. Before
-activation, the shape lines (if the owner keeps them, D472) or an owner-made anonymized example should show a
-spacing and a `percent`-range class (1 < v <= 100) consistent with breaths per minute. The cadence matters as
-well: spacing × hours of the longest nights must stay under 1440. At 24 s, a 10-hour night is 1500 points and
-drops whole. If the evidence shows that, revisit the bound in a new decision before activation.
+activation confirm the wire unit, offset origin and cadence privately with an authorized source.
+At 24 s, a 10-hour night is 1500 points and drops whole. If the evidence shows that, revisit
+the bound before activation. Ingest never profiles disabled measurements for this check.
 
 **Consent.** The route's floor is policy 2026-12-08 (`garminRoutes` in `cmd/ingest/garmin.go`).
 - 2026-12-08: its Garmin section names only sleep stages and times and overnight heart rate variability. It says
@@ -44,7 +42,7 @@ drops whole. If the evidence shows that, revisit the bound in a new decision bef
   overnight HRV, daily summaries and activities. It does not name breathing.
 
 **No privacy text names breathing from Garmin.** Activation needs a later privacy version that names it, and a
-route-level floor for the series at that version. Legal texts are not edited here.
+consent floor for the series at that version. Verify current and admitting grants, including held deliveries. Legal texts are not edited here.
 
 **Garmin permission.** The health permission that already covers the sleep kind (`Covers` in
 `internal/connect/garmin`). No new scope.
@@ -59,8 +57,7 @@ data from Apple Health until the connection ends or the account is deleted.
 - Turning the switch off deletes nothing.
 
 **Score.** This series **changes scores.** `loadNight` (`internal/scoring/compute_steps.go`) reads
-`respiratory_rate` from the night's chosen source into `n.resp`. For a Garmin direct night, that source is the
-direct one.
+`respiratory_rate` from the selected source into `n.resp`. The sleep source wins when it has samples of that type. Otherwise the most populated source in the window wins.
 - `n.resp` enters Recovery: `RecoveryInputs.RespRate` against `RespBase`, weight `wResp`.
 - It enters the respiration baseline of later days.
 - It enters `HasNight`, where a respiration reading alone counts as a night, so a day can gain a recovery it did
