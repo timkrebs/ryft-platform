@@ -149,6 +149,42 @@ func TestEnsureUserSmokeBinding(t *testing.T) {
 	}
 }
 
+// An ordinary (not smoke) account that was deleted is a 401 with the reason deleted (GET /v1/me and /v1/days
+// here), before the handler; the binding is never asked. Contract: docs/API.md, Authentication (deleted account: 401).
+func TestEnsureUserDeletedAccountIs401(t *testing.T) {
+	id := uuid.New()
+	st := &smokeStore{ensure: store.ErrDeleted}
+	_, err := ensureUser(st)(context.Background(), auth.Principal{UserID: id, Provider: "supabase"})
+	var ae *auth.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || ae.Reason != "deleted" || !errors.Is(err, store.ErrDeleted) {
+		t.Fatalf("want a 401 deleted wrapping store.ErrDeleted, got %v", err)
+	}
+	if st.ensured != 1 || len(st.boundFor) != 0 {
+		t.Fatalf("an app user reads the row once and never the smoke binding: %d loads, %d reads", st.ensured, len(st.boundFor))
+	}
+
+	// Through the real chain: a plain 401 with the bearer challenge, counted as deleted.
+	m := newMux(quietHandler(), muxOptions{log: quietHandler().log, verifier: smokeVerifier{auth.Principal{UserID: id}},
+		ready: func(context.Context) error { return nil }, tick: http.NotFoundHandler(), gate: config.ModeOff,
+		attest: config.AppAttest{Mode: config.ModeOff}, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1),
+		loadUser: ensureUser(&smokeStore{ensure: store.ErrDeleted})})
+	deleted := func() float64 { return testutil.ToFloat64(metrics.AuthFailures.WithLabelValues("deleted")) }
+	for _, path := range []string{"/v1/me", "/v1/days"} {
+		before := deleted()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer t")
+		rec := httptest.NewRecorder()
+		httpx.Recover(m).ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"error":"unauthorized"`) ||
+			rec.Header().Get("WWW-Authenticate") == "" {
+			t.Errorf("GET %s: want 401 unauthorized with a challenge, got %d %s", path, rec.Code, rec.Body.String())
+		}
+		if got := deleted() - before; got != 1 {
+			t.Errorf("GET %s: auth_failures{reason=deleted} moved by %v, want 1", path, got)
+		}
+	}
+}
+
 type smokeVerifier struct{ p auth.Principal }
 
 func (v smokeVerifier) Verify(context.Context, string) (auth.Principal, error) { return v.p, nil }
