@@ -5146,6 +5146,88 @@ Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2
 recovery without a night, carried resting HR out of the baseline); until it has run, older days keep their recovery
 and the next sync's days are scored under the new rule against baselines the rescore has not moved yet.
 
+Model 2026.12.5 (D257, D468 step 4: overnight HRV per method, SDNN and RMSSD apart) needs the same one-off 455-day
+rescore for every account, with its own approval from the owner. Until it has run, older days keep their HRV, baseline
+and recovery under 2026.12.4, and new days choose their method against the stored, unlabelled (SDNN) history. Only
+accounts with direct Garmin HRV (`hrv_rmssd` rows) can move; every other account rescores to the same numbers
+(`TestOvernightMetricEffect`).
+
+**Rolling 2026.12.5 back to 2026.12.4.** The 2026.12.4 image reads the stored rows (an RMSSD `hrv_ms` reads back as
+stored; drivers and N2R read the `rmssd` label), but its upsert does not write `hrv_metric`, and its baseline counts
+every `hrv_ms` as SDNN. So, in this order: revert the PR and let `deploy.yml` roll the services; then, once the
+2026.12.5 revisions of scoring and api have no traffic left (`gcloud run services describe scoring --region=$R
+--project=$P --format='value(status.traffic)'`, and the same for `api`: 100 % on the new revision; a push still in flight to the old one
+could write a label again), in the Supabase SQL editor of production, as postgres:
+`UPDATE public.daily_scores SET hrv_metric = NULL WHERE hrv_metric = 'rmssd';`; then the 455-day rescore above. A
+2026.12.4 rescore without the clear writes the SDNN value under the old `rmssd` label, and N2R then reads an SDNN as
+RMSSD. After clear and rescore every `daily_scores` row equals a 2026.12.4 run from scratch (proved on main at
+2026.12.4, throwaway PR #499). N2R's stored `nutrition.daily_biometric_baselines` are not rebuilt by the rescore: the
+ones written under 2026.12.5 keep the RMSSD nights they read then, until N2R next writes them.
+
+**Checking 2026.12.5 after the deploy and the recompute (D479).** Read only. Status and counts, never a value or an
+account. Never request a Garmin re-delivery (D475) because a screen is empty: a missing night is reported as missing.
+
+Every run of this check, the first and any later re-check, needs its own approval from the owner.
+
+1. **Pilot account, local wake days 2026-12-24 to 2026-12-30: the bounded check of #524** (**Garmin: the bounded
+   check of 24–30 Dec**). Run it from a checkout of #524's reviewed head (`5643a8b92da1aa39c98a965b2ebcbfd9fa167626`; its scripts equal
+   those of `15018a90`, the run of 2026-12-31)
+   or of main once #524 has merged, from the repository root: `scripts/garmin_inventory_check/check.sh`. It asks for the
+   account ID on a hidden prompt (never an argument, never printed) and reads only that account, those seven days
+   and the night windows that end on them (from the evening of 23 Dec). Do not use #500's `-inventory` for this: it
+   reads the account's whole history. Its two tables, each in a READ ONLY transaction:
+   - **Storage (`ryft_ingest`, what scoring reads), per wake day × source:** `window`, `night_source`, `rmssd`,
+     `rmssd_n`, `summary_n`, `summary_in_win_n`, `rmssd_points_n`, `sdnn`, `sdnn_n`, `resp_n`, `spo2_n` and the
+     `win_*_n` counts inside the night window; deliveries by arrival day (labelled as such) with their state counts.
+   - **The stored score (`ryft_api`, read from the database), per wake day:** `score_row`, `model`, `hrv_ms` (yes/no),
+     `hrv_metric_db`, `recovery` (yes/no).
+
+   Read it like this:
+   - **A valid Garmin summary inside the night window and no competing HRV method** (`garmin-direct`
+     `summary_in_win_n` ≥ 1, `win_sdnn_n` 0 on both source rows): expect `model 2026.12.5`, `hrv_ms yes`,
+     `hrv_metric_db rmssd`.
+   - **No measurement in the window** (no summary in the window, no `win_sdnn_n`; Garmin's 5-minute points in
+     `win_rmssd_points_n` are no reading): HRV stays empty, `hrv_ms no`. List these days separately. Do not trigger a
+     new delivery. A day marked `unknown` is undecidable from the rows and is listed as such.
+   - **Both methods in the window** (`win_sdnn_n` ≥ 1 and a summary in the window): the method used on more scored
+     days of the 30 calendar days before decides (`rmssd` on a tie). The stored `hrv_metric_db` shows the pick; it is
+     never a mix. Do not widen the pilot check to read those 30 days.
+
+   These are rows read from the database. The API's answer (`GET /v1/days/{day}`: `coverage.hrv_metric` `rmssd` and the
+   HRV value) is a separate proof, on the device (TestFlight: "Health → HRV" and "Today → Recovery" for the same day
+   show the same method), and is listed apart from the database rows.
+2. **Every account, by the run's own decisions.** The job decides each account when it reaches it: it skips one
+   without a health processing consent in force then (`user skipped, no consent`), or rescores the 455 local dates up
+   to that account's today then and logs the first one (`user rescored`, `from`). A failure logs `rescore user` or
+   `load user`. Neither the run's start time nor the zone or consent the account has at the check can rebuild that:
+   a run started at 23:59:50 that reaches a Berlin account at 00:00:10 rescores from one day later, and a zone or a
+   consent changed since then moves nothing the job did.
+
+   Where the decision is kept today: only in the job's log lines in Cloud Logging (`ryft-logs`, 14 days), by
+   account. The database keeps no run reference. `users.sleep_base_reconciled_model` says only that some run of the
+   model reached the account; it keeps no first day, no run and no success. So the check must run within 14 days
+   of the execution. A durable run ledger is a proposal for the owner (D479, migration 0136 if approved), not built.
+
+   From the repository root, with `gcloud auth login` (Logs Viewer and Secret Manager read on `ryftlab-prod`), psql and
+   jq: `scripts/model_2026_12_5_check/check.sh <EXECUTION>` (the name from
+   `gcloud run jobs executions list --job=rescore --region=$R --project=$P`, before or after the job is deleted). It
+   reads that execution's log lines and keeps each account's decision and first day in the pipe to psql (stdin, never
+   an argument, a file or output). Then, as `ryft_api` in one READ ONLY transaction, it prints counts only:
+   - **The run reference:** `run_done` (exactly one `rescore done` line), `users_logged` and `decisions_logged`.
+   - **Days:** `run | consent_now | part | model | label | has_hrv | days | accounts`. For `run rescored`, each
+     account's own window is its logged first day to first day + 454 local dates: `window` should be all
+     `2026.12.5` (an `rmssd` label only there), `before_window` keeps its model, and `after_window` holds days the
+     deployed service scored since, also `2026.12.5`.
+   - **Accounts:** `run | consent_now | accounts`, with or without days.
+
+   `run` is the job's decision: `rescored`, `skipped` or `failed`. `unclear` means no line, two different lines for
+   the account, a rescored line without a valid first day, or no run reference at all (the logs gone). It is counted,
+   never guessed. `consent_now` is the consent in force at the check, a separate column. A `rescored` account with
+   `consent_now none` withdrew after the job; a `skipped` one with `in_force` granted after it. An unclear account or an
+   edge day never triggers a rerun by itself: a rerun is the owner's own decision.
+   `TestModelCheckIsTheRunsDecisionOnPostgres` covers an account reached after midnight, a zone changed after the run,
+   a consent withdrawn after it, a skip with a later grant, and an unclear account.
+
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
 today with the base in use, then learns from them. An estimate the measured nights confirm is stored as the weekly
@@ -5913,6 +5995,230 @@ would derive other ids and store that history a second time. So after a merge th
 not import the same file again: tell them when you merge. A server-held import namespace that
 the merge carries over is an open point (D141).
 
+## Erasure by email
+
+**When:** someone writes to `support@ryftlab.de` that they withdrew the health-data consent and want their health data
+erased, without deleting the account. This is the manual path. From the privacy version `2026-12-23` on, a withdrawal
+erases the data by itself (**Erasure after a withdrawal (automatic)**, next section), so this runbook is for two cases: a
+user who withdrew under an older version, and a user who writes anyway (for example because the automatic erasure is
+stuck). Under an older version withdrawing in the app deletes only some derived data (RYFT Age, the heart-zone minutes,
+the coach's state, meal-photo drafts) and never imported training, because that cannot be undone: everything else stays
+until the user asks, and nothing erases a withdrawal from before by itself (there is no backfill). This is the step that
+asks. The privacy policy (§8, last bullet) promises it within one month, and the deadline runs from the day the mail
+arrives (Art. 12(3) GDPR). Do it only on a request, never for an account that did not write.
+
+The route is `DELETE /v1/admin/users/{id}/health-data` (the admin key only, audited, API.md → Admin routes). Set up
+`adm` and `$API` as in **GCP → The beta gate: warn, then on → 1. The admin key, never on screen** (the shell step
+at its start).
+
+1. **Is the sender the account's owner?** The From line of a mail can be forged, so it proves nothing alone. Look the
+   address up: `scripts/user.sh <the sender's address> --emails` finds the account only when the address is the account's
+   own. Then reply to that address (the account's own, not the Reply-To) and ask for a one-line confirmation. This
+   works for a private relay address of Sign in with Apple too: reply to the relay address. A user of a relay address
+   who writes from their real address is not found by the lookup: offer the in-app code below at once, do not guess at
+   the relay address. **Without an answer, do not erase.** If the lookup finds nothing, answer in the same words as any other request ("we cannot find a RYFT account
+   for this address; write from the address you sign in with") and never say which accounts exist. Where mail cannot be
+   confirmed (a relay address that no longer forwards, a lost mailbox): give the sender a short code of your own making
+   (for example `ERASE-` and six characters) by the one channel you have, and ask them to send it in the app, Profile >
+   About > Report a problem. The feedback list then names the account that sent it
+   (`adm "$API/v1/admin/feedback?since=$(date -u +%F)" | jq`); that account is the one. Never ask for health details,
+   a screenshot or an ID document: asking for more collects more.
+2. **Find the account ID.** The page of `scripts/user.sh` prints the whole id (a short id is refused by this route, on
+   purpose). Copy it into a variable:
+
+   ```bash
+   ID=<the whole account id>
+   scripts/user.sh $ID
+   ```
+
+3. **Has the consent been withdrawn, and when?** The page's `consent` line says so. If it does not (a grant is current),
+   reply that the user withdraws it in the app first (the health-data consent, in the app's privacy settings) and
+   writes back; the route refuses a current consent on its own (`409 consent_active`), and an account that never
+   withdrew gets a plain `409`. Nothing is erased in either case, and the operator cannot withdraw for the user. The
+   one-month deadline still runs from the first mail. When it has been withdrawn, note three things now: the time of
+   the withdrawal (SQL editor: `SELECT revoked_at FROM consents WHERE user_id = '<id>' AND kind = 'health_processing'
+   ORDER BY id DESC LIMIT 1`), the date the request arrived, and the due date, one month after it.
+4. **Read the feedback**, and only now: step 1's confirmation has come back and the id is the confirmed account's.
+   Feedback is free text and stays with the account, but it can hold health details. Read the account's rows (SQL
+   editor: `SELECT id, created_at, message FROM feedback WHERE user_id = '<id>' ORDER BY id`). Delete a row that holds
+   health details, by the owner's SQL (`DELETE FROM feedback WHERE id = <id>`): there is no admin route that deletes
+   one, and a deleted row is gone. Do not copy a message anywhere else.
+5. **Look first.** The dry run makes the same checks and answers the same counts as the erasure and writes nothing:
+
+   ```bash
+   adm -X DELETE "$API/v1/admin/users/$ID/health-data?dry_run=1" | jq
+   ```
+
+   Compare the counts with what you know of the account (days synced, imported sessions): an account with 40 sleep
+   nights and a count of 0 is the wrong account.
+6. **Erase.** One transaction, all or nothing:
+
+   ```bash
+   adm -X DELETE "$API/v1/admin/users/$ID/health-data" | jq
+   ```
+
+7. **Read the answer.** `200` with `erased`: rows deleted, emptied or cleared per group (API.md → Erasure of an account's
+   health data). Repeating it is safe: it answers `200` with zeros, which is also what a nothing-to-erase account
+   gives. `409` with `consent_active`: step 3. A plain `409`: the account never withdrew a consent; stop, it is the
+   wrong account or the wrong state. `404`: the id is not the whole id, or the account is gone. **Cloud Run ends a
+   request after 60 seconds** (`timeoutSeconds: 60` in `deploy/run/api.yaml`): for a large account expect a `504`. **A
+   timeout or a `5xx` does not mean nothing was committed:** the erasure is one transaction, and the api works on after the
+   client gives up (its own limit is 2 minutes, but the platform may cut it earlier, with nothing half done). Check the
+   audit before you retry: `adm "$API/v1/admin/audit?since=$(date -u +%F)" | jq`, for a row of `DELETE /v1/admin/users/{id}/health-data`
+   with this account as target, status `200` and **`details.dry_run` false**. Your own dry run (step 5) writes a `200` row
+   for the same route and account, so a row with `dry_run` true proves nothing. A `dry_run` false row means it went
+   through, and the zeros of a retry are then the first call's work, not an empty account. **No such row** can mean the
+   call is still running (a large account): wait the two minutes and look again before you retry.
+8. **What it did, for your reply.** Erased: what came from Apple Health and from direct connections (samples, sleep,
+   workouts, day scores, sources), the morning check-ins, status periods, RYFT Age, the journal, the coach's state, what
+   earlier versions left (meals, glucose, meal-photo drafts, nutrition targets, the user's own foods and favorites),
+   drinks and NFC tags (the app deletes them on its next sync), the training imported from a file (sessions, plans, and
+   custom exercises that only those imports used, **also one the user made by hand: nothing marks an exercise as
+   imported**; the personal records of the exercises they touched are recomputed from the training that stays), and the sex, the weight the user typed in, the
+   maximum heart rate the user typed in (it goes back to the estimate) and the learned sleep need. Cleared on the
+   sessions the user logged in the app: the body weight and the computed load, and, for a session with a bodyweight
+   exercise or a body weight, the volume and the training targets shown (they would give the weight back); and on each
+   device what its last sync carried. **Stays:** the account and sign-in, the consent history, devices
+   and push tokens, settings (time zone, birth year, goal), feedback (except entries with health details, which you
+   deleted in step 4), RYFT Plus, the sessions, plans and exercises the
+   user logged in the app (the user can recreate a deleted exercise by hand). The user can import the file again after
+   a new consent if they still have it.
+9. **Backups.** Database backups at Supabase keep deleted data for up to 7 days (privacy policy §8). Say so in the reply;
+   there is nothing to do for it, except after a restore from before the erasure, which needs the erasure again
+   (**Backups**, step 6).
+10. **Reply** within the month, from `support@ryftlab.de`, to the address that wrote. Short, no numbers from their data:
+    *"Your health data in RYFT is erased as of <date>: the data from Apple Health and from connected services and
+    everything computed from it (scores, workouts, sleep, heart-rate data), your morning check-ins, sick or injured
+    periods, RYFT Age, your journal, the coach's data, meals, glucose, meal-photo drafts, nutrition targets, your own
+    foods and favorites left from earlier versions, your drinks and NFC tags, the training you imported (sessions and
+    plans; your personal records are recomputed from the training that stays), your sex, the weight and maximum heart rate you entered, the sleep need RYFT learned, the body weight, load,
+    volume and target figures of the sessions you logged yourself, and what your devices' last sync reported. A custom
+    exercise that only your imported training used is deleted with it, also one you made yourself; you can create it
+    again. Your account, sign-in, consent history, devices and push settings, settings, feedback (except entries with health details, which are deleted), RYFT Plus and the
+    training you logged in the app (its sets) stay. Backups follow within 7 days. If you want the whole account
+    deleted too, you can do it in the app (Delete account). If you give your consent again later, RYFT starts storing
+    again from then on."*
+11. **Record** the date the request arrived, the time of the withdrawal (`revoked_at`), the date you erased, the due
+    date and the account ID, in your record of data-subject requests. That is the proof that the withdrawal came first
+    and the deadline held. Nothing else: no health data, no counts, no copy of the mail's content.
+
+**If they want the whole account deleted.** The user deletes it in the app (Delete account, `DELETE /v1/me`): everything
+at once, with the sign-in at Supabase and the Sign in with Apple authorization, and the account cannot reappear
+(policy §8). Do not run the erasure first, it is not needed. There is no operator route that deletes an account; if the
+user cannot sign in any more, that is a separate decision, not a step of this runbook.
+
+**If they give their consent again later.** The erasure does not stop that: the app stores new data from then on and
+gives the old history nothing back. The device may upload again what it still has; `--resync-hint` is only for an
+account that wants its history re-uploaded, never after an erasure unless the user says so.
+
+## Erasure after a withdrawal (automatic)
+
+**What runs (D442).** `DELETE /v1/me/consent` marks the consent rows it revokes as due for the erasure (`erase_due_at`)
+when the served privacy version (`PRIVACY_POLICY_VERSION` in `deploy/run/config.env`) is `2026-12-23` or later, **or** when
+the withdrawn consent itself was given under such a version (so a service rolled back to an older config still erases the
+withdrawal of a newer consent). **Never set the served version to `2026-12-23` or later before that text is
+published**: the text in force before it tells users that stored data stays. When a job exists, the api erases the
+account's health data before it answers (up to 40 seconds), with the same list as the manual route (API.md, Erasure of
+an account's health data), and marks the job done (`erased_at`) in the same transaction. What fails is retried by the
+api's tick, every 15 minutes, in the step `health data erasure`: up to five accounts, the ones that waited longest since
+their last try first, 25 seconds in all. The tick tries the first retry at once and then leaves a failed job alone for an
+hour. The withdrawal itself is never undone by a failing erasure. A user who consents again while the job is pending gets
+`503` with `Retry-After: 30` until it has run, and the server never gives erased data back. While a job is pending, a
+repeated `DELETE /v1/me/consent` and a grant wait two seconds at most for the account's lock, which a running erasure
+holds, and then answer the same `503` (nothing recorded; the app sends them again), so they cannot take the instance's
+four database connections. A first withdrawal, with no pending job, waits for the lock as long as it takes. Withdrawals made without a
+job are never erased by themselves: they stay on **Erasure by email**. After a restore, **Backups** step 6 sets the jobs
+again. Nothing for you to do when it works.
+
+**Before any rollback below this change, pause grants.** An older api image does not know the job. While it serves, it
+can record a grant next to a pending job, and it records withdrawals without a job. So first pause grants (flag
+`consent.grants`, D432; a withdrawal is never paused), then roll back, and open grants again only on an image that
+has this change. Then check two things:
+
+- **A current consent next to a pending job** (an older image recorded a grant). The new image refuses to erase it
+  (it would erase data the new consent covers) and reports it on every tick. Find it with the query below: the account
+  has a pending row and a consent row without `revoked_at`. Ask the user to withdraw again in the app: that erases
+  everything and closes the old job. If the user cannot, the owner decides; closing the stale job by SQL is
+  `UPDATE consents SET erased_at = now() WHERE id = <the pending row's id>`.
+- **Withdrawals without a job** (an older image recorded them after the text of `2026-12-23` was in force). Find them
+  and give them their job, so the tick erases them (check each row first; the owner's SQL, in the editor). Two parts of
+  the query are not negotiable. Replace `<LIVE_AT>` with the moment the `2026-12-23` text really went live (the time
+  `deploy.yml` finished the merge that served it, as a timestamp with its zone, for example
+  `2026-12-23 09:30:00+00`; the quotes are in the query), not with the date: users who withdrew before that moment were told that their data
+  stays until they ask, and must not be erased by a query. And the accounts with a current consent are left out
+  (`NOT EXISTS`): a current consent next to a job blocks the erasure, merges and every later grant, and a user who has
+  consented again has new data that a job would erase.
+
+  ```sql
+  SELECT c.id, c.user_id, c.policy_version, c.revoked_at FROM consents c
+   WHERE c.kind = 'health_processing' AND c.revoked_at >= '<LIVE_AT>' AND c.erase_due_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM consents k WHERE k.user_id = c.user_id AND k.kind = 'health_processing' AND k.revoked_at IS NULL)
+   ORDER BY c.revoked_at;
+  -- for each row you confirm (it changes nothing when the user has consented again since the SELECT):
+  UPDATE consents c SET erase_due_at = now()
+   WHERE c.id = <id> AND c.kind = 'health_processing' AND c.revoked_at IS NOT NULL AND c.erase_due_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM consents k WHERE k.user_id = c.user_id AND k.kind = 'health_processing' AND k.revoked_at IS NULL);
+  ```
+
+**See what is pending** (SQL editor, read only; normally no row, or rows younger than 15 minutes):
+
+```sql
+SELECT user_id, revoked_at, erase_due_at, erase_attempted_at, now() - erase_due_at AS waiting
+  FROM consents
+ WHERE kind = 'health_processing' AND revoked_at IS NOT NULL AND erase_due_at IS NOT NULL AND erased_at IS NULL
+ ORDER BY erase_due_at;
+```
+
+**What you see when it fails.**
+
+- Every failed try is a WARN line `health data erasure failed` with `target_user` (eight hex digits), `trigger`
+  (`withdrawal`, `grant` or `tick`) and the error, which names the group and holds no value. A success is the INFO line
+  `health data erased` with `target_user`, `trigger` and `rows`.
+- The tick step then fails: the line `tick: step failed` has `step` `health data erasure` and `err` `health data erasure
+  failed for N of M accounts`. The tick counts as an error, so after about 45 minutes with no good tick the alert
+  **RYFT · Tick missing** (policy 3, critical) opens for the api. Read `tick: step failed` first: it names the step.
+- A failed job rests for an hour, so most ticks do not try it. The step still fails on every tick while a job is older
+  than 24 hours (`err` `health data erasure is overdue for N accounts`), so the alert stays open until the job is done.
+  Such a job also writes an ERROR line `health data erasure overdue` with `accounts` and `oldest_hours` on every
+  tick. The line shows in the `ryft_errors` panel.
+- Counts: `ryft_health_erasures_total{trigger,result}`, `ryft_health_erasure_pending` and
+  `ryft_health_erasure_oldest_seconds` (docs/OBSERVABILITY.md). Cloud Run does not serve `/metrics` (D224): use the logs.
+
+**If one job fails again and again.** Usual causes: an account too large for the tick's 25 seconds, or a database error.
+
+1. Get the whole account id from the query above, and the reason from the WARN lines of its `target_user`.
+2. Run the manual route, which does the same erasure. **Cloud Run ends a request after 60 seconds**
+   (`timeoutSeconds: 60` in `deploy/run/api.yaml`), so for a large account expect a `504`: the erasure is one
+   transaction, so it was either cut with nothing half done or it finished. Before you repeat the call, run the pending
+   query above and look in the audit (**Erasure by email**, step 7): no pending row means it finished. The user's own
+   withdrawal is the request, so skip the identity steps of **Erasure by email**. Set up `adm` and `$API` as there, then:
+
+   ```bash
+   ID=<the whole account id>
+   adm -X DELETE "$API/v1/admin/users/$ID/health-data?dry_run=1" | jq   # the counts, nothing written
+   adm -X DELETE "$API/v1/admin/users/$ID/health-data" | jq             # erases and marks the job done
+   ```
+
+   `409 consent_active` means the account holds a current consent next to the pending job (an older image recorded a
+   grant, or SQL by hand did; see the rollback note above): nothing is erased; look at the account's `consents` rows
+   before you do anything else.
+3. If the manual route fails too, stop. Do not delete rows by hand. The account's data stays, the job stays pending, and
+   the user cannot consent again until it has run: tell the platform lead with the account's short id and the error.
+
+**Feedback, once a week.** The privacy text says that feedback stays with the account, except entries with health
+details. A server cannot tell which those are. Once a week, list the feedback of the accounts erased since your last look
+(replace the date with the day of your last look, and note today's date as the next one):
+
+```sql
+SELECT f.user_id, f.id, f.created_at, f.category, f.message
+  FROM feedback f
+ WHERE f.user_id IN (SELECT user_id FROM consents WHERE kind = 'health_processing' AND erased_at > '2026-12-23')
+ ORDER BY f.user_id, f.id;
+```
+
+Read each entry. Delete one that holds health details with `DELETE FROM feedback WHERE id = <id>` (there is no admin
+route; a deleted row is gone). Do not copy a message anywhere else. A feedback entry without health details stays.
+
 ## The coverage gate went red
 
 `coverage-gate` (the `test` job of a pull request, D148) says "internal/ coverage fell from X% on main to Y%".
@@ -6100,6 +6406,32 @@ replace the segment immediately and remove the compromised version from both slo
 **Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
 to Garmin in step with Section 6 of the privacy policy.
 
+**Overnight series (D471 and D472).** PR #501 is preparation only. Keep both switches off.
+This change leaves the single-account pilot, the current sleep and HRV routes and the model unchanged.
+The importer derives no statistics for disabled series. Delivery status alone cannot confirm the presence
+of individual measurements.
+
+For each series separately, before changing its switch:
+1. Confirm with the owner using an authorized, non-empty example or provider specification. Check the
+   offset origin (UTC start), unit (seconds), cadence, missing markers and representation (breaths per
+   minute for respiration, percent for oxygen). Renumbered keys, scrambled values and UI averages
+   cannot establish the wire format. Keep raw material private. Report only the verification outcome.
+   For a regular cadence, round duration in seconds divided by interval in seconds up to the nearest
+   whole point. Confirm that the longest supported series fits 1440 points. Resolve denser inputs first.
+2. Obtain the corresponding decision. Publish a policy naming the direct series and collect consent.
+   Keep the pilot cap at 1. End preview and require current consent at intake and under the write lock.
+   Confirm that pending and held records admitted before the new grant cannot be used for new series.
+   The series lists in backend/internal/config/connect.go are empty. Add only the reviewed version to
+   the matching list in the release PR. The deployment renderer checks the same lists.
+3. For respiration, prepare the model version assigned by the head architect, scoring documentation,
+   changelog, calibration and rollback. Obtain separate approval for the recompute. Oxygen is display only.
+4. In a separate release PR enable only the approved series, with the sleep route and apply enabled.
+   Run the premerge check on that head, deploy through main and verify a newly delivered night with
+   an authorized reference. Compare the overnight mean and wake day in the existing daily response
+   (resp_rate or spo2) and in the app. Check sleep and HRV are unchanged. Test a long night and a gap.
+5. Roll back ingestion by switching that series off through a PR. Stored samples remain. Follow the
+   model release plan separately if scores need rollback. No automatic replay, backfill or recompute.
+
 1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
    It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
    activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,
@@ -6189,7 +6521,7 @@ to Garmin in step with Section 6 of the privacy policy.
 #### Verify Garmin direct
 
 Before entering URLs, check the edge and sink. These commands print priorities, actions, preview
-flags and exclusion names only. Expect one enforced allow per network starting at 900, then an
+flags and exclusion names only. Expect one enforced allow per four networks starting at 900 (D453), then an
 enforced 404 at 950 on every host. With an empty list expect only 950. Check that the enabled
 exclusions include `connect-garmin-push`.
 
@@ -6322,6 +6654,115 @@ The tool prints counts and kinds only: no account, record id, payload, value, da
     The other row went in the same batch; `connect inbox batch` shows `records` 2.
   - Switch off: one line `outcome` `held` per kind, `sleep` and `hrv`.
   - The message key on Cloud Run is `message`, not `msg` (logx.NewCloud).
+
+#### Garmin: the inventory (read only)
+
+`-inventory` shows, for the one pilot account, what arrived from Garmin and from Apple Health, what
+is stored and whether the day has a value: for HRV, respiration and SpO2, per local wake day. It
+writes nothing. It runs one `READ ONLY` transaction (checked, always rolled back) and reads only
+what `ryft_ingest` may select; no migration or grant. Set `DATABASE_URL` for `ryft_ingest` as for
+the replay above. Optionally set `SCORES_DATABASE_URL` for `ryft_api` (it has SELECT on
+`daily_scores` since migration 0009; `ryft_ingest` has none): the tool then also reads the stored
+score per day, in its own checked `READ ONLY` transaction, always rolled back; no new grant, no
+migration. Unset, the stored scores are not read and the tool still exits 0. From the repo root,
+with placeholders only, for the pilot window:
+
+```bash
+DATABASE_URL=… SCORES_DATABASE_URL=… scripts/garmin_replay.sh -inventory -user <uuid> -from 2026-12-24 -to 2026-12-30
+```
+
+`-from` and `-to` are local wake days (`YYYY-MM-DD`, from ≤ to, at most 92 days); they are refused
+with any other mode. Exit codes: **0** printed; **1** no such account (nothing read); **2** usage;
+**3** a database step failed, the inventory's or the stored scores' (`needs a read-only
+transaction` if a transaction could write). Every read runs before anything is printed, so an exit 3
+prints nothing on stdout, and never the URL, the account or the database's error text.
+
+It prints states, yes/no, whole hours, dates and counts: never a value, an account, a record id, a
+payload or a database error. Garmin payloads (pending, held, failed) are parsed in memory with the
+breathing and oxygen series off, only to place each delivery on its day.
+
+- `account:` link active yes/no (the link status: `connected`, `needs_reauth`, `revoked`, `none`),
+  blocked yes/no (D469), the account's IANA zone (`invalid (days in UTC)` if it does not load).
+- `consent in force names Garmin:` yes when the newest unrevoked grant's version is 2026-12-23 or
+  later and on the direct-connection list (`model.DirectConnectionPolicyVersions`); the version
+  date, or `none`.
+- `permissions:` our own labels for what the link's permissions carry, sorted: `health` (sleep,
+  HRV and the daily data), `activity` (workouts), `other` for a name that carries nothing; never
+  the provider's strings, `none` without any.
+- Two tables, the window first, then the history (every day with a Garmin delivery or a sample of
+  the three signals). A wake day is the local date whose night window (20:00 to 13:00,
+  `scoring.NightWindow`) holds a delivery's night end (a sleep record's last segment, an HRV
+  record's last sample) or a sample's start; one outside every window counts on its own date. Per
+  day six rows: `hrv`, `respiration`, `spo2`, each for `direct` (origin direct, vendor garmin) and
+  `apple` (Apple Health, the HealthKit sync).
+  - `deliv`: a Garmin delivery on that day. Respiration and SpO2 ride inside the sleep delivery,
+    so their delivery is the night's sleep delivery. `n/a` for Apple Health.
+  - `state`: `pending`, `processing` (pending, taken at least once), `held`, `failed`, `processed`,
+    `dropped`; with several deliveries the one furthest along. `n/a` for Apple Health.
+  - `left`: held or failed only, whole hours, rounded down, until the purge deletes the row: held
+    14 days from receipt, failed 7 days after it was processed (`-` for a failed row without a
+    processing time: no purge counts down). This is not the replay line's 2 hours, which is the
+    margin before the expiry (7 days from receipt) once a row is made pending again.
+  - `stored`: samples of the signal from that source with that wake day or inside its window.
+    `window`: samples inside the window scoring reads for the day (`scoring.OvernightOf`: an hour
+    before the night's start to two hours after its end; without a night, 20:00 to 13:00).
+  - `value`: the day has a value from that source. The stored score (`daily_scores`) is not readable
+    as `ryft_ingest` (the stored scores table below reads it as `ryft_api`, presence and labels
+    only), so the tool computes it from the stored rows through scoring's own read
+    (`scoring.DayStart`, `OvernightSpan`, `OvernightOf`, `OvernightSource`, and for HRV model
+    2026.12.5's method pick `InventoryHRV` with `HRVReading`, D479): the
+    path the scoring service takes when it writes what `GET /v1/days/{day}` returns. A day queued
+    and not yet scored prints `no` with `queued`; a day scoring closed without a score (no consent,
+    `score_queue.closed_reason`) prints `no` with `closed`. Scoring prunes queue rows a day after
+    they close, so an older closed day reads as scored.
+  - `reason` when `value` is `no`, the first that applies, from this closed list:
+
+    | reason | meaning |
+    |---|---|
+    | `no_delivery` | direct: no Garmin delivery on the day |
+    | `pending` | the delivery waits for the consumer (`pending` or `processing`) |
+    | `held` | the delivery is held (`CONNECT_GARMIN_APPLY` off) |
+    | `failed_parse` | the delivery failed with error `parse` |
+    | `expired` | the delivery failed with error `expired` |
+    | `failed_other` | the delivery failed with another error |
+    | `dropped` | the delivery was dropped (consent, permission, link or stale) |
+    | `switch_off` | respiration, SpO2: sleep applied, no series sample stored (series off) |
+    | `no_samples` | no sample of the signal from this source (direct: HRV applied, none) |
+    | `outside_window` | samples stored, none inside the window scoring reads |
+    | `not_scored` | in the window, but no reading scoring takes (Garmin's 5-minute RMSSD points) |
+    | `method_undecided` | HRV: SDNN and RMSSD both read in the window; scoring picks the method used on more of the 30 scored days before, which this tool does not read (the stored scores table shows the pick) |
+    | `queued` | this source gives the value, but the day waits for scoring |
+    | `closed` | this source would give it, but scoring closed the day without a score |
+    | `other_source_won` | scoring keeps another source (the night's first; another vendor too) |
+    | `no_reading` | no positive reading inside the window |
+
+  - `summary` (HRV, `direct` only; `n/a` elsewhere): `yes` when a stored Garmin night summary
+    belongs to the day: an RMSSD sample of the direct Garmin source whose end is after its start,
+    with a value above 0, placed on the wake day of its end (as a night is). The night's 5-minute
+    points (end equal to start), a value of 0, Apple Health's RMSSD or SDNN and another vendor's
+    samples never count. `sum_win`: `yes` when such a summary starts inside the window scoring
+    reads for the day (the `window` column's window). Neither prints the value or the times.
+- `stored scores (daily_scores):` after the window table, with `SCORES_DATABASE_URL` set: one row
+  per wake day of `-from`..`-to` (`daily_scores.day` is the account's local date, the same day):
+  - `row`: `yes`/`no`, a stored score for the day.
+  - `model`: the stored `model_version` when it has the shape `YYYY.M.D` (`^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$`),
+    else `other`; `none` when NULL or without a row.
+  - `hrv_ms`: `yes`/`no`, presence only; the number is never printed.
+  - `hrv_metric`: the stored label, from the closed set `rmssd`, `sdnn`, `none` (NULL), `other`.
+  - `coverage`: what `GET /v1/days/{day}` returns as `coverage.hrv_metric` on model 2026.12.5:
+    `rmssd` or `sdnn` for that stored label, `absent` when it is NULL (`other` cannot be stored:
+    the CHECK of migration 0042).
+
+  Then `stored scores: N days with a row, H with hrv_ms, R with rmssd label` (counts only).
+  Without `SCORES_DATABASE_URL` one line: `stored scores: not read (SCORES_DATABASE_URL unset)`.
+
+- `earliest usable day, <signal>:` per source the first history day with a value, or `none`.
+- `deliveries without a day:` deliveries no day could be placed for, by kind and state: a payload
+  the adapter refuses, or a processed or dropped row whose records are gone.
+- `replay pair (failed hrv 1 + failed sleep 1, error parse, ≥2 h left): yes/no` is the replay
+  above's `ReplayState.Ready`: exactly one failed/parse HRV and one sleep row with a payload, at
+  least 2 hours before the earlier expires, account not blocked. `yes` means `-check` would exit 0.
+  The expected answer in production is `no`; the inventory never runs the replay.
 
 #### The apply switch (`CONNECT_GARMIN_APPLY`)
 
@@ -7334,9 +7775,12 @@ lists other keys with their current state. The summary counts the 30 scoped keys
 ```text
 today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
 nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% allow=0  # off for every account
-  removes from the allow-list: <user-id-1>, <user-id-2>, <user-id-3>
-activities.manual: absent -> absent  # absent, off, unchanged
+  removes from the allow-list: 3 accounts
+activities.manual: absent -> absent  # pilot: absent, unchanged
 ```
+
+No account ID is printed, on stdout or stderr (D483): the removal lines give counts, and a server
+reason that names an account shows `[redacted]`.
 
 `connect.garmin` is the owner's account only (D457, `scripts/garmin_flag.py`): the script holds its
 rollout at 0 % and keeps its enabled state and allow-list (`# allow-list only (D457)`).
@@ -7362,28 +7806,120 @@ retired (D439): the script puts it off for every account and no longer takes `--
 stale command fails with a usage error before any request. The switch for the new design is
 `--design-direction` (**The Direction cutover** below).
 
+Every write is conditional (D483). A PUT of an existing row sends `If-Match` with the row's
+`updated_at` from the script's own GET; a PUT that creates an absent row sends `If-None-Match: *`.
+A 412 (`flag_changed`: someone changed the row after the script read it) prints
+`<key>: changed by someone else` and stops the run: no further write. Preview again and read the row.
+
 Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
-PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
-request. A successful PUT records `applied`. A 4xx other than 408, 409 or 429 records
-`refused <key>: <status>`. Other HTTP failures, including 5xx, 408, 409 and 429, record
+PUT. Each `pending <key>: PUT If-Match "<updated_at>"` (or `If-None-Match *`) entry is flushed to disk
+before the request and already carries the restore command with the old row, its `If-Match` left as
+`<updated_at of the row, if it shows this write>`: after a crash, read the row, and only if it shows
+the planned write put its `updated_at` there. A successful PUT records `applied <key>` and then
+`restore <key>: <command>` with the version filled in: the command undoes this write only while the
+row still has the `updated_at` the write returned:
+
+```text
+restore sleep.planner: adm -X PUT "$API/v1/admin/flags/sleep.planner" -H 'If-Match: "<updated_at our write returned>"' -d '<the old row>'
+restore today.strain_target: adm -X DELETE "$API/v1/admin/flags/today.strain_target" -H 'If-Match: "<updated_at our write returned>"'
+```
+
+A row the script created is restored with the conditional DELETE. If the row changed again since, the
+restore answers 412 and changes nothing: read the row and decide. There is no unconditional snapshot.
+A 4xx other than 408, 409, 412 or 429 records `refused <key>: <status>`; a 412 records
+`refused <key>: 412 changed by someone else`. Other HTTP failures, including 5xx, 408, 409 and 429, record
 `uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
 A failed PUT stops subsequent writes. Keep the file and console output private.
-The file can contain original allow-lists, and the console names accounts on the removal lines.
+The file can contain original allow-lists of the other keys (account IDs); the console never does. A
+pilot restore preserves effective access with a zero percentage. A disabled row or an old list with
+multiple entries restores as disabled with an empty list. For a single active entry the file uses
+`<pilot account from BETA_PILOT_ACCOUNT_FILE>`. Verify the intended account before substituting the id.
+At the end the script
+prints `Once the run is checked, delete the private restore file: rm <path>`; do so once the readback
+and the app look right.
 
 An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
 
 After the last PUT, including a partial apply, the script reads back every non-held scoped key.
 It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints
-the key and the expected and observed states. After readback, both the console and the restore file
-list every key to restore on one line, for example `restore: run the pending entries for: a, b`.
-This includes all applied keys and any uncertain key whose state differs from its original value.
-The summary counts that key as uncertain. If readback shows its old value, the console says so
-and counts it as not applied. When the restore list is empty, the guidance line is omitted.
-Exit 0 means the eligible plan was verified. A failed write, failed readback or mismatch exits 1.
+the key and the expected and observed states. An uncertain write is decided by that readback: the
+planned row means the write is ours (`<key>: uncertain, readback shows the planned value: applied`,
+`applied <key>: by readback` and a `restore` entry with the readback's `updated_at`, counted as changed);
+the old row means not applied (`<key>: uncertain, readback shows the old value`); any other row is
+someone else's change (`<key>: changed by someone else`, no restore entry, counted as uncertain).
+After readback, both the console and the restore file list every key to restore on one line, for
+example `restore: run the restore entries for: a, b`: exactly the script's own writes. When the list
+is empty, the guidance line is omitted.
+Exit 0 means the eligible plan was verified. A failed write, failed readback, mismatch or a pilot
+block (below) exits 1.
 
-To roll back, run the `pending` commands for the listed keys using the same `API` and `adm` helper.
+To roll back, run the `restore` commands for the listed keys using the same `API` and `adm` helper.
 If readback failed or a run was interrupted, check live state against the private restore file
 before restoring an uncertain or unfinished write. Run `unset ADMIN_API_KEY` when finished.
+
+#### The pilot keys (D483)
+
+`nutrition.diary_enabled`, `hydration.enabled`, `activities.manual` and `activities.recording` are
+the pilot: on for one test account at most, never a rollout. The script plans them apart from the beta
+scope and writes nothing to a row in a valid state:
+
+- absent: stays absent (off);
+- `enabled=false`: stays off, whatever its percentage or list;
+- `enabled=true`, 0 %, an empty list: on for nobody (a lock), stays;
+- `enabled=true`, 0 %, exactly the pilot account: stays.
+
+Anything else blocks the whole run before the first write of any key, the other flags included: a
+percentage above 0, more than one account, an account that is not the pilot account, or any listed
+account while the pilot account is not configured or not verified. The line shows only the key, the
+counts and the reason, the summary counts it as blocked, and the run exits 1:
+
+```text
+hydration.enabled: enabled=true rollout=0% allow=2 -> enabled=true rollout=0% allow=2  # blocked: lists 2 accounts (at most the pilot account)
+pilot: blocked (1 key outside the pilot rules): correct the row, or empty its list with --pilot-stop KEY
+beta_flags: apply refused before the first write
+```
+
+The pilot account comes only from a file on the operator's machine, named by
+`BETA_PILOT_ACCOUNT_FILE`. It holds the account's UUID and nothing else; the script never prints it.
+The file must be a regular file (not a symlink, no second hard link, at most 64 bytes) owned by you,
+mode 0600 (no group or other bits), and outside any repository. Otherwise the script refuses to run
+before any request
+(`beta_flags: BETA_PILOT_ACCOUNT_FILE refused: <reason>`); fix the file or unset the variable.
+An unset variable or a missing file means no pilot account (`pilot account: not configured`).
+
+```bash
+install -m 600 /dev/null ~/.config/ryft/pilot-account   # then put the test account's UUID in it
+export BETA_PILOT_ACCOUNT_FILE=~/.config/ryft/pilot-account
+python3 -I scripts/beta_flags.py --pilot-assign          # preview: GETs only
+```
+
+With the file set, the script reads `GET /v1/admin/users/{id}` (the admin key) before planning: the
+account must exist (a deleted account answers 404), the answer must be about that account, and its
+`blocked` must be false (D469) (`pilot account: verified`). A blocked account, or an answer without
+`blocked` (an api older than D483), is `pilot account: not verified (…)`, and no row is widened to it.
+
+`--pilot-assign` sets every existing pilot row that is valid but not yet on the account to
+`enabled=true`, 0 %, exactly the pilot account. It creates no row: an absent key stays absent.
+With the account unverified it is refused and nothing is written. A second run writes nothing.
+
+```bash
+python3 -I scripts/beta_flags.py --apply --pilot-assign
+```
+
+`--pilot-stop KEY` (repeatable, or `--pilot-stop all`) is the targeted switch-off, a stop-only run:
+it empties the named keys' lists and sets their percentage to 0, keeping their enabled state, each
+PUT with `If-Match`. It plans and writes no other key, does not read the account file (absent, or
+even refused, it does not matter), makes no account or config check, and is not stopped by a block
+on another key (`pilot account: not read (stop-only run: …)`). It never adds an account; it cannot
+be combined with `--pilot-assign`. The beta's other flags wait for a normal run.
+
+```bash
+python3 -I scripts/beta_flags.py --pilot-stop hydration.enabled             # preview
+python3 -I scripts/beta_flags.py --apply --pilot-stop hydration.enabled
+```
+
+A run without `--pilot-assign` never puts the account back on an emptied list: a stop, a lock or an
+account deletion stays. Undo an assign or a stop with the row's `restore` entry from the private file.
 
 #### The Direction cutover (G2, D439)
 
@@ -8055,6 +8591,61 @@ There is no dump job of RYFT's own. Before restoring a backup:
 
    A notice per account and provider, or none. api's next tick sends the events, and scoring rescores
    the days.
+6. **Withdrawals and health data erased** (**Erasure after a withdrawal (automatic)**, **Erasure by email**) come back
+   with a backup from before them, and so does the consent: a backup from before the withdrawal has no `revoked_at`, so
+   the restored account looks consented again and neither the automatic erasure nor the manual route would run (the
+   route refuses it with `409 consent_active`). With step 1, before restoring, also download `SELECT id, user_id,
+   revoked_at, erase_due_at FROM consents WHERE kind = 'health_processing' AND revoked_at IS NOT NULL` as CSV.
+   `erase_due_at` is the mark of the automatic erasure (empty for a withdrawal made before it existed). **The order:**
+   restore, then **migrate first** (the block needs the columns of migration 0117, which a backup from before it lacks:
+   run the migrate job on the restored database), with **every service closed, not only the api: ingest and scoring write
+   health data, notify pushes it** (as for the hydration repair below, keep client traffic and application writes
+   closed), then run the block, and only then open the services. The block matches a consent row by its id and its
+   account, because a restore rewinds the id sequence: the id of a withdrawal in the CSV can belong to another account's
+   newer consent in the restored database, and that one must not be withdrawn. The CSV holds every past withdrawal, so
+   the transaction below touches only the accounts
+   whose consent row it really reapplied (the restored database showed it as active) and that have no current
+   health-data consent after that: an account that consented again is left alone. It reapplies the withdrawals and
+   deletes what a withdrawal deletes at once (RYFT Age weeks, the heart-zone minutes of each day, the coach's data and
+   its push claims; the meal-photo drafts go with the `revoked_at` update by a trigger). Where the CSV has an
+   `erase_due_at`, it also sets it again on the reapplied account's rows and clears `erased_at`, so the account's
+   erasure is pending again: the api's tick runs it by itself once the services are open, because the restored database
+   holds the health data of before. A withdrawal that the backup already had keeps its own marks: if its erasure ran only
+   after the backup, the row comes back pending by itself and the tick erases it again; if the backup was taken after
+   the erasure, the row is done and the data is already gone. Run it in `psql` as the owner, with the absolute path of
+   the CSV:
+
+   <!-- restore-withdrawals -->
+   ```sql
+   BEGIN;
+   CREATE TEMP TABLE withdrawn_before (id bigint, user_id uuid, revoked_at timestamptz, erase_due_at timestamptz) ON COMMIT DROP;
+   \copy withdrawn_before FROM '/absolute/private/path/withdrawals.csv' WITH (FORMAT csv, HEADER true)
+   CREATE TEMP TABLE reapplied (user_id uuid PRIMARY KEY) ON COMMIT DROP;
+   WITH u AS (
+       UPDATE consents c SET revoked_at = t.revoked_at FROM withdrawn_before t
+       WHERE c.id = t.id AND c.user_id = t.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL RETURNING c.user_id)
+   INSERT INTO reapplied SELECT DISTINCT user_id FROM u;
+   DELETE FROM reapplied r WHERE EXISTS (SELECT 1 FROM consents c
+       WHERE c.user_id = r.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL);
+   UPDATE consents c SET erase_due_at = t.erase_due_at, erase_attempted_at = NULL, erased_at = NULL
+       FROM withdrawn_before t
+       WHERE c.id = t.id AND c.user_id = t.user_id AND t.erase_due_at IS NOT NULL AND c.user_id IN (SELECT user_id FROM reapplied);
+   UPDATE users SET consent_rev = consent_rev + 1 WHERE id IN (SELECT user_id FROM reapplied);
+   DELETE FROM ryft_age_weeks WHERE user_id IN (SELECT user_id FROM reapplied);
+   UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake'
+       WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_decisions WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_decision_pending WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM coach_guardrail_periods WHERE user_id IN (SELECT user_id FROM reapplied);
+   DELETE FROM notifications_sent WHERE category = 'COACH_GUARDRAIL' AND user_id IN (SELECT user_id FROM reapplied);
+   COMMIT;
+   ```
+
+   A Postgres test (`TestRestoreWithdrawalsSQL`) runs this exact block. Then open the services. The accounts with a
+   pending automatic erasure are erased by the api's next tick (within 15 minutes; **Erasure after a withdrawal
+   (automatic)** shows how to watch it). Repeat the manual route, `DELETE /v1/admin/users/<id>/health-data`, for every
+   account in your record of erasure requests by email whose erasure is later than the backup. An account that has
+   granted its consent again since is refused with `409 consent_active`: note it down and decide separately.
 
 **Hydration** (D390, D396). Keep client traffic and application writes closed from the pre-restore exports
 through the database repairs. With step 1, export one snapshot of every hydration tag and log and the

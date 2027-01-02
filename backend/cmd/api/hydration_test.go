@@ -65,11 +65,17 @@ func TestHydrationHTTP(t *testing.T) {
 	if on, present := remote.Flags[model.FlagHydration]; !present || on {
 		t.Fatal("hydration flag must be present and disabled by default")
 	}
-	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
-		AllowUserIDs: []uuid.UUID{user, other}}); err != nil {
-		t.Fatal(err)
+	// hydration.enabled is a single-account pilot (D483): list the account that acts next.
+	listed := func(who uuid.UUID) {
+		t.Helper()
+		if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
+			AllowUserIDs: []uuid.UUID{who}}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	listed(other)
 	check(other, "PUT", tagPath, tagBody, 403, "consent_required")
+	listed(user)
 	check(user, "PUT", tagPath, "{", 400, "")
 	check(user, "PUT", tagPath, strings.Repeat(" ", 65537), 413, "")
 	check(user, "PUT", tagPath, `{"name":"Bottle","volume_ml":500,"drink_type":"water","default_mode":"instant"}`, 422, "")
@@ -81,6 +87,7 @@ func TestHydrationHTTP(t *testing.T) {
 	check(user, "PUT", tagPath, tagBody, 200, "")
 	check(user, "GET", tags, nil, 200, "")
 	check(user, "GET", tagPath, nil, 200, "")
+	listed(other)
 	foreign := check(other, "GET", tagPath, nil, 404, "")
 	unknown := check(other, "GET", tags+"/"+uuid.NewString(), nil, 404, "")
 	var a, b map[string]any
@@ -93,6 +100,7 @@ func TestHydrationHTTP(t *testing.T) {
 	if a["error"] != b["error"] || a["code"] != nil || b["code"] != nil {
 		t.Fatal("foreign and unknown scans must look the same")
 	}
+	listed(user)
 	check(user, "POST", logs, logBody, 201, "")
 	check(user, "PATCH", logPath, `{"revision":1,"caffeine_mg":null}`, 200, "")
 	if replay := check(user, "POST", logs, logBody, 200, ""); !strings.Contains(replay, `"revision":2`) ||

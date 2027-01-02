@@ -114,7 +114,7 @@ func newMealPhotoRigWithBeta(t *testing.T, mode config.Mode, responses ...aigate
 		rig.sql("UPDATE users SET beta_access_at=clock_timestamp() WHERE id=$1", rig.user)
 	}
 	rig.flag(model.FlagNutritionRecognition, true, 0, []uuid.UUID{rig.user})
-	rig.flag(model.FlagNutritionDiary, true, 100, nil)
+	rig.flag(model.FlagNutritionDiary, true, 0, []uuid.UUID{rig.user}) // a single-account pilot (D483)
 	rig.flag(plusFlag, true, 100, nil)
 	until := time.Now().Add(24 * time.Hour)
 	if err := rig.st.WritePlusGrant(context.Background(), rig.user, &until, "other", nil, store.PlusActor{Kind: "key", Key: "synthetic"}, time.Now()); err != nil {

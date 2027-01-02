@@ -6,6 +6,9 @@
       "nullable": true,
       "type": "string"
     },
+    "blocked": {
+      "type": "boolean"
+    },
     "consent": {
       "$ref": "AdminConsent",
       "nullable": true
@@ -59,6 +62,7 @@
   },
   "required": [
     "beta_access_at",
+    "blocked",
     "consent",
     "created_at",
     "email",

@@ -59,11 +59,19 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := r.account()
-	for _, key := range []string{model.FlagNutritionDiary, model.FlagHydration, model.FlagRecoveryCheckin} {
-		if _, _, err := r.st.PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, RolloutPct: 100}); err != nil {
-			t.Fatal(err)
+	if _, _, err := r.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagRecoveryCheckin, Enabled: true, RolloutPct: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// The diary and hydration are single-account pilots (D483): they list the account that acts next.
+	listed := func(t *testing.T, who uuid.UUID) {
+		t.Helper()
+		for _, key := range []string{model.FlagNutritionDiary, model.FlagHydration} {
+			if _, _, err := r.st.PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{who}}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	listed(t, owner)
 	seed := func(method, path string, body, out any) {
 		t.Helper()
 		w := r.do(owner, method, path, body)
@@ -200,6 +208,7 @@ func TestEveryUserRouteIsolatesAccounts(t *testing.T) {
 				}
 			}
 			actor := r.account()
+			listed(t, actor)
 			w := r.do(actor, method, path, body, "X-User-ID", owner.String())
 			if !isolationStatus(pattern, w.Code) {
 				t.Errorf("unexpected authenticated response: %d", w.Code)

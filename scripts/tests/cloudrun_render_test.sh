@@ -48,7 +48,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_SPACING_VERSION=" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "APP_MIN_BUILD_SOFT=$minsoft" "APP_MIN_BUILD_HARD=$minhard" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_PREVIEW=off" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_GARMIN_PUSH_TYPES=$push_types" "CONNECT_GARMIN_APPLY=$garmin_apply" "CONNECT_GARMIN_SLEEP_RESPIRATION=off" "CONNECT_GARMIN_SLEEP_OXYGEN=off" "CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION=" "CONNECT_GARMIN_BACKFILL_SPACING_VERSION=" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TEST_EVENT=" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -178,6 +178,11 @@ if grep -q 'CONNECT_GARMIN_PUSH_TYPES' "$out/api.yaml"; then fail "api.yaml has 
 # D468 step 3: the apply switch in ingest only.
 has ingest.yaml "name: CONNECT_GARMIN_APPLY, value: \"$garmin_apply\" }"
 if grep -q 'CONNECT_GARMIN_APPLY' "$out/api.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then fail "only ingest reads CONNECT_GARMIN_APPLY"; fi
+# D471/D472: the sleep sample switches render off, in ingest only.
+for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
+  has ingest.yaml "name: $k, value: \"off\" }"
+  if grep -q "$k" "$out/api.yaml" "$out/scoring.yaml" "$out/notify.yaml" "$out/migrate.yaml"; then fail "only ingest reads $k"; fi
+done
 has ingest.yaml "name: CONNECT_MIN_POLICY_VERSION, value: \"$cutoff\" }"
 if grep -q 'CONNECT_MIN_POLICY_VERSION' "$out/api.yaml"; then fail "api.yaml has the consent cutoff: ingest only (D259)"; fi
 for f in api ingest scoring notify migrate; do
@@ -320,6 +325,46 @@ setcfg CONNECT_GARMIN_APPLY ''
 bad "an empty apply switch" "CONNECT_GARMIN_APPLY is empty" "${R[@]}" --out "$out" "${D[@]}"
 setcfg CONNECT_GARMIN_APPLY -
 bad "no apply switch" "CONNECT_GARMIN_APPLY is missing" "${R[@]}" --out "$out" "${D[@]}"
+# D471/D472: the sleep sample switches, on or off, required, on only with CONNECT_GARMIN_APPLY=on.
+for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
+  setcfg CONNECT_GARMIN_APPLY on
+  setcfg "$k" on
+  bad "$k on without release" "$k=on needs a released series policy" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" on
+  bad "$k on while apply is off" "$k=on requires CONNECT_GARMIN_APPLY=on (D471, D472)" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" yes
+  bad "$k outside on|off" "$k='yes' does not have the shape on or off" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" ''
+  bad "an empty $k" "$k is empty" "${R[@]}" --out "$out" "${D[@]}"
+  setcfg "$k" -
+  bad "no $k" "$k is missing" "${R[@]}" --out "$out" "${D[@]}"
+done
+# Simulate a future approval for one signal in a disposable copy. The real release lists remain empty.
+mkdir -p "$tmp/release/scripts" "$tmp/release/backend/internal/config"
+cp "$HERE/scripts/cloudrun_render.py" "$tmp/release/scripts/"
+for signal in respiration oxygen; do
+  fresh
+  k=CONNECT_GARMIN_SLEEP_RESPIRATION
+  other=CONNECT_GARMIN_SLEEP_OXYGEN
+  if [ "$signal" = oxygen ]; then k=CONNECT_GARMIN_SLEEP_OXYGEN; other=CONNECT_GARMIN_SLEEP_RESPIRATION; fi
+  printf '  %sPolicies = "%s"\n' "$signal" "$policy" > "$tmp/release/backend/internal/config/connect.go"
+  setcfg CONNECT_GARMIN_APPLY on
+  setcfg CONNECT_MIN_POLICY_VERSION ""
+  setcfg CONNECT_GARMIN_USER_CAP 1
+  setcfg "$k" on
+  future() { "$py" -I "$tmp/release/scripts/cloudrun_render.py" "${R[@]}" --out "$out" "${D[@]}"; }
+  o=$(future 2>&1) || fail "approved synthetic $signal: $o"
+  has ingest.yaml "name: $k, value: \"on\" }"
+  has ingest.yaml "name: $other, value: \"off\" }"
+  rm -rf "$out"
+  for setting in "$other=on" "CONNECT_GARMIN_USER_CAP=2" "CONNECT_GARMIN_PREVIEW=on" "CONNECT_MIN_POLICY_VERSION=$cutoff" "CONNECT_GARMIN_PUSH_TYPES=hrv"; do
+    cp "$cfg" "$cfg.approved"
+    setcfg "${setting%%=*}" "${setting#*=}"
+    if future >/dev/null 2>&1 || [ -e "$out" ]; then fail "rendered unsafe synthetic release with $setting"; fi
+    mv "$cfg.approved" "$cfg"
+  done
+done
+fresh
 # The re-delivery (api only): five pins (two URL templates, three limits), each rendered from its config.env
 # version; an empty version renders no row naming the setting or its secret, a version the pin at that number in
 # api alone, never a plain value. The version numbers are synthetic.

@@ -317,7 +317,8 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`WITH allowed AS MATERIALIZED (
 			SELECT key FROM feature_flags WHERE $1 = ANY(allow_user_ids) ORDER BY key FOR NO KEY UPDATE
 		)
-		UPDATE feature_flags f SET allow_user_ids = array_remove(f.allow_user_ids, $1), updated_at = clock_timestamp()
+		UPDATE feature_flags f SET allow_user_ids = array_remove(f.allow_user_ids, $1),
+		  updated_at = greatest(clock_timestamp(), f.updated_at + interval '1 microsecond')
 		FROM allowed a WHERE f.key = a.key`,
 		`DELETE FROM outbox WHERE routing_key='plus.changed' AND payload->>'notification_id' IN (
           SELECT n.id::text FROM plus_notifications n JOIN plus_purchases p USING(original_id) WHERE p.user_id=$1)`,
@@ -561,12 +562,34 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 // baseline by hand, makes it the baseline in use. changed says whether the
 // baseline in use moved (its days then need rescoring).
 func (s *Store) SetLearnedBase(ctx context.Context, id uuid.UUID, minutes int) (changed bool, err error) {
-	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
-		UPDATE users u SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
-		  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
-		  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'learned' END
-		FROM old WHERE u.id=$1
-		RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, minutes).Scan(&changed)
+	return s.SetLearnedBaseUnder(ctx, id, minutes, nil)
+}
+
+// SetLearnedBaseUnder is SetLearnedBase under the account's apply lock, the lock a withdrawal, a grant and the erasure
+// of health data take, so a pass that computed the estimate before the erasure cannot write it back after. With a grant
+// (the consent that admitted the pass) it also reads the current consent under the lock and, unless that grant is
+// still current, writes nothing: ErrConsentChanged. A nil grant (the consent check off) rechecks nothing.
+func (s *Store) SetLearnedBaseUnder(ctx context.Context, id uuid.UUID, minutes int, grant *model.Consent) (changed bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		changed = false
+		if grant != nil {
+			current, err := consentUnderLock(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if !sameGrant(current, grant) {
+				return ErrConsentChanged
+			}
+		} else if _, err := tx.Exec(ctx, lockApply, id); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
+			UPDATE users u SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
+			  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
+			  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'learned' END
+			FROM old WHERE u.id=$1
+			RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, minutes).Scan(&changed)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	}
@@ -646,7 +669,7 @@ func (s *Store) ReconcileSleepBase(ctx context.Context, id uuid.UUID, r BaseReco
 		if r.Grant != nil && !sameGrant(current, r.Grant) {
 			return ErrConsentChanged
 		}
-		// The row lock also orders this with the weekly estimate (SetLearnedBase), which takes no lockApply.
+		// The row lock also orders this with the weekly estimate (SetLearnedBaseUnder), which takes lockApply too.
 		var m, o *string
 		err = tx.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users
 			WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&m, &o)
@@ -1248,6 +1271,7 @@ func roundZones(z []float64) []float64 {
 // inputs, historyInputs; the others are left out on purpose.
 // TestHistoryInputsCoverHistory fails until a new field is one or the other.
 type History struct {
+	HRVMetric      string
 	Day            string
 	HRV            *float64
 	RHR            *float64
@@ -1309,7 +1333,7 @@ func (s *Store) ScoreHistory(ctx context.Context, userID uuid.UUID, day string, 
 
 // scoreHistory is ScoreHistory on q: the pool, or a transaction (ReconcileSleepBase).
 func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, n int) ([]History, error) {
-	rows, err := q.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
+	rows, err := q.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, COALESCE(hrv_metric,'sdnn'), rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
 		recovery, nap_min, sleep_start, sleep_end,
 		CASE WHEN in_bed_min > 0 THEN round(100.0 * least(sleep_actual_min, in_bed_min) / in_bed_min)::int END,
 		`+hasData+`, `+sleepInBedOnlySQL+`, `+rhrCarriedSQL+`
@@ -1319,7 +1343,7 @@ func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, 
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (History, error) {
 		var h History
-		err := r.Scan(&h.Day, &h.HRV, &h.RHR, &h.RespRate, &h.Strain, &h.SleepNeedMin, &h.SleepActualMin,
+		err := r.Scan(&h.Day, &h.HRV, &h.HRVMetric, &h.RHR, &h.RespRate, &h.Strain, &h.SleepNeedMin, &h.SleepActualMin,
 			&h.Recovery, &h.NapMin, &h.SleepStart, &h.SleepEnd, &h.Efficiency, &h.HasData, &h.SleepInBedOnly, &h.RHRCarried)
 		return h, err
 	})
@@ -1411,7 +1435,7 @@ type ScoreWrite struct {
 // column, compared by value, or "column IS NULL", compared by presence only
 // (HasData needs no more: the steps a day gains with every sync change no
 // later day). Constants only; the comparison below is built from them once.
-var historyInputs = []string{"hrv_ms", "rhr", "resp_rate", "strain", "sleep_need_min", "sleep_actual_min",
+var historyInputs = []string{"hrv_ms", "hrv_metric", "rhr", "resp_rate", "strain", "sleep_need_min", "sleep_actual_min",
 	"sleep_start", "sleep_end", "nap_min", "steps IS NULL", "active_kcal IS NULL", "resting_kcal IS NULL", sleepInBedOnlyInput,
 	rhrCarriedInput}
 
@@ -1505,6 +1529,12 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		if err != nil {
 			return err
 		}
+		var metric *string
+		// D257: NULL already denotes SDNN. Preserve that representation so a
+		// rescore of SDNN-only accounts does not invalidate their history.
+		if d.Coverage != nil && d.Coverage.HRVMetric != model.HRVSDNN {
+			metric = &d.Coverage.HRVMetric
+		}
 		// up is the upsert; marker fixes the day's morning due moment in the same statement (D361 item 2): the
 		// first recovery of the local today (LocalToday, $51) after a night with sleep writes coach_decision_due at this write's
 		// clock, whatever the flag and the consent, so a morning enqueue that fails later is retried against it.
@@ -1517,14 +1547,14 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 zone_minutes, trimp, hr_min, hrv_baseline_ms, rhr_baseline, baseline_days, steps, active_kcal,
 		 muscular_trimp, strength_min, volume_kg, nap_min, sleep_quality, sleep_consistency,
 		 sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, model_version,
-		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, active_min, resting_kcal, computed_at)
+		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, active_min, resting_kcal, hrv_metric, computed_at)
 		VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],$48,$49,now())
+		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],$48,$49,$53,now())
 		ON CONFLICT (user_id, day) DO UPDATE SET
 		 readiness=EXCLUDED.readiness, state=EXCLUDED.state, recovery=EXCLUDED.recovery,
 		 strain=EXCLUDED.strain, sleep_performance=EXCLUDED.sleep_performance,
 		 sleep_need_min=EXCLUDED.sleep_need_min, sleep_actual_min=EXCLUDED.sleep_actual_min, sleep_debt_min=EXCLUDED.sleep_debt_min,
-		 hrv_ms=EXCLUDED.hrv_ms, rhr=EXCLUDED.rhr, resp_rate=EXCLUDED.resp_rate, spo2=EXCLUDED.spo2,
+		 hrv_metric=EXCLUDED.hrv_metric, hrv_ms=EXCLUDED.hrv_ms, rhr=EXCLUDED.rhr, resp_rate=EXCLUDED.resp_rate, spo2=EXCLUDED.spo2,
 		 calibrating=EXCLUDED.calibrating,
 		 details=CASE WHEN $52::boolean AND daily_scores.computed_at >= COALESCE(
 		     (SELECT `+ageWithdrawnSQL+` FROM public.users u WHERE u.id=$1), '-infinity'::timestamptz)
@@ -1560,7 +1590,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 			zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 			l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 			d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, active, resting, keep, row.LocalToday, heartZone == retainHeartZone).Scan(&w.FirstRecovery, &w.InputsChanged)
+			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, active, resting, keep, row.LocalToday, heartZone == retainHeartZone, metric).Scan(&w.FirstRecovery, &w.InputsChanged)
 	}
 	// A resting total without a grant is a bug: counted, never stored.
 	noGrantTotal := row.RestingGrant == nil && d.RestingKcal != nil
@@ -1714,7 +1744,8 @@ func (s *Store) ScoredDaysAfter(ctx context.Context, userID uuid.UUID, after, th
 func (s *Store) BehindHistoryDays(ctx context.Context, userID uuid.UUID, from string, window, n int) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD') FROM (
 		  SELECT day, baseline_days, hrv_baseline_ms, rhr_baseline, baseline_hrv_days, baseline_rhr_days,
-		    count(*) FILTER (WHERE hrv_ms > 0) OVER w AS n_hrv,
+		    count(*) FILTER (WHERE hrv_ms > 0) OVER (PARTITION BY coalesce(hrv_metric,'sdnn')
+             ORDER BY day - DATE '0001-01-01' RANGE BETWEEN $3::int PRECEDING AND 1 PRECEDING) AS n_hrv,
 		    count(*) FILTER (WHERE rhr > 0 AND NOT `+rhrCarriedSQL+`) OVER w AS n_rhr
 		  FROM daily_scores WHERE user_id=$1 AND day >= $2::date - $3::int
 		  WINDOW w AS (ORDER BY day - DATE '0001-01-01' RANGE BETWEEN $3::int PRECEDING AND 1 PRECEDING)
@@ -1806,7 +1837,7 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), readiness, state, recovery, strain, steps, active_kcal, resting_kcal,
 		strength_min, volume_kg, sleep_performance, sleep_need_min,
 		sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, nap_min, sleep_quality, sleep_consistency,
-		sleep_actual_min, sleep_debt_min, hrv_ms, rhr, resp_rate, spo2, hrv_baseline_ms, rhr_baseline, baseline_days,
+		sleep_actual_min, sleep_debt_min, hrv_ms, hrv_metric, rhr, resp_rate, spo2, hrv_baseline_ms, rhr_baseline, baseline_days,
 		baseline_hrv_days, baseline_rhr_days, calibrating, calibrating_reason, details, computed_at, model_version, active_min, `+wearableNightSQL+`
 		FROM daily_scores d WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
 	if err != nil {
@@ -1814,16 +1845,20 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.DailyScore, error) {
 		var d model.DailyScore
+		var metric *string
 		var details []byte
 		err := r.Scan(&d.Day, &d.Readiness, &d.State, &d.Recovery, &d.Strain, &d.Steps, &d.ActiveKcal, &d.RestingKcal, &d.StrengthMin, &d.VolumeKG,
 			&d.SleepPerformance, &d.SleepNeedMin,
 			&d.SleepNeedBaseMin, &d.SleepNeedStrainMin, &d.SleepNeedDebtMin, &d.SleepNeedNapMin, &d.NapMin, &d.SleepQuality, &d.SleepConsistency,
 			&d.SleepActualMin,
-			&d.SleepDebtMin, &d.HRVms, &d.RHR, &d.RespRate, &d.SpO2, &d.HRVBaselineMS, &d.RHRBaseline,
+			&d.SleepDebtMin, &d.HRVms, &metric, &d.RHR, &d.RespRate, &d.SpO2, &d.HRVBaselineMS, &d.RHRBaseline,
 			&d.BaselineDays, &d.BaselineHRVDays, &d.BaselineRHRDays, &d.Calibrating, &d.CalibratingReason,
 			&details, &d.ComputedAt, &d.ModelVersion, &d.ActiveMin, &d.WearableNight)
 		if err != nil {
 			return d, err
+		}
+		if metric != nil && d.HRVms != nil {
+			d.Coverage = &model.ScoreCoverage{HRVMetric: *metric}
 		}
 		knownCalibration(&d)
 		if len(details) > 0 {
@@ -1896,6 +1931,9 @@ var baselineColumns = map[string]string{
 // oldest first, and for hrv/rhr the baseline stored on the last day in the
 // range that has one.
 func (s *Store) Trend(ctx context.Context, userID uuid.UUID, metric, from, to string) ([]model.TrendPoint, *float64, error) {
+	if metric == model.MetricHRV {
+		return s.hrvTrend(ctx, userID, from, to)
+	}
 	col, ok := trendColumns[metric]
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown trend metric %q", metric)
@@ -1926,4 +1964,27 @@ func (s *Store) Trend(ctx context.Context, userID uuid.UUID, metric, from, to st
 		return points, nil, nil
 	}
 	return points, baseline, err
+}
+
+// D257: select the newest reading's method and its points in one snapshot.
+// A gap must not import a baseline from a different method.
+func (s *Store) hrvTrend(ctx context.Context, userID uuid.UUID, from, to string) ([]model.TrendPoint, *float64, error) {
+	rows, err := s.pool.Query(ctx, `WITH readings AS (
+ SELECT day, hrv_ms, hrv_baseline_ms, COALESCE(hrv_metric,'sdnn') AS method
+ FROM daily_scores WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date AND hrv_ms IS NOT NULL)
+ SELECT to_char(day,'YYYY-MM-DD'),hrv_ms,hrv_baseline_ms FROM readings
+ WHERE method=(SELECT method FROM readings ORDER BY day DESC LIMIT 1) ORDER BY day`, userID, from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	var baseline *float64
+	points, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.TrendPoint, error) {
+		var p model.TrendPoint
+		err := r.Scan(&p.Day, &p.Value, &baseline)
+		return p, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return points, baseline, nil
 }
