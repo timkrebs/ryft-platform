@@ -37,4 +37,13 @@ expect "$GITHUB_STEP_SUMMARY" '### go test: failed'
 if grep -Fq -- '### go test: unfinished' "$tmp/out" "$GITHUB_STEP_SUMMARY"; then
   fail "a terminal failure was reported as unfinished"
 fi
+run pipes
+for report in "$tmp/out" "$GITHUB_STEP_SUMMARY"; do
+  for row in '| TestTable/a\|b | pkg | 1.25 | pass |' '| TestTable/c\|\|d\|e | pkg | 0.50 | fail |'; do
+    grep -Fxq -- "$row" "$report" || fail "expected the row '$row' in ${report##*/}"
+  done
+  grep -Fxq -- '#### pkg TestTable/still|running' "$report" || fail "expected the raw unfinished name in ${report##*/}"
+done
+grep -Fxq -- '===== FAIL pkg TestTable/c||d|e' "$tmp/out" || fail "expected the raw failed name in out"
+expect "$tmp/out" 'repeated pipes assertion failed'
 echo "✓ test_times_test"
