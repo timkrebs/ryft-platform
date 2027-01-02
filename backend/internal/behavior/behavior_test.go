@@ -121,6 +121,47 @@ func TestImpactsPairTheMorningAfter(t *testing.T) {
 	// the delta would come out positive. Negative proves the morning after.
 }
 
+// D257, model 2026.12.5: the HRV effect compares the mornings of the newest method only. An account that moved from
+// SDNN (~45) to RMSSD (~65) would otherwise put mornings of both methods into one comparison; with one method, the
+// effect is that method's, or none while it has fewer than MinDays mornings on either side.
+func TestImpactsHRVOneMethod(t *testing.T) {
+	user := uuid.New()
+	sauna := model.Behavior{ID: BuiltinID("sauna"), Slug: "sauna", Name: "Sauna", Kind: model.BehaviorYesNo}
+	const n = 40
+	mixed := func(switchAt int) map[string]Morning {
+		_, m := scenario(n, func(k int) bool { return k%2 == 0 }, func(k int, yes bool) Morning {
+			r, hrv, metric := 70, 45.0, ""
+			if k >= switchAt {
+				hrv, metric = 65.0, model.HRVRMSSD
+			}
+			return Morning{Recovery: &r, HRV: &hrv, HRVMetric: metric}
+		})
+		return m
+	}
+	answers, _ := scenario(n, func(k int) bool { return k%2 == 0 }, func(int, bool) Morning { return Morning{} })
+	for _, c := range []struct {
+		name     string
+		switchAt int
+		effect   bool
+	}{
+		{"SDNN only, unlabelled", n, true},
+		{"RMSSD from day 10: 30 RMSSD mornings", 10, true},
+		{"RMSSD from day 34: 6 RMSSD mornings, too few", 34, false},
+	} {
+		got := Impacts(user, []model.Behavior{sauna}, map[uuid.UUID][]Answer{sauna.ID: answers}, mixed(c.switchAt))[0]
+		if (got.HRVPct != nil) != c.effect {
+			t.Fatalf("%s: HRV effect %+v", c.name, got.HRVPct)
+		}
+		if got.HRVPct != nil && got.HRVPct.Delta != 0 {
+			t.Fatalf("%s: one method at one value gives no effect, got %v", c.name, got.HRVPct.Delta)
+		}
+	}
+	// Recovery is a score on each method's own baseline: it keeps every morning.
+	if got := Impacts(user, []model.Behavior{sauna}, map[uuid.UUID][]Answer{sauna.ID: answers}, mixed(34))[0]; got.NYes+got.NNo != n {
+		t.Fatalf("recovery mornings %d, want %d", got.NYes+got.NNo, n)
+	}
+}
+
 func TestImpactsLockedAndOrder(t *testing.T) {
 	user := uuid.New()
 	mk := func(slug string) model.Behavior {

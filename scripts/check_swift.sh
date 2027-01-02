@@ -44,6 +44,18 @@ open(os.path.join(out, "decisions.json"), "w").write(decisions[0])
 # The coach's note and the AI consent (D366-D369): every block is written out, in the order of the doc.
 def blocks(t):
     return re.findall(r"<!-- type: %s -->\n```json\n(.*?)```" % re.escape(t), doc, re.S)
+# D480/D481: decode every annotated activity block, including consecutive examples.
+import json
+for kind, count in {"ActivityPut": 9, "Activity": 7, "ActivityPause": 1, "ActivityDay": 2,
+                    "ActivityLink": 2, "ActivityScoring": 3, "ActivityList": 1, "ActivityChanges": 2,
+                    "ActivityConflict": 2, "ActivityGone": 2}.items():
+    values = [json.loads(b) for b in blocks("model." + kind)]
+    for b in blocks("model." + kind + "*2"):
+        values.extend(json.loads(line) for line in b.splitlines() if line.strip())
+    if len(values) != count:
+        sys.exit(f"docs/API.md: expected {count} {kind} examples, found {len(values)}")
+    with open(os.path.join(out, kind + ".json"), "w") as f:
+        json.dump(values, f)
 plus = blocks("model.CoachPlus")
 notes = blocks("[]model.CoachNote")
 note = blocks("model.CoachNote")

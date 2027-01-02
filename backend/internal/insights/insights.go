@@ -22,6 +22,7 @@ type Day struct {
 	SleepPerf    *int
 	SleepDebtMin *int
 	HRV, HRVBase *float64
+	HRVMetric    string // the method of HRV and HRVBase (D257): model.HRVSDNN or HRVRMSSD; "" counts as SDNN
 	RHR, RHRBase *float64
 	SpO2         *float64
 	Bedtime      *time.Time // start of the night's sleep, in the user's timezone
@@ -131,6 +132,9 @@ func NewHistory(today time.Time, n int, scores []model.DailyScore, bedtimes map[
 				Strain: s.Strain, SleepPerf: s.SleepPerformance, SleepDebtMin: s.SleepDebtMin,
 				HRV: s.HRVms, HRVBase: s.HRVBaselineMS, RHR: s.RHR, RHRBase: s.RHRBaseline, SpO2: s.SpO2,
 				NapMin: s.NapMin, Consistency: s.SleepConsistency, SleepBase: s.SleepNeedBaseMin}
+			if s.Coverage != nil {
+				d.HRVMetric = s.Coverage.HRVMetric
+			}
 		}
 		if b, ok := bedtimes[day]; ok {
 			d.Bedtime = &b

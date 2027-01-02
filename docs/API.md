@@ -4261,6 +4261,7 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 
 `DailyScore.coverage` (`ScoreCoverage`) says how much data the numbers rest on:
 
+<!-- type: model.ScoreCoverage -->
 ```json
 { "sleep_hr_minutes": 170, "hrv_readings": 0, "sleep_source": "Garmin Connect",
   "hr_source_hours": { "Garmin Connect": 3 }, "night_complete": false, "status": "provisional",
@@ -4278,7 +4279,14 @@ The second is day one (`W = 0`, whatever empty days are stored before it). The t
 | `sleep_origin` | string? | Connections (D257). Where the winning night came from: `healthkit` or `direct` (closed, as `UserSource.origin`). `null` without a night. |
 | `hrv_metric` | string? | Connections (D257). The metric of `hrv_ms`, `hrv_baseline_ms` and `baseline_hrv_days`: `sdnn` or `rmssd`, a **closed** enum. It names the metric, not the path: `rmssd` comes from a direct connection today, but a `hrv_rmssd` sample from `POST /v1/sync` counts too, so read the night's path from `sleep_origin` and the sources, not from this. `null` without an HRV. Absent (a row scored before it, or a server before it) with an `hrv_ms`: read it as `sdnn`. |
 
-**`sleep_origin` and `hrv_metric` arrive with `coverage` itself:** the platform PR `connect/scoring` builds
+**D468 step 4, staged rollout.** Before full coverage is available, a scored day with a labelled
+HRV can return just the metric, e.g. `"coverage": {"hrv_metric":"rmssd"}`. The remaining coverage
+fields are unavailable in this form. Do not infer completion, sample count or source. With no
+HRV the partial object is absent. Legacy scores with HRV and no metric retain SDNN semantics.
+Swift clients can decode this projection as `struct MetricCoverage: Codable { let hrvMetric: HRVMetric? }`
+with the shared snake-case decoder. The full shape below remains the target.
+
+**Full coverage:** the platform PR `connect/scoring` builds
 `coverage` (until then the server does not send it, and `null` reads as final, nothing known, as above), with
 these two keys in it. Rows scored before stay without them until rescored. The rules behind them (D257, `SCORING.md`):
 
@@ -6328,8 +6336,8 @@ by this section.
 #### The A2 handover
 
 - **What A2 decodes and encodes:** `ActivityPut` (encode, the closed key set exactly, `null` for an empty
-  nullable), `Activity`, `ActivityList`, `ActivityChanges`, `ActivityConflict`, `ActivityGone` (A2 writes the
-  Swift types and their decoding tests from this commit), and `APIErrorBody` with the five planned codes read from `rawCode`.
+  nullable), `Activity`, `ActivityList`, `ActivityChanges`, `ActivityConflict`, `ActivityGone` (see the
+  Swift mirror and offline fixtures below, A2 integrates these shapes into the app), and `APIErrorBody` with the five planned codes read from `rawCode`.
 - **Which fixtures it mirrors:** the 15 files in `backend/internal/activities/testdata/contract/`. Each `PUT` body is
   an encoding test: A2's encoder must produce the same keys and values. Each expected body is a decoding test. The
   retry cases (A-03, A-08 · steps 12–14, NEG · steps 54–62) pin that a resend is the same body.
@@ -10136,6 +10144,114 @@ endpoint of a running stack with it.
 ```swift
 import Foundation
 
+// D480/D481, contract only. The encoder uses .convertToSnakeCase and .iso8601.
+// A PUT is a replacement. All keys must be present even when their value is null.
+struct ActivityPut: Codable {
+    enum Input: String, Codable { case manual, timer, gps }
+    enum Format: String, Codable { case intervals }
+    enum DistanceSource: String, Codable { case entered, gps, gpsPartial = "gps_partial" }
+
+    var baseRevision: Int
+    var sport: String
+    var variant: String?
+    var input: Input
+    var format: Format?
+    var start, end: Date
+    var timezone: String
+    var activeSec: Int
+    var pauses: [ActivityPause]?
+    var distanceM: Double?
+    var distanceSource: DistanceSource?
+    var rpe: Double?
+    var note: String?
+    var clientCreatedAt, clientUpdatedAt: Date
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(baseRevision, forKey: .baseRevision)
+        try c.encode(sport, forKey: .sport)
+        try c.encode(variant, forKey: .variant)
+        try c.encode(input, forKey: .input)
+        try c.encode(format, forKey: .format)
+        try c.encode(start, forKey: .start)
+        try c.encode(end, forKey: .end)
+        try c.encode(timezone, forKey: .timezone)
+        try c.encode(activeSec, forKey: .activeSec)
+        try c.encode(pauses, forKey: .pauses)
+        try c.encode(distanceM, forKey: .distanceM)
+        try c.encode(distanceSource, forKey: .distanceSource)
+        try c.encode(rpe, forKey: .rpe)
+        try c.encode(note, forKey: .note)
+        try c.encode(clientCreatedAt, forKey: .clientCreatedAt)
+        try c.encode(clientUpdatedAt, forKey: .clientUpdatedAt)
+    }
+}
+
+struct ActivityPause: Codable {
+    let start, end: Date
+}
+
+// Read codes are open. Deleted rows retain only their identity, revision and deletion time.
+struct Activity: Decodable {
+    let id: UUID
+    let revision: Int
+    let sport, variant, input, format: String?
+    let start, end: Date?
+    let timezone: String?
+    let activeSec, elapsedSec: Int?
+    let pauses: [ActivityPause]?
+    let distanceM: Double?
+    let distanceSource: String?
+    let avgPaceSecPerKm, rpe: Double?
+    let note: String?
+    let days: [ActivityDay]?
+    let clientCreatedAt, clientUpdatedAt, createdAt, updatedAt, deletedAt: Date?
+    let scoring: ActivityScoring?
+    let link: ActivityLink?
+}
+
+struct ActivityDay: Decodable {
+    let day: String
+    let activeSec: Int?
+}
+
+struct ActivityScoring: Decodable {
+    let state: String
+    let reason: String?
+    let rpeLoad: Int?
+    let strain: Double?
+    let modelVersion: String?
+}
+
+struct ActivityLink: Decodable {
+    let state: String
+    let workoutId: UUID?
+    let workoutSource: String?
+}
+
+struct ActivityList: Decodable {
+    let activities: [Activity]
+    let nextCursor: String?
+}
+
+struct ActivityChanges: Decodable {
+    let activities: [Activity]
+    let nextCursor: String
+    let hasMore: Bool
+}
+
+struct ActivityConflict: Decodable {
+    let error, code: String
+    let requestId: String?
+    let current: Activity?
+}
+
+struct ActivityGone: Decodable {
+    let error, code: String
+    let requestId: String?
+    let deletedAt: Date
+}
+
 enum ReadinessState: String, Codable { case balanced, strained, depleted, calibrating }
 enum CalibratingReason: String, Codable { case shortHistory = "short_history", noHrv = "no_hrv", noRhr = "no_rhr" }
 enum SleepQualityLabel: String, Codable { case good, fair, poor }
@@ -10144,12 +10260,12 @@ enum InsightSeverity: String, Codable { case warn, notice, info }
 enum ScoreStatus: String, Codable { case provisional, final }   // closed in v1
 
 struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignore unknown ones
-    let sleepHrMinutes: Int
-    let hrvReadings: Int
+    let sleepHrMinutes: Int?
+    let hrvReadings: Int?
     let sleepSource: String?
-    let hrSourceHours: [String: Int]   // keys are source names, open
-    let nightComplete: Bool
-    let status: ScoreStatus
+    let hrSourceHours: [String: Int]?  // keys are source names, open
+    let nightComplete: Bool?
+    let status: ScoreStatus?
     let sleepOrigin: SourceOrigin?     // Connections: null without a night; absent before connect/scoring
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
@@ -12451,6 +12567,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | Date | Change |
 | --- | --- |
 | 2026-12-31 | **Activities: the P1 contract (D480, D481; platform PR `contract/activities-p1`). Contract only, nothing served. Additive: no v1 field, route or `code` is renamed, removed or retyped.** New section [Activities](#activities--manual-entries-and-recordings-d480-d481-contract-only-not-served-yet) after the workouts: manual entries (Nachtrag), timer and GPS recordings as summaries. **Routes (not served; every one answers `404` without a `code` today):** `PUT`/`GET`/`DELETE /v1/activities/{id}` (the `PUT` and `DELETE` decision tables, revisions, idempotent retries, no resurrection after a delete), `GET /v1/activities?from&to&cursor&limit` (local days, inclusive, ≤ 92 days), `GET /v1/activities/changes?since&limit` (the second-device feed), `GET /v1/me/activities-export` (P2). **Shapes:** `ActivityPut` (a closed body: an unknown key is `422`), `Activity`, `ActivityPause`, `ActivityDay`, `ActivityScoring`, `ActivityLink`, `ActivityList`, `ActivityChanges`, `ActivityConflict`, `ActivityGone`, with examples copied from the fixtures in `backend/internal/activities/testdata/contract/`. **Flags:** four open keys in `GET /v1/config` → `flags` (`activities.manual`, `activities.recording`, `activities.gps.walking`, `activities.gps.running`), operator rows only, absent = off; the access matrix per build kind; the P2 build floor for `activities.recording`. **Behaviour from this merge:** the two GPS keys are allow-list-only on the server (`PUT /v1/admin/flags/activities.gps.*` with `rollout_pct` > 0 answers `422`; evaluation ignores a stored percentage). Nothing else changes: `GET /v1/config` answers as before (no activity row exists, so no key appears), and every existing client behaves as before. **Planned codes** (not in the closed Errors table until P2 adds their constants): `activities_not_enabled` (`403`), `activity_conflict` (`409`), `activity_predates_consent` (`409`), `activity_deleted` (`410`), `activity_sync_reset` (`409`). **Consent:** no privacy version names activity summaries yet, so every write will answer `403 consent_required` until one does (owner decision). **The app:** keep everything local and send no activity request until P2/P3 and the joint acceptance; the mapping from the app's draft (`SportActivity`, `ActivitiesAPI`) is in the section. Answers the app's request "Training delivery (open, 2026-12-28)". **Swift:** none here; the app mirrors the types in A2 from this commit. Go: `model.ActivityPut` and the nine others, `model.FlagActivities*`, `model.ActivitiesContractVersion`, `flags.AllowListOnly` for the GPS keys. |
+| 2026-12-30 | D468 step 4, model 2026.12.5. Metric-only projection of DailyScore.coverage before full coverage. HRV trends and baselines use one metric. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |
 | 2026-12-27 | **Private APNs alerts.** Literal DE/EN title and body, day links for sessions and records, no ring attachment. Account binding and silent refresh stay unchanged. See Push notifications. |
