@@ -41,6 +41,40 @@ func lockNutritionRollout(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool,
 	return err == nil && flags.On(flag, user), err
 }
 
+// ErrPurposeOff says the purpose's flag was off for the account inside the write transaction (D478): nothing was
+// stored. The api answers it as the route's flag gate does, 404.
+var ErrPurposeOff = errors.New("purpose flag off for the account")
+
+// requirePurposeFlags re-reads the purpose's flag rows in the write transaction (D478, review class 7), FOR SHARE in
+// key order like checkRecognitionFlags: an admin change waits for this write, or this write sees it. Under Repeatable
+// Read a row changed after the snapshot fails with 40001, which nutritionSnapshot retries. An absent row is off.
+// Callers take it after the grant check, so a withdrawal still answers consent_required.
+func requirePurposeFlags(ctx context.Context, tx pgx.Tx, user uuid.UUID, on func([]model.FeatureFlag, uuid.UUID) bool, keys ...string) error {
+	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key = ANY($1) ORDER BY key FOR SHARE`, keys)
+	if err != nil {
+		return err
+	}
+	active, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(r) })
+	if err != nil {
+		return err
+	}
+	if !on(active, user) {
+		return ErrPurposeOff
+	}
+	return nil
+}
+
+// requireDiaryFlags is requirePurposeFlags for every diary write: meal create and patch, the meal-photo confirm,
+// custom foods, food submissions, favourite puts and goals. Deletes never read it.
+func requireDiaryFlags(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	return requirePurposeFlags(ctx, tx, user, flags.FoodDiaryOn, model.FlagNutrition, model.FlagNutritionDiary)
+}
+
+// requireHydrationFlag is requirePurposeFlags for the hydration tag and log writes.
+func requireHydrationFlag(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	return requirePurposeFlags(ctx, tx, user, flags.HydrationOn, model.FlagHydration)
+}
+
 // EnabledFlags evaluates the requested keys for one account in a single read.
 // A lookup of a missing key returns false.
 func (s *Store) EnabledFlags(ctx context.Context, user uuid.UUID, keys ...string) (map[string]bool, error) {

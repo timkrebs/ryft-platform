@@ -150,6 +150,21 @@ describe('privacy policy version check', () => {
     expect(checkPolicy({ siteRoot, repoRoot: repo(V) })).toMatchObject({ problems: [], warnings: [] });
   });
 
+  it('allows a newer English page held in review without moving the version in force (D478)', () => {
+    const held = '2026-12-17';
+    const siteRoot = site({ en: [V, held] });
+    writeFileSync(join(siteRoot, `content/legal/en/privacy/${held}.mdx`), '---\nstatus: review\n---\n');
+    expect(sitePolicyVersion(siteRoot)).toBe(V);
+    expect(checkPolicy({ siteRoot, repoRoot: repo(V) })).toMatchObject({ problems: [], warnings: [] });
+  });
+
+  it('refuses a version in force that is held in review (D478)', () => {
+    const siteRoot = site({ en: [V] });
+    writeFileSync(join(siteRoot, `content/legal/en/privacy/${V}.mdx`), '---\nstatus: review\n---\n');
+    const { problems } = checkPolicy({ siteRoot, repoRoot: repo(V) });
+    expect(problems.join('\n')).toMatch(/needs status: published/);
+  });
+
   it('rejects a newer English page with an invalid status', () => {
     const draft = '2026-12-17';
     const siteRoot = site({ en: [V, draft] });

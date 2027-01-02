@@ -89,6 +89,10 @@ func (s *Store) nutritionSnapshot(ctx context.Context, user uuid.UUID, mode pgx.
 	}
 }
 
+// afterMealSnapshot runs in tests inside each CreateNutritionMeal attempt, after the snapshot is taken (the grant
+// check read it) and before requireDiaryFlags. Nil in production.
+var afterMealSnapshot func()
+
 // CreateNutritionMeal commits a meal once per account and client request key.
 func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, grant *model.Consent, in model.NutritionMealInput) (model.NutritionMeal, bool, error) {
 	prepared, err := prepareNutritionMeal(in)
@@ -99,6 +103,12 @@ func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, grant *
 	var created bool
 	err = s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
+		if afterMealSnapshot != nil {
+			afterMealSnapshot()
+		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
 			return err
 		}
 		out, created, err = createNutritionMealInTx(ctx, tx, user, prepared, nil)
@@ -275,6 +285,9 @@ func (s *Store) PatchNutritionMeal(ctx context.Context, user, id uuid.UUID, gran
 	}
 	err := s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
 			return err
 		}
 		old, err := readNutritionMeal(ctx, tx, user, id, true)
@@ -524,6 +537,9 @@ func (s *Store) PutNutritionGoals(ctx context.Context, user uuid.UUID, grant *mo
 			return err
 		}
 		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
+		if err := requireDiaryFlags(ctx, tx, user); err != nil {
 			return err
 		}
 		old, err := readNutritionGoals(ctx, tx, user)

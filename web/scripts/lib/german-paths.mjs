@@ -9,7 +9,8 @@
 //    and published once its file's `status` is `published`. A single document (impressum,
 //    support) has the one version of its front matter.
 //  - An alias /<doc> is served and published only when the file of the version it shows is
-//    published: privacy and terms show their newest German file, a single document its file.
+//    published: privacy and terms show their newest built German file, a single document its file.
+//  - A versioned file with `status: review` is not built: no path at all, served or published (D478).
 // Publishing a page changes its front matter and nothing else.
 //
 // Node built-ins only: scripts/check-hosting.mjs reaches this file through ./hosting.mjs, and
@@ -20,7 +21,19 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const STATUSES = ['draft', 'published'];
+/**
+ * The closed set of `status` values. `review`: a versioned text held for counsel and the owner, never
+ * built (no page, no permalink, no alias, no redirect, no list); only the user moves it on (D478).
+ */
+export const STATUSES = ['draft', 'published', 'review'];
+
+/**
+ * Whether a legal file is part of the build: `draft` (its permalink, noindex) and `published` only.
+ * Anything else (review, or a value frontOf would refuse) is never built.
+ */
+export function isBuilt(front) {
+  return front?.status === 'draft' || front?.status === 'published';
+}
 const SINGLE_QUOTED = /^'((?:[^']|'')*)'(?:\s+#.*)?$/;
 const DOUBLE_QUOTED = /^"([^"\\]*)"(?:\s+#.*)?$/;
 
@@ -37,8 +50,8 @@ function scalar(raw, where) {
 
 /**
  * `status` and `version` from the `---` block at the top of an MDX file. Throws when the block is
- * missing or unclosed, a key repeats, or `status` is not draft or published; never guesses.
- * @returns {{ status: 'draft' | 'published', version?: string }}
+ * missing or unclosed, a key repeats, or `status` is not draft, published or review; never guesses.
+ * @returns {{ status: 'draft' | 'published' | 'review', version?: string }}
  */
 export function frontOf(file) {
   const lines = readFileSync(file, 'utf8')
@@ -55,7 +68,7 @@ export function frontOf(file) {
     found[m[1]] = scalar(m[2] ?? '', `${file}: ${m[1]}`);
   }
   if (!STATUSES.includes(found.status)) {
-    throw new Error(`${file}: front matter needs \`status\` to be draft or published`);
+    throw new Error(`${file}: front matter needs \`status\` to be draft, published or review`);
   }
   return found;
 }
@@ -81,6 +94,7 @@ export function readGermanPaths(webRoot) {
       const doc = name.slice(0, -4);
       const file = join(legal, name);
       const data = front(file);
+      if (!isBuilt(data)) throw new Error(`${file}: \`status: ${data.status}\` is for versioned texts only`);
       const permalink = `/${doc}/${versionOf(file, data)}`;
       served.push(permalink);
       if (data.status === 'published') {
@@ -88,14 +102,16 @@ export function readGermanPaths(webRoot) {
         published.push(permalink, `/${doc}`);
       }
     } else if (entry.isDirectory()) {
-      // Newest first, like versionsOf(): the alias shows the first.
+      // Newest first, like versionsOf(): the alias shows the first built version. A text in review is
+      // skipped entirely: no permalink, and it is never the version an alias shows.
       const versions = readdirSync(join(legal, name))
         .filter((file) => file.endsWith('.mdx'))
         .map((file) => file.slice(0, -4))
         .sort()
-        .reverse();
-      versions.forEach((version, index) => {
-        const data = front(join(legal, name, `${version}.mdx`));
+        .reverse()
+        .map((version) => ({ version, data: front(join(legal, name, `${version}.mdx`)) }))
+        .filter(({ data }) => isBuilt(data));
+      versions.forEach(({ version, data }, index) => {
         const isPublished = data.status === 'published';
         served.push(`/${name}/${version}`);
         if (isPublished) published.push(`/${name}/${version}`);

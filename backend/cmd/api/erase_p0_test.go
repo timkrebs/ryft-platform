@@ -29,14 +29,11 @@ import (
 // import, through the handlers on the erasureRig (erase_job_test.go). Postgres-backed: they skip without
 // RYFT_TEST_POSTGRES_URL.
 //
-// The fixtures are written under the 2026-12-08 consent that account() grants, the last text that names the food diary,
-// hydration and the training import; the instance serves shownPolicy, which erases on a withdrawal. In this branch none
-// of the three name lists (foodDiaryPolicyVersions, hydrationPolicyVersions, trainImportPolicyVersions) names shownPolicy
-// yet, so the serving app names it for hydration the way hydration_test.go does (h.hydrationPolicyNames), and the refused
-// writes are also sent to an instance still serving 2026-12-08, where the withdrawal is the only reason to refuse them.
+// Seed data under the earlier policy, then simulate the D478 draft with its real
+// purpose lists. The earlier instance isolates withdrawal as the cause of refusal.
 
 const (
-	shownPolicy  = "2026-12-31" // the text #522 publishes, which promises this erasure
+	shownPolicy  = "2026-12-31" // draft used in this fixture only
 	seededPolicy = "2026-12-08" // the consent account() grants
 	p0Food       = "P0-Private-Food-Name"
 	p0Bottle     = "P0-Private-Bottle-Name"
@@ -66,7 +63,6 @@ func newP0Rig(t *testing.T) *p0Rig {
 	g := newErasureRig(t, shownPolicy)
 	g.h.beta.Consent = config.ModeOn
 	g.h.accounts = &accounts{st: g.st, log: g.h.log}
-	g.h.hydrationPolicyNames = func(v string) bool { return model.NamesHydration(v) || v == shownPolicy }
 	before := &handler{st: g.st, log: g.h.log, cache: newInsightCache(), accounts: g.h.accounts,
 		beta: config.Beta{Consent: config.ModeOn, PrivacyPolicyVersion: seededPolicy}}
 	return &p0Rig{erasureRig: g, app: p0Routes(g.h), before: p0Routes(before)}
@@ -138,6 +134,8 @@ func p0Drink(id uuid.UUID, tag *uuid.UUID, ml int, drink, source string) model.H
 // imported a session.
 func (g *p0Rig) seed(t *testing.T, user uuid.UUID) p0Seed {
 	t.Helper()
+	g.flags(t, user) // D478: writes recheck both flags inside the transaction.
+	defer g.noFlags(t)
 	ctx := context.Background()
 	grant := currentGrant(t, g.st, user)
 	energy := 200.0
@@ -358,8 +356,8 @@ func TestP0RegrantRestoresNothingAndReplaysNothing(t *testing.T) {
 	g := newP0Rig(t)
 	ctx := context.Background()
 	user, other := g.account(t), g.account(t)
-	g.flags(t, user)
 	mine, theirs := g.seed(t, user), g.seed(t, other)
+	g.flags(t, user)
 	withdrawn := currentGrant(t, g.st, user) // what a request admitted before the withdrawal carries
 	feed := decode[model.HydrationChanges](t, g.do(t, g.app, user, "GET", "/v1/hydration/changes", ""), http.StatusOK)
 	if len(feed.Tags) != 1 || len(feed.Logs) != 2 || feed.NextCursor == "" {

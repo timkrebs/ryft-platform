@@ -147,6 +147,8 @@ var contractTypes = map[string]reflect.Type{
 	"FeatureFlag":            reflect.TypeOf(FeatureFlag{}),
 	"FlagInput":              reflect.TypeOf(FlagInput{}),
 	"RemoteConfig":           reflect.TypeOf(RemoteConfig{}),
+	"PurposeStates":          reflect.TypeFor[PurposeStates](),
+	"PurposeState":           reflect.TypeFor[PurposeState](),
 	"AnalyticsConfig":        reflect.TypeOf(AnalyticsConfig{}),
 	"PushRegistration":       reflect.TypeOf(PushRegistration{}),
 	"PushToken":              reflect.TypeOf(PushToken{}),

@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "food_diary": {
+      "$ref": "PurposeState"
+    },
+    "hydration": {
+      "$ref": "PurposeState"
+    }
+  },
+  "required": [
+    "food_diary",
+    "hydration"
+  ],
+  "title": "PurposeStates",
+  "type": "object"
+}

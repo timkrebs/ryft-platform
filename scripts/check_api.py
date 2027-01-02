@@ -375,8 +375,15 @@ check(set(cfg["plus"]) == {"product_ids", "subscription_group_id", "features"},
       "/v1/config includes the Plus configuration")
 # The messages name the keys, never the values: analytics.project_key is a credential of its own (D231).
 check(set(cfg) == {"flags", "evaluated_at", "ttl_sec", "privacy_policy_version", "privacy_policy_url", "analytics",
-                   "app_attest", "plus", "invite_required", "maintenance", "app_update"}
+                   "app_attest", "plus", "invite_required", "maintenance", "app_update", "purposes"}
       and cfg["ttl_sec"] == 21600 and cfg["app_attest"] == "off", f"/v1/config shape: {sorted(cfg)}")
+# The manual-entry purposes (D478): both keys, read a bool, write one of four; read false only with write off.
+pu = cfg["purposes"]
+check(isinstance(pu, dict) and set(pu) == {"food_diary", "hydration"}
+      and all(isinstance(p, dict) and set(p) == {"read", "write"} and isinstance(p["read"], bool)
+              and p["write"] in ("off", "not_supported", "consent_required", "open")
+              and (p["read"] or p["write"] == "off") and (p["write"] != "off" or not p["read"]) for p in pu.values()),
+      f"/v1/config purposes: {pu!r}")
 # The launch controls (D469): the invite flag is BETA_GATE=on (compose's default: off; a stack elsewhere is checked
 # against BETA_GATE only when it is set here), nothing is paused, and without a build header app_update is none (no
 # minimums) or unknown (minimums set).

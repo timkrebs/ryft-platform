@@ -298,6 +298,7 @@ func seedErasable(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) era
 
 	// Drinks and stickers: one sticker, three drinks, one of them already a tombstone.
 	tag := uuid.New()
+	allowFlag(t, st, model.FlagHydration, id)
 	if _, _, err := st.PutHydrationTag(ctx, id, nil, tag, model.HydrationTagInput{Revision: ptr(0), Name: "Bottle", VolumeML: 500,
 		DrinkType: "water", DefaultMode: model.HydrationInstant}); err != nil {
 		t.Fatal(err)

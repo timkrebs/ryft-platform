@@ -95,6 +95,17 @@ func Evaluate(all []model.FeatureFlag, user uuid.UUID) map[string]bool {
 	return out
 }
 
+// FoodDiaryOn is the diary routes' flag gate (D478): the nutrition pilot or the diary cohort. The api's route gate,
+// GET /v1/config's purposes and the store's write transaction all read it.
+func FoodDiaryOn(all []model.FeatureFlag, user uuid.UUID) bool {
+	return Enabled(all, model.FlagNutrition, user) || Enabled(all, model.FlagNutritionDiary, user)
+}
+
+// HydrationOn is the hydration routes' flag gate (D478), read like FoodDiaryOn.
+func HydrationOn(all []model.FeatureFlag, user uuid.UUID) bool {
+	return Enabled(all, model.FlagHydration, user)
+}
+
 // Enabled says whether user gets the flag key; a flag that does not exist is off.
 func Enabled(all []model.FeatureFlag, key string, user uuid.UUID) bool {
 	for _, f := range all {

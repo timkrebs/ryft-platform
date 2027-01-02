@@ -27,6 +27,7 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 	st, _ := testStore(t)
 	ctx := t.Context()
 	user, other := applyUser(t, st), applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	id := uuid.New()
 	tag := model.HydrationTagInput{Revision: new(0), Name: "  Bottle  ", VolumeML: 500, DrinkType: "water", DefaultMode: "ask_half"}
 	got, created, err := st.PutHydrationTag(ctx, user, nil, id, tag)
@@ -53,9 +54,11 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 	patch := model.HydrationLogPatch{Revision: new(1)}
 	patch.VolumeML.Set, patch.VolumeML.Value = true, new(250)
 	patch.CaffeineMG.Set = true
+	allowFlag(t, st, model.FlagHydration, other)
 	if _, err := st.PatchHydrationLog(ctx, other, nil, in.ClientLogID, patch); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign log: %v", err)
 	}
+	allowFlag(t, st, model.FlagHydration, user)
 	log, err = st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, patch)
 	if err != nil || *log.VolumeML != 250 || log.CaffeineMG != nil || *log.EffectiveHydrationML != 250 {
 		t.Fatalf("patch: %+v, %v", log, err)
@@ -137,6 +140,7 @@ func TestHydrationExportAndErasure(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	tag := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
 	for range 100 {
 		if _, _, err := st.PutHydrationTag(ctx, user, nil, uuid.New(), tag); err != nil {
@@ -188,6 +192,7 @@ func TestHydrationChangesCannotSkipConcurrentWrites(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	user := applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	// Stall writer one after the sequence bump but before its insert commits.
 	_, err := pool.Exec(ctx, `CREATE FUNCTION hold_hydration_tag() RETURNS trigger LANGUAGE plpgsql AS $$
 	BEGIN PERFORM pg_advisory_xact_lock(834014); RETURN NEW; END $$;
@@ -257,6 +262,7 @@ func TestHydrationWriteRejectsWithdrawnGrant(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	if err := st.GrantConsent(ctx, user, "test-policy", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -300,6 +306,7 @@ func TestHydrationChangesResetAfterRewind(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
 	user := applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	logs := []model.HydrationLogInput{hydrationTestLog(t), hydrationTestLog(t), hydrationTestLog(t)}
 	for _, in := range logs {
 		if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); err != nil {
@@ -347,6 +354,7 @@ func TestHydrationRestoreTombstones(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
 	user, absentUser := applyUser(t, st), applyUser(t, st)
+	allowFlag(t, st, model.FlagHydration, user)
 	tagID, absentID, otherID := uuid.New(), uuid.New(), uuid.New()
 	tag := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
 	if _, _, err := st.PutHydrationTag(ctx, user, nil, tagID, tag); err != nil {
@@ -453,6 +461,7 @@ func TestHydrationRestorePreservesReplacementPreset(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := t.Context()
 	user, id, absent := applyUser(t, st), uuid.New(), uuid.New()
+	allowFlag(t, st, model.FlagHydration, user)
 	preset := model.HydrationTagInput{Revision: new(0), Name: "Original", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
 	for _, tagID := range []uuid.UUID{id, absent} {
 		if _, _, err := st.PutHydrationTag(ctx, user, nil, tagID, preset); err != nil {

@@ -17,6 +17,7 @@ func TestNamesProfileBody(t *testing.T) {
 		"2026-12-01":  true,
 		"2026-12-08":  true,
 		"2026-12-17":  true,
+		"2026-12-31":  true, // draft, D478
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -85,15 +86,18 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 	if err := json.Unmarshal(data, &published); err != nil {
 		t.Fatal(err)
 	}
+	// The 2026-12-31 draft (D478) names training import and the food diary again; it is not published yet.
+	const draft = "2026-12-31"
 	for _, tc := range []struct {
 		use, first string
 		listed     []string
 		names      func(string) bool
+		draft      bool
 	}{
-		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport},
-		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary},
-		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections},
-		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief},
+		{"train import", "2026-10-26", strings.Fields(trainImportPolicyVersions), NamesTrainImport, true},
+		{"food diary", "2026-11-26", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary, true},
+		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections, false},
+		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief, false},
 	} {
 		t.Run(tc.use, func(t *testing.T) {
 			var want []string
@@ -105,6 +109,15 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 				if tc.names(version) != listed {
 					t.Errorf("unexpected naming for published version %s", version)
 				}
+			}
+			if slices.Contains(published, draft) {
+				t.Fatalf("%s is published now: move its naming into the published rows", draft)
+			}
+			if tc.draft {
+				want = append(want, draft)
+			}
+			if tc.names(draft) != tc.draft {
+				t.Errorf("draft %s naming = %t, want %t", draft, tc.names(draft), tc.draft)
 			}
 			if !slices.Equal(tc.listed, want) {
 				t.Errorf("listed %v, want %v", tc.listed, want)

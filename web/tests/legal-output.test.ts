@@ -7,11 +7,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
+import { frontOf, isBuilt } from '../scripts/lib/german-paths.mjs';
 import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
 
 const root = 'content/legal';
+// A text in review is not built (D478): only draft and published files have routes.
 const documents = readdirSync(root, { recursive: true, encoding: 'utf8' })
-  .filter((name) => name.endsWith('.mdx'))
+  .filter((name) => name.endsWith('.mdx') && isBuilt(frontOf(join(root, name))))
   .sort();
 const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim();
 
