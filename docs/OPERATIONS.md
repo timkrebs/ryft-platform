@@ -7775,9 +7775,12 @@ lists other keys with their current state. The summary counts the 30 scoped keys
 ```text
 today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
 nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% allow=0  # off for every account
-  removes from the allow-list: <user-id-1>, <user-id-2>, <user-id-3>
-activities.manual: absent -> absent  # absent, off, unchanged
+  removes from the allow-list: 3 accounts
+activities.manual: absent -> absent  # pilot: absent, unchanged
 ```
+
+No account ID is printed, on stdout or stderr (D483): the removal lines give counts, and a server
+reason that names an account shows `[redacted]`.
 
 `connect.garmin` is the owner's account only (D457, `scripts/garmin_flag.py`): the script holds its
 rollout at 0 % and keeps its enabled state and allow-list (`# allow-list only (D457)`).
@@ -7803,28 +7806,120 @@ retired (D439): the script puts it off for every account and no longer takes `--
 stale command fails with a usage error before any request. The switch for the new design is
 `--design-direction` (**The Direction cutover** below).
 
+Every write is conditional (D483). A PUT of an existing row sends `If-Match` with the row's
+`updated_at` from the script's own GET; a PUT that creates an absent row sends `If-None-Match: *`.
+A 412 (`flag_changed`: someone changed the row after the script read it) prints
+`<key>: changed by someone else` and stops the run: no further write. Preview again and read the row.
+
 Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
-PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
-request. A successful PUT records `applied`. A 4xx other than 408, 409 or 429 records
-`refused <key>: <status>`. Other HTTP failures, including 5xx, 408, 409 and 429, record
+PUT. Each `pending <key>: PUT If-Match "<updated_at>"` (or `If-None-Match *`) entry is flushed to disk
+before the request and already carries the restore command with the old row, its `If-Match` left as
+`<updated_at of the row, if it shows this write>`: after a crash, read the row, and only if it shows
+the planned write put its `updated_at` there. A successful PUT records `applied <key>` and then
+`restore <key>: <command>` with the version filled in: the command undoes this write only while the
+row still has the `updated_at` the write returned:
+
+```text
+restore sleep.planner: adm -X PUT "$API/v1/admin/flags/sleep.planner" -H 'If-Match: "<updated_at our write returned>"' -d '<the old row>'
+restore today.strain_target: adm -X DELETE "$API/v1/admin/flags/today.strain_target" -H 'If-Match: "<updated_at our write returned>"'
+```
+
+A row the script created is restored with the conditional DELETE. If the row changed again since, the
+restore answers 412 and changes nothing: read the row and decide. There is no unconditional snapshot.
+A 4xx other than 408, 409, 412 or 429 records `refused <key>: <status>`; a 412 records
+`refused <key>: 412 changed by someone else`. Other HTTP failures, including 5xx, 408, 409 and 429, record
 `uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
 A failed PUT stops subsequent writes. Keep the file and console output private.
-The file can contain original allow-lists, and the console names accounts on the removal lines.
+The file can contain original allow-lists of the other keys (account IDs); the console never does. A
+pilot restore preserves effective access with a zero percentage. A disabled row or an old list with
+multiple entries restores as disabled with an empty list. For a single active entry the file uses
+`<pilot account from BETA_PILOT_ACCOUNT_FILE>`. Verify the intended account before substituting the id.
+At the end the script
+prints `Once the run is checked, delete the private restore file: rm <path>`; do so once the readback
+and the app look right.
 
 An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
 
 After the last PUT, including a partial apply, the script reads back every non-held scoped key.
 It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints
-the key and the expected and observed states. After readback, both the console and the restore file
-list every key to restore on one line, for example `restore: run the pending entries for: a, b`.
-This includes all applied keys and any uncertain key whose state differs from its original value.
-The summary counts that key as uncertain. If readback shows its old value, the console says so
-and counts it as not applied. When the restore list is empty, the guidance line is omitted.
-Exit 0 means the eligible plan was verified. A failed write, failed readback or mismatch exits 1.
+the key and the expected and observed states. An uncertain write is decided by that readback: the
+planned row means the write is ours (`<key>: uncertain, readback shows the planned value: applied`,
+`applied <key>: by readback` and a `restore` entry with the readback's `updated_at`, counted as changed);
+the old row means not applied (`<key>: uncertain, readback shows the old value`); any other row is
+someone else's change (`<key>: changed by someone else`, no restore entry, counted as uncertain).
+After readback, both the console and the restore file list every key to restore on one line, for
+example `restore: run the restore entries for: a, b`: exactly the script's own writes. When the list
+is empty, the guidance line is omitted.
+Exit 0 means the eligible plan was verified. A failed write, failed readback, mismatch or a pilot
+block (below) exits 1.
 
-To roll back, run the `pending` commands for the listed keys using the same `API` and `adm` helper.
+To roll back, run the `restore` commands for the listed keys using the same `API` and `adm` helper.
 If readback failed or a run was interrupted, check live state against the private restore file
 before restoring an uncertain or unfinished write. Run `unset ADMIN_API_KEY` when finished.
+
+#### The pilot keys (D483)
+
+`nutrition.diary_enabled`, `hydration.enabled`, `activities.manual` and `activities.recording` are
+the pilot: on for one test account at most, never a rollout. The script plans them apart from the beta
+scope and writes nothing to a row in a valid state:
+
+- absent: stays absent (off);
+- `enabled=false`: stays off, whatever its percentage or list;
+- `enabled=true`, 0 %, an empty list: on for nobody (a lock), stays;
+- `enabled=true`, 0 %, exactly the pilot account: stays.
+
+Anything else blocks the whole run before the first write of any key, the other flags included: a
+percentage above 0, more than one account, an account that is not the pilot account, or any listed
+account while the pilot account is not configured or not verified. The line shows only the key, the
+counts and the reason, the summary counts it as blocked, and the run exits 1:
+
+```text
+hydration.enabled: enabled=true rollout=0% allow=2 -> enabled=true rollout=0% allow=2  # blocked: lists 2 accounts (at most the pilot account)
+pilot: blocked (1 key outside the pilot rules): correct the row, or empty its list with --pilot-stop KEY
+beta_flags: apply refused before the first write
+```
+
+The pilot account comes only from a file on the operator's machine, named by
+`BETA_PILOT_ACCOUNT_FILE`. It holds the account's UUID and nothing else; the script never prints it.
+The file must be a regular file (not a symlink, no second hard link, at most 64 bytes) owned by you,
+mode 0600 (no group or other bits), and outside any repository. Otherwise the script refuses to run
+before any request
+(`beta_flags: BETA_PILOT_ACCOUNT_FILE refused: <reason>`); fix the file or unset the variable.
+An unset variable or a missing file means no pilot account (`pilot account: not configured`).
+
+```bash
+install -m 600 /dev/null ~/.config/ryft/pilot-account   # then put the test account's UUID in it
+export BETA_PILOT_ACCOUNT_FILE=~/.config/ryft/pilot-account
+python3 -I scripts/beta_flags.py --pilot-assign          # preview: GETs only
+```
+
+With the file set, the script reads `GET /v1/admin/users/{id}` (the admin key) before planning: the
+account must exist (a deleted account answers 404), the answer must be about that account, and its
+`blocked` must be false (D469) (`pilot account: verified`). A blocked account, or an answer without
+`blocked` (an api older than D483), is `pilot account: not verified (…)`, and no row is widened to it.
+
+`--pilot-assign` sets every existing pilot row that is valid but not yet on the account to
+`enabled=true`, 0 %, exactly the pilot account. It creates no row: an absent key stays absent.
+With the account unverified it is refused and nothing is written. A second run writes nothing.
+
+```bash
+python3 -I scripts/beta_flags.py --apply --pilot-assign
+```
+
+`--pilot-stop KEY` (repeatable, or `--pilot-stop all`) is the targeted switch-off, a stop-only run:
+it empties the named keys' lists and sets their percentage to 0, keeping their enabled state, each
+PUT with `If-Match`. It plans and writes no other key, does not read the account file (absent, or
+even refused, it does not matter), makes no account or config check, and is not stopped by a block
+on another key (`pilot account: not read (stop-only run: …)`). It never adds an account; it cannot
+be combined with `--pilot-assign`. The beta's other flags wait for a normal run.
+
+```bash
+python3 -I scripts/beta_flags.py --pilot-stop hydration.enabled             # preview
+python3 -I scripts/beta_flags.py --apply --pilot-stop hydration.enabled
+```
+
+A run without `--pilot-assign` never puts the account back on an emptied list: a stop, a lock or an
+account deletion stays. Undo an assign or a stop with the row's `restore` entry from the private file.
 
 #### The Direction cutover (G2, D439)
 

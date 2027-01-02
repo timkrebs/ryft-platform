@@ -137,6 +137,7 @@ not on the message. Closed enum:
 | `plus_unlinked` | `409` | Contact support for a production purchase. For a test purchase, buy again through the app. |
 | `plus_purchase_not_found` | `409` | `POST /v1/me/plus/transactions` only: Apple answered that it knows no such subscription. Say Plus could not be confirmed with the App Store and offer "Restore purchases"; no automatic retry. |
 | `precondition_failed` | `412` | A condition on `PUT` or `DELETE /v1/users/goal-profile` failed (D381). **Nothing was written.** `current` is present when the account can read the goal profile. See [Conditional writes](#training-to-nutrition-coaching) for retry guidance. |
+| `flag_changed` | `412` | Only on `/v1/admin/*` (`PUT` and `DELETE /v1/admin/flags/{key}` with `If-Match` or `If-None-Match: *`, D483); the app never calls these routes and never receives it. The flag row changed since the caller read it (or is missing, or exists for a create-only `PUT`): **nothing was written**. Read `GET /v1/admin/flags` again and decide again; never resend the same write on your own. |
 | `hydration_tag_limit` | `409` | The account already has 100 live tags. Offer to delete one before setting up another. |
 | `hydration_conflict` | `409` | A log create reused an ID with different create fields, or a create or patch targeted a tombstone. Refresh `GET /v1/hydration/changes` before resolving the queued write. |
 | `revision_conflict` | `409` | A tag put, restore or delete, or a log patch, conflicts with the saved revision or fields. Refresh the change feed before retrying an edit, restore or delete. |
@@ -280,7 +281,7 @@ A build that does not know them reads them as no `code`: `403` as a built-in ref
 | `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. **Hydration (D390, not served yet).** If the feature is unavailable, hide it and keep all local data and queued writes. A tag lookup during a scan with Hydration available offers setup on `404`. A resource `404` never erases a local copy. |
 | `409` | `hydration_tag_limit`, `hydration_conflict`, `revision_conflict`, `hydration_tag_deleted`, `hydration_sync_reset`, `recognition_not_open`, `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, `consent_active`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection) and `consent_active` (the erasure of an account's health data: the account still has a current consent; without a `code` the same route answers `409` for an account that never withdrew a consent); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` and `consent_active` are never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. Meal recognition may answer `recognition_not_open`. For Hydration, follow the code table. The admin merge also refuses a source with hydration records with a plain `409`. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
-| `412` | `precondition_failed` | The condition on `PUT` or `DELETE /v1/users/goal-profile` failed. `current` is present when the account can read the goal profile. | If `current` is present, show what changed and ask before retrying. If absent, do not resend. Offer unconditional opt-out if the user still wants to erase the profile. |
+| `412` | `precondition_failed`, `flag_changed` | The condition on `PUT` or `DELETE /v1/users/goal-profile` failed. `current` is present when the account can read the goal profile. On `/v1/admin/flags/{key}` only (D483): the flag row is not the one `If-Match` or `If-None-Match: *` names. | If `current` is present, show what changed and ask before retrying. If absent, do not resend. Offer unconditional opt-out if the user still wants to erase the profile. `flag_changed` is never sent to the app: the operator's script reads the flags again. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 5 MiB for `POST /v1/nutrition/recognition/image`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
 | `422` | `image_unsupported`, `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to` (`GET /v1/coach/decisions` too), recompute range over 400 days (`GET /v1/coach/decisions` too), `GET /v1/coach/brief`'s `day` outside today − 13 … today, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. Meal recognition may answer `image_unsupported`. Deleting a hydration tag requires a valid `revision` query parameter. |
@@ -8315,6 +8316,19 @@ D257; from the platform PR `connect/foundation`): `POST /v1/admin/users/{id}/mer
 `force=1`, with `409` and `code` `merge_has_connections` while the account `{id}` holds any connection; the dry run
 reports the count. Ask the user to disconnect first.
 
+`GET /v1/admin/users/{id}`: `account.blocked` (bool, always present; D483) is `true` while the operator has
+blocked the account (`POST /v1/admin/users/{id}/block`, D469) and `false` otherwise. Additive; the operator's
+pilot script refuses an account whose answer lacks the field or says `true`.
+
+<!-- type: model.AdminAccount -->
+```json
+{ "id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "short_id": "9f8e7d6c", "created_at": "2026-11-05T18:00:02Z",
+  "provider": "email", "email": "a***@e***.com", "private_relay": false, "identities": null,
+  "identities_note": "not available: no Supabase admin key on the api", "last_sign_in_at": null,
+  "beta_access_at": "2026-11-05T18:00:02Z", "consent": null, "max_hr": 190, "max_hr_source": "tanaka",
+  "tz": "Europe/Berlin", "blocked": false }
+```
+
 Both the dry run and live merge also return a plain `409` when the source has any hydration records, including
 tombstones or only sync state. `force=1` has no effect on this guard. The message is
 `merge is unavailable for the source account while it has hydration records`.
@@ -8416,6 +8430,43 @@ A value outside that range returns `422` and leaves the stored row unchanged.
 <!-- type: model.APIError -->
 ```json
 { "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000416" }
+```
+
+**The pilot keys (D483).** `nutrition.diary_enabled`, `hydration.enabled`, `activities.manual` and
+`activities.recording` are single-account pilots:
+
+- `PUT` requires `rollout_pct: 0` (a nonzero value is `422`, as for `nutrition.recognition_memory`), and
+  `allow_user_ids` holds at most one id: two or more are `422` with the `error`
+  `allow_user_ids holds at most one account for the <key> pilot`. The row is left as it was.
+- Evaluation (`GET /v1/config` and every server check): the key is on only for the one account when the row is
+  `enabled` and its `allow_user_ids` is exactly that one id. A stored row with two entries, even the same id twice,
+  is off for everyone (the D459 rule of `connect.garmin`); a percentage stored before D483 grants nothing; a missing
+  or disabled row is off. Every other key is evaluated as before.
+
+**Conditional writes (D483, optional).** `PUT` and `DELETE /v1/admin/flags/{key}` accept one of:
+
+| Header | Value | The write happens only if |
+| --- | --- | --- |
+| `If-Match` | the row's `updated_at` exactly as `GET /v1/admin/flags` returned it (RFC 3339 with its fraction; surrounding quotes optional) | the stored row still has that `updated_at` (checked in the writing statement) |
+| `If-None-Match` | `*` (`PUT` only) | there is no row for the key (create only) |
+
+Without either header a write is unconditional, as before. Every write moves `updated_at` strictly forward (at
+least one microsecond past the stored value), so a value read once never matches after a later write. A failed
+condition (another value, a missing row with `If-Match`, an existing row with `If-None-Match: *`) answers `412`
+with `code` `flag_changed` and **writes nothing**; read the flags again before deciding again. A header that does
+not parse, both headers together, `If-Match: *` (only a timestamp is accepted), a list of values, or
+`If-None-Match` other than `*` or on `DELETE` answers `400`. The order of
+checks on `PUT`: the `422` validation, then the headers (`400`), then the deleted-id check (`400`), then the
+condition (`412`).
+
+```http
+PUT /v1/admin/flags/hydration.enabled
+If-Match: "2026-12-31T09:15:02.123456Z"
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "flag_changed", "request_id": "00000000-0000-7000-8000-000000000483" }
 ```
 
 ### Account block and maintenance (D469)
@@ -11059,6 +11110,7 @@ enum APIErrorCode: String, Codable {
     case plusUnlinked = "plus_unlinked"
     case plusPurchaseNotFound = "plus_purchase_not_found"    // 409 on POST /v1/me/plus/transactions: Apple knows no such subscription; finish(), offer Restore purchases, no automatic retry
     case mergeHasConnections = "merge_has_connections"       // 409 on /v1/admin/* only; the app never receives it
+    case flagChanged = "flag_changed"                        // 412 on /v1/admin/* only (D483); the app never receives it
     case consentActive = "consent_active"                    // 409 on /v1/admin/* only (the erasure of health data); the app never receives it
     case accountBlocked = "account_blocked"     // D469, 403: the block screen; keep local data and the outbox; only the narrow path works
     case updateRequired = "update_required"     // D469, 403: the update screen; keep local data and the outbox
@@ -11107,6 +11159,8 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-31 | **Admin only: the four pilot flags take at most one account; conditional flag writes** (D483). `PUT /v1/admin/flags/{key}` for `nutrition.diary_enabled`, `hydration.enabled`, `activities.manual` and `activities.recording` refuses `rollout_pct` other than 0 and more than one `allow_user_ids` entry (`422`, row unchanged); such a key is on only for the single listed account, a stored row with two ids is off for everyone, and an old percentage grants nothing. `PUT` and `DELETE /v1/admin/flags/{key}` accept `If-Match` (the row's `updated_at`) or `If-None-Match: *` (`PUT`); a failed condition is `412` with the new `code` `flag_changed` and nothing written, a bad header `400`; `updated_at` moves strictly forward on every write. **Fields:** none. **The app:** no change; it never calls `/v1/admin/*`, and `GET /v1/config` keeps its shape (the four keys can now read `false` for an account a two-id list or a percentage used to turn on). **Swift:** the closed `code` enum gains `flag_changed`, which only `/v1/admin/*` sends; the mirror gains `APIErrorCode.flagChanged` for completeness. |
+| 2026-12-31 | **Admin only: `GET /v1/admin/users/{id}` reports `account.blocked`** (D483). Additive: `blocked` (bool, always present) is `true` while the account is blocked (D469). The access log of every `/v1/admin/*` route records the route pattern, not the path, so no account id or code in a path is logged. **Fields:** `AdminAccount.blocked` added. **The app:** nothing; it never calls `/v1/admin/*`. **Swift:** none. |
 | 2026-12-30 | D468 step 4, model 2026.12.5. Metric-only projection of DailyScore.coverage before full coverage. HRV trends and baselines use one metric. |
 | 2026-12-28 | **Garmin re-delivery (admin, key only).** New route `POST /v1/admin/users/{id}/garmin/backfill` with `GarminBackfillPost` and `GarminBackfillAnswer` (closed `state` set, `checks`, `limits`, `token`, counts). Owner tooling for `cmd/garmin-backfill`; the app and the page never call it, so no Swift mirror and no app change. See Admin routes → Garmin re-delivery of older nights. |
 | 2026-12-27 | **Installation-bound pushes.** Optional `push_nonce` on push registration selects a per-sign-in address for alerts and silent refresh. See Push notifications. |

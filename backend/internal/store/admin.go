@@ -151,11 +151,11 @@ func (s *Store) AdminUserDetail(ctx context.Context, id uuid.UUID) (model.AdminU
 	var policy, consentApp *string
 	var grantedAt *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT u.id, u.created_at, u.provider, u.email, u.beta_access_at, u.max_hr, u.max_hr_source, u.tz,
-		  c.policy_version, c.granted_at, c.app_version
+		  u.blocked_at IS NOT NULL, c.policy_version, c.granted_at, c.app_version
 		FROM users u LEFT JOIN LATERAL (SELECT policy_version, granted_at, app_version FROM consents
 		  WHERE user_id = u.id AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT 1) c ON true
 		WHERE u.id = $1`, id).Scan(&a.ID, &a.CreatedAt, &a.Provider, &a.Email, &a.BetaAccessAt, &a.MaxHR, &a.MaxHRSource, &a.TZ,
-		&policy, &grantedAt, &consentApp)
+		&a.Blocked, &policy, &grantedAt, &consentApp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrNotFound
 	}

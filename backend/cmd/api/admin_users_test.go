@@ -107,3 +107,39 @@ func TestAdminUserDetail(t *testing.T) {
 		t.Fatalf("the ?emails=1 read is audited with its flag: %+v", audit)
 	}
 }
+
+// D483: account.blocked is always present, false until the operator blocks the account (D469), true after.
+func TestAdminUserDetailBlocked(t *testing.T) {
+	h, u, st := journalHandler(t)
+	h.accounts = &accounts{st: st, log: h.log}
+	key := "test-admin-key-0123456789abcdef0123456789"
+	srv := httpx.Instrument(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, adminRoutes(h, adminOptions{Key: key, Timeout: 5 * time.Second}))
+	blocked := func() any {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/v1/admin/users/"+u.ID.String(), nil)
+		r.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		var d struct {
+			Account map[string]any `json:"account"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &d) != nil {
+			t.Fatalf("GET user detail: %d", rec.Code)
+		}
+		v, ok := d.Account["blocked"]
+		if !ok {
+			t.Fatal("account.blocked is missing")
+		}
+		return v
+	}
+	if got := blocked(); got != false {
+		t.Fatalf("blocked = %v before a block, want false", got)
+	}
+	if err := st.BlockAccount(context.Background(), u.ID, store.AuditEntry{KeyFingerprint: "3fa1c2d9",
+		Action: "POST /v1/admin/users/{id}/block", TargetUser: &u.ID, Status: 204, RequestID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := blocked(); got != true {
+		t.Fatalf("blocked = %v after a block, want true", got)
+	}
+}

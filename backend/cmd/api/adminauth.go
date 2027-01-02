@@ -499,7 +499,31 @@ func adminRoutes(h *handler, o adminOptions) http.Handler {
 	adm.HandleFunc("/v1/admin/", httpx.NotFound) // the one direct registration: everything else is in routes()
 	au := newAdminAuth(h, o, func(r *http.Request) string { _, p := adm.Handler(r); return p })
 	inner := au.limit(au.require(a.audited(httpx.Timeout(o.Timeout, httpx.WithRoutes(adm)))))
-	return httpx.CORS{Origins: o.Origins, Methods: []string{http.MethodGet, http.MethodPost, http.MethodDelete},
+	return adminLogPath(adm, httpx.CORS{Origins: o.Origins, Methods: []string{http.MethodGet, http.MethodPost, http.MethodDelete},
 		Headers: []string{"Authorization", "Content-Type"}, Expose: []string{httpx.RequestIDHeader, "Retry-After"},
-		MaxAge: 10 * time.Minute}.Wrap(inner)
+		MaxAge: 10 * time.Minute}.Wrap(inner))
+}
+
+// adminLogPath makes the access line log the matched route pattern of every /v1/admin request instead of its path,
+// before auth runs, so a path parameter ({id}, {to}, {user_id}, {code}) never reaches the logs, refused requests and
+// preflights included (D483). A path no route matches logs as /v1/admin/.
+func adminLogPath(adm *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ri := httpx.Info(r.Context()); ri != nil {
+			lookup := r
+			if m := r.Header.Get("Access-Control-Request-Method"); r.Method == http.MethodOptions && m != "" {
+				lookup = r.Clone(r.Context()) // a preflight logs the route it asks about
+				lookup.Method = m
+			}
+			_, pattern := adm.Handler(lookup)
+			if i := strings.IndexByte(pattern, ' '); i >= 0 {
+				pattern = pattern[i+1:]
+			}
+			if pattern == "" {
+				pattern = "/v1/admin/"
+			}
+			ri.LogPath = pattern
+		}
+		next.ServeHTTP(w, r)
+	})
 }

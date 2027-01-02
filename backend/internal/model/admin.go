@@ -79,6 +79,8 @@ type AdminAccount struct {
 	MaxHR          int             `json:"max_hr"`
 	MaxHRSource    string          `json:"max_hr_source"`
 	TZ             string          `json:"tz"`
+	// Blocked: the operator blocked the account (users.blocked_at is set; D469). Always present (D483).
+	Blocked bool `json:"blocked"`
 }
 
 // AdminIdentity is one sign-in method of an account.

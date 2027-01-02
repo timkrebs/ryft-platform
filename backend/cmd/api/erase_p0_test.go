@@ -97,11 +97,11 @@ func p0JSON(t *testing.T, v any) string {
 	return string(b)
 }
 
-// flags turns the food diary, hydration and the import on for the accounts.
-func (g *p0Rig) flags(t *testing.T, users ...uuid.UUID) {
+// flags turns the food diary, hydration and the import on for the acting account.
+func (g *p0Rig) flags(t *testing.T, user uuid.UUID) {
 	t.Helper()
 	for _, key := range []string{model.FlagNutritionDiary, model.FlagHydration, model.FlagTrainImport} {
-		if _, _, err := g.st.PutFlag(context.Background(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: users}); err != nil {
+		if _, _, err := g.st.PutFlag(context.Background(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -358,7 +358,7 @@ func TestP0RegrantRestoresNothingAndReplaysNothing(t *testing.T) {
 	g := newP0Rig(t)
 	ctx := context.Background()
 	user, other := g.account(t), g.account(t)
-	g.flags(t, user, other)
+	g.flags(t, user)
 	mine, theirs := g.seed(t, user), g.seed(t, other)
 	withdrawn := currentGrant(t, g.st, user) // what a request admitted before the withdrawal carries
 	feed := decode[model.HydrationChanges](t, g.do(t, g.app, user, "GET", "/v1/hydration/changes", ""), http.StatusOK)
@@ -394,10 +394,12 @@ func TestP0RegrantRestoresNothingAndReplaysNothing(t *testing.T) {
 		}
 	}
 	// The same instance serves the other account, which still consents to the text it serves.
+	g.flags(t, other) // D483: only the acting account is in the pilot.
 	p0Expect(t, g.do(t, g.before, other, "POST", "/v1/nutrition/meals", p0JSON(t, p0Meal(uuid.New(), theirs.food))), http.StatusCreated, "",
 		"the other account's meal")
 	p0Expect(t, g.do(t, g.before, other, "POST", "/v1/hydration/logs", p0JSON(t, p0Drink(uuid.New(), nil, 400, model.HydrationWater, model.HydrationManual))),
 		http.StatusCreated, "", "the other account's drink")
+	g.flags(t, user)
 	if e, q := g.count(t, `SELECT count(*) FROM outbox WHERE user_id=$1`, user), g.count(t, `SELECT count(*) FROM score_queue WHERE user_id=$1`, user); e != events || q != queued {
 		t.Errorf("refused writes left events %d (was %d), queued days %d (was %d)", e, events, q, queued)
 	}
