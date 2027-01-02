@@ -10,7 +10,10 @@ Start with `sleeps,hrv,deregistrations,permissions`. The PR publishing privacy 2
 policy, even while the receiver is dark. Unregistered paths return the same plain 404.
 
 Cloud Armor allows individual delivery networks
-on the delivery prefix across all hosts at priorities 900–939 and denies the rest at 950.
+on the delivery prefix across all hosts from priority 900 and denies the rest at 950.
+**Amended 2027-01-02:** up to four networks share one rule (priorities 900–909 for the 40 allowed),
+because Cloud Armor bills each rule and allows five subexpressions in one. The networks, the prefix
+and the denial are unchanged.
 The owner sets the required network list before merge. An empty list leaves only the denial.
 These rules end evaluation before the preview WAF and throttle. Ingest independently checks
 the trusted proxy hop at full address precision, HTTPS on Cloud Run, POST, both fixed-size segment
