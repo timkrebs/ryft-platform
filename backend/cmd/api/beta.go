@@ -75,7 +75,29 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userOf(r)
-	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+	// D442: with a pending erasure the grant waits two seconds at most for the account's locks (see deleteConsent).
+	err := h.st.GrantConsentSeenWithin(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev, h.consentLockWait(r.Context(), u.ID))
+	if errors.Is(err, store.ErrConsentBusy) {
+		writeErasurePending(w, r)
+		return
+	}
+	if errors.Is(err, store.ErrErasurePending) {
+		// D442: the erasure after the last withdrawal has not finished (it failed inline and waits for the tick). A
+		// grant never brings erased data back, so it finishes first and the grant is asked once more, with the same
+		// revision: the erasure does not move it. If the erasure cannot finish, nothing is recorded and the app asks again.
+		if h.eraseInline(r, u.ID, "grant") != nil {
+			writeErasurePending(w, r)
+			return
+		}
+		// The second attempt runs on a context of its own: the erasure may have used the request's 15 s.
+		again, cancel := httpx.Detach(r.Context(), grantRetryBudget)
+		err = h.st.GrantConsentSeen(again, u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+		cancel()
+		if errors.Is(err, store.ErrErasurePending) {
+			writeErasurePending(w, r)
+			return
+		}
+	}
 	if errors.Is(err, store.ErrConsentGrantsPaused) {
 		writeConsentGrantsPaused(w, r)
 		return
@@ -100,12 +122,27 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) deleteConsent(w http.ResponseWriter, r *http.Request) {
-	if err := h.st.RevokeConsent(r.Context(), userOf(r).ID); err != nil {
+	user := userOf(r).ID
+	// D442: while the account has a pending erasure, one may be running and hold its apply lock; a withdrawal that waits
+	// for it holds a database connection, and repeated ones could take the instance's four. So it waits two seconds at
+	// most and then asks the app to send it again (503, nothing recorded). It is not skipped: its revision bump is needed
+	// (D319). A first withdrawal, with no pending job, waits as long as it takes, as before.
+	if err := h.st.RevokeConsentWithin(r.Context(), user, h.consentLockWait(r.Context(), user)); err != nil {
+		if errors.Is(err, store.ErrConsentBusy) {
+			writeErasurePending(w, r)
+			return
+		}
 		httpx.Fail(w, r, err)
 		return
 	}
 	metrics.Consents.WithLabelValues("revoked").Inc()
 	h.log.InfoContext(r.Context(), "consent revoked")
+	// D442: a withdrawal that has a job (the store sets it from the serving policy or the withdrawn consent's own
+	// version, so this does not depend on the version this instance serves) erases the account's health data. The
+	// withdrawal is committed; the erasure runs here, before the answer, so the user usually finds the data gone. A failure
+	// is logged and counted (runHealthErasure) and the api's tick retries it: the answer stays 204, because the withdrawal
+	// stands whatever happens to the erasure. A repeated DELETE also finishes a job that failed before.
+	h.eraseAfterWithdrawal(r, user)
 	w.WriteHeader(http.StatusNoContent)
 }
 

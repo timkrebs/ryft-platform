@@ -124,7 +124,7 @@ func RequireDiaryGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *mo
 // GrantConsent records the user's consent to policyVersion and makes it the current one, whatever happened since
 // the caller read the account: GrantConsentSeen without the revision check (tests, fixtures).
 func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string) error {
-	return s.grantConsent(ctx, userID, policyVersion, appVersion, 0, false)
+	return s.grantConsent(ctx, userID, policyVersion, appVersion, 0, false, 0)
 }
 
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
@@ -141,7 +141,40 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 //     another device granted and withdrew): nothing changes, ErrConsentChanged. A withdrawal is never undone by a
 //     grant read before it.
 func (s *Store) GrantConsentSeen(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64) error {
-	return s.grantConsent(ctx, userID, policyVersion, appVersion, seenRev, true)
+	return s.grantConsent(ctx, userID, policyVersion, appVersion, seenRev, true, 0)
+}
+
+// GrantConsentSeenWithin is GrantConsentSeen that waits at most wait for the account's locks (D442): while an
+// erasure of the account runs it holds the apply lock, and a request that waits for it holds a database connection.
+// It answers ErrConsentBusy when the wait ran out; nothing was recorded.
+func (s *Store) GrantConsentSeenWithin(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, wait time.Duration) error {
+	return s.grantConsent(ctx, userID, policyVersion, appVersion, seenRev, true, wait)
+}
+
+// ErrConsentBusy is a consent change that gave up waiting for the account's locks (a running erasure holds them): the
+// change was rolled back whole, and the caller answers 503 with Retry-After.
+var ErrConsentBusy = errors.New("store: the account's locks are held by a running erasure")
+
+// lockWaitSQL limits every lock wait of the transaction (a transaction-scoped setting: it ends with it, and holds
+// through a pooler).
+const lockWaitSQL = `SELECT set_config('lock_timeout', $1, true)`
+
+// lockWait ends a transaction's lock waits after wait (none when wait is 0).
+func lockWait(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
+	if wait <= 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, lockWaitSQL, fmt.Sprintf("%dms", wait.Milliseconds()))
+	return err
+}
+
+// busyIfLockTimeout turns Postgres's lock_not_available (55P03) into ErrConsentBusy, for a transaction that set a wait.
+func busyIfLockTimeout(err error, wait time.Duration) error {
+	var pgErr *pgconn.PgError
+	if wait > 0 && errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return ErrConsentBusy
+	}
+	return err
 }
 
 // afterConsentGrantsCheck runs in tests once an admitted grant holds both the shared pause lock and lockApply.
@@ -167,7 +200,16 @@ func consentGrantsOpen(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s *Store) withGrantLocks(ctx context.Context, user uuid.UUID, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	return s.withGrantLocksWithin(ctx, user, 0, fn)
+}
+
+// withGrantLocksWithin is withGrantLocks with a limit on the lock waits (see GrantConsentSeenWithin); 0 waits as long
+// as it takes.
+func (s *Store) withGrantLocksWithin(ctx context.Context, user uuid.UUID, wait time.Duration, fn func(pgx.Tx) error) error {
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := lockWait(ctx, tx, wait); err != nil {
+			return err
+		}
 		if err := consentGrantsOpen(ctx, tx); err != nil {
 			return err
 		}
@@ -179,10 +221,11 @@ func (s *Store) withGrantLocks(ctx context.Context, user uuid.UUID, fn func(pgx.
 		}
 		return fn(tx)
 	})
+	return busyIfLockTimeout(err, wait)
 }
 
-func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, check bool) error {
-	return s.withGrantLocks(ctx, userID, func(tx pgx.Tx) error {
+func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, check bool, wait time.Duration) error {
+	return s.withGrantLocksWithin(ctx, userID, wait, func(tx pgx.Tx) error {
 		cur, err := currentConsent(ctx, tx, userID)
 		if err != nil {
 			return err
@@ -198,6 +241,16 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 			if rev != seenRev {
 				return ErrConsentChanged
 			}
+		}
+		// D442: a grant never brings erased health data back. While the withdrawal's erasure is pending nothing is
+		// recorded; the caller runs the erasure (RunDueHealthErasure) and asks again. The erasure does not move
+		// consent_rev, so the same request's revision still passes the check above.
+		pending, err := hasPendingErasure(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrErasurePending
 		}
 		var grantID int64
 		if err := tx.QueryRow(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
@@ -216,20 +269,68 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // time (consentEventAtSQL): after the lock and after every grant the account has, so a withdrawal that waited for
 // a grant is recorded after it, as the lock ordered them. The revision moves on even when no grant is active, so
 // a grant read before this withdrawal is refused (D319).
+//
+// A revoked row is marked as due for the erasure (erase_due_at, D442), in the same transaction, when the serving policy
+// says a withdrawal erases the health data, or when the row's own policy version does
+// (model.ErasesHealthDataOnWithdrawal): a service rolled back to an older config still erases the withdrawal of a
+// consent given under the newer text. The erasure itself is not part of the withdrawal: the caller runs it afterwards
+// (RunDueHealthErasure), and the api's tick retries what failed.
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return revokeConsent(ctx, tx, userID)
-	})
+	return s.RevokeConsentWithin(ctx, userID, 0)
 }
 
-func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+// RevokeConsentWithin is RevokeConsent that waits at most wait for the account's locks (0: as long as it takes). While
+// an erasure of the account runs it holds the apply lock, and a request that waits for it holds a database connection:
+// the caller uses a short wait when a job is already pending. It answers ErrConsentBusy when the wait ran out; the
+// withdrawal is then not recorded and the caller asks the app to send it again (its revision bump is needed, D319).
+func (s *Store) RevokeConsentWithin(ctx context.Context, userID uuid.UUID, wait time.Duration) error {
+	erase := model.ErasesHealthDataOnWithdrawal(s.PrivacyPolicyVersion)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockWait(ctx, tx, wait); err != nil {
+			return err
+		}
+		return revokeConsent(ctx, tx, userID, erase)
+	})
+	return busyIfLockTimeout(err, wait)
+}
+
+// revokeConsent withdraws the current consent. erase says the serving policy erases on withdrawal; a row whose own
+// version erases gets its job either way. The jobs are set in the withdrawal's transaction, so a withdrawal that commits
+// always carries them and a repeated one, which revokes nothing, makes none. The versions are read under the apply lock,
+// so the rows that are revoked are the rows that were read, and the validity rule of the model function stays in Go.
+func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, erase bool) error {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT id, policy_version FROM consents WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return err
+	}
+	due := []int64{}
+	for rows.Next() {
+		var id int64
+		var version string
+		if err := rows.Scan(&id, &version); err != nil {
+			return err
+		}
+		if erase || model.ErasesHealthDataOnWithdrawal(version) {
+			due = append(due, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
 		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
 	if err != nil {
 		return err
+	}
+	// The jobs follow in the same transaction, one row each (no array parameter: not every pool registers the array
+	// types); both statements commit or roll back together, under the apply lock.
+	for _, id := range due {
+		if _, err := tx.Exec(ctx, `UPDATE consents SET erase_due_at = statement_timestamp() WHERE id=$1 AND user_id=$2`, id, userID); err != nil {
+			return err
+		}
 	}
 	// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
 	// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal

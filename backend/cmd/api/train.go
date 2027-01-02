@@ -500,7 +500,7 @@ func (h *handler) putSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, user := r.Context(), userOf(r).ID
-	res, err := h.st.SaveSession(ctx, user, body)
+	res, err := h.st.SaveSessionUnder(ctx, user, h.recoveryGrant(r), body) // D442: the grant is checked again under the apply lock
 	if err != nil {
 		failTrain(w, r, err, "session")
 		return
@@ -604,7 +604,7 @@ func (h *handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if gone.Status == model.SessionCompleted {
-		if err := h.recordsFor(ctx, user, exerciseIDs(gone)); err != nil {
+		if err := h.recordsFor(ctx, user, h.recoveryGrant(r), exerciseIDs(gone)); err != nil {
 			h.log.ErrorContext(ctx, "records after delete", "err", err)
 		}
 		// The deletion stands; if the queue is down, scoring's periodic pass
@@ -657,7 +657,7 @@ func (h *handler) settle(ctx context.Context, r *http.Request, s model.Session, 
 			}
 			also = func(tx pgx.Tx) error { return outbox.Insert(ctx, tx, "api", m) }
 		}
-		if err := h.st.CompleteSessionWith(ctx, user, s.ID, store.Completion{EndedAt: *s.EndedAt, BodyweightKG: s.BodyweightKG,
+		if err := h.st.CompleteSessionUnder(ctx, user, s.ID, h.recoveryGrant(r), store.Completion{EndedAt: *s.EndedAt, BodyweightKG: s.BodyweightKG,
 			MuscularTRIMP: load.TRIMP, Strain: load.Strain, VolumeKG: load.VolumeKG, WorkoutID: workoutID}, also); err != nil {
 			if also != nil && !errors.Is(err, store.ErrTaken) && !errors.Is(err, store.ErrNotFound) {
 				h.log.ErrorContext(ctx, "complete session with its event", "err", err)
@@ -673,7 +673,7 @@ func (h *handler) settle(ctx context.Context, r *http.Request, s model.Session, 
 	if before != nil {
 		ids = append(ids, exerciseIDs(*before)...)
 	}
-	if err := h.recordsFor(ctx, user, ids); err != nil {
+	if err := h.recordsFor(ctx, user, h.recoveryGrant(r), ids); err != nil {
 		return s, err
 	}
 	out, err := h.st.Session(ctx, user, s.ID)
@@ -773,21 +773,8 @@ func (h *handler) previewWorkout(ctx context.Context, user uuid.UUID, s model.Se
 
 // recordsFor recomputes the user's records of the given exercises from all
 // their completed sets.
-func (h *handler) recordsFor(ctx context.Context, user uuid.UUID, ids []uuid.UUID) error {
-	exs, err := h.st.VisibleExercises(ctx, user, ids)
-	if err != nil {
-		return err
-	}
-	for id, ex := range exs {
-		sets, err := h.st.LoggedSets(ctx, user, []uuid.UUID{id}, time.Now().Add(24*time.Hour), uuid.Nil)
-		if err != nil {
-			return err
-		}
-		if err := h.st.ReplacePRs(ctx, user, id, scoring.PersonalRecords(sets, ex)); err != nil {
-			return err
-		}
-	}
-	return nil
+func (h *handler) recordsFor(ctx context.Context, user uuid.UUID, grant *model.Consent, ids []uuid.UUID) error {
+	return h.st.RecomputeSessionRecords(ctx, user, grant, ids, scoring.PersonalRecords)
 }
 
 func exerciseIDs(s model.Session) []uuid.UUID {

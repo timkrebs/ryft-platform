@@ -468,6 +468,7 @@ func (a admin) routes() []adminRoute {
 		{"DELETE /v1/admin/maintenance/{scope}", true, a.resumeScope},
 		{"POST /v1/admin/users/{id}/merge-into/{to}", false, a.merge},
 		{"POST /v1/admin/users/{id}/resync-hint", false, a.resyncHint},
+		{"DELETE /v1/admin/users/{id}/health-data", false, a.eraseHealthData},
 		{"POST /v1/admin/users/{id}/garmin/backfill", false, a.garminBackfill}, // calls the provider with the account's token
 		{"GET /v1/admin/plus/sandbox-testers", true, a.plusSandboxTesters},
 		{"PUT /v1/admin/plus/sandbox-testers/{user_id}", false, a.putPlusSandboxTester},

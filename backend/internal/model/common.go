@@ -46,6 +46,9 @@ const (
 	CodeConnectExpired = "connect_expired"
 	// CodeMergeHasConnections: 409 on the admin merge: the source account still holds a connection.
 	CodeMergeHasConnections = "merge_has_connections"
+	// CodeConsentActive: 409 on the admin erasure of an account's health data (DELETE /v1/admin/users/{id}/health-data):
+	// the account still holds a current health-data consent. The user withdraws it in the app first.
+	CodeConsentActive = "consent_active"
 )
 
 // Meal recognition error codes (D370).
