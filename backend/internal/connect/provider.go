@@ -20,8 +20,15 @@ const (
 	// MaxSpan is the longest stretch of time one record's rows may cover (a night and the evening before it): a
 	// record that spans more is refused as a bad record, and it bounds the replacement's scan.
 	MaxSpan = 36 * time.Hour
-	// MaxRows bounds the sleep segments and samples of one record.
+	// MaxRows bounds the sleep segments, workouts and samples of one record, apart from its overnight series.
 	MaxRows = 600
+	// MaxSeriesRows bounds each optional overnight series of one record (Records.Series: a sleep's respiration or
+	// oxygen points) on its own, outside MaxRows, so a long night never pushes out its segments or the other
+	// series. 1440 is one point a minute over 24 hours: a 16-hour sleep at that cadence is 960, and 24 hours leaves
+	// room for a record that covers a whole day without letting one record write without bound. The cadence is not
+	// confirmed (the owner's anonymized night has renumbered keys; D471, D472): confirm it before activation.
+	// An oversized series is dropped whole, never cut to a subset.
+	MaxSeriesRows = 1440
 )
 
 // The kinds of an inbox item. Closed; others are counted bad_item.
@@ -137,6 +144,9 @@ type Records struct {
 	Day    string
 	// Dropped counts the points and intervals the mapping left out (D468). A count only, never values.
 	Dropped int
+	// Series names the optional types this correction can replace, including an
+	// explicit omission. Disabled or rejected series leave existing samples intact.
+	Series []string
 }
 
 // OwnRoutes marks providers whose deliveries bypass the generic signed hook.

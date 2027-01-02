@@ -81,6 +81,11 @@ flowchart LR
   The consumer screens and holds data outside scoring for at most 14 days from receipt (0120).
   Consent or permission withdrawal erases affected holds immediately. Link notices still take effect.
   Permission notices update the link and each write checks the current list under lock, including in batches.
+- **Overnight series** (D471, D472). Respiration and oxygen each require an independent release,
+  a matching consent policy and their own ingest switch. Both stay off. Disabled series produce no
+  points, statistics or log entries. Each enabled series has its own 1440-point limit. Sleep segments
+  keep their 600-row budget. A rejected series leaves prior points intact. A valid correction may omit a
+  series to clear it. Retained points move with the corrected night and its rank (0132).
 
 Design: `docs/work/2026-11-23-connections/design.md`; contract: [`API.md`](API.md) → Connections.
 
@@ -244,7 +249,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `cmd/garmin-backfill` | Command garmin-backfill is the owner's client of the api's Garmin re-delivery route: chunks, dry runs, then requests one by one. | model | 1 file |
 | `cmd/garmin-replay` | Command garmin-replay checks, replays and counts one account's Garmin rows that failed with parse, and lists its inventory (D468). | connect, connect/garmin, db, scoring, store | 2 files (Postgres) |
 | `cmd/garmin-shapes` | Command garmin-shapes replaces one account's retained delivery values with synthetic fixtures (D454). | connect, db, store | 1 file |
-| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 28 files (Postgres) |
+| `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, connect/garmin, controls, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 29 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
 | `cmd/nutrition-import` | Command nutrition-import validates or loads a bounded USDA or Open Food Facts release. | db, nutrition, nutrition/importer, store | none |
@@ -264,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 9 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 4 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
-| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 6 files |
+| `internal/connect/garmin` | implements direct connections to Garmin, with server-side OAuth and separate delivery routes (D451). | connect, model | 8 files |
 | `internal/connect/providertest` | checks the OAuth and notice contract shared by direct providers. | connect | via cmd/api, connect/fake, connect/garmin |
 | `internal/controls` | is the account block, the minimum app build and the maintenance pauses as middleware on the user routes of api and ingest (D469). | auth, config, gate, httpx, metrics, model | 2 files |
 | `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 40 files (Postgres) |

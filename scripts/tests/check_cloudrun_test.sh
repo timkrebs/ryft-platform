@@ -73,6 +73,7 @@ g=$tmp/gates.auto.tfvars  # a copy of infra/gcp's gates: api's and ingest's ingr
 # App Attest likewise starts at off, no exempt account and no ring pinned, whether the warn flip (D247) is
 # committed or not; base is the PR base's config.env the next check reads (none: the order rule is skipped).
 fresh() {
+  local k f r
   rm -rf "$d"; cp -R "$HERE/deploy/run" "$d"; cp "$HERE/infra/gcp/gates.auto.tfvars" "$g"
   edge_is off
   baseline config.env '^XFF_TRUSTED_HOPS=' 'XFF_TRUSTED_HOPS=1'
@@ -94,6 +95,8 @@ fresh() {
   baseline config.env '^CONNECT_GARMIN_USER_CAP=' 'CONNECT_GARMIN_USER_CAP=0'
   baseline config.env '^CONNECT_GARMIN_PUSH_TYPES=' 'CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions'
   baseline config.env '^CONNECT_GARMIN_APPLY=' 'CONNECT_GARMIN_APPLY=off'
+  baseline config.env '^CONNECT_GARMIN_SLEEP_RESPIRATION=' 'CONNECT_GARMIN_SLEEP_RESPIRATION=off'
+  baseline config.env '^CONNECT_GARMIN_SLEEP_OXYGEN=' 'CONNECT_GARMIN_SLEEP_OXYGEN=off'
   baseline config.env '^CONNECT_MIN_POLICY_VERSION=' 'CONNECT_MIN_POLICY_VERSION='
   # The re-delivery starts unconfigured: no version pinned, whatever the owner's later PR commits.
   for k in SLEEP_URL HRV_URL MAX_DAYS MAX_AGE_DAYS SPACING; do
@@ -293,7 +296,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
     APP_MIN_BUILD_SOFT=1.4 APP_MIN_BUILD_HARD=1.2 \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_GARMIN_APPLY=off CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_PREVIEW=off CONNECT_GARMIN_USER_CAP=0 CONNECT_GARMIN_PUSH_TYPES=sleeps,hrv,deregistrations,permissions CONNECT_GARMIN_APPLY=off CONNECT_GARMIN_SLEEP_RESPIRATION=off CONNECT_GARMIN_SLEEP_OXYGEN=off CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' CONNECT_GARMIN_BACKFILL_SLEEP_URL_VERSION= CONNECT_GARMIN_BACKFILL_HRV_URL_VERSION= \
     CONNECT_GARMIN_BACKFILL_MAX_DAYS_VERSION= CONNECT_GARMIN_BACKFILL_MAX_AGE_DAYS_VERSION= CONNECT_GARMIN_BACKFILL_SPACING_VERSION=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
@@ -841,6 +844,28 @@ edit ingest.yaml 'name: CONNECT_GARMIN_APPLY,' '${CONNECT_GARMIN_APPLY}' off
 bad "literal apply switch matching config" "CONNECT_GARMIN_APPLY must read config.env"
 add api.yaml 'name: CONNECT_PROVIDERS,' '- { name: CONNECT_GARMIN_APPLY, value: "${CONNECT_GARMIN_APPLY}" }'
 bad "apply switch in api" "CONNECT_GARMIN_APPLY is not in ticket-b.md's env table for api"
+# D471/D472: the sleep sample switches, ingest only, on or off, read from config.env, on only with apply on.
+for k in CONNECT_GARMIN_SLEEP_RESPIRATION CONNECT_GARMIN_SLEEP_OXYGEN; do
+  baseline config.env "^$k=" "$k=on"
+  bad "$k on while apply is off" "$k=on requires CONNECT_GARMIN_APPLY=on (D471, D472)"
+  apply on
+  baseline config.env "^$k=" "$k=on"
+  bad "$k on without release" "$k=on needs a released series policy"
+  baseline config.env "^$k=" "$k=yes"
+  bad "invalid $k" "$k='yes' does not have the shape on or off"
+  baseline config.env "^$k=" "$k="
+  bad "empty $k" "$k is empty"
+  drop config.env "$k="
+  bad "config.env without $k" "$k is missing"
+  drop ingest.yaml "name: $k,"
+  bad "$k missing from ingest" "ingest.yaml env: $k is missing"
+  edit ingest.yaml "name: $k," "\${$k}" off
+  bad "literal $k matching config" "$k must read config.env"
+  for svc in api scoring notify migrate; do
+    add "$svc.yaml" 'name: LOG_LEVEL,' "- { name: $k, value: \"\${$k}\" }"
+    bad "$k in $svc" "$k is not in ticket-b.md's env table for $svc"
+  done
+done
 gauth basic
 bad "token authentication while dark" "CONNECT_GARMIN_TOKEN_AUTH must be absent"
 gid

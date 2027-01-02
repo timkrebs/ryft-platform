@@ -6182,6 +6182,32 @@ replace the segment immediately and remove the compromised version from both slo
 **Tell Garmin before adding a vendor or changing infrastructure.** Keep the vendor list supplied
 to Garmin in step with Section 6 of the privacy policy.
 
+**Overnight series (D471 and D472).** PR #501 is preparation only. Keep both switches off.
+This change leaves the single-account pilot, the current sleep and HRV routes and the model unchanged.
+The importer derives no statistics for disabled series. Delivery status alone cannot confirm the presence
+of individual measurements.
+
+For each series separately, before changing its switch:
+1. Confirm with the owner using an authorized, non-empty example or provider specification. Check the
+   offset origin (UTC start), unit (seconds), cadence, missing markers and representation (breaths per
+   minute for respiration, percent for oxygen). Renumbered keys, scrambled values and UI averages
+   cannot establish the wire format. Keep raw material private. Report only the verification outcome.
+   For a regular cadence, round duration in seconds divided by interval in seconds up to the nearest
+   whole point. Confirm that the longest supported series fits 1440 points. Resolve denser inputs first.
+2. Obtain the corresponding decision. Publish a policy naming the direct series and collect consent.
+   Keep the pilot cap at 1. End preview and require current consent at intake and under the write lock.
+   Confirm that pending and held records admitted before the new grant cannot be used for new series.
+   The series lists in backend/internal/config/connect.go are empty. Add only the reviewed version to
+   the matching list in the release PR. The deployment renderer checks the same lists.
+3. For respiration, prepare the model version assigned by the head architect, scoring documentation,
+   changelog, calibration and rollback. Obtain separate approval for the recompute. Oxygen is display only.
+4. In a separate release PR enable only the approved series, with the sleep route and apply enabled.
+   Run the premerge check on that head, deploy through main and verify a newly delivered night with
+   an authorized reference. Compare the overnight mean and wake day in the existing daily response
+   (resp_rate or spo2) and in the app. Check sleep and HRV are unchanged. Test a long night and a gap.
+5. Roll back ingestion by switching that series off through a PR. Stored samples remain. Follow the
+   model release plan separately if scores need rollback. No automatic replay, backfill or recompute.
+
 1. **Before PR B merges**, the owner sets the sensitive HCP Terraform variable `garmin_push_cidrs`.
    It has no default. Use `[]` while dark to leave only the prefix denial at priority 950. Before
    activation supply 1–40 IPv4 or IPv6 networks without a catch-all. Keep the list out of source,

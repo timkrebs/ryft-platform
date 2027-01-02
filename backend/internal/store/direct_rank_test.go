@@ -524,28 +524,168 @@ func TestApplyHeldDropsWithoutConsentOrLink(t *testing.T) {
 	}
 }
 
+// B (D471, D472): a correction under another record id removes the old points of a series the parser read (its
+// switch on), even when the correction omits it; a series whose switch is off (not in Series) keeps its points.
 func TestSleepCorrectionRemovesOldSignalSeries(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		series     []string
+		resp, spo2 int
+	}{
+		{"both read", []string{model.SampleRespiratoryRate, model.SampleSpO2}, 0, 0},
+		{"respiration read", []string{model.SampleRespiratoryRate}, 0, 1},
+		{"none read (switches off)", nil, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, pool := testStore(t)
+			u := newAccount(t, st)
+			connectAs(t, st, u, "p1")
+			ctx := context.Background()
+			d := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
+			a := rankedNight(t, st, pool, u, "a", d, model.RecordProvisional, model.SleepCore, model.SleepDeep)
+			a.Series = []string{model.SampleRespiratoryRate, model.SampleSpO2}
+			a.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d, End: d, Value: 16, Unit: "breaths/min"},
+				{Type: model.SampleSpO2, Start: d.Add(time.Minute), End: d.Add(time.Minute), Value: 96, Unit: "%"}}
+			if res, err := st.ApplyDirect(ctx, a); err != nil || res.Outcome != DirectApplied {
+				t.Fatal(res.Outcome, err)
+			}
+			assertCount := func(typ string, n int) {
+				t.Helper()
+				rows, err := st.SamplesBetween(ctx, u, typ, d, d.Add(8*time.Hour))
+				if err != nil || len(rows) != n {
+					t.Fatal("wrong number of samples", typ, len(rows), err)
+				}
+			}
+			assertCount(model.SampleRespiratoryRate, 1)
+			assertCount(model.SampleSpO2, 1)
+			b := rankedNight(t, st, pool, u, "b", d.Add(time.Hour), model.RecordFinal, model.SleepCore, model.SleepREM)
+			b.Series = tc.series
+			if res, err := st.ApplyDirect(ctx, b); err != nil || res.Outcome != DirectApplied {
+				t.Fatal(res.Outcome, err)
+			}
+			assertCount(model.SampleRespiratoryRate, tc.resp)
+			assertCount(model.SampleSpO2, tc.spo2)
+		})
+	}
+}
+
+// Off → on with differing spans: A (on) stores points; B (off) replaces A's segments and keeps the points, now
+// under B's record id; C (on, starting later than A's points, without the series) removes them. Before the relabel
+// they stayed under A's id and outlived every correction.
+func TestUnreadSeriesFollowsTheNightAcrossCorrections(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	ctx := context.Background()
+	both := []string{model.SampleRespiratoryRate, model.SampleSpO2}
+	d := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
+	a := rankedNight(t, st, pool, u, "a", d, model.RecordFinal, model.SleepCore, model.SleepDeep)
+	a.Series = both
+	a.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d.Add(10 * time.Minute), End: d.Add(10 * time.Minute), Value: 16, Unit: "breaths/min"},
+		{Type: model.SampleSpO2, Start: d.Add(20 * time.Minute), End: d.Add(20 * time.Minute), Value: 96, Unit: "%"}}
+	b := rankedNight(t, st, pool, u, "b", d.Add(time.Hour), model.RecordFinal, model.SleepCore, model.SleepREM)
+	c := rankedNight(t, st, pool, u, "c", d.Add(3*time.Hour), model.RecordFinal, model.SleepCore)
+	c.Series = both
+	points := `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct'`
+	for i, step := range []struct {
+		r       DirectRecord
+		n       int
+		record  string
+		segment string
+	}{{a, 2, "sleep:a", "sleep:a"}, {b, 2, "sleep:b", "sleep:b"}, {c, 0, "", "sleep:c"}} {
+		if res, err := st.ApplyDirect(ctx, step.r); err != nil || res.Outcome != DirectApplied {
+			t.Fatal(i, res.Outcome, err)
+		}
+		if n := countRows(t, pool, points, u); n != step.n {
+			t.Fatalf("step %d: %d points, want %d", i, n, step.n)
+		}
+		if step.n > 0 && countRows(t, pool, points+` AND record_id=$2`, u, step.record) != step.n {
+			t.Fatalf("step %d: the points are not under %s", i, step.record)
+		}
+		if countRows(t, pool, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND record_id<>$2`, u, step.segment) != 0 {
+			t.Fatalf("step %d: segments of another record left", i)
+		}
+	}
+}
+
+// B on the same record id (replaceRecord): a re-push with the series' switch off keeps the stored points and adds
+// none; with it on and the series omitted, the old points go.
+func TestSleepRepushKeepsAnUnreadSeries(t *testing.T) {
 	st, pool := testStore(t)
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	ctx := context.Background()
 	d := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
-	a := rankedNight(t, st, pool, u, "a", d, model.RecordProvisional, model.SleepCore, model.SleepDeep)
-	a.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d, End: d, Value: 16, Unit: "breaths/min"}}
-	if res, err := st.ApplyDirect(ctx, a); err != nil || res.Outcome != DirectApplied {
+	store1(t, st, item("sleep", "n1", "p1", 1, `{"v":1}`))
+	id := inboxID(t, pool, "sleep", "n1")
+	r := nightRecord(u, id, d, model.RecordFinal, model.SleepCore)
+	r.Series = []string{model.SampleRespiratoryRate}
+	r.Samples = []model.Sample{{Type: model.SampleRespiratoryRate, Start: d, End: d, Value: 16, Unit: "breaths/min"}}
+	if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != DirectApplied {
 		t.Fatal(res.Outcome, err)
 	}
-	assertCount := func(n int) {
-		t.Helper()
-		rows, err := st.SamplesBetween(ctx, u, model.SampleRespiratoryRate, d, d.Add(8*time.Hour))
-		if err != nil || len(rows) != n {
-			t.Fatal("wrong number of samples", len(rows), err)
+	resp := `SELECT count(*) FROM samples WHERE user_id=$1 AND type='respiratory_rate' AND value=16`
+	for rev, series := range [][]string{nil, {model.SampleRespiratoryRate}} {
+		// A re-push is a new revision only with another payload (the inbox drops an identical one as duplicate).
+		if got := store1(t, st, item("sleep", "n1", "p1", int64(rev+2), fmt.Sprintf(`{"v":%d}`, rev+2))); got != HookUpdated {
+			t.Fatal(got)
+		}
+		again := nightRecord(u, id, d, model.RecordFinal, model.SleepCore, model.SleepDeep)
+		again.Revision, again.Series = rev+2, series
+		if res, err := st.ApplyDirect(ctx, again); err != nil || res.Outcome != DirectApplied {
+			t.Fatal(res.Outcome, err)
+		}
+		if n, want := countRows(t, pool, resp, u), map[bool]int{true: 1, false: 0}[series == nil]; n != want {
+			t.Fatalf("series %v: %d points, want %d", series, n, want)
+		}
+		if n := countRows(t, pool, `SELECT count(*) FROM sleep_segments WHERE user_id=$1`, u); n != 2 {
+			t.Fatalf("%d segments", n)
 		}
 	}
-	assertCount(1)
-	b := rankedNight(t, st, pool, u, "b", d.Add(time.Hour), model.RecordFinal, model.SleepCore, model.SleepREM)
-	if res, err := st.ApplyDirect(ctx, b); err != nil || res.Outcome != DirectApplied {
-		t.Fatal(res.Outcome, err)
+}
+
+// A: a long night (segments at MaxRows, both series at MaxSeriesRows) goes in one transaction; the same record again
+// (a duplicate delivery, D100) leaves the same rows, never twice.
+func TestApplyDirectStoresALongNightOnce(t *testing.T) {
+	st, pool := testStore(t)
+	u := newAccount(t, st)
+	connectAs(t, st, u, "p1")
+	ctx := context.Background()
+	d := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store1(t, st, item("sleep", "n1", "p1", 1, `{"v":1}`))
+	id := inboxID(t, pool, "sleep", "n1")
+	r := nightRecord(u, id, d, model.RecordFinal)
+	for i := range connect.MaxRows {
+		s := d.Add(time.Duration(i) * time.Minute)
+		r.Sleep = append(r.Sleep, model.SleepSegment{Start: s, End: s.Add(time.Minute), Stage: model.SleepDeep})
 	}
-	assertCount(0)
+	r.Series = []string{model.SampleRespiratoryRate, model.SampleSpO2}
+	for i := range connect.MaxSeriesRows {
+		at := d.Add(time.Duration(i) * time.Minute)
+		r.Samples = append(r.Samples, model.Sample{Type: model.SampleRespiratoryRate, Start: at, End: at, Value: 15, Unit: "breaths/min"},
+			model.Sample{Type: model.SampleSpO2, Start: at, End: at, Value: 96, Unit: "%"})
+	}
+	all := `SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct'`
+	segs := `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND origin='direct'`
+	for rev := 1; rev <= 2; rev++ {
+		if rev == 2 {
+			// The same night re-pushed: another payload, or the inbox drops it as duplicate before any apply.
+			if got := store1(t, st, item("sleep", "n1", "p1", 2, `{"v":1,"again":true}`)); got != HookUpdated {
+				t.Fatal(got)
+			}
+		}
+		r.Revision = rev
+		if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != DirectApplied {
+			t.Fatal(res.Outcome, err)
+		}
+		if res, err := st.ApplyDirect(ctx, r); err != nil || res.Outcome != DirectNotPending {
+			t.Fatal("a repeat of the event", res.Outcome, err)
+		}
+		if n := countRows(t, pool, all, u); n != 2*connect.MaxSeriesRows {
+			t.Fatalf("revision %d: %d samples", rev, n)
+		}
+		if n := countRows(t, pool, segs, u); n != connect.MaxRows {
+			t.Fatalf("revision %d: %d segments", rev, n)
+		}
+	}
 }
