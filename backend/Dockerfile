@@ -5,7 +5,7 @@
 # 2026-11-15 (the smoke build of PR #175), golang's on 2026-12-11 (Go 1.27.5 for GO-2026-7037 and
 # GO-2026-7039, the `vulns` job's pull on PR #377); the tag stays for Dependabot, the digest decides.
 # go.mod's `toolchain` line names this image's Go.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG SERVICE
 ARG TARGETOS
 ARG TARGETARCH
