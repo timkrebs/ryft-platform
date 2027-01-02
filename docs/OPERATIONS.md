@@ -6540,6 +6540,53 @@ breathing and oxygen series off, only to place each delivery on its day.
   least 2 hours before the earlier expires, account not blocked. `yes` means `-check` would exit 0.
   The expected answer in production is `no`; the inventory never runs the replay.
 
+The tool reads the account's whole history: its queries on `samples`, `sleep_segments` and `provider_inbox` filter by
+account only, and it prints the history table and "earliest usable day". For an approval bounded to dates, use the
+check below.
+
+#### Garmin: the bounded check of 24–30 Dec (read only, owner-run)
+
+`scripts/garmin_inventory_check/check.sh` is the owner's check of his pilot account for the local wake days
+2026-12-24 to 2026-12-30 (approved 2026-12-31). It runs two psql sessions, each `BEGIN TRANSACTION READ ONLY …
+ROLLBACK`: `ingest.sql` as `ryft_ingest` and `api.sql` as `ryft_api`. Each read is bounded by the account and the days'
+windows: sleep ending d-1 20:00 to d 13:00; samples starting in a day's span or its scoring window, or a summary ending
+in the span; deliveries received 24–30 Dec. It prints counts, yes/no and closed labels: never a value, a source name or
+the account. The script asks for the UUID without echo. The UUID reaches psql only on stdin, and the passwords
+(Secret Manager, the versions `deploy/run` pins) reach it only as `PGPASSWORD`.
+
+What it needs: a checkout of this check's reviewed state (#524's head as its PR lists it, or main once #524 has
+merged), `gcloud auth login` with Secret Manager read on `ryftlab-prod`, and psql. From the repository root:
+`scripts/garmin_inventory_check/check.sh`. Type the account ID at the hidden prompt. Never pass it as an argument or
+in an environment variable, and never paste it into a report.
+
+Each run needs its own approval. The run of 2026-12-31 was approved once, and a later re-check, for example after
+model 2026.12.5's recompute (Rescoring → Checking 2026.12.5), is approved again on its own. A report from it carries
+status, counts and yes/no only, never a measured value, a credential or the account.
+
+- **Storage and the stored score apart:** `ingest.sql` (as `ryft_ingest`) shows what is stored and what scoring
+  reads: `window`, `night_source`, the `rmssd`/`sdnn` presence and counts, `summary_n`, `summary_in_win_n`, the points
+  and the `win_*_n` counts. `api.sql` (as `ryft_api`) shows the stored row: `score_row`, `model`, `hrv_ms` (yes/no),
+  `hrv_metric_db`, `recovery` (yes/no). After 2026.12.5's recompute, a valid Garmin summary inside the night window with
+  no competing method (`summary_in_win_n` ≥ 1, `win_sdnn_n` 0) is expected as `model 2026.12.5`, `hrv_ms yes`,
+  `hrv_metric_db rmssd`. With no measurement, HRV stays empty. With both methods, the 30 calendar days before decide;
+  this check is not widened to read them.
+
+- **Night and window, as scoring computes them** (model 2026.12.5, `compute_steps.go` `overnightWindow`):
+  - **The night:** the sleep ending d-1 20:00 to d 13:00, from the one source with the most sleep. It is the block
+    with the most sleep; blocks split at a 60-minute pause, and a later block ending after 10:00 is a nap.
+  - **The window:** from 1 h before the night's start to 2 h after its end (`window` = `sleep`). Without sleep it is
+    20:00 to 13:00 (`fallback`).
+  - **`unknown`:** two sleep sources where one has in-bed data only. Scoring ranks those by an in-bed union, so no
+    window is guessed for that day.
+- **Summary and points:** a Garmin night summary (RMSSD, end after start, value > 0) is counted on the wake day of
+  its **end**. Its **start** is checked against that day's window (`summary_in_win_n`). Five-minute points count one by
+  one, by their start (`rmssd_points_n`, `win_rmssd_points_n`).
+- **Deliveries** are listed by **arrival day** (local receipt date), not by wake day.
+- **The label:** `hrv_metric_db` is read from the database. What the API returns as `coverage.hrv_metric` is a
+  separate proof, after a release.
+- **Tests:** `TestInventoryCheckSQLOnPostgres` seeds synthetic rows (CI); `TestInventoryCheckFilesReadOnly` checks the
+  files and the script statically.
+
 #### The apply switch (`CONNECT_GARMIN_APPLY`)
 
 `CONNECT_GARMIN_APPLY` in `deploy/run/config.env` is `off` (D468):
