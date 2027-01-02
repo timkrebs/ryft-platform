@@ -140,6 +140,35 @@ func TestMealPhotoRecognitionRollout(t *testing.T) {
 	}
 }
 
+// D481 and D483: GPS and recording have separate allow-lists. Neither accepts a percentage.
+func TestActivitiesGPSIgnoresRollout(t *testing.T) {
+	for _, key := range []string{model.FlagActivitiesGPSWalking, model.FlagActivitiesGPSRunning} {
+		t.Run(key, func(t *testing.T) {
+			f := model.FeatureFlag{Key: key, Enabled: true, RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}
+			if !AllowListOnly(key) {
+				t.Fatal("not allow-list-only")
+			}
+			if On(f, bob) || Enabled([]model.FeatureFlag{f}, key, bob) || Evaluate([]model.FeatureFlag{f}, bob)[key] {
+				t.Error("rollout 100 turned it on for an unlisted account")
+			}
+			if !On(f, alice) {
+				t.Error("off for a listed account")
+			}
+		})
+	}
+	for _, key := range []string{model.FlagActivitiesRecording, model.FlagActivitiesManual} {
+		pilot := model.FeatureFlag{Key: key, Enabled: true, RolloutPct: 100}
+		if !Pilot(key) || !AllowListOnly(key) || On(pilot, bob) {
+			t.Errorf("%s must ignore a stored rollout", key)
+		}
+		pilot.AllowUserIDs = []uuid.UUID{alice}
+		enabled := Evaluate([]model.FeatureFlag{pilot}, alice)
+		if !enabled[key] || enabled[model.FlagActivitiesGPSWalking] || enabled[model.FlagActivitiesGPSRunning] {
+			t.Errorf("%s enabled GPS or failed to admit the pilot", key)
+		}
+	}
+}
+
 // D483: a pilot key is on only for the single account its row lists; a percentage, a second id (even the same id
 // twice) or a disabled row is off for everyone.
 func TestPilotKeysSingleAccount(t *testing.T) {

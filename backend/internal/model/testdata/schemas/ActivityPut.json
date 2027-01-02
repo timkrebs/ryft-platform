@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_sec": {
+      "type": "integer"
+    },
+    "base_revision": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "client_created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "client_updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "distance_m": {
+      "nullable": true,
+      "type": "number"
+    },
+    "distance_source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "end": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "format": {
+      "nullable": true,
+      "type": "string"
+    },
+    "input": {
+      "type": "string"
+    },
+    "note": {
+      "nullable": true,
+      "type": "string"
+    },
+    "pauses": {
+      "items": {
+        "$ref": "ActivityPause"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "rpe": {
+      "nullable": true,
+      "type": "number"
+    },
+    "sport": {
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "variant": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "active_sec",
+    "base_revision",
+    "client_created_at",
+    "client_updated_at",
+    "distance_m",
+    "distance_source",
+    "end",
+    "format",
+    "input",
+    "note",
+    "pauses",
+    "rpe",
+    "sport",
+    "start",
+    "timezone",
+    "variant"
+  ],
+  "title": "ActivityPut",
+  "type": "object"
+}

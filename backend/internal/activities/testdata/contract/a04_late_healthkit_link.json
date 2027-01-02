@@ -1,0 +1,356 @@
+{
+  "case": "A-04",
+  "title": "A-03's padel delivered again by HealthKit, both arrival orders: one visible item, 45 active minutes, load counted once, effort and note kept",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {
+    "activities.manual": true
+  },
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [
+    {
+      "label": "the padel activity is stored first",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000401",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": 6,
+        "note": "Doppel",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 6,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "[order 1] the HealthKit workout arrives later: one candidate, suggested",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000401",
+      "p3": true,
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 6,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "pending",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "suggested",
+            "workout_id": "00000000-0000-4000-8000-000000000491",
+            "workout_source": "Tim's Apple Watch"
+          }
+        }
+      }
+    },
+    {
+      "label": "[order 1] the user confirms: linked, the activity's rpe and note kept",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000401",
+      "p3": true,
+      "p3_day": {
+        "day": "2026-12-28",
+        "active_min": 45,
+        "counted": 1
+      },
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 6,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "scored",
+            "reason": null,
+            "rpe_load": 270,
+            "strain": 9.4,
+            "model_version": "2026.12.4"
+          },
+          "link": {
+            "state": "linked",
+            "workout_id": "00000000-0000-4000-8000-000000000491",
+            "workout_source": "Tim's Apple Watch"
+          }
+        }
+      }
+    },
+    {
+      "label": "[order 2] the workout was there first, the activity arrives: the same suggestion",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000401",
+      "p3": true,
+      "compare_with": "[order 1] the HealthKit workout arrives later: one candidate, suggested",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 6,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "pending",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "suggested",
+            "workout_id": "00000000-0000-4000-8000-000000000491",
+            "workout_source": "Tim's Apple Watch"
+          }
+        }
+      }
+    },
+    {
+      "label": "[order 2] confirmed: the same read as order 1",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000401",
+      "p3": true,
+      "compare_with": "[order 1] the user confirms: linked, the activity's rpe and note kept",
+      "p3_day": {
+        "day": "2026-12-28",
+        "active_min": 45,
+        "counted": 1
+      },
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000401",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 6,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "scored",
+            "reason": null,
+            "rpe_load": 270,
+            "strain": 9.4,
+            "model_version": "2026.12.4"
+          },
+          "link": {
+            "state": "linked",
+            "workout_id": "00000000-0000-4000-8000-000000000491",
+            "workout_source": "Tim's Apple Watch"
+          }
+        }
+      }
+    }
+  ],
+  "then": {
+    "activities": [
+      {
+        "id": "00000000-0000-4000-8000-000000000401",
+        "revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "elapsed_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": 6,
+        "note": "Doppel",
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 2700
+          }
+        ],
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z",
+        "created_at": "2026-12-29T09:00:00Z",
+        "updated_at": "2026-12-29T09:00:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      }
+    ],
+    "tombstones": [],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

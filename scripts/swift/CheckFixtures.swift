@@ -391,3 +391,36 @@ expect(corrections.weeks?.first?.from == "2026-11-30" &&
        corrections.weeks?.first?.labels.first?.counts.amountChanged == nil,
        "corrections: finalized ISO week with public ID and a suppressed cell")
 print("✓ recognition memory settings, candidate, export and correction rates")
+
+// Activities (D480/D481) are contract-only. Exercise the actual Swift encoder
+// against the full body, including every explicit null on a replacement.
+let activityPuts = decodeFixture([ActivityPut].self, "ActivityPut.json")
+let activityBodies = try! JSONSerialization.jsonObject(with: data("ActivityPut.json")) as! NSArray
+let encodedBodies = try! JSONSerialization.jsonObject(with: recEncoder.encode(activityPuts)) as! NSArray
+expect(encodedBodies == activityBodies, "activity replacements preserve values, nulls and key set")
+var unknownPauses = activityPuts[0]
+unknownPauses.pauses = nil
+unknownPauses.rpe = 6.5
+let encodedActivity = object(try! recEncoder.encode(unknownPauses))
+expect(encodedActivity["pauses"] is NSNull && activityPuts[0].pauses?.isEmpty == true &&
+       encodedActivity["rpe"] as? Double == 6.5, "unknown pauses differ from none and fractional effort survives")
+let activityRows = decodeFixture([Activity].self, "Activity.json")
+expect(activityRows[0].rpe == 6 && activityRows[1].deletedAt != nil && activityRows[1].sport == nil,
+       "activity: live row and tombstone")
+let activityPauses = decodeFixture([ActivityPause].self, "ActivityPause.json")
+expect(activityPauses[0].end.timeIntervalSince(activityPauses[0].start) == 180, "activity: pause interval")
+let activityDays = decodeFixture([ActivityDay].self, "ActivityDay.json")
+expect(activityDays[0].activeSec == 2400, "activity: local day split")
+let activityScores = decodeFixture([ActivityScoring].self, "ActivityScoring.json")
+expect(activityScores[0].state == "stored" && activityScores[1].rpeLoad == 293, "activity: scoring state and load")
+let activityLinks = decodeFixture([ActivityLink].self, "ActivityLink.json")
+expect(activityLinks[0].workoutId == nil && activityLinks[1].workoutId != nil, "activity: workout link")
+let activityPages = decodeFixture([ActivityList].self, "ActivityList.json")
+expect(activityPages[0].activities.first?.id == activityRows[0].id, "activity: list")
+let activityChanges = decodeFixture([ActivityChanges].self, "ActivityChanges.json")
+expect(activityChanges[1].activities.first?.deletedAt != nil, "activity: tombstone in changes")
+let activityConflicts = decodeFixture([ActivityConflict].self, "ActivityConflict.json")
+expect(activityConflicts[0].current != nil && activityConflicts[1].current == nil, "activity: conflict with and without a row")
+let activityGone = decodeFixture([ActivityGone].self, "ActivityGone.json")
+expect(activityGone.allSatisfy { $0.code == "activity_deleted" }, "activity: gone")
+print("✓ activity replacements, responses and change feed")

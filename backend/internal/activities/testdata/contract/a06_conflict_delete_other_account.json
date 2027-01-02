@@ -1,0 +1,611 @@
+{
+  "case": "A-06",
+  "title": "Two devices edit the same note; a stale update after a delete; a second account with the same id",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {
+    "activities.manual": true
+  },
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [
+    {
+      "label": "create",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "body": {
+        "base_revision": 0,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "Doppel",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 1,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Doppel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "device A edits the note from revision 1",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "body": {
+        "base_revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "Doppel, drei Saetze",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-29T09:10:00Z"
+      },
+      "now": "2026-12-29T09:10:00Z",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 2,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Doppel, drei Saetze",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-29T09:10:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:10:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "device B edits the note from revision 1: conflict with the current row",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "body": {
+        "base_revision": 1,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "Doppel, verloren",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-29T09:11:00Z"
+      },
+      "now": "2026-12-29T09:11:00Z",
+      "expect": {
+        "status": 409,
+        "code": "activity_conflict",
+        "body": {
+          "error": "the activity has changed",
+          "code": "activity_conflict",
+          "current": {
+            "id": "00000000-0000-4000-8000-000000000601",
+            "revision": 2,
+            "sport": "padel",
+            "variant": null,
+            "input": "manual",
+            "format": null,
+            "start": "2026-12-28T17:00:00Z",
+            "end": "2026-12-28T17:45:00Z",
+            "timezone": "Europe/Berlin",
+            "active_sec": 2700,
+            "elapsed_sec": 2700,
+            "pauses": [],
+            "distance_m": null,
+            "distance_source": null,
+            "avg_pace_sec_per_km": null,
+            "rpe": null,
+            "note": "Doppel, drei Saetze",
+            "days": [
+              {
+                "day": "2026-12-28",
+                "active_sec": 2700
+              }
+            ],
+            "client_created_at": "2026-12-28T17:50:00Z",
+            "client_updated_at": "2026-12-29T09:10:00Z",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T09:10:00Z",
+            "deleted_at": null,
+            "scoring": {
+              "state": "stored",
+              "reason": null,
+              "rpe_load": null,
+              "strain": null,
+              "model_version": null
+            },
+            "link": {
+              "state": "none",
+              "workout_id": null,
+              "workout_source": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "label": "account 2 reads account 1's id: like an unknown id",
+      "op": "GET",
+      "account": "a2000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "expect": {
+        "status": 404,
+        "code": null,
+        "body": {
+          "error": "not found"
+        }
+      }
+    },
+    {
+      "label": "account 2 creates its own activity under the same id: an independent row",
+      "op": "PUT",
+      "account": "a2000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "body": {
+        "base_revision": 0,
+        "sport": "tennis",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "Einzel",
+        "client_created_at": "2026-12-29T09:12:00Z",
+        "client_updated_at": "2026-12-29T09:12:00Z"
+      },
+      "now": "2026-12-29T09:12:00Z",
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 1,
+          "sport": "tennis",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Einzel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-29T09:12:00Z",
+          "client_updated_at": "2026-12-29T09:12:00Z",
+          "created_at": "2026-12-29T09:12:00Z",
+          "updated_at": "2026-12-29T09:12:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "account 1 still reads its own note",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 2,
+          "sport": "padel",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Doppel, drei Saetze",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-29T09:10:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:10:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "account 2 reads only its own note",
+      "op": "GET",
+      "account": "a2000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 1,
+          "sport": "tennis",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Einzel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-29T09:12:00Z",
+          "client_updated_at": "2026-12-29T09:12:00Z",
+          "created_at": "2026-12-29T09:12:00Z",
+          "updated_at": "2026-12-29T09:12:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "a delete with a stale revision: conflict, stays live",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "query": {
+        "revision": "1"
+      },
+      "expect": {
+        "status": 409,
+        "code": "activity_conflict",
+        "body": {
+          "error": "the activity has changed",
+          "code": "activity_conflict",
+          "current": {
+            "id": "00000000-0000-4000-8000-000000000601",
+            "revision": 2,
+            "sport": "padel",
+            "variant": null,
+            "input": "manual",
+            "format": null,
+            "start": "2026-12-28T17:00:00Z",
+            "end": "2026-12-28T17:45:00Z",
+            "timezone": "Europe/Berlin",
+            "active_sec": 2700,
+            "elapsed_sec": 2700,
+            "pauses": [],
+            "distance_m": null,
+            "distance_source": null,
+            "avg_pace_sec_per_km": null,
+            "rpe": null,
+            "note": "Doppel, drei Saetze",
+            "days": [
+              {
+                "day": "2026-12-28",
+                "active_sec": 2700
+              }
+            ],
+            "client_created_at": "2026-12-28T17:50:00Z",
+            "client_updated_at": "2026-12-29T09:10:00Z",
+            "created_at": "2026-12-29T09:00:00Z",
+            "updated_at": "2026-12-29T09:10:00Z",
+            "deleted_at": null,
+            "scoring": {
+              "state": "stored",
+              "reason": null,
+              "rpe_load": null,
+              "strain": null,
+              "model_version": null
+            },
+            "link": {
+              "state": "none",
+              "workout_id": null,
+              "workout_source": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "label": "delete at revision 2",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "query": {
+        "revision": "2"
+      },
+      "now": "2026-12-29T09:15:00Z",
+      "expect": {
+        "status": 204,
+        "code": null,
+        "body": null
+      }
+    },
+    {
+      "label": "a late PUT from base 2: gone, no resurrection",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "body": {
+        "base_revision": 2,
+        "sport": "padel",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T17:00:00Z",
+        "end": "2026-12-28T17:45:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2700,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": "Doppel, spaet",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-29T09:20:00Z"
+      },
+      "now": "2026-12-29T09:20:00Z",
+      "expect": {
+        "status": 410,
+        "code": "activity_deleted",
+        "body": {
+          "error": "the activity was deleted",
+          "code": "activity_deleted",
+          "deleted_at": "2026-12-29T09:15:00Z"
+        }
+      }
+    },
+    {
+      "label": "the delete again: 204",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "query": {
+        "revision": "2"
+      },
+      "now": "2026-12-29T09:21:00Z",
+      "expect": {
+        "status": 204,
+        "code": null,
+        "body": null
+      }
+    },
+    {
+      "label": "a read of the deleted id: gone, with deleted_at",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "expect": {
+        "status": 410,
+        "code": "activity_deleted",
+        "body": {
+          "error": "the activity was deleted",
+          "code": "activity_deleted",
+          "deleted_at": "2026-12-29T09:15:00Z"
+        }
+      }
+    },
+    {
+      "label": "account 2's row is untouched by account 1's delete",
+      "op": "GET",
+      "account": "a2000000-0000-4000-8000-000000000002",
+      "id": "00000000-0000-4000-8000-000000000601",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000601",
+          "revision": 1,
+          "sport": "tennis",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T17:00:00Z",
+          "end": "2026-12-28T17:45:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2700,
+          "elapsed_sec": 2700,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": "Einzel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2700
+            }
+          ],
+          "client_created_at": "2026-12-29T09:12:00Z",
+          "client_updated_at": "2026-12-29T09:12:00Z",
+          "created_at": "2026-12-29T09:12:00Z",
+          "updated_at": "2026-12-29T09:12:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    }
+  ],
+  "then": {
+    "activities": [],
+    "tombstones": [
+      "00000000-0000-4000-8000-000000000601"
+    ],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

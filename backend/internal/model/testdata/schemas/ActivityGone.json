@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "deleted_at",
+    "error"
+  ],
+  "title": "ActivityGone",
+  "type": "object"
+}

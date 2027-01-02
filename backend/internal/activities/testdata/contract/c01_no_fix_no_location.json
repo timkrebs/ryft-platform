@@ -1,0 +1,249 @@
+{
+  "case": "C-01",
+  "title": "Location denied or without a valid fix: a gps activity with no distance (never a zero), a timer without location",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {
+    "activities.recording": true,
+    "activities.gps.walking": true,
+    "activities.gps.running": true
+  },
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [
+    {
+      "label": "gps run without a valid fix: distance and source null, no pace",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000001501",
+      "body": {
+        "base_revision": 0,
+        "sport": "running",
+        "variant": null,
+        "input": "gps",
+        "format": null,
+        "start": "2026-12-28T08:00:00Z",
+        "end": "2026-12-28T08:25:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1500,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T08:25:10Z",
+        "client_updated_at": "2026-12-28T08:25:10Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000001501",
+          "revision": 1,
+          "sport": "running",
+          "variant": null,
+          "input": "gps",
+          "format": null,
+          "start": "2026-12-28T08:00:00Z",
+          "end": "2026-12-28T08:25:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 1500,
+          "elapsed_sec": 1500,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 1500
+            }
+          ],
+          "client_created_at": "2026-12-28T08:25:10Z",
+          "client_updated_at": "2026-12-28T08:25:10Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "location denied: a timer walk",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000001502",
+      "body": {
+        "base_revision": 0,
+        "sport": "walking",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T09:00:00Z",
+        "end": "2026-12-28T09:30:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": null,
+        "note": null,
+        "client_created_at": "2026-12-28T09:30:10Z",
+        "client_updated_at": "2026-12-28T09:30:10Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000001502",
+          "revision": 1,
+          "sport": "walking",
+          "variant": null,
+          "input": "timer",
+          "format": null,
+          "start": "2026-12-28T09:00:00Z",
+          "end": "2026-12-28T09:30:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 1800,
+          "elapsed_sec": 1800,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": null,
+          "note": null,
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 1800
+            }
+          ],
+          "client_created_at": "2026-12-28T09:30:10Z",
+          "client_updated_at": "2026-12-28T09:30:10Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    }
+  ],
+  "then": {
+    "activities": [
+      {
+        "id": "00000000-0000-4000-8000-000000001501",
+        "revision": 1,
+        "sport": "running",
+        "variant": null,
+        "input": "gps",
+        "format": null,
+        "start": "2026-12-28T08:00:00Z",
+        "end": "2026-12-28T08:25:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1500,
+        "elapsed_sec": 1500,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": null,
+        "note": null,
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 1500
+          }
+        ],
+        "client_created_at": "2026-12-28T08:25:10Z",
+        "client_updated_at": "2026-12-28T08:25:10Z",
+        "created_at": "2026-12-29T09:00:00Z",
+        "updated_at": "2026-12-29T09:00:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000001502",
+        "revision": 1,
+        "sport": "walking",
+        "variant": null,
+        "input": "timer",
+        "format": null,
+        "start": "2026-12-28T09:00:00Z",
+        "end": "2026-12-28T09:30:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 1800,
+        "elapsed_sec": 1800,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "avg_pace_sec_per_km": null,
+        "rpe": null,
+        "note": null,
+        "days": [
+          {
+            "day": "2026-12-28",
+            "active_sec": 1800
+          }
+        ],
+        "client_created_at": "2026-12-28T09:30:10Z",
+        "client_updated_at": "2026-12-28T09:30:10Z",
+        "created_at": "2026-12-29T09:00:00Z",
+        "updated_at": "2026-12-29T09:00:00Z",
+        "deleted_at": null,
+        "scoring": {
+          "state": "stored",
+          "reason": null,
+          "rpe_load": null,
+          "strain": null,
+          "model_version": null
+        },
+        "link": {
+          "state": "none",
+          "workout_id": null,
+          "workout_source": null
+        }
+      }
+    ],
+    "tombstones": [],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

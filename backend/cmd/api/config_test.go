@@ -197,12 +197,21 @@ func TestRemoteConfigFitnessTypes(t *testing.T) {
 	check("revoked consent", false)
 }
 
+// The allow-list-only keys refuse a percentage: Garmin (D459) and the GPS pilot keys (D481).
 func TestAdminRefusesGarminRollout(t *testing.T) {
-	r := httptest.NewRequest(http.MethodPut, "/v1/admin/flags/connect.garmin", strings.NewReader(`{"enabled":true,"rollout_pct":1}`))
-	r.SetPathValue("key", "connect.garmin")
-	w := httptest.NewRecorder()
-	admin{}.putFlag(w, r)
-	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "rollout_pct") {
-		t.Fatal("admin allowed a percentage rollout")
+	for _, tc := range []struct{ key, body string }{
+		{"connect.garmin", `{"enabled":true,"rollout_pct":1}`},
+		{model.FlagActivitiesGPSWalking, `{"enabled":true,"rollout_pct":5}`},
+		{model.FlagActivitiesGPSRunning, `{"enabled":true,"rollout_pct":5}`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPut, "/v1/admin/flags/"+tc.key, strings.NewReader(tc.body))
+			r.SetPathValue("key", tc.key)
+			w := httptest.NewRecorder()
+			admin{}.putFlag(w, r)
+			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "rollout_pct must be 0 for the "+tc.key+" allow-list") {
+				t.Fatalf("admin allowed a percentage rollout: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

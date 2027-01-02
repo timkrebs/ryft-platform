@@ -288,4 +288,16 @@ var contractTypes = map[string]reflect.Type{
 	"NutritionRecognitionConfirmItem": reflect.TypeOf(NutritionRecognitionConfirmItem{}),
 
 	"GoalProfilePreconditionFailed": reflect.TypeOf(GoalProfilePreconditionFailed{}),
+
+	// Activities: contract only, not served yet (P1, D480).
+	"ActivityPut":      reflect.TypeFor[ActivityPut](),
+	"ActivityPause":    reflect.TypeFor[ActivityPause](),
+	"Activity":         reflect.TypeFor[Activity](),
+	"ActivityDay":      reflect.TypeFor[ActivityDay](),
+	"ActivityScoring":  reflect.TypeFor[ActivityScoring](),
+	"ActivityLink":     reflect.TypeFor[ActivityLink](),
+	"ActivityList":     reflect.TypeFor[ActivityList](),
+	"ActivityChanges":  reflect.TypeFor[ActivityChanges](),
+	"ActivityConflict": reflect.TypeFor[ActivityConflict](),
+	"ActivityGone":     reflect.TypeFor[ActivityGone](),
 }

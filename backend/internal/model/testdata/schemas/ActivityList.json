@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activities": {
+      "items": {
+        "$ref": "Activity"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "next_cursor": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "activities",
+    "next_cursor"
+  ],
+  "title": "ActivityList",
+  "type": "object"
+}

@@ -1,0 +1,375 @@
+{
+  "case": "A-05",
+  "title": "Two similar windows with an unclear sport: no silent merge, keep-separate stable across a resync, a deleted source disappears, the independent one stays",
+  "contract": "2026-12-31",
+  "now": "2026-12-29T09:00:00Z",
+  "account": "a1000000-0000-4000-8000-000000000001",
+  "flags": {
+    "activities.manual": true
+  },
+  "consent": {
+    "names_activities": true,
+    "granted_at": "2026-12-01T00:00:00Z"
+  },
+  "given": [],
+  "steps": [
+    {
+      "label": "the hiit activity is stored",
+      "op": "PUT",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "body": {
+        "base_revision": 0,
+        "sport": "hiit",
+        "variant": null,
+        "input": "manual",
+        "format": null,
+        "start": "2026-12-28T16:00:00Z",
+        "end": "2026-12-28T16:40:00Z",
+        "timezone": "Europe/Berlin",
+        "active_sec": 2400,
+        "pauses": [],
+        "distance_m": null,
+        "distance_source": null,
+        "rpe": 7,
+        "note": "Zirkel",
+        "client_created_at": "2026-12-28T17:50:00Z",
+        "client_updated_at": "2026-12-28T17:50:00Z"
+      },
+      "expect": {
+        "status": 201,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "two overlapping candidate workouts: ambiguous, link none",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "p3": true,
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "one candidate in the sport family: suggested",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "p3": true,
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "suggested",
+            "workout_id": "00000000-0000-4000-8000-000000000591",
+            "workout_source": "Tim's Apple Watch"
+          }
+        }
+      }
+    },
+    {
+      "label": "the user keeps them separate",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "p3": true,
+      "p3_day": {
+        "day": "2026-12-28",
+        "active_min": 40,
+        "counted": 1
+      },
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "separate",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "a resync delivers the workout again: still separate",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "p3": true,
+      "compare_with": "the user keeps them separate",
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "separate",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "the workout is deleted at its source: link none, rpe and note kept",
+      "op": "GET",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "p3": true,
+      "expect": {
+        "status": 200,
+        "code": null,
+        "body": {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "revision": 1,
+          "sport": "hiit",
+          "variant": null,
+          "input": "manual",
+          "format": null,
+          "start": "2026-12-28T16:00:00Z",
+          "end": "2026-12-28T16:40:00Z",
+          "timezone": "Europe/Berlin",
+          "active_sec": 2400,
+          "elapsed_sec": 2400,
+          "pauses": [],
+          "distance_m": null,
+          "distance_source": null,
+          "avg_pace_sec_per_km": null,
+          "rpe": 7,
+          "note": "Zirkel",
+          "days": [
+            {
+              "day": "2026-12-28",
+              "active_sec": 2400
+            }
+          ],
+          "client_created_at": "2026-12-28T17:50:00Z",
+          "client_updated_at": "2026-12-28T17:50:00Z",
+          "created_at": "2026-12-29T09:00:00Z",
+          "updated_at": "2026-12-29T09:00:00Z",
+          "deleted_at": null,
+          "scoring": {
+            "state": "stored",
+            "reason": null,
+            "rpe_load": null,
+            "strain": null,
+            "model_version": null
+          },
+          "link": {
+            "state": "none",
+            "workout_id": null,
+            "workout_source": null
+          }
+        }
+      }
+    },
+    {
+      "label": "the activity itself is deleted (the workout is visible again on the workouts side)",
+      "op": "DELETE",
+      "id": "00000000-0000-4000-8000-000000000501",
+      "query": {
+        "revision": "1"
+      },
+      "now": "2026-12-29T09:40:00Z",
+      "expect": {
+        "status": 204,
+        "code": null,
+        "body": null
+      }
+    }
+  ],
+  "then": {
+    "activities": [],
+    "tombstones": [
+      "00000000-0000-4000-8000-000000000501"
+    ],
+    "rescore_days": [
+      "2026-12-28"
+    ]
+  }
+}

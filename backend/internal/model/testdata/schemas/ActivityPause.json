@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "end": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "start": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "end",
+    "start"
+  ],
+  "title": "ActivityPause",
+  "type": "object"
+}
