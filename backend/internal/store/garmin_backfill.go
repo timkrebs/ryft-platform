@@ -78,7 +78,8 @@ type BackfillRequest struct {
 const BackfillOp = "garmin_backfill"
 
 // BackfillRequests lists the account's earlier backfill rows that were not dry runs (claims and answers), newest
-// first, from the last 400 days (the longest a range can reach back), at most 500.
+// first, from the last 400 days (the longest a range can reach back). Do not truncate before folding claims and
+// answers: a newer refusal or unrelated call must not hide an overlapping request or the latest provider call.
 func (s *Store) BackfillRequests(ctx context.Context, user uuid.UUID) ([]BackfillRequest, error) {
 	return backfillRequests(ctx, s.pool, user)
 }
@@ -116,7 +117,7 @@ func backfillRequests(ctx context.Context, q interface {
 		  COALESCE(details->>'state', ''), COALESCE(request_id, ''), EXTRACT(EPOCH FROM (now() - at))::float8
 		FROM admin_audit
 		WHERE target_user = $1 AND details->>'op' = $2 AND details->>'dry_run' = 'false' AND at > now() - interval '400 days'
-		ORDER BY at DESC, id DESC LIMIT 500`, user, BackfillOp)
+		ORDER BY at DESC, id DESC`, user, BackfillOp)
 	if err != nil {
 		return nil, err
 	}
