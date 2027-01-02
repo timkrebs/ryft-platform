@@ -41,7 +41,8 @@ renderer deploy.yml uses), parses the result with yq (mikefarah v4) and asserts,
     PRIVACY_POLICY_VERSION, never in api (api's start and confirm require the policy in force);
     CONNECT_GARMIN_PUSH_TYPES in ingest only, with both link notices for data and privacy 2026-12-23
     or later for daily summaries and activities (D452–D453); CONNECT_GARMIN_APPLY (D468 step 3) in ingest
-    only, on or off, read from config.env;
+    only, on or off, read from config.env; CONNECT_GARMIN_SLEEP_RESPIRATION (D471) and CONNECT_GARMIN_SLEEP_OXYGEN
+    (D472) likewise in ingest only, on or off, read from config.env, and either on only with CONNECT_GARMIN_APPLY=on;
   - the re-delivery of older nights (docs/work/2026-12-28-garmin-backfill), api only: each of its five pins (two
     URL templates, three limits) present exactly while config.env names its version, at that number; the three
     limit pins all or none; a URL template pin only with all three limits and with its type in ingest's
@@ -132,7 +133,9 @@ CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
 PUSH_TYPES = "CONNECT_GARMIN_PUSH_TYPES"
 # D468 step 3: ingest only, on or off, read from config.env (check_connect, and the template row below).
 APPLY = "CONNECT_GARMIN_APPLY"
-CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None}
+# D471/D472: the overnight breathing and oxygen samples, like APPLY, and either on only with APPLY on.
+SLEEP_SAMPLES = ("CONNECT_GARMIN_SLEEP_RESPIRATION", "CONNECT_GARMIN_SLEEP_OXYGEN")
+CONNECT_INGEST = {CUTOFF_ENV: None, PUSH_TYPES: None, APPLY: None, **{k: None for k in SLEEP_SAMPLES}}
 CALLBACK_BASE = "https://api.ryftlab.de"
 # The owner-run re-delivery of older nights, api only (check_backfill): five optional pins, two URL templates and
 # three limits, each rendered from its config.env version (empty: no row). The values are the owner's, from his
@@ -302,6 +305,9 @@ def fakes(committed):
     v[PUSH_TYPES] = m.group(1) if m else ""
     m = re.search(rf"^{APPLY}=(.*)$", committed, re.M)
     v[APPLY] = m.group(1) if m else ""
+    for name in SLEEP_SAMPLES:
+        m = re.search(rf"^{name}=(.*)$", committed, re.M)
+        v[name] = m.group(1) if m else ""
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
@@ -395,6 +401,12 @@ def check_connect(cfg, pins):
     # D468 step 3: on or off only (unknown is off in ingest, but never committed); check_env keeps it in ingest alone.
     if cfg.get(APPLY) not in ("on", "off"):
         fail("config.env", f"{APPLY} must be on or off")
+    # D471/D472: ingest reads either switch as off unless APPLY is on; never commit one that cannot take effect.
+    for name in SLEEP_SAMPLES:
+        if cfg.get(name) not in ("on", "off"):
+            fail("config.env", f"{name} must be on or off")
+        elif cfg[name] == "on" and cfg.get(APPLY) != "on":
+            fail("config.env", f"{name}=on requires {APPLY}=on (D471, D472)")
     # D453: validate even while dark. check_env requires the same plain value in ingest alone.
     raw_types = cfg.get(PUSH_TYPES, "")
     routes = raw_types.split(",") if raw_types else []
@@ -1022,9 +1034,10 @@ def main(argv):
                     if sum(line.strip() == slot for line in source.splitlines()) != 1:
                         fail("api.yaml", f"{env} must come from one line {slot} (the renderer writes the pin)")
             if n == "ingest":
-                row = f'- {{ name: {APPLY}, value: "${{{APPLY}}}" }}'
-                if not any(line.strip() == row for line in source.splitlines()):
-                    fail("ingest.yaml", f"{APPLY} must read config.env via {row}")
+                for name in (APPLY, *SLEEP_SAMPLES):
+                    row = f'- {{ name: {name}, value: "${{{name}}}" }}'
+                    if not any(line.strip() == row for line in source.splitlines()):
+                        fail("ingest.yaml", f"{name} must read config.env via {row}")
         check_waitlist(pins, yq, d / "api.yaml", tmp)
     # design §4: a role's pin in migrate equals the service's own, or the next deploy sets the role back.
     for s in SERVICES:

@@ -1,11 +1,11 @@
 ---
 title: 'How ryft calculates its scores'
 description: 'See how ryft uses HRV and resting heart rate to estimate recovery, calculates daily strain and compares sleep with your sleep need.'
-model: '2026.12.4'
-checked: '2026-12-15'
+model: '2026.12.5'
+checked: '2026-12-30'
 ---
 
-This page describes scoring model **2026.12.4**, as documented in the ryft platform's scoring reference on 15 December 2026. Every score ryft stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
+This page describes scoring model **2026.12.5**, as documented in the ryft platform's scoring reference on 30 December 2026. Every score ryft stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
 
 The constants are starting points. They are pinned by tests, and the beta will tune them; each change gets a new model version (see [Model versions](#versions)).
 
@@ -23,6 +23,8 @@ Hours rather than days, because a watch charges for an hour and the phone's samp
 When a watch and a second tracker record the same workout, it is shown once, and when a tracker re-writes a workout, only the newest copy is kept.
 
 HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
+
+Overnight HRV comes in two kinds: Apple Health records SDNN, a device connected directly to ryft can record RMSSD. The two are never mixed. Each night uses one kind. When a night has both, the kind your nights used more often in the 30 days before counts, and RMSSD on a tie. Each kind has its own baseline and its own trend, and after a change of kind your HRV is calibrating until seven nights of the new kind are there. A night summarised as one average counts once; the five-minute readings behind it do not count again.
 
 If your phone records only time in bed, Sleep is estimated and that estimate does not count toward Recovery and Readiness. They use whatever HRV, resting heart rate and respiratory rate you have, and stay empty only when none of these exists. An info card explains which scores a heart-rate source can help fill.
 
@@ -148,10 +150,10 @@ A habit unlocks with at least **5 days with and 5 without** a scored recovery. T
 
 <h2 id="versions">Model versions: no silent changes</h2>
 
-The model has a version, year.month.n, currently **2026.12.4**. Scoring writes it on every daily score and every workout it puts a load on.
+The model has a version, year.month.n, currently **2026.12.5**. Scoring writes it on every daily score and every workout it puts a load on.
 
 - **The bump rule:** any change that moves a stored number (a formula, a constant, a source rule, a new input) gets a new version in the same change, with a changelog entry in English and German that lists the metrics it moves. A refactor that keeps every number does not.
-- After model 2026.12.4 is deployed, a separate one-off job rescores the last 455 days for accounts with current consent to health-data processing. Until the job reaches a day, its score keeps the model version that computed it. Days outside that range keep their stored version. Compare the stored model versions before comparing historical scores.
+- After model 2026.12.5 is deployed, a separate one-off job rescores the last 455 days for accounts with current consent to health-data processing. Until the job reaches a day, its score keeps the model version that computed it. Days outside that range keep their stored version. Compare the stored model versions before comparing historical scores.
 - The platform serves the version with its changelog, so the app can say why a number moved.
 - Scores computed before 20 October 2026 carry no version until they are scored again.
 

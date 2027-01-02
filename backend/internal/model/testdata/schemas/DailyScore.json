@@ -35,6 +35,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "coverage": {
+      "$ref": "ScoreCoverage",
+      "nullable": true
+    },
     "day": {
       "type": "string"
     },

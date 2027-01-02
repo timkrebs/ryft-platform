@@ -145,7 +145,8 @@ func readinessTrendingUp(h History) *model.Insight {
 }
 
 // bestHRV30d: last night's HRV is the highest of the last 30 days, judged on at
-// least 14 nights so an early-days high does not count.
+// least 14 nights so an early-days high does not count. Only nights of the same
+// method count (D257: SDNN and RMSSD are never compared).
 func bestHRV30d(h History) *model.Insight {
 	d, ok := h.Latest(func(d Day) bool { return d.HRV != nil && !d.Calibrating })
 	if !ok {
@@ -153,7 +154,7 @@ func bestHRV30d(h History) *model.Insight {
 	}
 	nights := 0
 	for _, x := range h.Last(Window) {
-		if x.HRV == nil {
+		if x.HRV == nil || hrvMethod(x) != hrvMethod(d) {
 			continue
 		}
 		nights++
@@ -171,6 +172,14 @@ func bestHRV30d(h History) *model.Insight {
 }
 
 // ---- helpers -----------------------------------------------------------------
+
+// hrvMethod is the day's HRV method; a day without the label is SDNN.
+func hrvMethod(d Day) string {
+	if d.HRVMetric == "" {
+		return model.HRVSDNN
+	}
+	return d.HRVMetric
+}
 
 // minutesAfterNoon places a bedtime on a noon-to-noon axis so 23:30 and 00:30
 // are 60 minutes apart, not 23 hours.

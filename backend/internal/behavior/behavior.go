@@ -89,7 +89,27 @@ func CheckEntry(kind string, e model.JournalEntry) error {
 type Morning struct {
 	Recovery  *int
 	HRV       *float64
+	HRVMetric string // model.HRVSDNN or model.HRVRMSSD; "" (a row without the label) is SDNN (D257)
 	SleepPerf *int
+}
+
+// hrvMethod is the method of the newest morning with an HRV: the HRV effect compares that method's mornings only,
+// as SDNN and RMSSD are never compared with each other (D257, model 2026.12.5).
+func hrvMethod(mornings map[string]Morning) string {
+	newest, method := "", model.HRVSDNN
+	for day, m := range mornings {
+		if m.HRV != nil && *m.HRV > 0 && day > newest {
+			newest, method = day, morningMethod(m)
+		}
+	}
+	return method
+}
+
+func morningMethod(m Morning) string {
+	if m.HRVMetric == "" {
+		return model.HRVSDNN
+	}
+	return m.HRVMetric
 }
 
 // Answer is one saved entry: on day, the behavior did or did not happen.
@@ -104,8 +124,9 @@ type Answer struct {
 // effect, then locked, fewest days needed first.
 func Impacts(user uuid.UUID, behaviors []model.Behavior, answers map[uuid.UUID][]Answer, mornings map[string]Morning) []model.BehaviorImpact {
 	out := make([]model.BehaviorImpact, 0, len(behaviors))
+	method := hrvMethod(mornings)
 	for _, b := range behaviors {
-		out = append(out, impact(user, b, answers[b.ID], mornings))
+		out = append(out, impact(user, b, answers[b.ID], mornings, method))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -132,7 +153,7 @@ func nextDay(day string) string {
 	return d.AddDate(0, 0, 1).Format("2006-01-02")
 }
 
-func impact(user uuid.UUID, b model.Behavior, answers []Answer, mornings map[string]Morning) model.BehaviorImpact {
+func impact(user uuid.UUID, b model.Behavior, answers []Answer, mornings map[string]Morning, method string) model.BehaviorImpact {
 	var rec, hrv, sleep [2][]float64 // [0] no, [1] yes
 	for _, a := range answers {
 		m, ok := mornings[nextDay(a.Day)]
@@ -146,7 +167,7 @@ func impact(user uuid.UUID, b model.Behavior, answers []Answer, mornings map[str
 		if m.Recovery != nil {
 			rec[k] = append(rec[k], float64(*m.Recovery))
 		}
-		if m.HRV != nil && *m.HRV > 0 {
+		if m.HRV != nil && *m.HRV > 0 && morningMethod(m) == method {
 			hrv[k] = append(hrv[k], *m.HRV)
 		}
 		if m.SleepPerf != nil {
