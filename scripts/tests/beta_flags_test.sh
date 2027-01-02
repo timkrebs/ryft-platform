@@ -748,8 +748,12 @@ def test_pilot_assign_then_unchanged():
     assert target not in text and other not in text
     shown, command = pending_entries(text.splitlines())["hydration.enabled"]
     assert shown == f'PUT If-Match "{versions["hydration.enabled"]}"'
-    check_restore("hydration.enabled", command, PENDING_VERSION,
-                  dict(enabled=False, rollout_pct=30, allow_user_ids=[PLACEHOLDER]))
+    # A legacy disabled row can have an invalid percentage and stale account.
+    # Both the pending and confirmed paths must be legal conditional PUTs that turn it off.
+    off = dict(enabled=False, rollout_pct=0, allow_user_ids=[])
+    check_restore("hydration.enabled", command, PENDING_VERSION, off)
+    check_restore("hydration.enabled", restore_entries(text.splitlines())["hydration.enabled"],
+                  dict(lines_of("written"))["hydration.enabled"], off)
     # The second unchanged --apply writes nothing, with or without --pilot-assign.
     for flags in ([], ["--pilot-assign"]):
         out, reqs = run(0, *args, *flags, pilot=account_file)
@@ -844,6 +848,11 @@ def test_pilot_stop():
         assert line(out, "activities.recording").endswith("# pilot: absent, unchanged")
         text = restore_file_text(out)
         assert target not in text and other not in text
+        # A legacy multi-account list grants nobody. Restoring it as one id would open access.
+        for key in ("nutrition.diary_enabled", "activities.manual"):
+            off = dict(enabled=False, rollout_pct=0, allow_user_ids=[])
+            check_restore(key, pending_entries(text.splitlines())[key][1], PENDING_VERSION, off)
+            check_restore(key, restore_entries(text.splitlines())[key], dict(lines_of("written"))[key], off)
     write_account(account_file)
     out, reqs = run(2, "--pilot-assign", "--pilot-stop", "all")  # a stop never adds: the two exclude each other
     assert not reqs

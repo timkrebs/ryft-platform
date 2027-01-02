@@ -7831,8 +7831,10 @@ A 4xx other than 408, 409, 412 or 429 records `refused <key>: <status>`; a 412 r
 `uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
 A failed PUT stops subsequent writes. Keep the file and console output private.
 The file can contain original allow-lists of the other keys (account IDs); the console never does. A
-pilot key's old list is written as `<pilot account from BETA_PILOT_ACCOUNT_FILE>` (a pilot key may list
-only that account): put the id from your file in its place when you restore. At the end the script
+pilot restore preserves effective access with a zero percentage. A disabled row or an old list with
+multiple entries restores as disabled with an empty list. For a single active entry the file uses
+`<pilot account from BETA_PILOT_ACCOUNT_FILE>`. Verify the intended account before substituting the id.
+At the end the script
 prints `Once the run is checked, delete the private restore file: rm <path>`; do so once the readback
 and the app look right.
 

@@ -367,9 +367,14 @@ def restore_command(c, version):
     if c.before is None:
         return f"adm -X DELETE {url} {match}"
     before = c.before
-    if c.key in PILOT and before["allow_user_ids"]:
-        # A pilot key may list only the pilot account: its restore names it by placeholder, never in clear.
-        before = dict(before, allow_user_ids=[PILOT_PLACEHOLDER])
+    if c.key in PILOT:
+        # D483 ignores a legacy percentage and grants nobody on a multi-id row.
+        # Restore effective access using a valid PUT. Never turn a malformed list
+        # into a grant for one account or retain a stale id on a disabled row.
+        users = before["allow_user_ids"]
+        enabled = before["enabled"] and len(users) <= 1
+        before = dict(enabled=enabled, rollout_pct=0,
+                      allow_user_ids=[PILOT_PLACEHOLDER] if enabled and users else [])
     return f"adm -X PUT {url} {match} -d '{json.dumps(before)}'"
 
 
